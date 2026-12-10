@@ -1,0 +1,257 @@
+//! `ap acp`, from SPEC.md's `ap acp` section, with no VM: what it does
+//! before it reads a message, and what it answers that starts no run. The
+//! ACP project's own client drives it, as an editor would, so a client that
+//! we didn't write reads what `ap acp` writes, and writes what it reads. The
+//! sessions are in `t1`.
+
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::thread::{self, JoinHandle};
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    InitializeRequest, ListSessionsRequest, McpServer, McpServerStdio, NewSessionRequest,
+};
+use agent_client_protocol::{Agent, Client, ErrorCode, Lines, UntypedMessage};
+use futures::StreamExt;
+use serde_json::{Value, json};
+
+/// The seconds that `ap acp` may run in a test: a guard against a hang, far
+/// past the slowest run seen.
+const TIMEOUT: &str = "60";
+
+/// An agent that a test builds, and never starts.
+const AGENTFILE: &str = "AGENT claude:2.1.0\nOS minimal\nNETWORK -\nPOLICY -\n";
+
+/// A test's own home, with the stand-in OS layer in its store.
+struct Scratch {
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("acp")
+            .join(name);
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let store = home.join(".local/share/ap");
+        fs::create_dir_all(&store).unwrap();
+        common::seed_os(&store);
+        Scratch { root, home }
+    }
+
+    /// `ap` with `args`, under a timeout, with only `HOME` in its
+    /// environment.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("timeout");
+        command
+            .args(["-k", "10", TIMEOUT, env!("CARGO_BIN_EXE_ap")])
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .env("HOME", &self.home);
+        command
+    }
+
+    /// Builds the agent `name` from [`AGENTFILE`], approving what it asks.
+    fn build(&self, name: &str) {
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Agentfile"), AGENTFILE).unwrap();
+        common::pin_harness(&self.home, &dir);
+        let grants = self.root.join("approved-grants");
+        fs::write(&grants, "AGENT claude\nNETWORK -\nPOLICY -\n").unwrap();
+        let approve = format!("--approve={}", grants.display());
+        let built = (self.command(&["build", &approve, dir.to_str().unwrap()]))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(built.status.code(), Some(0), "{built:?}");
+    }
+}
+
+// spec(ap acp): If the store has no such agent, `ap acp` says so on standard error and exits with status 125, before it reads a message.
+#[test]
+fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
+    let scratch = Scratch::new("missing");
+    scratch.build("coder");
+    for missing in ["writer", "../coder"] {
+        // Its input holds a message, and stays open.
+        let (mut editor, input) = UnixStream::pair().unwrap();
+        let initialize = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n";
+        editor.write_all(initialize).unwrap();
+        let failed = scratch
+            .command(&["acp", missing])
+            .stdin(OwnedFd::from(input.try_clone().unwrap()))
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(125), "{failed:?}");
+        assert!(failed.stdout.is_empty(), "{failed:?}");
+        assert_eq!(
+            String::from_utf8(failed.stderr).unwrap(),
+            format!("ap: no agent named {missing}\n")
+        );
+        // The message is still there, unread.
+        input.set_nonblocking(true).unwrap();
+        let mut unread = vec![0; initialize.len() + 1];
+        let read = (&input).read(&mut unread).unwrap();
+        assert_eq!(&unread[..read], initialize);
+    }
+}
+
+// spec(ap acp): When `ap acp` can't serve for any other reason, it says why on standard error and exits with status 125.
+#[test]
+fn an_ap_acp_that_can_t_serve_says_why_and_fails_with_status_125() {
+    let scratch = Scratch::new("no-store");
+    // A relative `HOME` gives the store no place.
+    let failed = scratch
+        .command(&["acp", "coder"])
+        .env("HOME", "home")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(125), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert_eq!(
+        String::from_utf8(failed.stderr).unwrap(),
+        "ap: HOME isn't an absolute path, so there's no place for the store\n"
+    );
+}
+
+/// The ACP project's line transport on `ap acp`'s standard input and
+/// output, and the thread that reads the output, which returns each line
+/// that `ap acp` wrote, once its output ends.
+fn lines(
+    input: ChildStdin,
+    output: impl Read + Send + 'static,
+) -> (
+    Lines<
+        impl futures::Sink<String, Error = io::Error>,
+        impl futures::Stream<Item = io::Result<String>>,
+    >,
+    JoinHandle<Vec<String>>,
+) {
+    let (lines, incoming) = futures::channel::mpsc::unbounded();
+    let reader = thread::spawn(move || {
+        let mut written = Vec::new();
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            // Once the client is gone, the rest is only kept.
+            let _ = lines.unbounded_send(line.clone());
+            written.push(line);
+        }
+        written
+    });
+    let outgoing = futures::sink::unfold(input, async |mut input: ChildStdin, line: String| {
+        input.write_all(format!("{line}\n").as_bytes())?;
+        Ok::<_, io::Error>(input)
+    });
+    (Lines::new(outgoing, incoming.map(Ok)), reader)
+}
+
+// spec(ap acp): It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's transport on standard input and output says, and writes nothing else to standard output.
+// spec(ap acp): It writes its own messages, such as a warning, to standard error.
+// spec(ap acp): A `session/new` whose `_meta` names another agent is an error.
+// spec(ap acp): After its standard input closes, `ap acp` exits 0.
+#[test]
+fn the_acp_project_s_client_drives_ap_acp() {
+    let scratch = Scratch::new("sdk");
+    scratch.build("coder");
+    let file = scratch.root.join("file");
+    fs::write(&file, "not a directory\n").unwrap();
+    let mut acp = scratch
+        .command(&["acp", "coder"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (transport, reader) = lines(acp.stdin.take().unwrap(), acp.stdout.take().unwrap());
+    let mut stderr = acp.stderr.take().unwrap();
+    let editor = Client
+        .v1()
+        .connect_with(transport, async |connection: ConnectionTo<Agent>| {
+            let initialized = connection
+                .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                .block_task()
+                .await?;
+            assert_eq!(initialized.protocol_version, ProtocolVersion::V1);
+            let offered = initialized.agent_capabilities;
+            assert!(!offered.load_session);
+            assert!(offered.session_capabilities.list.is_some());
+            assert!(offered.session_capabilities.close.is_some());
+
+            let agents = connection
+                .send_request(UntypedMessage::new("_ap/agents", json!({}))?)
+                .block_task()
+                .await?;
+            assert_eq!(
+                agents,
+                json!({"agents": [{"name": "coder", "harness": "claude"}]})
+            );
+
+            let mut meta = serde_json::Map::new();
+            meta.insert("ap/agent".into(), json!("writer"));
+            let other = NewSessionRequest::new(scratch.root.clone()).meta(meta);
+            let refused = connection.send_request(other).block_task().await;
+            let refused = refused.expect_err("a session of another agent");
+            assert_eq!(refused.code, ErrorCode::INVALID_PARAMS);
+            assert_eq!(
+                refused.message,
+                "this server runs only coder, and ap/agent names writer"
+            );
+
+            // A session that `ap run` would refuse starts nothing either,
+            // and the MCP servers that the editor sent are only warned of.
+            let server = McpServerStdio::new("editor's", "/bin/true");
+            let unshared =
+                NewSessionRequest::new(file.clone()).mcp_servers(vec![McpServer::Stdio(server)]);
+            let refused = connection.send_request(unshared).block_task().await;
+            let refused = refused.expect_err("a session in a file");
+            assert_eq!(refused.code, ErrorCode::INVALID_PARAMS);
+            assert!(
+                refused.message.ends_with(": it isn't a directory"),
+                "{}",
+                refused.message
+            );
+
+            let listed = connection
+                .send_request(ListSessionsRequest::new())
+                .block_task()
+                .await?;
+            assert!(listed.sessions.is_empty(), "{listed:?}");
+            Ok(())
+        });
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(editor)
+        .unwrap();
+
+    // The client is gone, so `ap acp`'s input has ended, and so has it.
+    let status = acp.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    let written = reader.join().unwrap();
+    assert_eq!(written.len(), 5, "{written:?}");
+    for line in written.iter() {
+        let message: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(message["jsonrpc"], "2.0", "{line}");
+    }
+    let mut warned = String::new();
+    stderr.read_to_string(&mut warned).unwrap();
+    assert_eq!(
+        warned,
+        "ap: ap starts none of the 1 MCP servers that the client sent, because an agent's MCP servers come from its Agentfile\n"
+    );
+}

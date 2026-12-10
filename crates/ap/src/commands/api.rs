@@ -78,17 +78,12 @@ pub fn run() -> u8 {
 /// Serves each client that connects, until a signal ends `ap api`, and
 /// returns that signal once each session's run has ended.
 fn serve() -> Result<libc::c_int, String> {
-    let home = std::env::var_os("HOME");
-    let root = ap::store::default_root(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        home.as_deref(),
-    )
-    .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
-    let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
+    let host = Api::new()?;
+    let dir = &host.dir;
     (DirBuilder::new().recursive(true).mode(0o700))
-        .create(&dir)
-        .map_err(at(&dir))?;
-    let opened = File::open(&dir).map_err(at(&dir))?;
+        .create(dir)
+        .map_err(at(dir))?;
+    let opened = File::open(dir).map_err(at(dir))?;
     let lock_path = dir.join(LOCK);
     // Its lock is held until `ap api` ends, and nothing is written to it.
     let lock_file = (File::options().read(true).write(true).create(true))
@@ -113,7 +108,6 @@ fn serve() -> Result<libc::c_int, String> {
     let serving = Arc::new(Mutex::new(Serving::default()));
     let signals = serving.clone();
     thread::spawn(move || take_signals(&signals, &short));
-    let host = Api { root, dir };
     thread::scope(|scope| {
         for stream in listener.incoming() {
             let mut held = lock(&serving);
@@ -230,9 +224,23 @@ fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
 
 /// What the control API needs of your host: the store at `root`, and the
 /// runs' sockets in `dir`.
-struct Api {
-    root: PathBuf,
+pub(super) struct Api {
+    pub(super) root: PathBuf,
     dir: PathBuf,
+}
+
+impl Api {
+    /// The store and the runs' sockets, where your environment puts them.
+    pub(super) fn new() -> Result<Api, String> {
+        let home = std::env::var_os("HOME");
+        let root = ap::store::default_root(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            home.as_deref(),
+        )
+        .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
+        let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
+        Ok(Api { root, dir })
+    }
 }
 
 impl Host for Api {

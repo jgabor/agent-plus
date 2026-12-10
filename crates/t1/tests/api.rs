@@ -10,22 +10,19 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use extensions::json::{self, Value};
-use t1::report::string;
+use extensions::json;
+use t1::client::{Client, LINE_WAIT, ended, ps, report, result};
 use t1::scratch::Scratch;
 use t1::started::Started;
 use t1::{guest_binary, os};
 
 /// How long each `ap` that a check runs may take.
 const TIMEOUT: Duration = Duration::from_secs(120);
-/// How long a check waits for the client's next line: a guard against a
-/// hang, far past the slowest boot and turn seen.
-const LINE_WAIT: Duration = Duration::from_secs(180);
 /// A Claude Code agent that reaches nothing.
 const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
 
@@ -72,142 +69,14 @@ fn api(scratch: &Scratch) -> (Started, String) {
     (api, path.to_owned())
 }
 
-/// The fake client on a socket, which reads its script from this check,
-/// and whose lines come through a channel, so that the check waits for
-/// each with a guard against a hang.
-struct Client {
-    process: Started,
-    script: Option<ChildStdin>,
-    lines: Receiver<String>,
-    sent: i64,
-}
-
-impl Client {
-    /// The client on `socket`, once it has sent `initialize`, and read its
-    /// answer.
-    fn start(socket: &str) -> Client {
-        let mut process = Command::new(guest_binary::fake_client());
-        process
+/// The fake client on `socket`, once it has sent `initialize`, and read its
+/// answer.
+fn connect(socket: &str) -> Client {
+    Client::start(
+        Command::new(guest_binary::fake_client())
             .arg(socket)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut process = Started(process.spawn().unwrap());
-        let script = process.0.stdin.take();
-        let stdout = BufReader::new(process.0.stdout.take().unwrap());
-        let (lines, received) = mpsc::channel();
-        thread::spawn(move || {
-            for line in stdout.lines() {
-                if lines.send(line.unwrap()).is_err() {
-                    return;
-                }
-            }
-        });
-        let mut client = Client {
-            process,
-            script,
-            lines: received,
-            sent: 0,
-        };
-        client.request("initialize", r#"{"protocolVersion":1}"#);
-        client
-    }
-
-    /// Has the client send a request for `method` with `params`, and
-    /// returns what it got before the answer, and the answer. In `params`,
-    /// `{session}` is the ID of the last session that the client started.
-    fn request(&mut self, method: &str, params: &str) -> (Vec<Value>, Value) {
-        self.sent += 1;
-        let script = self.script.as_mut().unwrap();
-        writeln!(
-            script,
-            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
-            self.sent
-        )
-        .unwrap();
-        let mut before = Vec::new();
-        loop {
-            let line = self.lines.recv_timeout(LINE_WAIT).expect("the next line");
-            let message = json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"));
-            let id = Value::Number(self.sent.to_string());
-            if message.get("id") == Some(&id) && message.get("method").is_none() {
-                return (before, message);
-            }
-            before.push(message);
-        }
-    }
-
-    /// Starts a session of `agent` in `cwd`, and returns its ID.
-    fn new_session(&mut self, agent: &str, cwd: &Path) -> String {
-        let params = format!(
-            r#"{{"cwd":{},"mcpServers":[],"_meta":{{"ap/agent":{}}}}}"#,
-            json::string(cwd.to_str().unwrap()),
-            json::string(agent),
-        );
-        let (_, answer) = self.request("session/new", &params);
-        at(&answer, &["result", "sessionId"]).unwrap_or_else(|| panic!("{answer:?}"))
-    }
-
-    /// Takes a turn of the last session that the client started, with
-    /// `text`, and returns its updates, once it has ended with `end_turn`.
-    fn turn(&mut self, text: &str) -> Vec<Value> {
-        let prompt = format!(
-            r#"{{"sessionId":"{{session}}","prompt":[{{"type":"text","text":{}}}]}}"#,
-            json::string(text)
-        );
-        let (updates, answer) = self.request("session/prompt", &prompt);
-        assert_eq!(
-            at(&answer, &["result", "stopReason"]).as_deref(),
-            Some("end_turn"),
-            "{answer:?}"
-        );
-        updates
-    }
-
-    /// Ends the client's script, which ends its connection, and waits for
-    /// it to exit, which it does once `ap api` hangs up.
-    fn hang_up(mut self) {
-        drop(self.script.take());
-        // Its output ends as it exits.
-        loop {
-            match self.lines.recv_timeout(LINE_WAIT) {
-                Ok(_) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => panic!("the client didn't exit"),
-            }
-        }
-        let status = self.process.0.wait().unwrap();
-        assert_eq!(status.code(), Some(0), "{status:?}");
-    }
-}
-
-/// The string at `path` in `value`.
-fn at(value: &Value, path: &[&str]) -> Option<String> {
-    let found = path.iter().try_fold(value, |value, name| value.get(name))?;
-    found.as_str().map(str::to_owned)
-}
-
-/// The fake harness's report, which is the first update of each of its
-/// turns, as the agent's text.
-fn report(updates: &[Value]) -> String {
-    at(&updates[0], &["params", "update", "content", "text"]).unwrap()
-}
-
-/// The `result` of `answer`, as one line of JSON.
-fn result(answer: &Value) -> String {
-    let result = answer.get("result").unwrap_or_else(|| panic!("{answer:?}"));
-    json::line(result).unwrap()
-}
-
-/// The rows that `ap ps` lists, each split into its columns, with the runs
-/// that ended too if `all`.
-fn ps(scratch: &Scratch, all: bool) -> Vec<Vec<String>> {
-    let listed = scratch.ap(if all { &["ps", "-a"] } else { &["ps"] });
-    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
-    let stdout = String::from_utf8(listed.stdout).unwrap();
-    (stdout.lines().skip(1))
-        .map(|row| row.split_whitespace().map(str::to_owned).collect())
-        .collect()
+            .env_clear(),
+    )
 }
 
 // spec(The socket): `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the store.
@@ -229,7 +98,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     let (mut api, socket) = api(&scratch);
     let runtime = scratch.runtime.join("ap");
     assert_eq!(Path::new(&socket), runtime.join("ap-api.sock"));
-    let mut client = Client::start(&socket);
+    let mut client = connect(&socket);
 
     let (_, agents) = client.request("_ap/agents", "{}");
     assert_eq!(
@@ -250,20 +119,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
         )
     );
 
-    for text in ["put made.txt by the session", "put again.txt and again"] {
-        let updates = client.turn(text);
-        let kinds: Vec<String> = (updates.iter())
-            .map(|update| at(update, &["params", "update", "sessionUpdate"]).unwrap())
-            .collect();
-        assert_eq!(
-            kinds,
-            ["agent_message_chunk", "tool_call", "tool_call_update"]
-        );
-        assert_eq!(
-            string(&report(&updates), &["directory"]),
-            "/home/agent/project"
-        );
-    }
+    client.put_two_files();
     let close = format!(r#"{{"sessionId":{}}}"#, json::string(&session));
     let (_, closed) = client.request("session/close", &close);
     assert_eq!(result(&closed), "{}");
@@ -278,7 +134,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     // And when `ap api` ends, as a Ctrl-C at your terminal ends it: the
     // signal goes to each process of its job, its sessions' too, which
     // block it as `ap api` does.
-    let mut client = Client::start(&socket);
+    let mut client = connect(&socket);
     let last = client.new_session("sessions", &project);
     assert_eq!(ps(&scratch, false).len(), 1);
     let group = libc::pid_t::try_from(api.0.id()).unwrap();
@@ -294,9 +150,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     // The session stopped its run, as `ap stop` would, and recorded how it
     // ended: the harness's status after `SIGTERM`. A session that died with
     // `ap api` would leave no status, and `?` in its place.
-    let ended = ps(&scratch, true);
-    let row = (ended.iter().find(|row| row[0] == last)).unwrap_or_else(|| panic!("{ended:?}"));
-    assert_eq!(row[3..], ["exited", "143"], "{ended:?}");
+    assert_eq!(ended(&scratch, &last), ["exited", "143"]);
     assert!(!Path::new(&socket).exists());
     client.hang_up();
 }
@@ -310,7 +164,7 @@ fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
     let (_api, socket) = api(&scratch);
-    let mut client = Client::start(&socket);
+    let mut client = connect(&socket);
     let session = client.new_session("sessions", &project);
     let rows = ps(&scratch, false);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -382,12 +236,10 @@ fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
     let stopped = scratch.ap(&["stop", &session]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let status = attach.0.wait().unwrap();
-    let ended = ps(&scratch, true);
-    let row = (ended.iter().find(|row| row[0] == session)).unwrap_or_else(|| panic!("{ended:?}"));
-    assert_eq!(row[3], "exited", "{ended:?}");
+    let code = status.code().unwrap_or_else(|| panic!("{status:?}"));
     assert_eq!(
-        status.code().map(|code| code.to_string()),
-        Some(row[4].clone())
+        ended(&scratch, &session),
+        ["exited".to_owned(), code.to_string()]
     );
     drop(keys);
     client.hang_up();

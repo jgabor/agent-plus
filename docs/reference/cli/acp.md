@@ -35,6 +35,9 @@ sessions, turns, and questions holds here too. The differences:
   another agent is an error.
 - When its standard input closes, `ap acp` ends, and every run it started
   ends with it. So an editor that quits leaves no VM running.
+- A signal ends `ap acp` at once. Each run it started then ends as
+  [`ap stop`](stop.md) would end it. That holds for a Ctrl-C at your
+  terminal too, which reaches each process of the job.
 
 ## What a turn reports
 
@@ -78,7 +81,9 @@ such as a warning, go to standard error.
 
 | Status | When |
 |---|---|
+| 0 | Its standard input closed, and every run it started has ended |
 | 125 | The store has no such agent. `ap acp` says so on standard error, before it reads a message |
+| 125 | `ap acp` can't serve for any other reason. The message says why |
 
 ## Examples
 

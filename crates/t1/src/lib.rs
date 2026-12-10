@@ -10,6 +10,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+#[cfg(not(target_env = "musl"))]
+pub mod client;
 pub mod desktop;
 pub mod devices;
 pub mod guest_binary;

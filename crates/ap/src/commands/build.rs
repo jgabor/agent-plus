@@ -1150,7 +1150,7 @@ fn plan(
     let files = take(&mut errors, Files::read(instructions));
     take(&mut errors, Secrets::read(instructions));
     let network = take(&mut errors, Network::read(instructions));
-    take(&mut errors, Policy::read(instructions));
+    let policy = take(&mut errors, Policy::read(instructions));
     let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
 
     let mut warnings = Vec::new();
@@ -1658,8 +1658,17 @@ fn plan(
     }
     let line = text_line.unwrap_or(1);
     let mcp = (!sources.mcp.is_empty()).then_some(registered.as_slice());
-    let image = configuration(&settings, &system, prompt.as_deref(), mcp, &made, &plugins)
-        .map_err(|error| vec![fail(line, error.to_string())])?;
+    // `POLICY` has no errors here, or the plan has failed.
+    let calls = policy.is_some_and(|policy| policy.allows_any());
+    let image = configuration(
+        (&settings, calls),
+        &system,
+        prompt.as_deref(),
+        mcp,
+        &made,
+        &plugins,
+    )
+    .map_err(|error| vec![fail(line, error.to_string())])?;
     planned.push(Planned {
         line,
         label: "harness configuration".to_string(),
@@ -2019,15 +2028,16 @@ fn in_source(
     Ok(server)
 }
 
-/// The harness configuration layer, as an uncompressed EROFS image: the
-/// files the harness's adapter renders, the MCP servers in the file the
-/// adapter manages when the Agentfile has an `MCP` line or its tier has
-/// `ap`'s own server, each empty directory in `made`, what turns on the
-/// `plugins`, by name, for a harness that is told in a file, and the prompt
-/// at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
-/// harness can change it.
+/// The harness configuration layer, as an uncompressed EROFS image, for
+/// the agent's `settings`, whose `POLICY` allows it to call an agent if
+/// `calls`: the files the harness's adapter renders, the MCP servers in the
+/// file the adapter manages when the Agentfile has an `MCP` line or the
+/// agent has `ap`'s own server, each empty directory in `made`, what turns
+/// on the `plugins`, by name, for a harness that is told in a file, and the
+/// prompt at [`PROMPT`]. What it puts in the agent's home is the agent's,
+/// so the harness can change it.
 fn configuration(
-    settings: &Settings,
+    (settings, calls): (&Settings, bool),
     system: &[Vec<u8>],
     prompt: Option<&[u8]>,
     mcp: Option<&[Server]>,
@@ -2046,7 +2056,7 @@ fn configuration(
         insert(&mut root, path, text_file(content));
     }
     for (path, content) in
-        ap::adapter::extension_files(settings.agent.harness, settings.os, mcp, plugins)
+        ap::adapter::extension_files(settings.agent.harness, (settings.os, calls), mcp, plugins)
     {
         insert(&mut root, path, text_file(content));
     }

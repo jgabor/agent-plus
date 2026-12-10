@@ -512,15 +512,14 @@ fn own_server() -> Server {
     }
 }
 
-/// Whether the tier `os` has [`own_server`]. The adapter then writes it in
-/// the file that holds the agent's MCP servers, and points the harness at
-/// that file. Only the `desktop` tier has it yet, because the guest serves
-/// the server only in a boot with a desktop.
-pub fn has_own_server(os: Os) -> bool {
-    match os {
-        Os::Desktop => true,
-        Os::Minimal | Os::Standard => false,
-    }
+/// Whether an agent of the tier `os`, whose `POLICY` allows it to call an
+/// agent if `calls`, has [`own_server`]. The adapter then writes it in the
+/// file that holds the agent's MCP servers, and points the harness at that
+/// file. The guest serves the server when it offers a tool: in the
+/// `desktop` tier, which has the computer-use tools, and to an agent that
+/// may call an agent, in every tier.
+pub fn has_own_server(os: Os, calls: bool) -> bool {
+    os == Os::Desktop || calls
 }
 
 /// How long the harness may wait for a call to a tool of `server`, when the
@@ -537,18 +536,19 @@ fn tool_limit(server: &Server) -> Option<Duration> {
 /// The files the adapter for `harness` writes for MCP servers and plugins,
 /// each by guest path, with its content: the file that holds `servers`,
 /// when the Agentfile has an `MCP` line, from [`mcp_file`], and for Codex,
-/// the tables in that file that turn on each plugin named in `plugins`. In
-/// a tier that [`has_own_server`], the file also holds [`own_server`] after
-/// `servers`, and holds it alone when the Agentfile has no `MCP` line.
-/// Claude Code gets its plugins on its command line.
+/// the tables in that file that turn on each plugin named in `plugins`. For
+/// an agent of the tier `os`, whose `POLICY` allows it to call an agent if
+/// `calls`, that [`has_own_server`], the file also holds [`own_server`]
+/// after `servers`, and holds it alone when the Agentfile has no `MCP`
+/// line. Claude Code gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
-    os: Os,
+    (os, calls): (Os, bool),
     servers: Option<&[Server]>,
     plugins: &[String],
 ) -> Vec<(&'static str, Vec<u8>)> {
     let with_own;
-    let servers = if has_own_server(os) {
+    let servers = if has_own_server(os, calls) {
         with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
         Some(with_own.as_slice())
     } else {

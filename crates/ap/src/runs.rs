@@ -127,6 +127,8 @@ use crate::filter::Filter;
 
 /// The `argv[0]` that starts `ap` as a run process.
 pub const RUN_PROCESS: &str = "ap-run-process";
+/// The run process's seventh argument when the agent may call an agent.
+pub const CALLS: &str = "calls";
 /// The `argv[0]` that starts `ap` as a run's cleanup process.
 pub const CLEANUP: &str = "ap-run-cleanup";
 
@@ -1414,19 +1416,20 @@ pub fn leave_terminal_signals() {
 /// `desktop` for one with a desktop, and for one whose desktop a window
 /// shows, the numbers of two more, joined by `:`: the file that the screen
 /// is shared through, and the VMM's end of the stream that tells the window
-/// what changed, as `window::Sharing` has them. A run with shares has one
-/// more for each share, in share order: the number of another, the VMM's
-/// end of the socket of the share server that serves it. Shares that one
-/// server serves name the same descriptor. It returns the status to exit
-/// with, which nobody reads, because it reports how the run ended over the
-/// socket.
+/// what changed, as `window::Sharing` has them. The seventh is [`CALLS`]
+/// when the agent's `POLICY` allows it to call an agent, and `-` when it
+/// doesn't. A run with shares has one more for each share, in share order:
+/// the number of another, the VMM's end of the socket of the share server
+/// that serves it. Shares that one server serves name the same descriptor.
+/// It returns the status to exit with, which nobody reads, because it
+/// reports how the run ended over the socket.
 pub fn run_process(args: &[OsString]) -> u8 {
     let parent = args
         .first()
         .and_then(|arg| arg.to_str()?.parse::<libc::pid_t>().ok());
     // SAFETY: `getppid` takes nothing, and returns a plain integer.
     let orphaned = die_with_parent().is_err() || Some(unsafe { libc::getppid() }) != parent;
-    if args.len() < 6 || orphaned {
+    if args.len() < 7 || orphaned {
         // `ap run` exited before its death could stop this process.
         return 125;
     }
@@ -1470,9 +1473,14 @@ pub fn run_process(args: &[OsString]) -> u8 {
         }
         None => return 125,
     };
+    let calls = match args[6].to_str() {
+        Some(CALLS) => true,
+        Some("-") => false,
+        _ => return 125,
+    };
     let mut sockets: Vec<OwnedFd> = Vec::new();
     let mut serving = Vec::new();
-    for arg in &args[6..] {
+    for arg in &args[7..] {
         let Some(fd) = arg.to_str().and_then(|arg| arg.parse::<i32>().ok()) else {
             return 125;
         };
@@ -1502,7 +1510,15 @@ pub fn run_process(args: &[OsString]) -> u8 {
     };
     let output = Arc::new(ToRun::new(output));
     let keys = File::from(keys);
-    let end = match serve(&stream, keys, link, shares, desktop, held_layers, &output) {
+    let end = match serve(
+        &stream,
+        keys,
+        link,
+        shares,
+        (desktop, calls),
+        held_layers,
+        &output,
+    ) {
         Ok(status) => End::Exited(status),
         Err(error) => End::Failed(error.exit_code(), error.to_string()),
     };
@@ -1533,13 +1549,14 @@ pub fn run_process(args: &[OsString]) -> u8 {
 /// of `held_layers`, and boots the agent with its output sent to `output`,
 /// its keys read from `keys`, its network on `link`, `shares`, and a desktop
 /// if it has `desktop`, whose screen is shared through the file and the
-/// stream it holds, if any.
+/// stream it holds, if any, and tells it that it may call an agent, if
+/// `calls`.
 fn serve(
     stream: &UnixStream,
     keys: File,
     link: OwnedFd,
     shares: Shares,
-    desktop: Option<Option<(File, UnixStream)>>,
+    (desktop, calls): (Option<Option<(File, UnixStream)>>, bool),
     held_layers: OwnedFd,
     output: &Arc<ToRun>,
 ) -> Result<u8, Error> {
@@ -1671,7 +1688,7 @@ fn serve(
         layers,
         shares,
         link,
-        desktop,
+        (desktop, calls),
         (start, driver),
         Some(&input),
         report,

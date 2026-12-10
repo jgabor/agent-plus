@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Button, COMPUTER_PORT, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY, MAX_KEYMAP,
-    MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
+    Button, CALL_PORT, COMPUTER_PORT, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY,
+    MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -515,6 +515,7 @@ pub fn boot_bare(timeout: Duration, command: &[Vec<u8>]) -> Result<u8, Error> {
         shares: None,
         link: None,
         desktop: None,
+        calls: false,
     };
     relayed(timeout, devices, request, None, reports(print))
 }
@@ -565,18 +566,18 @@ pub(crate) fn request((start, driver): (Start, Option<Driver>)) -> ToGuest {
 
 /// A run's machine: the agent's layers and `shares`, and a network device
 /// on `link`, as [`boot_linked`] takes it, and a desktop if it has
-/// `desktop`, as [`boot_desktop`] does, with its harness started as `start`
-/// says, in a session that `driver` runs if it has one, and sent `input`
-/// while it runs. It hands what the guest sends to `output`, the harness's
-/// output unfiltered, on a thread of its own, and returns the harness's
-/// status.
+/// `desktop`, as [`boot_desktop`] does, whose init is told that the agent
+/// may call an agent if `calls`, with its harness started as `start` says,
+/// in a session that `driver` runs if it has one, and sent `input` while it
+/// runs. It hands what the guest sends to `output`, the harness's output
+/// unfiltered, on a thread of its own, and returns the harness's status.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 pub(crate) fn boot_agent(
     timeout: Duration,
     layers: Vec<Layer>,
     shares: Option<Shares>,
     link: OwnedFd,
-    desktop: Option<Desktop>,
+    (desktop, calls): (Option<Desktop>, bool),
     (start, driver): (Start, Option<Driver>),
     input: Option<&Input>,
     output: impl FnMut(FromGuest) + Send + 'static,
@@ -587,6 +588,7 @@ pub(crate) fn boot_agent(
         shares,
         link: Some(link),
         desktop,
+        calls,
     };
     relayed(timeout, devices, request, input, output)
 }
@@ -597,12 +599,14 @@ pub struct Desktop {
     pub shared: Option<Shared>,
 }
 
-/// What a machine gets beside its kernel and init.
+/// What a machine gets beside its kernel and init, and whether its init is
+/// told that the agent may call an agent.
 struct Devices {
     layers: Vec<Layer>,
     shares: Option<Shares>,
     link: Option<OwnedFd>,
     desktop: Option<Desktop>,
+    calls: bool,
 }
 
 /// Boots the pinned kernel with this program as its init, and relays what
@@ -644,24 +648,24 @@ fn relayed(
     // A run reads nothing of the screen once it ends.
     let mut screen = None;
     let desktop = (devices.desktop).map(|desktop| (&mut screen, desktop.shared));
-    let result =
-        boot_machine(
-            guest,
-            devices.shares,
-            devices.link,
-            desktop,
-            |from_guest| match from_guest {
-                FromGuest::Report(report) => relay.send(match report {
-                    Report::Ready(release) => Piece::Release(release.to_owned()),
-                    Report::Stdout(bytes) => Piece::Stdout(bytes.to_vec()),
-                    Report::Stderr(bytes) => Piece::Stderr(bytes.to_vec()),
-                    Report::Exec(id, message) => Piece::Exec(id, message.clone()),
-                    Report::ExecTook(id) => Piece::ExecTook(id),
-                    Report::Open(url) => Piece::Open(url.to_vec()),
-                }),
-                FromGuest::Acp(message) => relay.send(Piece::Acp(message.to_vec())),
-            },
-        );
+    let result = boot_machine(
+        guest,
+        devices.shares,
+        devices.link,
+        desktop,
+        devices.calls,
+        |from_guest| match from_guest {
+            FromGuest::Report(report) => relay.send(match report {
+                Report::Ready(release) => Piece::Release(release.to_owned()),
+                Report::Stdout(bytes) => Piece::Stdout(bytes.to_vec()),
+                Report::Stderr(bytes) => Piece::Stderr(bytes.to_vec()),
+                Report::Exec(id, message) => Piece::Exec(id, message.clone()),
+                Report::ExecTook(id) => Piece::ExecTook(id),
+                Report::Open(url) => Piece::Open(url.to_vec()),
+            }),
+            FromGuest::Acp(message) => relay.send(Piece::Acp(message.to_vec())),
+        },
+    );
     relay.finish();
     result.map(|status| status.unwrap_or(0))
 }
@@ -792,7 +796,7 @@ pub fn boot_linked(
     link: Option<OwnedFd>,
     on_report: impl FnMut(Report),
 ) -> Result<Option<u8>, Error> {
-    boot_machine(guest, shares, link, None, reports(on_report))
+    boot_machine(guest, shares, link, None, false, reports(on_report))
 }
 
 /// Boots `guest` as [`boot`] does, with a desktop: a display device, a
@@ -814,15 +818,20 @@ pub fn boot_desktop(
         None,
         None,
         Some((screen, shared)),
+        false,
         reports(on_report),
     )
 }
 
+/// Boots `guest` with `shares`, a network device on `link`, and a desktop
+/// if it has one, whose init is told that the agent may call an agent if
+/// `calls`, and hands what the guest sends to `on_report`.
 fn boot_machine(
     guest: Guest,
     shares: Option<Shares>,
     link: Option<OwnedFd>,
     desktop: Option<(&mut Option<Vec<u8>>, Option<Shared>)>,
+    calls: bool,
     on_report: impl FnMut(FromGuest),
 ) -> Result<Option<u8>, Error> {
     let (screen, shared) = match desktop {
@@ -835,7 +844,13 @@ fn boot_machine(
         return Err(Error::Failed("a share has no share server".to_owned()));
     }
     let share_count = serving.len();
-    let command_line = command_line(&guest.layers, share_count, link.is_some(), screen.is_some())?;
+    let command_line = command_line(
+        &guest.layers,
+        share_count,
+        link.is_some(),
+        screen.is_some(),
+        calls,
+    )?;
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
     let session = matches!(guest.request, Some(ToGuest::Session(..)));
@@ -961,13 +976,15 @@ fn mapped_memory(desktop: bool) -> usize {
 
 /// The kernel command line: a slot for each layer's disk after the vsock
 /// device's, then one for each of the other devices, the order to stack the
-/// layers in, and with a desktop, how much memory the guest can grow to, and
-/// where its compositor is.
+/// layers in, with a desktop, how much memory the guest can grow to, and
+/// where its compositor is, and if `calls`, that the agent may call an
+/// agent.
 fn command_line(
     layers: &[Layer],
     shares: usize,
     network: bool,
     desktop: bool,
+    calls: bool,
 ) -> Result<String, Error> {
     // The network device takes a slot, and the desktop one for each of its
     // display, keyboard, and pointer.
@@ -1006,6 +1023,10 @@ fn command_line(
         line.push_str(&root::memory_parameter(DESKTOP_MEMORY));
         line.push(' ');
         line.push_str(&root::compositor_parameter(COMPOSITOR));
+    }
+    if calls {
+        line.push(' ');
+        line.push_str(&root::calls_parameter());
     }
     Ok(line)
 }
@@ -1075,6 +1096,9 @@ struct Machine<'vm, F, I> {
     /// carried out, the first first, each with the time its request has to
     /// arrive whole by. The vsock device bounds them.
     waiting: VecDeque<(Connection, Instant)>,
+    /// The connections that ask to call an agent, each with how far the
+    /// host has come with it. The vsock device bounds them.
+    calling: Vec<(Connection, Calling)>,
     /// What tells the time, and wakes the machine when a wait for the screen
     /// to settle, or for a computer-use request to arrive whole, has come to
     /// an end.
@@ -1175,6 +1199,15 @@ enum Computing {
     Answering(Vec<u8>, usize),
 }
 
+/// How far the host has come with a request to call an agent.
+enum Calling {
+    /// What the guest has sent of its frame so far.
+    Reading(Vec<u8>),
+    /// The frames of the answer, and how many of their bytes the guest has
+    /// taken.
+    Answering(Vec<u8>, usize),
+}
+
 /// What the guest reported about a command beside the harness, kept until the
 /// lock on the commands is let go.
 enum ExecReport {
@@ -1236,11 +1269,18 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         let net = (parts.net).and_then(|net| Some((net, lines.next()?)));
         let display = (parts.display).and_then(|display| Some((display, lines.next()?)));
         let inputs = parts.inputs.into_iter().zip(&mut lines).collect();
-        // Only a run has keys for its harness, commands beside it, and URLs
-        // to open. A run, or a machine with a desktop, answers computer-use
-        // requests.
+        // Only a run has keys for its harness, commands beside it, URLs to
+        // open, and agents to call. A run, or a machine with a desktop,
+        // answers computer-use requests.
         let ports: &[u32] = match (input, &display) {
-            (Some(_), _) => &[PORT, EXEC_PORT, KEYS_PORT, OPEN_PORT, COMPUTER_PORT],
+            (Some(_), _) => &[
+                PORT,
+                EXEC_PORT,
+                KEYS_PORT,
+                OPEN_PORT,
+                COMPUTER_PORT,
+                CALL_PORT,
+            ],
             (None, Some(_)) => &[PORT, COMPUTER_PORT],
             (None, None) => &[PORT],
         };
@@ -1271,6 +1311,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             opening: None,
             computing: None,
             waiting: VecDeque::new(),
+            calling: Vec::new(),
             clock,
         }
     }
@@ -1316,8 +1357,9 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// Takes the connections the guest has opened: the first to [`PORT`] is
     /// the init's, the first to [`KEYS_PORT`] takes the harness's keys, each
     /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
-    /// open a URL, unless another still does, and each to [`COMPUTER_PORT`]
-    /// asks for a computer-use tool, in its turn.
+    /// open a URL, unless another still does, each to [`COMPUTER_PORT`]
+    /// asks for a computer-use tool, in its turn, and each to [`CALL_PORT`]
+    /// asks to call an agent.
     fn accept(&mut self) {
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
@@ -1332,6 +1374,9 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                     let by = self.clock.now() + ARRIVAL;
                     self.waiting.push_back((connection, by));
                 }
+                CALL_PORT => self
+                    .calling
+                    .push((connection, Calling::Reading(Vec::new()))),
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
             }
@@ -1509,17 +1554,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                         return false;
                     }
                 },
-                Computing::Answering(frames, mut sent) => {
-                    let taken = self.vsock.send(connection, &frames[sent..]);
-                    sent += taken;
-                    if sent == frames.len() {
-                        self.vsock.close(connection);
+                Computing::Answering(frames, sent) => {
+                    let Some(sent) = send_answer(&mut self.vsock, connection, &frames, sent) else {
                         return true;
-                    }
-                    if taken == 0 && self.vsock.guest_finished(connection) {
-                        self.vsock.reset(connection);
-                        return true;
-                    }
+                    };
                     self.computing = Some((connection, Computing::Answering(frames, sent)));
                     return false;
                 }
@@ -1552,6 +1590,48 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                     Err(reason) => refused(&reason),
                 }
             }
+        }
+    }
+
+    /// Answers each request to call an agent, as far as it can go now: reads
+    /// it once it has all come, and sends the answer, then closes the
+    /// connection. `ap` calls no agent yet, so the answer refuses the call,
+    /// or the request, when it is malformed. One that ends before its answer
+    /// is sent, or that comes before the init's request is sent or after the
+    /// machine is finished, is reset. Each goes on beside the others.
+    fn serve_calls(&mut self) {
+        for (connection, mut calling) in mem::take(&mut self.calling) {
+            if !self.ready || self.run_frame.is_some() || self.finished {
+                self.vsock.reset(connection);
+                continue;
+            }
+            if let Calling::Reading(frame) = &mut calling {
+                let mut buffer = [0; 4096];
+                while !frame_is_complete(frame, false) {
+                    let len = self.vsock.recv(connection, &mut buffer);
+                    if len == 0 {
+                        break;
+                    }
+                    frame.extend_from_slice(&buffer[..len]);
+                }
+                if frame_is_complete(frame, false) {
+                    let reason = match ToHost::read(&mut &frame[..]) {
+                        Ok(Some(ToHost::Call(_))) => NOT_CALLED,
+                        _ => "the request is malformed",
+                    };
+                    calling = Calling::Answering(frames(&[ToGuest::Refused(reason.into())]), 0);
+                } else if self.vsock.guest_finished(connection) {
+                    self.vsock.reset(connection);
+                    continue;
+                }
+            }
+            if let Calling::Answering(frames, sent) = &mut calling {
+                match send_answer(&mut self.vsock, connection, frames, *sent) {
+                    Some(taken) => *sent = taken,
+                    None => continue,
+                }
+            }
+            self.calling.push((connection, calling));
         }
     }
 
@@ -1741,14 +1821,46 @@ fn frame_is_complete(bytes: &[u8], session: bool) -> bool {
     length > most || bytes.len() >= HEADER_SIZE + length
 }
 
-/// An answer of these frames.
-fn answer(messages: &[ToGuest]) -> Computing {
+/// Why the host refuses each call of an agent, which it doesn't make yet.
+const NOT_CALLED: &str = "ap can't call an agent yet";
+
+/// The frames of `messages`, in order.
+fn frames(messages: &[ToGuest]) -> Vec<u8> {
     let mut frames = Vec::new();
     for message in messages {
         // No answer is larger than a frame can hold.
         let _ = message.write(&mut frames);
     }
-    Computing::Answering(frames, 0)
+    frames
+}
+
+/// An answer of these frames.
+fn answer(messages: &[ToGuest]) -> Computing {
+    Computing::Answering(frames(messages), 0)
+}
+
+/// Sends the guest what it hasn't taken of the answer `frames` on
+/// `connection`, past the `sent` bytes it has, as far as it takes it now,
+/// and closes the connection once it has all of it. A connection that the
+/// guest finished before it took all of it is reset. Returns how many bytes
+/// the guest has taken, or `None` once the connection is closed or reset.
+fn send_answer(
+    vsock: &mut Vsock,
+    connection: Connection,
+    frames: &[u8],
+    sent: usize,
+) -> Option<usize> {
+    let taken = vsock.send(connection, &frames[sent..]);
+    let sent = sent + taken;
+    if sent == frames.len() {
+        vsock.close(connection);
+        return None;
+    }
+    if taken == 0 && vsock.guest_finished(connection) {
+        vsock.reset(connection);
+        return None;
+    }
+    Some(sent)
 }
 
 fn refused(reason: &str) -> Computing {
@@ -1915,6 +2027,7 @@ impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
         self.serve_execs();
         self.serve_open();
         self.serve_computer();
+        self.serve_calls();
         interrupt |= self.vsock.service(self.memory);
         if interrupt {
             self.interrupt.pulse();
@@ -1932,6 +2045,7 @@ impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
         self.serve_execs();
         self.serve_open();
         self.serve_computer();
+        self.serve_calls();
         if self.vsock.service(self.memory) {
             self.interrupt.pulse();
         }
@@ -2038,6 +2152,7 @@ fn protocol_failed(error: guest::protocol::ProtocolError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guest::protocol::Call;
     use guest::protocol::Exec as ExecRequest;
     use std::cell::{Cell, RefCell};
     use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -2055,13 +2170,16 @@ mod tests {
 
     #[test]
     fn a_machine_without_layers_keeps_its_command_line() {
-        assert_eq!(command_line(&[], 0, false, false).unwrap(), COMMAND_LINE);
+        assert_eq!(
+            command_line(&[], 0, false, false, false).unwrap(),
+            COMMAND_LINE
+        );
     }
 
     #[test]
     fn the_kernel_unpacks_the_initramfs_before_it_probes_devices() {
         for desktop in [false, true] {
-            let line = command_line(&[], 0, true, desktop).unwrap();
+            let line = command_line(&[], 0, true, desktop, false).unwrap();
             assert!(
                 line.split(' ')
                     .any(|parameter| parameter == "initramfs_async=0"),
@@ -2073,7 +2191,7 @@ mod tests {
     #[test]
     fn each_layer_gets_the_next_slot_and_line_and_keeps_its_place() {
         let top = "b".repeat(64);
-        let line = command_line(&[layer("a1"), layer(&top)], 0, false, false).unwrap();
+        let line = command_line(&[layer("a1"), layer(&top)], 0, false, false, false).unwrap();
         assert_eq!(
             line,
             format!(
@@ -2090,37 +2208,39 @@ mod tests {
         let most: Vec<Layer> = (0..MAX_DEVICES).map(|_| layer("ab")).collect();
         let stack = |count: usize| vec!["ab"; count].join(",");
         assert!(
-            command_line(&most, 0, false, false)
+            command_line(&most, 0, false, false, false)
                 .unwrap()
                 .ends_with(&format!(":23 ap.layers={}", stack(18)))
         );
         let too_many: Vec<Layer> = (0..=MAX_DEVICES).map(|_| layer("ab")).collect();
-        let error = command_line(&too_many, 0, false, false)
+        let error = command_line(&too_many, 0, false, false, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("at most 18 layers and shares"), "{error}");
-        let error = command_line(&most, 1, false, false)
+        let error = command_line(&most, 1, false, false, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("this one has 19"), "{error}");
         // The network device takes the last slot.
-        let error = command_line(&most, 0, true, false).unwrap_err().to_string();
+        let error = command_line(&most, 0, true, false, false)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("at most 17 layers and shares for now, and this one has 18"),
             "{error}"
         );
         assert!(
-            command_line(&most[1..], 0, true, false)
+            command_line(&most[1..], 0, true, false, false)
                 .unwrap()
                 .ends_with(&format!(":23 ap.layers={}", stack(17)))
         );
         // So do the desktop's three devices, after the network device.
-        let error = command_line(&most[3..], 0, true, true)
+        let error = command_line(&most[3..], 0, true, true, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("at most 14 layers and shares"), "{error}");
         assert!(
-            command_line(&most[4..], 0, true, true)
+            command_line(&most[4..], 0, true, true, false)
                 .unwrap()
                 .ends_with(&format!(
                     ":22 virtio_mmio.device=4K@0xd0012000:23 ap.layers={} ap.memory=2147483648 \
@@ -2133,7 +2253,7 @@ mod tests {
     #[test]
     fn only_a_machine_with_a_desktop_has_its_slots() {
         assert_eq!(
-            command_line(&[], 0, false, true).unwrap(),
+            command_line(&[], 0, false, true, false).unwrap(),
             format!(
                 "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
                  virtio_mmio.device=4K@0xd0002000:7 virtio_mmio.device=4K@0xd0003000:8 \
@@ -2145,13 +2265,13 @@ mod tests {
     #[test]
     fn each_share_gets_a_slot_and_line_after_the_layers() {
         assert_eq!(
-            command_line(&[], 2, false, false).unwrap(),
+            command_line(&[], 2, false, false, false).unwrap(),
             format!(
                 "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
                  virtio_mmio.device=4K@0xd0002000:7"
             )
         );
-        let line = command_line(&[layer("a1")], 1, false, false).unwrap();
+        let line = command_line(&[layer("a1")], 1, false, false, false).unwrap();
         assert_eq!(
             line,
             format!(
@@ -2165,7 +2285,7 @@ mod tests {
     fn a_digest_that_could_break_the_command_line_is_refused() {
         for digest in ["", "a b", "a,b", "a=b"] {
             assert!(
-                command_line(&[layer(digest)], 0, false, false).is_err(),
+                command_line(&[layer(digest)], 0, false, false, false).is_err(),
                 "{digest:?}"
             );
         }
@@ -2516,6 +2636,9 @@ mod tests {
     const COMPUTING: u32 = 5006;
     const MORE_COMPUTING: u32 = 5007;
     const LAST_COMPUTING: u32 = 5008;
+    /// The guest ports of the connections that ask to call an agent.
+    const CALLING: u32 = 5009;
+    const MORE_CALLING: u32 = 5010;
 
     fn table(queue: u16) -> u64 {
         0x1_0000 * (u64::from(queue) + 1)
@@ -3550,6 +3673,95 @@ mod tests {
 
     fn refusal(reason: &str) -> Vec<u8> {
         frames(&[ToGuest::Refused(reason.as_bytes().to_vec())])
+    }
+
+    #[test]
+    fn the_command_line_says_whether_the_agent_may_call_an_agent() {
+        for desktop in [false, true] {
+            let line = command_line(&[], 0, true, desktop, true).unwrap();
+            assert!(root::calls(&line), "{line}");
+            let line = command_line(&[], 0, true, desktop, false).unwrap();
+            assert!(!root::calls(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_run_refuses_each_call_of_an_agent_and_reports_nothing() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        let mut frame = Vec::new();
+        let call = Call::Start {
+            agent: "helper".to_owned(),
+            prompt: "Review it.".to_owned(),
+        };
+        ToHost::Call(call).write(&mut frame).unwrap();
+        // A call that hasn't all come holds up no other.
+        driver.connect(CALLING, CALL_PORT);
+        driver.packet(CALLING, CALL_PORT, OP_RW, 0, &frame[..5]);
+        assert_eq!(driver.received(CALLING), []);
+        driver.connect(MORE_CALLING, CALL_PORT);
+        driver.say(MORE_CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
+        assert_eq!(driver.received(MORE_CALLING), refusal(NOT_CALLED));
+        assert!(driver.shut_down(MORE_CALLING));
+        driver.packet(CALLING, CALL_PORT, OP_RW, 0, &frame[5..]);
+        assert_eq!(driver.received(CALLING), refusal(NOT_CALLED));
+        assert!(driver.shut_down(CALLING));
+        assert!(!driver.was_reset(CALLING));
+        assert_eq!(driver.seen(), []);
+        assert!(!driver.shut_down(INIT));
+    }
+
+    #[test]
+    fn a_request_to_call_an_agent_that_isn_t_a_call_is_refused_as_malformed() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        driver.connect(CALLING, CALL_PORT);
+        driver.say(
+            CALLING,
+            CALL_PORT,
+            &[ToHost::Computer(Computer::Screenshot)],
+        );
+        assert_eq!(
+            driver.received(CALLING),
+            refusal("the request is malformed")
+        );
+        driver.connect(MORE_CALLING, CALL_PORT);
+        let oversized = ((MAX_BODY + 1) as u32).to_le_bytes();
+        driver.packet(MORE_CALLING, CALL_PORT, OP_RW, 0, &oversized);
+        assert_eq!(
+            driver.received(MORE_CALLING),
+            refusal("the request is malformed")
+        );
+        assert_eq!(driver.seen(), []);
+        assert!(!driver.shut_down(INIT));
+    }
+
+    #[test]
+    fn a_call_before_the_harness_runs_or_after_or_on_a_machine_that_isn_t_a_run_is_reset() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), Some(&input));
+        driver.connect(INIT, PORT);
+        driver.connect(CALLING, CALL_PORT);
+        driver.say(CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
+        assert!(driver.was_reset(CALLING));
+        driver.say(INIT, PORT, &[ready()]);
+        driver.say(INIT, PORT, &[ToHost::Exited(0)]);
+        driver.connect(MORE_CALLING, CALL_PORT);
+        driver.say(MORE_CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
+        assert!(driver.was_reset(MORE_CALLING));
+        assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
+
+        let memory = self::memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        driver.connect(CALLING, CALL_PORT);
+        assert!(driver.was_reset(CALLING));
     }
 
     #[test]

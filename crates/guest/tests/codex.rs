@@ -1,0 +1,459 @@
+//! Codex's driver, against the golden files in `golden/codex/`, as
+//! [`driven`] plays them. A line that Codex's app server wrote starts with
+//! `codex> `. Codex's lines have the shapes that `codex app-server` 0.171.0
+//! writes, less a few fields that the driver doesn't read.
+
+mod driven;
+
+use acp::{
+    Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
+    StopReason, ToolContent, ToolStatus, Value,
+};
+use driven::{answers, path, text, updates};
+use guest::codex::SHOWN;
+use guest::protocol::Driver;
+use guest::session::{self, Out};
+
+fn golden(name: &str) -> Vec<Message> {
+    driven::golden("codex", name)
+}
+
+/// What the driver sent Codex in `golden/codex/<name>.txt`, as JSON.
+fn to_codex(name: &str) -> Vec<Value> {
+    driven::to_harness("codex", name)
+}
+
+/// The methods of what the driver sent Codex, or `answer` for an answer.
+fn methods(sent: &[Value]) -> Vec<&str> {
+    (sent.iter())
+        .map(|line| text(line.get("method")).unwrap_or("answer"))
+        .collect()
+}
+
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
+// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
+// spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
+#[test]
+fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
+    let sent = golden("text");
+    let chunks: Vec<(&str, String)> = (updates(&sent).into_iter())
+        .map(|update| match update {
+            SessionUpdate::AgentMessage(Content::Text(said)) => ("message", said),
+            SessionUpdate::AgentThought(Content::Text(said)) => ("thought", said),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let chunk = |kind, said: &str| (kind, said.to_string());
+    assert_eq!(
+        chunks,
+        [
+            chunk("thought", "The notes "),
+            chunk("thought", "are short."),
+            chunk("thought", "\n\n"),
+            chunk("thought", "They want it shipped."),
+            chunk("message", "They say "),
+            chunk("message", "to ship it."),
+            chunk("thought", "Nothing else."),
+            chunk("message", "I shipped it."),
+        ]
+    );
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+    let sent = to_codex("text");
+    assert_eq!(
+        methods(&sent),
+        ["initialize", "initialized", "thread/start", "turn/start"]
+    );
+    let start = &sent[2];
+    assert_eq!(text(path(start, &["params", "cwd"])), Some("/work"));
+    assert_eq!(
+        path(start, &["params", "config", "bypass_hook_trust"]),
+        Some(&Value::Bool(true))
+    );
+    let input = path(&sent[3], &["params", "input"]).and_then(Value::as_array);
+    let input: Vec<_> = (input.unwrap().iter())
+        .map(|block| (text(block.get("type")), text(block.get("text"))))
+        .collect();
+    assert_eq!(
+        input,
+        [
+            (Some("text"), Some("Read the notes")),
+            (Some("text"), Some("/work/notes.md")),
+            (
+                Some("text"),
+                Some("<context ref=\"/work/todo.txt\">\nship it\n</context>")
+            ),
+        ]
+    );
+}
+
+// spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
+// spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
+// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
+#[test]
+fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
+    let sent = golden("tools");
+    let said = |content: &[ToolContent]| match content {
+        [] => String::new(),
+        [ToolContent::Content(Content::Text(said))] => format!(" {said:?}"),
+        other => panic!("{other:?}"),
+    };
+    let calls: Vec<String> = (updates(&sent).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCall(call) => Some(format!(
+                "start {} {} {} {}{}",
+                call.id,
+                call.status.name(),
+                call.kind.name(),
+                call.title,
+                said(&call.content),
+            )),
+            SessionUpdate::ToolCallUpdate(call) => Some(format!(
+                "{} {}{}",
+                call.status.unwrap().name(),
+                call.id,
+                said(&call.content.unwrap()),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "start call_1 pending execute printf 'a\\n'; sleep 1; printf 'b\\n'",
+            "in_progress call_1 \"a\\n\"",
+            "in_progress call_1 \"a\\nb\\n\"",
+            "completed call_1 \"a\\nb\\n\"",
+            "start call_2 pending read cat notes.md",
+            "completed call_2 \"ship it\\n\"",
+            "start call_3 pending search ls /nowhere",
+            "failed call_3 \"ls: cannot access '/nowhere': No such file or directory\\n\"",
+            "start call_4 pending execute echo one > one.txt; echo written",
+            "in_progress call_4 \"written\\n\"",
+            "completed call_4 \"written\\n\"",
+            "start call_5 pending other notes.find",
+            "in_progress call_5 \"Searching 3 files\"",
+            "completed call_5 \"notes.md:1: TODO ship it\"",
+            "start call_6 pending other notes.find",
+            "failed call_6 \"notes isn't running\"",
+            "start ws_1 pending fetch Search the web",
+            "completed ws_1",
+            "start call_7 pending other lookup",
+            "completed call_7 \"42\"",
+            "start call_8 pending other spawnAgent",
+            "completed call_8",
+            "start iv_1 completed read View /work/chart.png",
+        ]
+    );
+    let searched = updates(&sent).into_iter().find_map(|update| match update {
+        SessionUpdate::ToolCallUpdate(call) if call.id == "ws_1" => call.title,
+        _ => None,
+    });
+    assert_eq!(
+        searched.as_deref(),
+        Some("Search the web for ship it checklist")
+    );
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
+/// A command that writes more than [`SHOWN`] bytes shows the last of them,
+/// cut where a character starts, and its result is what Codex kept.
+// spec(ap acp): While a Codex command runs, its tool call shows at most the last 4 KiB of what the command has written so far, cut where a character starts.
+#[test]
+fn a_running_command_shows_the_end_of_what_it_wrote() {
+    assert_eq!(SHOWN, 4096);
+    let (mut driver, _) = session::start(Driver::Codex, "/work");
+    let lines = [
+        r#"{"id":0,"result":{}}"#,
+        r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+        r#"{"id":2,"result":{"turn":{"id":"u"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"t","turnId":"u","item":{"type":"commandExecution","id":"c","command":"yes","cwd":"/work","status":"inProgress","commandActions":[]}}}"#,
+    ];
+    let prompt = r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go"}]}}"#;
+    driver.host_message(prompt.as_bytes());
+    for line in lines {
+        driver.harness_output(format!("{line}\n").as_bytes());
+    }
+    let mut delta = |delta: &str| {
+        let line = format!(
+            r#"{{"method":"item/commandExecution/outputDelta","params":{{"threadId":"t","turnId":"u","itemId":"c","delta":"{delta}"}}}}"#
+        );
+        let sent = driver.harness_output(format!("{line}\n").as_bytes());
+        let [Out::Host(message)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let shown = match acp::read(message).unwrap() {
+            Message::Notification(acp::Notification::Update {
+                update: SessionUpdate::ToolCallUpdate(call),
+                ..
+            }) => call.content.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        match &shown[..] {
+            [ToolContent::Content(Content::Text(shown))] => shown.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let start = "é".repeat(SHOWN / 2 - 1);
+    assert_eq!(delta(&start), start);
+    let shown = delta("abc");
+    assert_eq!(shown.len(), SHOWN - 1, "a character isn't cut in two");
+    assert!(shown.ends_with("éabc"));
+}
+
+// spec(ap acp): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` |
+// spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
+#[test]
+fn apply_patch_gives_a_diff_of_each_file_it_changes() {
+    let sent = golden("diffs");
+    let diff = |path: &str, old: Option<&str>, new: &str| ToolContent::Diff {
+        path: path.to_string(),
+        old_text: old.map(str::to_string),
+        new_text: new.to_string(),
+    };
+    let said = |text: &str| ToolContent::Content(Content::Text(text.to_string()));
+    let ends: Vec<(String, ToolStatus, Vec<ToolContent>)> = (updates(&sent).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCallUpdate(call) => {
+                Some((call.id, call.status.unwrap(), call.content.unwrap()))
+            }
+            _ => None,
+        })
+        .collect();
+    use ToolStatus::{Completed, Failed};
+    assert_eq!(
+        ends,
+        [
+            (
+                "call_1".to_string(),
+                Completed,
+                vec![
+                    diff("/work/new.txt", None, "hello\n"),
+                    diff(
+                        "/work/notes.md",
+                        Some("ship it\nlater\n"),
+                        "ship it today\nlater\n"
+                    ),
+                    diff("/work/notes.md", Some("context\nold\n"), "context\nnew\n"),
+                ]
+            ),
+            (
+                "call_2".to_string(),
+                Completed,
+                vec![
+                    diff("/work/moved.md", Some("a\n"), "b\n"),
+                    diff("/work/gone.txt", Some("bye\n"), ""),
+                ]
+            ),
+            (
+                "call_3".to_string(),
+                Failed,
+                vec![said("Failed to find expected lines in /work/notes.md")]
+            ),
+            ("call_4".to_string(), Failed, vec![]),
+            ("call_5".to_string(), Completed, vec![said("")]),
+        ]
+    );
+    // A patch's call holds its diffs from its start, and the command's none.
+    let starts: Vec<(String, usize)> = (updates(&sent).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCall(call) => Some((call.id, call.content.len())),
+            _ => None,
+        })
+        .collect();
+    let start = |id: &str, diffs| (id.to_string(), diffs);
+    assert_eq!(
+        starts,
+        [
+            start("call_1", 3),
+            start("call_2", 2),
+            start("call_3", 1),
+            start("call_4", 1),
+            start("call_5", 0)
+        ]
+    );
+}
+
+// spec(ap acp): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule |
+// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on.
+// spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else.
+// spec(ap acp): Such questions include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
+// spec(ap acp): A question that the subagent asks still goes to the client.
+#[test]
+fn each_answer_to_a_question_reaches_codex() {
+    let sent = golden("questions");
+    let options: Vec<Vec<OptionKind>> = (sent.iter())
+        .filter_map(|message| match message {
+            Message::Request {
+                request: Request::RequestPermission(asked),
+                ..
+            } => Some(asked.options.iter().map(|option| option.kind).collect()),
+            _ => None,
+        })
+        .collect();
+    use OptionKind::{AllowAlways, AllowOnce, RejectOnce};
+    let always = || vec![AllowOnce, AllowAlways, RejectOnce];
+    let once = || vec![AllowOnce, RejectOnce];
+    assert_eq!(
+        options,
+        [
+            always(),
+            always(),
+            always(),
+            once(),
+            always(),
+            always(),
+            always(),
+            always(),
+            once(),
+            once(),
+            once()
+        ]
+    );
+    let answers_to_codex: Vec<String> = (to_codex("questions").iter())
+        .filter(|line| line.get("method").is_none())
+        .map(|line| {
+            let result = line.get("result");
+            let decision = result.and_then(|result| result.get("decision"));
+            let rule = decision.and_then(|decision| decision.get("acceptWithExecpolicyAmendment"));
+            let scope = text(result.and_then(|result| result.get("scope")));
+            let granted =
+                path(line, &["result", "permissions"]).and_then(|granted| match granted {
+                    Value::Object(members) => Some(members.len()),
+                    _ => None,
+                });
+            match (text(decision), rule, scope, granted) {
+                (Some(decision), _, _, _) => decision.to_string(),
+                (_, Some(_), _, _) => "the rule".to_string(),
+                (_, _, Some(scope), Some(granted)) => format!("{granted} for the {scope}"),
+                _ => match text(path(line, &["error", "message"])) {
+                    Some(error) => error.to_string(),
+                    None => extensions::json::line(result.unwrap()).unwrap(),
+                },
+            }
+        })
+        .collect();
+    assert_eq!(
+        answers_to_codex,
+        [
+            "decline",
+            "acceptForSession",
+            "the rule",
+            "accept",
+            "acceptForSession",
+            "1 for the turn",
+            "1 for the session",
+            "0 for the turn",
+            "decline",
+            "accept",
+            "accept",
+            "{\"answers\":{}}",
+            "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",
+            "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",
+            "ap doesn't answer item/tool/call",
+        ]
+    );
+    // The turn goes on after the refusal, to its end.
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
+// spec(ap acp): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` |
+// spec(ap acp): When the harness ends a turn with an error and goes on running, `session/prompt` answers with an error that holds the harness's message, and the session takes the next prompt.
+#[test]
+fn each_turn_ends_with_its_stop_reason_or_codexs_error() {
+    let sent = golden("stops");
+    let failure = "{\"error\": {\"message\": \"The model `gpt-5.5` does not exist or you do not have access to it.\", \"type\": \"invalid_request_error\", \"code\": null}}";
+    assert_eq!(
+        answers(&sent),
+        [
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::Cancelled),
+            Ok(StopReason::Cancelled),
+            Err(failure.to_string()),
+            Err("input exceeds the maximum length".to_string()),
+            Ok(StopReason::EndTurn),
+        ]
+    );
+    let sent = to_codex("stops");
+    let interrupts: Vec<_> = (sent.iter())
+        .filter(|line| text(line.get("method")) == Some("turn/interrupt"))
+        .map(|line| text(path(line, &["params", "turnId"])))
+        .collect();
+    assert_eq!(interrupts, [Some("turn_2")]);
+}
+
+// spec(ap acp): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on |
+// spec(ap acp): Each entry of a plan has the `priority` `medium`, because neither harness gives one.
+#[test]
+fn update_plan_makes_a_plan() {
+    let sent = golden("plans");
+    let plans: Vec<Vec<PlanEntry>> = (updates(&sent).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::Plan(entries) => Some(entries),
+            _ => None,
+        })
+        .collect();
+    let entry = |content: &str, status| PlanEntry {
+        content: content.to_string(),
+        priority: Priority::Medium,
+        status,
+    };
+    use PlanStatus::{Completed, InProgress, Pending};
+    assert_eq!(
+        plans,
+        [
+            vec![
+                entry("Read the notes", Completed),
+                entry("Ship it", InProgress),
+                entry("Tell the team", Pending),
+            ],
+            vec![
+                entry("Read the notes", Completed),
+                entry("Ship it", Completed),
+                entry("Tell the team", InProgress),
+            ],
+            vec![],
+        ]
+    );
+}
+
+/// A prompt waits for the turn before it, so that each has its own answer,
+/// and a cancel ends those that wait. Codex's input ends only once no turn
+/// runs, because the app server stops a turn when its input ends.
+// spec(ap acp): A prompt that Codex gets during a turn waits for that turn to end too, because Codex would add it to that turn.
+#[test]
+fn a_prompt_waits_for_the_turn_codex_runs() {
+    let sent = golden("turns");
+    assert_eq!(
+        answers(&sent),
+        [
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::Cancelled),
+            Ok(StopReason::Cancelled),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+        ]
+    );
+    let starts = methods(&to_codex("turns"))
+        .into_iter()
+        .filter(|method| *method == "turn/start")
+        .count();
+    assert_eq!(starts, 4, "a cancelled prompt that waited never starts");
+    let golden = std::fs::read_to_string(driven::file("codex", "turns")).unwrap();
+    let lines: Vec<&str> = golden.lines().collect();
+    let end = lines.iter().position(|line| *line == "  end").unwrap();
+    let last_answer = (lines.iter())
+        .rposition(|line| line.starts_with("  to host: ") && line.contains("\"result\""))
+        .unwrap();
+    assert!(end > last_answer, "the input ends once the last turn ends");
+}
+
+#[test]
+fn a_thread_that_cant_start_fails_the_session() {
+    let sent = golden("start");
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(
+        methods(&to_codex("start")),
+        ["initialize", "initialized", "thread/start"]
+    );
+}

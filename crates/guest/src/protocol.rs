@@ -194,6 +194,9 @@ pub enum Driver {
     /// The harness is Claude Code, and the driver translates its
     /// `stream-json` into ACP, as [`crate::claude`] says.
     Claude,
+    /// The harness is Codex's app server, and the driver translates its
+    /// messages into ACP, as [`crate::codex`] says.
+    Codex,
 }
 
 impl Driver {
@@ -202,6 +205,7 @@ impl Driver {
         match self {
             Driver::PassThrough => 1,
             Driver::Claude => 2,
+            Driver::Codex => 3,
         }
     }
 
@@ -209,6 +213,7 @@ impl Driver {
         match byte {
             1 => Ok(Driver::PassThrough),
             2 => Ok(Driver::Claude),
+            3 => Ok(Driver::Codex),
             _ => Err(ProtocolError::Malformed),
         }
     }

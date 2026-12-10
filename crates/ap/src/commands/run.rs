@@ -135,7 +135,7 @@ use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Port, Rule, Secrets, Settings,
     Share, ShareMode, Sources, State, Workdir,
 };
-use ap::adapter::{Keeps, RunFiles};
+use ap::adapter::{Keeps, RunFiles, Taking};
 use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
@@ -2572,18 +2572,6 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
         .collect()
 }
 
-/// How a harness takes its prompts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Taking {
-    /// One, as its last argument, with pipes.
-    Headless,
-    /// What you type in its terminal.
-    Interactive,
-    /// One after another, in its own structured mode, as SPEC.md's `ap acp`
-    /// says a session's harness does.
-    Session,
-}
-
 /// The harness's command line up to the prompt, taking its prompts as
 /// `taking` says, for the `version` the build locked and the guest paths of
 /// the run's shares and repositories, each with whether it is a directory. SPEC.md's MODE section: each of them
@@ -2627,8 +2615,15 @@ fn harness_argv<'a>(
             argv.extend(ap::adapter::claude::plugin_arguments(plugins));
             argv.extend(ap::adapter::claude::workspace(&workspace));
         }
-        // Its driver gives the app server the rest, in its own requests.
-        Harness::Codex if taking == Taking::Session => argv.push("app-server".to_owned()),
+        Harness::Codex if taking == Taking::Session => {
+            argv.extend(ap::adapter::codex::session_arguments(
+                version,
+                model,
+                settings.effort,
+                settings.mode,
+                &workspace,
+            ));
+        }
         Harness::Codex => {
             argv.extend(ap::adapter::codex::arguments(
                 version,

@@ -1,0 +1,55 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+# What the host sends waits until the thread has started.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"One"}]}}
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"One","text_elements":[]}]}}
+# Each prompt waits for the turn before it to end, because Codex adds a prompt it gets during a turn to that turn.
+host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Two"}]}}
+host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Three"}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"One","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"One","text_elements":[]}]}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+  to codex: {"id":3,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Two","text_elements":[]}]}}
+# A cancel before Codex names the turn interrupts it once Codex does, and ends the prompts that wait.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}
+codex> {"id":3,"result":{"turn":{"id":"turn_2","rootTurnId":"turn_2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to codex: {"id":4,"method":"turn/interrupt","params":{"threadId":"thr_1","turnId":"turn_2"}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_2","rootTurnId":"turn_2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"id":4,"result":{}}
+# What Codex writes about another turn is nothing.
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_2","rootTurnId":"turn_2","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}
+# A cancel between turns has nothing to interrupt, and the host's other messages are nothing.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+host> {"jsonrpc":"2.0","id":8,"method":"session/close","params":{"sessionId":"s"}}
+host> {"jsonrpc":"2.0","id":9,"result":{"outcome":{"outcome":"cancelled"}}}
+host> not json
+# Codex's input ends once no turn runs and no prompt waits, because the app server stops a turn when its input ends.
+host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Four"}]}}
+  to codex: {"id":5,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Four","text_elements":[]}]}}
+host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Five"}]}}
+host>
+codex> {"id":5,"result":{"turn":{"id":"turn_3","rootTurnId":"turn_3","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_3","rootTurnId":"turn_3","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_3","item":{"type":"userMessage","id":"item_turn_3","clientId":null,"content":[{"type":"text","text":"Four","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_3","item":{"type":"userMessage","id":"item_turn_3","clientId":null,"content":[{"type":"text","text":"Four","text_elements":[]}]}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_3","rootTurnId":"turn_3","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+  to codex: {"id":6,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Five","text_elements":[]}]}}
+codex> {"id":6,"result":{"turn":{"id":"turn_4","rootTurnId":"turn_4","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_4","rootTurnId":"turn_4","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_4","item":{"type":"userMessage","id":"item_turn_4","clientId":null,"content":[{"type":"text","text":"Five","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_4","item":{"type":"userMessage","id":"item_turn_4","clientId":null,"content":[{"type":"text","text":"Five","text_elements":[]}]}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_4","rootTurnId":"turn_4","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}
+  end
+# Once Codex's input has ended, nothing more reaches it.
+codex> {"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"thr_1","turnId":"turn_4","serverName":"notes","mode":"form","message":"Which folder?","requestedSchema":{"type":"object","properties":{}}}}

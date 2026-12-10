@@ -67,7 +67,10 @@
 //! discards. Without that trust, an interactive Codex 0.171.0 asks about the
 //! hook before its prompt, and `codex exec` skips it. So the adapter passes
 //! `--dangerously-bypass-hook-trust`, which Codex 0.137.0 to 0.171.0 take
-//! for both. Codex then shows a warning that the flag is on.
+//! for both. Codex then shows a warning that the flag is on. `codex
+//! app-server` takes only `-c` overrides, and refuses `bypass_hook_trust`
+//! as one, so a session's driver sets that key in the configuration of the
+//! thread it starts, which Codex 0.171.0 takes.
 //!
 //! An interactive Codex 0.169.0 without `-c` overrides uses a background
 //! server, which installs a package of its own and updates it. An
@@ -83,7 +86,7 @@ use std::collections::BTreeMap;
 use agentfile::{Effort, Mode};
 use extensions::mcp::{Server, Transport};
 
-use super::{effort_name, version};
+use super::{Taking, effort_name, version};
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
@@ -516,20 +519,79 @@ pub fn arguments(
     mode: Mode,
     interactive: bool,
 ) -> Vec<String> {
+    let taking = match interactive {
+        true => Taking::Interactive,
+        false => Taking::Headless,
+    };
+    configured(version_text, model, effort, mode, taking, &[])
+}
+
+/// The arguments after `codex` for a session of this version: `app-server`,
+/// then the mode, the model, and the effort as [`arguments`] gives them, and
+/// the workspace's `directories`, from [`super::workspace`], as
+/// [`workspace`] gives them. The app server takes only `-c` overrides, so
+/// each is one: `full` is the sandbox and the approval policy that
+/// `--dangerously-bypass-approvals-and-sandbox` sets, and the sandbox's
+/// writable roots are the directories that `--add-dir` would add. The
+/// session's driver bypasses hook trust as its thread starts, because the
+/// app server takes no flag for it either.
+pub fn session_arguments(
+    version_text: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+    directories: &[&str],
+) -> Vec<String> {
+    let mut arguments = configured(
+        version_text,
+        model,
+        effort,
+        mode,
+        Taking::Session,
+        directories,
+    );
+    arguments.extend(trusted(directories));
+    arguments
+}
+
+/// [`arguments`] or [`session_arguments`], as Codex is `taking` its
+/// prompts, with `writable` as the sandbox's writable roots.
+fn configured(
+    version_text: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+    taking: Taking,
+    writable: &[&str],
+) -> Vec<String> {
     let at_least = |from: &[u64]| version(version_text).as_slice() >= from;
     let mut arguments: Vec<String> = Vec::new();
-    if !interactive {
+    let set = |arguments: &mut Vec<String>, key: &str, value: &str| {
+        arguments.extend(["-c".to_owned(), format!("{key}={value}")]);
+    };
+    match taking {
         // `codex exec` refuses a directory that isn't a git repository, such
         // as `/home/agent`, and trusting the directory doesn't change that.
-        arguments.extend(["exec".to_owned(), "--skip-git-repo-check".to_owned()]);
-    } else if at_least(&NO_DAEMON_FROM) {
-        arguments.push("--no-daemon".to_owned());
+        Taking::Headless => {
+            arguments.extend(["exec".to_owned(), "--skip-git-repo-check".to_owned()]);
+        }
+        Taking::Interactive if at_least(&NO_DAEMON_FROM) => {
+            arguments.push("--no-daemon".to_owned());
+        }
+        Taking::Interactive => {}
+        Taking::Session => arguments.push("app-server".to_owned()),
     }
     // A trusted share's hooks run as its rules do, as the module says.
-    arguments.push("--dangerously-bypass-hook-trust".to_owned());
+    if taking != Taking::Session {
+        arguments.push("--dangerously-bypass-hook-trust".to_owned());
+    }
     match mode {
+        Mode::Full if taking == Taking::Session => {
+            set(&mut arguments, "sandbox_mode", "\"danger-full-access\"");
+            set(&mut arguments, "approval_policy", "\"never\"");
+        }
         Mode::Full => arguments.push("--dangerously-bypass-approvals-and-sandbox".to_owned()),
-        Mode::Auto if !interactive && at_least(&APPROVE_FOR_ME_FROM) => {
+        Mode::Auto if taking == Taking::Headless && at_least(&APPROVE_FOR_ME_FROM) => {
             arguments.push("--approve-for-me".to_owned());
         }
         mode => {
@@ -544,7 +606,7 @@ pub fn arguments(
                 ("approval_policy", approval),
                 ("approvals_reviewer", reviewer),
             ] {
-                arguments.extend(["-c".to_owned(), format!("{key}=\"{value}\"")]);
+                set(&mut arguments, key, &format!("\"{value}\""));
             }
         }
     }
@@ -555,15 +617,13 @@ pub fn arguments(
         _ => None,
     };
     if let Some(network) = network {
-        arguments.extend([
-            "-c".to_owned(),
-            format!("sandbox_workspace_write.network_access={network}"),
-            // A trusted project's `writable_roots` would otherwise survive
-            // the overrides, and widen the sandbox. `--add-dir` still adds
-            // the workspace.
-            "-c".to_owned(),
-            "sandbox_workspace_write.writable_roots=[]".to_owned(),
-        ]);
+        let key = "sandbox_workspace_write.network_access";
+        set(&mut arguments, key, &network.to_string());
+        // A trusted project's `writable_roots` would otherwise survive the
+        // overrides, and widen the sandbox. Outside a session, `--add-dir`
+        // still adds the workspace.
+        let key = "sandbox_workspace_write.writable_roots";
+        set(&mut arguments, key, &toml_array(writable));
     }
     if mode == Mode::Auto {
         arguments.extend([
@@ -578,8 +638,12 @@ pub fn arguments(
             }
         }
     }
-    if let Some(model) = model {
-        arguments.extend(["--model".to_owned(), model.to_owned()]);
+    match model {
+        Some(model) if taking == Taking::Session => {
+            set(&mut arguments, "model", &toml_string(model))
+        }
+        Some(model) => arguments.extend(["--model".to_owned(), model.to_owned()]),
+        None => {}
     }
     if let Some(effort) = effort {
         let (level, _) = self::effort(version_text, effort);
@@ -612,16 +676,23 @@ pub fn workspace(directories: &[&str], mode: Mode) -> Vec<String> {
             arguments.extend(["--add-dir".to_owned(), (*directory).to_owned()]);
         }
     }
-    if !directories.is_empty() {
-        let projects: Vec<String> = (directories.iter())
-            .map(|directory| format!("{}={{trust_level=\"trusted\"}}", toml_string(directory)))
-            .collect();
-        arguments.extend([
-            "-c".to_owned(),
-            format!("projects={{{}}}", projects.join(",")),
-        ]);
-    }
+    arguments.extend(trusted(directories));
     arguments
+}
+
+/// The `-c` override that marks each of `directories` as trusted, if there
+/// are any.
+fn trusted(directories: &[&str]) -> Vec<String> {
+    if directories.is_empty() {
+        return Vec::new();
+    }
+    let projects: Vec<String> = (directories.iter())
+        .map(|directory| format!("{}={{trust_level=\"trusted\"}}", toml_string(directory)))
+        .collect();
+    vec![
+        "-c".to_owned(),
+        format!("projects={{{}}}", projects.join(",")),
+    ]
 }
 
 /// `text` as a TOML basic string.

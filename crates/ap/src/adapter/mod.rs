@@ -61,14 +61,24 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
     }
 }
 
-/// The driver that runs a session of `harness` in the guest. Claude Code's
-/// translates its `stream-json`. Codex has no driver of its own yet, so its
-/// session passes ACP's messages through, which only the fake harness,
-/// standing in for it in the checks, speaks.
+/// How a harness takes its prompts, which decides its command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taking {
+    /// One, as its last argument, with pipes, such as with `codex exec`.
+    Headless,
+    /// What you type in its terminal.
+    Interactive,
+    /// One after another, from a session's driver, in its own structured
+    /// mode, as SPEC.md's `ap acp` says, such as with `codex app-server`.
+    Session,
+}
+
+/// The driver that runs a session of `harness` in the guest: Claude Code's
+/// translates its `stream-json`, and Codex's its app server's messages.
 pub fn driver(harness: Harness) -> Driver {
     match harness {
         Harness::Claude => Driver::Claude,
-        Harness::Codex => Driver::PassThrough,
+        Harness::Codex => Driver::Codex,
     }
 }
 

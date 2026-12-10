@@ -310,7 +310,7 @@ mod harness {
                 Driver::Claude => command
                     .args(["-p", "--input-format", "stream-json", "--"])
                     .env("CLAUDE_CONFIG_DIR", directory.join("configuration")),
-                Driver::PassThrough => command
+                Driver::PassThrough | Driver::Codex => command
                     .args(["app-server", "--"])
                     .env("CODEX_HOME", directory.join("configuration")),
             };

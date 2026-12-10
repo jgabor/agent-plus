@@ -25,7 +25,9 @@
 //! At `/responses`, it answers as a model on OpenAI's Responses API: a call
 //! of Codex's code-mode `exec` tool while the request holds no tool's
 //! output, and then a message, or the message alone when the tool offers no
-//! `exec_command`. When `<directory>/spawn` exists, the model starts a
+//! `exec_command`. When `<directory>/escalate` exists, the call asks to run
+//! the command outside Codex's sandbox, with the file's text as the reason.
+//! When `<directory>/spawn` exists, the model starts a
 //! subagent instead: a call of `spawn_agent` with the file's text as its
 //! arguments, then, if the subagent started, a call of `wait_agent`, and
 //! then a message. It answers a subagent's request, which Codex marks with
@@ -74,12 +76,14 @@ const COMMAND: &str = "echo the tool ran > tool-ran";
 type Seen = Arc<Mutex<File>>;
 
 /// Where each HTTPS request is kept whole, how many came so far, the file
-/// that can name the command the fake model's tool runs, and the file that
-/// can hold the arguments it starts a subagent with.
+/// that can name the command the fake model's tool runs, the file that can
+/// say why it runs outside the sandbox, and the file that can hold the
+/// arguments it starts a subagent with.
 struct Requests {
     directory: PathBuf,
     count: AtomicUsize,
     command: PathBuf,
+    escalate: PathBuf,
     spawn: PathBuf,
 }
 
@@ -140,6 +144,7 @@ fn serve(directory: &Path) -> io::Result<()> {
         directory: directory.join("requests"),
         count: AtomicUsize::new(0),
         command: directory.join("command"),
+        escalate: directory.join("escalate"),
         spawn: directory.join("spawn"),
     });
     fs::create_dir_all(&requests.directory)?;
@@ -259,7 +264,10 @@ fn https(
                 let item = match (subagent, read(&requests.spawn)?) {
                     (true, _) => MESSAGE.to_owned(),
                     (false, Some(arguments)) => spawn_item(body, &arguments),
-                    (false, None) => exec_item(body, &requests.command()?),
+                    (false, None) => {
+                        let escalate = read(&requests.escalate)?;
+                        exec_item(body, &requests.command()?, escalate.as_deref())
+                    }
                 };
                 model_answer(&item)
             }
@@ -294,15 +302,23 @@ fn outputs(body: &[u8]) -> usize {
 /// body holds the output of a tool's call, and then a message. A request
 /// whose `exec` offers no `exec_command` gets the message at once. One is
 /// the request in which an interactive Codex 0.171.0 asks for a title for
-/// its session. The command is a JSON string in the call's JavaScript, which
-/// reads it as one of its own.
-fn exec_item(body: &[u8], command: &str) -> String {
+/// its session. With `escalate`, the call asks to run the command outside
+/// the sandbox, for that reason, as `exec_command`'s `sandbox_permissions`
+/// and `justification` do. Each text is a JSON string in the call's
+/// JavaScript, which reads it as one of its own.
+fn exec_item(body: &[u8], command: &str, escalate: Option<&str>) -> String {
     let offered = String::from_utf8_lossy(body).contains("declare const tools: { exec_command(");
+    let escalate = escalate.map_or(String::new(), |reason| {
+        format!(
+            r#", sandbox_permissions: "require_escalated", justification: {}"#,
+            json::string(reason)
+        )
+    });
     match (outputs(body), offered) {
         (0, true) => format!(
             r#"{{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","namespace":"functions","name":"exec","status":"completed","input":{}}}"#,
             json::string(&format!(
-                "text(JSON.stringify(await tools.exec_command({{cmd: {}}})));",
+                "text(JSON.stringify(await tools.exec_command({{cmd: {}{escalate}}})));",
                 json::string(command)
             ))
         ),

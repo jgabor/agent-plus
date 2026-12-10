@@ -1020,6 +1020,100 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
     assert_eq!(read["params"]["update"]["content"], json!([diffs[2]]));
 }
 
+// spec(Sessions): A link to a file inside a share reaches the harness as the file's guest path, and any other link as the client sent it.
+#[test]
+fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
+    let share = |guest: &str, host: &str| Share {
+        guest: guest.into(),
+        host: host.into(),
+    };
+    let fake = Arc::new(Fake {
+        shares: vec![
+            share("/home/agent/my project", "/home/me/my project"),
+            share("/data/notes.txt", "/home/me/notes.txt"),
+        ],
+        ..Fake::new()
+    });
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/home/me/my project");
+    let (_, run) = fake.run(0);
+    let link = |uri: &str| json!({"type": "resource_link", "uri": uri, "name": "a"});
+    // Each link the client sends, and the link that reaches the run.
+    let links = [
+        (
+            "file:///home/me/my%20project/src/main.rs",
+            "/home/agent/my project/src/main.rs",
+        ),
+        (
+            "file://localhost/home/me/my%20project/a.rs",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "FILE:///home/me/my%20project/a.rs",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "file:/home/me/my%20project/a.rs",
+            "/home/agent/my project/a.rs",
+        ),
+        ("file:///home/me/my%20project", "/home/agent/my project"),
+        (
+            "file:///home/me/my%20project/caf%C3%A9.md",
+            "/home/agent/my project/café.md",
+        ),
+        ("file:///home/me/notes.txt", "/data/notes.txt"),
+        // Outside every share, or not a file on your host, as it was sent.
+        (
+            "file:///home/me/my%20project/../secret.txt",
+            "file:///home/me/my%20project/../secret.txt",
+        ),
+        (
+            "file:///home/me/my%20projectile/a.rs",
+            "file:///home/me/my%20projectile/a.rs",
+        ),
+        ("file:///etc/passwd", "file:///etc/passwd"),
+        (
+            "file://server/home/me/my%20project/a.rs",
+            "file://server/home/me/my%20project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a.rs#L2",
+            "file:///home/me/my%20project/a.rs#L2",
+        ),
+        (
+            "file:///home/me/my%20project/a.rs?x",
+            "file:///home/me/my%20project/a.rs?x",
+        ),
+        (
+            "file:///home/me/my%2project/a.rs",
+            "file:///home/me/my%2project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%FF.rs",
+            "file:///home/me/my%20project/a%FF.rs",
+        ),
+        (
+            "https://example.com/home/me/my%20project/a.rs",
+            "https://example.com/home/me/my%20project/a.rs",
+        ),
+        ("/home/me/my project/a.rs", "/home/me/my project/a.rs"),
+    ];
+    let sent: Vec<Json> = links.iter().map(|(sent, _)| link(sent)).collect();
+    let reached: Vec<Json> = links.iter().map(|(_, reached)| link(reached)).collect();
+    // A file that the client put in the prompt keeps its URI.
+    let file =
+        json!({"type": "resource", "resource": {"uri": "file:///home/me/notes.txt", "text": "n"}});
+    let mut prompt = vec![json!({"type": "text", "text": "read these"})];
+    prompt.extend(sent);
+    prompt.push(file.clone());
+    let params = json!({"sessionId": session_id, "prompt": prompt});
+    client.send(json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": params}));
+    let mut expected = vec![json!({"type": "text", "text": "read these"})];
+    expected.extend(reached);
+    expected.push(file);
+    assert_eq!(run.sent(0)["params"]["prompt"], json!(expected));
+}
+
 // spec(Messages): A message is at most 4 MiB.
 // spec(Messages): A longer one from the client is answered with ACP's `Invalid request` error, and so is a prompt that would be longer once `ap` passes it on.
 // spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.

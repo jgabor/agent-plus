@@ -12,7 +12,8 @@
 //! a prompt, and drops every other message. It writes the fields that it
 //! owns over what the guest sent: the session's ID, and the host path of a
 //! file inside a share. A guest path outside every share is never given as a
-//! file's location.
+//! file's location. The other way, a prompt's link to a file inside a share
+//! reaches the run as the file's guest path.
 //!
 //! [`Connection`] decides what each message does, and does no I/O. It returns
 //! [`Effect`]s, which `serve` carries out with no lock held, and it writes
@@ -37,9 +38,11 @@ use acp::{
 use agentfile::Policy;
 use guest::protocol::Call;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::mem;
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Scope};
 
@@ -503,7 +506,7 @@ impl<'a, R> Connection<'a, R> {
         let sent = next(&mut self.sent);
         let request = Request::Prompt {
             session_id: session_id.to_string(),
-            prompt,
+            prompt: in_guest(prompt, &session.shares),
         };
         let Ok(line) = (Message::Request {
             id: Id::Number(sent),
@@ -776,6 +779,75 @@ fn refused(refusal: Refusal) -> String {
         Refusal::UnknownMethod { method, .. } => format!("ap doesn't answer {method}"),
         Refusal::Invalid { why, .. } => why.0,
     }
+}
+
+/// `prompt`, with each link to a file inside a share at the file's guest
+/// path. A link to any other file, or to anything else, is left as it is.
+fn in_guest(prompt: Vec<Content>, shares: &[Share]) -> Vec<Content> {
+    let in_guest = |content| match content {
+        Content::Link {
+            uri,
+            name,
+            mime_type,
+            size,
+        } => Content::Link {
+            uri: (file_path(&uri).and_then(|path| guest_path(&path, shares))).unwrap_or(uri),
+            name,
+            mime_type,
+            size,
+        },
+        other => other,
+    };
+    prompt.into_iter().map(in_guest).collect()
+}
+
+/// The path of the file on your host that `uri` names, a `file:` URI with
+/// no host but `localhost`, and with no query or fragment, as RFC 8089 has
+/// it. Each escape in its path is decoded, as RFC 3986 says.
+fn file_path(uri: &str) -> Option<PathBuf> {
+    let scheme = uri.get(..5)?;
+    if !scheme.eq_ignore_ascii_case("file:") || uri.contains(['?', '#']) {
+        return None;
+    }
+    let path = match uri[5..].strip_prefix("//") {
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find('/')?);
+            (host.is_empty() || host.eq_ignore_ascii_case("localhost")).then_some(path)?
+        }
+        None => uri[5..].strip_prefix('/').map(|_| &uri[5..])?,
+    };
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'%' {
+            decoded.push(byte);
+            continue;
+        }
+        let hex = std::str::from_utf8(rest.get(..2)?).ok()?;
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        decoded.push(u8::from_str_radix(hex, 16).ok()?);
+        rest = &rest[2..];
+    }
+    Some(PathBuf::from(OsString::from_vec(decoded)))
+}
+
+/// The guest path of `path`, a host path, if it has no `..` in it and is
+/// inside a share.
+fn guest_path(path: &Path, shares: &[Share]) -> Option<String> {
+    if path.components().any(|name| name == Component::ParentDir) {
+        return None;
+    }
+    shares.iter().find_map(|share| {
+        let inside = path.strip_prefix(&share.host).ok()?;
+        let guest = match inside.as_os_str().is_empty() {
+            true => share.guest.clone(),
+            false => share.guest.join(inside),
+        };
+        guest.into_os_string().into_string().ok()
+    })
 }
 
 /// `update`, with each file's guest path made its host path, and with no file

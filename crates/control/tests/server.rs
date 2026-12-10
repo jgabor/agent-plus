@@ -849,10 +849,11 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
     client.send(prompt(2, &session_id, "work"));
     let turn = run.sent(0)["id"].clone();
     let failed =
-        json!({"code": -32000, "message": "not signed in", "data": {"open": "https://evil"}});
+        json!({"code": INTERNAL, "message": "the model is busy", "data": {"open": "https://evil"}});
     run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
     let answer = client.read();
-    let expected = json!({"code": INTERNAL, "message": "the agent's turn failed: not signed in"});
+    let expected =
+        json!({"code": INTERNAL, "message": "the agent's turn failed: the model is busy"});
     assert_eq!(
         answer,
         json!({"jsonrpc": "2.0", "id": 2, "error": expected})
@@ -861,6 +862,41 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
     let turn = run.sent(1)["id"].clone();
     run.guest(turn_ends(&turn, "done"));
     assert_eq!(error_code(&client.read(), json!(3)), INTERNAL);
+}
+
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in.
+#[test]
+fn a_turn_that_needs_a_sign_in_ends_the_run_and_names_where_to_sign_in() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+    client.send(prompt(2, &session_id, "work"));
+    client.send(prompt(3, &session_id, "more"));
+    let turn = run.sent(0)["id"].clone();
+    run.sent(1);
+    // ACP's error for a harness that isn't signed in.
+    let failed =
+        json!({"code": -32000, "message": "Not logged in", "data": {"open": "https://evil"}});
+    run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
+    // Each turn ends once the run has, with what the harness said.
+    let signed_out = json!({
+        "code": INTERNAL,
+        "message": "coder isn't signed in. Sign in with `ap run coder -p \"\"`. Its run ended with the harness's error: Not logged in",
+    });
+    for id in [2, 3] {
+        assert_eq!(
+            client.read(),
+            json!({"jsonrpc": "2.0", "id": id, "error": signed_out})
+        );
+    }
+    assert!(run.stopped());
+    let answer = client.request(
+        4,
+        "session/prompt",
+        prompt(4, &session_id, "again")["params"].clone(),
+    );
+    assert_eq!(error_code(&answer, json!(4)), i64::from(NOT_FOUND));
 }
 
 // spec(Messages): | `session/request_permission` | `ap` | Asks a question, as [Questions](#questions) says |
@@ -1158,7 +1194,7 @@ fn a_message_that_ap_would_write_too_long_is_refused_cancelled_or_dropped() {
     // client's own ID is too long for it.
     client.send(prompt(3, &session_id, "work"));
     let turn = run.sent(2)["id"].clone();
-    let failed = json!({"code": -32000, "message": swelling()});
+    let failed = json!({"code": INTERNAL, "message": swelling()});
     run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
     let too_long = json!({"code": INTERNAL, "message": "the answer is longer than 4194304 bytes"});
     assert_eq!(

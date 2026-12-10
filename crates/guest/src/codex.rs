@@ -32,8 +32,10 @@
 //! each file it changes, from its start, and ends with them once it
 //! applied. A `turn/completed` answers the prompt with `end_turn`, or with
 //! `cancelled` once the host cancelled the turn or Codex interrupted it, or
-//! with an error that holds Codex's message. What Codex writes about another
-//! thread, such as a subagent's, goes nowhere.
+//! with an error that holds Codex's message. That error is ACP's for an
+//! agent that isn't signed in when the model's provider answered the turn
+//! with HTTP's 401, as it does when Codex isn't signed in. What Codex
+//! writes about another thread, such as a subagent's, goes nowhere.
 //!
 //! Codex's question about a command, a patch, or more permissions becomes a
 //! `session/request_permission`, and the host's answer becomes Codex's
@@ -478,7 +480,11 @@ impl Codex {
             Some("failed") => {
                 let error = ended.get("error");
                 let why = error.and_then(|error| string(error, "message"));
-                Err(failure(why.unwrap_or("Codex's turn failed")))
+                let mut failed = failure(why.unwrap_or("Codex's turn failed"));
+                if error.is_some_and(signed_out) {
+                    failed.code = Error::AUTH_REQUIRED;
+                }
+                Err(failed)
             }
             _ => Ok(StopReason::EndTurn),
         };
@@ -653,6 +659,15 @@ fn respond(id: &Value, response: Result<Value, String>) -> Option<Out> {
         ),
     };
     to_codex(&object(vec![("id", id.clone()), member]))
+}
+
+/// Whether `error`, a failed turn's, says that the model's provider
+/// answered with HTTP's 401.
+fn signed_out(error: &Value) -> bool {
+    let info = error.get("codexErrorInfo").and_then(Value::as_object);
+    info.unwrap_or_default().iter().any(|(_, details)| {
+        matches!(details.get("httpStatusCode"), Some(Value::Number(code)) if code == "401")
+    })
 }
 
 /// The error that answers a prompt whose turn failed.

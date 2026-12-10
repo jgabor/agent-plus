@@ -8,7 +8,9 @@
 //! `Bash` tool, whose command is the step's line: a `tool_use` once the step
 //! says something, asks something, or ends, then a `tool_result` that holds
 //! all it said when it ends, which is an error if the step failed. A step
-//! that fails stops the turn.
+//! that fails stops the turn. A step that finds the harness isn't signed in
+//! says so first as Claude Code does, in a message of the model's whose
+//! `error` is `authentication_failed`.
 //!
 //! `ask` asks with a `can_use_tool` request, and waits for its answer. An
 //! interrupt stops the turn once its step ends, and at once while `ask`
@@ -26,6 +28,9 @@ use std::thread;
 
 /// Why a step stops when its turn was interrupted.
 const INTERRUPTED: &str = "the turn was interrupted";
+
+/// What Claude Code says when it isn't signed in.
+const NOT_LOGGED_IN: &str = "Not logged in · Please run /login";
 
 /// Takes each prompt on standard input until it closes.
 pub fn serve(arguments: &[String]) {
@@ -61,10 +66,11 @@ struct Harness {
 impl Harness {
     /// Takes the steps in `prompt`, and ends the turn with a `result`.
     fn turn(&mut self, prompt: &str, arguments: &[String]) {
-        assistant(vec![object(vec![
+        let report = object(vec![
             ("type", text("text")),
             ("text", text(&crate::report(arguments, Some(prompt)))),
-        ])]);
+        ]);
+        assistant(vec![report], None);
         let mut turn = Streaming {
             harness: self,
             step: None,
@@ -124,12 +130,13 @@ impl Streaming<'_> {
         self.harness.calls += 1;
         let id = format!("toolu_{}", self.harness.calls);
         step.call = Some(id.clone());
-        assistant(vec![object(vec![
+        let call = object(vec![
             ("type", text("tool_use")),
             ("id", text(&id)),
             ("name", text("Bash")),
             ("input", command(&step.line)),
-        ])]);
+        ]);
+        assistant(vec![call], None);
         id
     }
 
@@ -252,6 +259,12 @@ impl Turn for Streaming<'_> {
     fn holds_output(&self) -> bool {
         true
     }
+
+    fn signed_out(&mut self) -> String {
+        let said = object(vec![("type", text("text")), ("text", text(NOT_LOGGED_IN))]);
+        assistant(vec![said], Some("authentication_failed"));
+        NOT_LOGGED_IN.to_string()
+    }
 }
 
 /// The text of a user message's blocks, a line each.
@@ -287,9 +300,10 @@ fn answer_request(message: &Value) {
     ]));
 }
 
-/// A message of the model's that holds `content`.
-fn assistant(content: Vec<Value>) {
-    write(&object(vec![
+/// A message of the model's that holds `content`, and names `error`, as
+/// Claude Code's message about an error of its own does.
+fn assistant(content: Vec<Value>, error: Option<&str>) {
+    let mut members = vec![
         ("type", text("assistant")),
         (
             "message",
@@ -299,7 +313,9 @@ fn assistant(content: Vec<Value>) {
             ]),
         ),
         ("parent_tool_use_id", Value::Null),
-    ]));
+    ];
+    members.extend(error.map(|error| ("error", text(error))));
+    write(&object(members));
 }
 
 /// The input of a call to `Bash` that runs `line`.

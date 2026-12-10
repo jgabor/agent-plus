@@ -13,7 +13,9 @@
 //! owns over what the guest sent: the session's ID, and the host path of a
 //! file inside a share. A guest path outside every share is never given as a
 //! file's location. The other way, a prompt's link to a file inside a share
-//! reaches the run as the file's guest path.
+//! reaches the run as the file's guest path. A turn that fails with ACP's
+//! error for an agent that isn't signed in stops the run, and each of its
+//! turns ends once the run has, with an error that says where you sign in.
 //!
 //! [`Connection`] decides what each message does, and does no I/O. It returns
 //! [`Effect`]s, which `serve` carries out with no lock held, and it writes
@@ -326,6 +328,8 @@ pub struct Connection<'a, R> {
 
 struct Session<R> {
     run: Arc<R>,
+    /// The agent that the session runs.
+    agent: String,
     cwd: String,
     shares: Vec<Share>,
     /// The prompts sent to the run, by the ID of the request to it.
@@ -335,6 +339,9 @@ struct Session<R> {
     questions: BTreeMap<i64, Id>,
     /// The `session/close` requests, which are answered once the run ends.
     closes: Vec<Id>,
+    /// The error that answers each prompt once the run ends, when `ap`
+    /// stopped it because the agent isn't signed in.
+    signed_out: Option<String>,
 }
 
 struct Prompt {
@@ -477,11 +484,13 @@ impl<'a, R> Connection<'a, R> {
         let run = Arc::new(started.run);
         let session = Session {
             run: run.clone(),
+            agent: start.agent,
             cwd: start.cwd,
             shares: started.shares,
             prompts: BTreeMap::new(),
             questions: BTreeMap::new(),
             closes: Vec::new(),
+            signed_out: None,
         };
         self.sessions.insert(started.name.clone(), session);
         let session_id = started.name.clone();
@@ -647,6 +656,16 @@ impl<'a, R> Connection<'a, R> {
                         let why = format!("the agent's answer to the prompt is refused: {}", why.0);
                         error(Error::INTERNAL, why)
                     }),
+                    (false, Err(failed)) if failed.code == Error::AUTH_REQUIRED => {
+                        // The turn ends once the run has.
+                        let agent = &session.agent;
+                        session.signed_out = Some(format!(
+                            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {}",
+                            failed.message
+                        ));
+                        session.prompts.insert(sent, prompt);
+                        return vec![Effect::Stop(session.run.clone())];
+                    }
                     (false, Err(failed)) => Err(error(
                         Error::INTERNAL,
                         format!("the agent's turn failed: {}", failed.message),
@@ -665,15 +684,14 @@ impl<'a, R> Connection<'a, R> {
         let Some(session) = self.sessions.remove(session_id) else {
             return Vec::new();
         };
+        let ended =
+            (session.signed_out).unwrap_or_else(|| format!("the session's run ended: {why}"));
         let prompts = session.prompts.into_values().map(|prompt| {
             let answered = match prompt.cancelled {
                 true => Ok(Answer::Prompt {
                     stop_reason: StopReason::Cancelled,
                 }),
-                false => Err(error(
-                    Error::INTERNAL,
-                    format!("the session's run ended: {why}"),
-                )),
+                false => Err(error(Error::INTERNAL, ended.clone())),
             };
             answer(prompt.id, answered)
         });

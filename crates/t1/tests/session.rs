@@ -454,6 +454,37 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in.
+#[test]
+fn a_session_whose_agent_isn_t_signed_in_ends_and_names_where_to_sign_in() {
+    let scratch = scratch("signed-out");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(&scratch);
+    let session = client.session("sessions", &project);
+    let id = client.prompt(&session, "signed-in");
+    let (_, answer) = client.answer(id);
+    let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+    assert!(
+        message.starts_with("sessions isn't signed in. "),
+        "{message}"
+    );
+    assert!(
+        message.contains("Sign in with `ap run sessions -p \"\"`."),
+        "{message}"
+    );
+    // The harness's own error, as the fake says it the way Claude Code does.
+    assert!(
+        message.ends_with(": Not logged in · Please run /login"),
+        "{message}"
+    );
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+    let later = client.prompt(&session, "say again");
+    let (_, answer) = client.answer(later);
+    assert!(answer.get("error").is_some(), "{answer:?}");
+}
+
 // spec(Sessions): Where the Agentfile already shares `cwd`, its own share and mode stand, and the harness starts in that share.
 // spec(Sessions): A `cwd` inside a directory that the Agentfile shares is shared already, and the harness starts at its place in the innermost such share.
 #[test]

@@ -1124,7 +1124,9 @@ console.log(`launch ${said(launched)}`);
 ///
 /// The compositor numbers windows from 1, so Chromium's is 1. On a busy
 /// machine `launch` may stop waiting before the window opens, so the wait
-/// for the button waits for the window too.
+/// for the button waits for the window too. Its 240 tries take a minute at
+/// least, a guard far past the seconds Chromium takes to start and fill its
+/// tree.
 const BROWSE: &str = r#"
 const find = (element, found) =>
   found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);

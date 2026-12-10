@@ -617,6 +617,7 @@ fn a_github_tree_url_is_percent_decoded() {
         "https://github.com/owner/repo/tree/main/%2e%2e/escape",
         "https://github.com/owner/repo/tree/main/a%2F..%2F..",
         "https://github.com/owner/repo/tree/main/bad%zz",
+        "https://github.com/owner/repo/tree/main/bad%+1",
         "https://github.com/owner/repo/tree/main/bad%ff",
     ] {
         let message = message_of(&format!("REPO {url}\n"));

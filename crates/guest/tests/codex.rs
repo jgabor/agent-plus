@@ -373,6 +373,7 @@ fn each_turn_ends_with_its_stop_reason_or_codexs_error() {
             Err("input exceeds the maximum length".to_string()),
             Ok(StopReason::EndTurn),
             Err("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1".to_string()),
+            Err("unauthorized".to_string()),
         ]
     );
     let sent = to_codex("stops");

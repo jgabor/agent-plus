@@ -1098,6 +1098,19 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "/home/agent/my project/café.md",
         ),
         ("file:///home/me/notes.txt", "/data/notes.txt"),
+        // A link to part of a file is a link to the file.
+        (
+            "file:///home/me/my%20project/a.rs#L2",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a.rs?x",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%23b.rs",
+            "/home/agent/my project/a#b.rs",
+        ),
         // Outside every share, or not a file on your host, as it was sent.
         (
             "file:///home/me/my%20project/../secret.txt",
@@ -1113,16 +1126,24 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "file://server/home/me/my%20project/a.rs",
         ),
         (
-            "file:///home/me/my%20project/a.rs#L2",
-            "file:///home/me/my%20project/a.rs#L2",
+            "file:///home/me/my%20project/./a.rs",
+            "file:///home/me/my%20project/./a.rs",
         ),
         (
-            "file:///home/me/my%20project/a.rs?x",
-            "file:///home/me/my%20project/a.rs?x",
+            "file:///home/me/my%20project//a.rs",
+            "file:///home/me/my%20project//a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%00.rs",
+            "file:///home/me/my%20project/a%00.rs",
         ),
         (
             "file:///home/me/my%2project/a.rs",
             "file:///home/me/my%2project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%+1.rs",
+            "file:///home/me/my%20project/a%+1.rs",
         ),
         (
             "file:///home/me/my%20project/a%FF.rs",

@@ -452,23 +452,31 @@ fn host_of(authority: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
-/// Decodes the `%XX` escapes in a part of a URL.
+/// Decodes the `%XX` escapes in a part of a URL, the URL `text`.
 fn decode(text: &str, part: &str) -> Result<String, String> {
-    let wrong = || format!("a URL has an escape that isn't valid UTF-8, in `{text}`");
-    let mut bytes = Vec::new();
+    percent_decoded(part)
+        .ok_or_else(|| format!("a URL has an escape that isn't valid UTF-8, in `{text}`"))
+}
+
+/// `part`, a part of a URL, with each escape of `%` and two hex digits
+/// decoded to the byte they name. `None` when a `%` starts no such escape,
+/// or the bytes aren't UTF-8.
+pub fn percent_decoded(part: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(part.len());
     let mut rest = part.as_bytes();
     while let [first, after @ ..] = rest {
         if *first == b'%' {
-            let digits = after.get(..2).ok_or_else(wrong)?;
-            let digits = std::str::from_utf8(digits).map_err(|_| wrong())?;
-            bytes.push(u8::from_str_radix(digits, 16).map_err(|_| wrong())?);
+            let hex = after
+                .get(..2)
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
+            bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             rest = &after[2..];
         } else {
             bytes.push(*first);
             rest = after;
         }
     }
-    String::from_utf8(bytes).map_err(|_| wrong())
+    String::from_utf8(bytes).ok()
 }
 
 fn not_github(text: &str) -> String {

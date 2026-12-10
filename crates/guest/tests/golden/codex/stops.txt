@@ -80,5 +80,11 @@ codex> {"method":"thread/status/changed","params":{"threadId":"thr_1","status":{
 codex> {"method":"error","params":{"error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}},"additionalDetails":null,"misalignment":null},"willRetry":false,"threadId":"thr_1","turnId":"turn_7"}}
 codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_7","rootTurnId":"turn_7","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}},"additionalDetails":null,"misalignment":null},"startedAt":null,"completedAt":null,"durationMs":null}}}
   to host: {"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1"}}
+# So does one that Codex says is unauthorized.
+host> {"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Eight"}]}}
+  to codex: {"id":10,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Eight","text_elements":[]}]}}
+codex> {"id":10,"result":{"turn":{"id":"turn_8","rootTurnId":"turn_8","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_8","rootTurnId":"turn_8","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"unauthorized","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null},"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":8,"error":{"code":-32000,"message":"unauthorized"}}
 host>
   end

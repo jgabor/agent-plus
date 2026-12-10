@@ -40,11 +40,9 @@ use acp::{
 use agentfile::Policy;
 use guest::protocol::Call;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::mem;
-use std::os::unix::ffi::OsStringExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Scope};
 
@@ -820,52 +818,29 @@ fn in_guest(prompt: Vec<Content>, shares: &[Share]) -> Vec<Content> {
 }
 
 /// The path of the file on your host that `uri` names, a `file:` URI with
-/// no host but `localhost`, and with no query or fragment, as RFC 8089 has
-/// it. Each escape in its path is decoded, as RFC 3986 says.
-fn file_path(uri: &str) -> Option<PathBuf> {
+/// no host but `localhost`, as RFC 8089 has it. Its query and fragment are
+/// left off, and each escape in its path is decoded, as RFC 3986 says.
+/// `None` when an escape is broken, or decodes to bytes that aren't UTF-8.
+pub fn file_path(uri: &str) -> Option<String> {
     let scheme = uri.get(..5)?;
-    if !scheme.eq_ignore_ascii_case("file:") || uri.contains(['?', '#']) {
+    if !scheme.eq_ignore_ascii_case("file:") {
         return None;
     }
-    let path = match uri[5..].strip_prefix("//") {
-        Some(rest) => {
-            let (host, path) = rest.split_at(rest.find('/')?);
+    let rest = &uri[5..];
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let path = match rest.strip_prefix("//") {
+        Some(after) => {
+            let (host, path) = after.split_at(after.find('/')?);
             (host.is_empty() || host.eq_ignore_ascii_case("localhost")).then_some(path)?
         }
-        None => uri[5..].strip_prefix('/').map(|_| &uri[5..])?,
+        None => rest.strip_prefix('/').map(|_| rest)?,
     };
-    let mut decoded = Vec::with_capacity(path.len());
-    let mut rest = path.as_bytes();
-    while let Some((&byte, after)) = rest.split_first() {
-        rest = after;
-        if byte != b'%' {
-            decoded.push(byte);
-            continue;
-        }
-        let hex = std::str::from_utf8(rest.get(..2)?).ok()?;
-        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        decoded.push(u8::from_str_radix(hex, 16).ok()?);
-        rest = &rest[2..];
-    }
-    Some(PathBuf::from(OsString::from_vec(decoded)))
+    agentfile::percent_decoded(path)
 }
 
-/// The guest path of `path`, a host path, if it has no `..` in it and is
-/// inside a share.
-fn guest_path(path: &Path, shares: &[Share]) -> Option<String> {
-    if path.components().any(|name| name == Component::ParentDir) {
-        return None;
-    }
-    shares.iter().find_map(|share| {
-        let inside = path.strip_prefix(&share.host).ok()?;
-        let guest = match inside.as_os_str().is_empty() {
-            true => share.guest.clone(),
-            false => share.guest.join(inside),
-        };
-        guest.into_os_string().into_string().ok()
-    })
+/// The guest path of `path`, a host path, as [`across`] gives it.
+fn guest_path(path: &str, shares: &[Share]) -> Option<String> {
+    across(path, shares, |share| (&share.host, &share.guest))
 }
 
 /// `update`, with each file's guest path made its host path, and with no file
@@ -917,19 +892,30 @@ fn contents(content: Vec<ToolContent>, shares: &[Share]) -> Vec<ToolContent> {
     content.into_iter().filter_map(on_host).collect()
 }
 
-/// The host path of `path`, a guest path, if it is absolute, has no `.`,
-/// `..`, or empty name in it, nor a NUL, and is inside a share.
+/// The host path of `path`, a guest path, as [`across`] gives it.
 fn host_path(path: &str, shares: &[Share]) -> Option<String> {
+    across(path, shares, |share| (&share.guest, &share.host))
+}
+
+/// `path`, on the side of a share that `sides` gives first, at its place on
+/// the other side, if it is absolute, has no `.`, `..`, or empty name in
+/// it, nor a NUL, and is inside a share.
+fn across(
+    path: &str,
+    shares: &[Share],
+    sides: fn(&Share) -> (&PathBuf, &PathBuf),
+) -> Option<String> {
     let mut names = path.strip_prefix('/')?.split('/');
     if names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0')) {
         return None;
     }
     shares.iter().find_map(|share| {
-        let inside = Path::new(path).strip_prefix(&share.guest).ok()?;
-        let host = match inside.as_os_str().is_empty() {
-            true => share.host.clone(),
-            false => share.host.join(inside),
+        let (from, to) = sides(share);
+        let inside = Path::new(path).strip_prefix(from).ok()?;
+        let across = match inside.as_os_str().is_empty() {
+            true => to.clone(),
+            false => to.join(inside),
         };
-        host.into_os_string().into_string().ok()
+        across.into_os_string().into_string().ok()
     })
 }

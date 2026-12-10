@@ -6,7 +6,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use extensions::json;
-use t1::client::{Client, LINE_WAIT, ended, ps, report, result};
+use t1::client::{Client, LINE_WAIT, editor, ended, ps, report, result};
 use t1::scratch::Scratch;
 use t1::started::Started;
 use t1::{guest_binary, os};
@@ -44,6 +44,11 @@ fn scratch(test: &str) -> Scratch {
 /// `timeout` around it, which would pass its own signal on to the whole
 /// group.
 fn api(scratch: &Scratch) -> (Started, String) {
+    api_with(scratch, |_| {})
+}
+
+/// `ap api` as [`api`] starts it, once `with` has changed its command.
+fn api_with(scratch: &Scratch, with: impl FnOnce(&mut Command)) -> (Started, String) {
     let mut api = Command::new(guest_binary::ap());
     api.arg("api")
         .env_clear()
@@ -61,6 +66,7 @@ fn api(scratch: &Scratch) -> (Started, String) {
             },
         )
     };
+    with(&mut api);
     let mut api = Started(api.spawn().unwrap());
     let mut path = String::new();
     let stdout = api.0.stdout.take().unwrap();
@@ -252,4 +258,63 @@ fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
     );
     let discarded = scratch.ap(&["discard", &session]);
     assert_eq!(discarded.status.code(), Some(0), "{discarded:?}");
+}
+
+/// An agent on the fake harness that reaches nothing, with a value from the
+/// environment of the `ap` that starts its run, and a secret that it can
+/// read.
+const FROM_YOUR_HOST: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n\
+                              ENV GREETING $GREETING_ON_YOUR_HOST\nSECRET TOKEN visible\n";
+
+// spec(Sessions): A session's `$NAME` values and secrets come from the environment of the `ap api` or `ap acp` that started it (see [Variables](#variables)).
+// spec(What `ap` leaves out of ACP): `ap` starts none of the MCP servers that a client sends in `session/new`, and says so on standard error, because an agent's MCP servers come from its Agentfile and run in the guest (see [MCP](#mcp)).
+#[test]
+fn a_session_takes_values_from_its_server_and_starts_none_of_the_client_s_mcp_servers() {
+    let scratch = scratch("environment");
+    scratch.build("from-host", FROM_YOUR_HOST);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    // What the client's MCP server would make on your host, if it started.
+    let made = scratch.root.join("made-by-the-client-s-server");
+    let servers = format!(
+        r#"[{{"name":"client's","command":"/bin/sh","args":["-c",{}],"env":[]}}]"#,
+        json::string(&format!("touch '{}'", made.display())),
+    );
+    let new_session = format!(
+        r#"{{"cwd":{},"mcpServers":{servers},"_meta":{{"ap/agent":"from-host"}}}}"#,
+        json::string(project.to_str().unwrap()),
+    );
+    let warning = "ap: ap starts none of the 1 MCP servers that the client sent, \
+                   because an agent's MCP servers come from its Agentfile\n";
+
+    let errors = scratch.root.join("api-errors");
+    let to_errors = File::create(&errors).unwrap();
+    let (_api, socket) = api_with(&scratch, |api| {
+        api.env("GREETING_ON_YOUR_HOST", "hello from ap api")
+            .env("TOKEN", "token of ap api")
+            .stderr(to_errors);
+    });
+    let mut client = connect(&socket);
+    let (_, answer) = client.request("session/new", &new_session);
+    assert!(answer.get("result").is_some(), "{answer:?}");
+    let seen = report(&client.turn("say what you see"));
+    assert_eq!(t1::report::seen(&seen, "GREETING"), "hello from ap api");
+    assert_eq!(t1::report::seen(&seen, "TOKEN"), "token of ap api");
+    client.hang_up();
+    assert!(!made.exists());
+    let errors = fs::read_to_string(&errors).unwrap();
+    assert!(errors.contains(warning), "{errors}");
+
+    // `ap acp` gives its sessions what its own environment holds.
+    let mut acp = scratch.command(&["acp", "from-host"]);
+    acp.env("GREETING_ON_YOUR_HOST", "hello from ap acp")
+        .env("TOKEN", "token of ap acp");
+    let mut client = Client::start(editor(&acp).stderr(Stdio::null()));
+    let (_, answer) = client.request("session/new", &new_session);
+    assert!(answer.get("result").is_some(), "{answer:?}");
+    let seen = report(&client.turn("say what you see"));
+    assert_eq!(t1::report::seen(&seen, "GREETING"), "hello from ap acp");
+    assert_eq!(t1::report::seen(&seen, "TOKEN"), "token of ap acp");
+    client.hang_up();
+    assert!(!made.exists());
 }

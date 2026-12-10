@@ -175,7 +175,8 @@ fn started(name: &str, policy: &Policy, shares: &[Share]) -> Vec<u8> {
 }
 
 /// `policy` as the text of grants that hold no other, as
-/// [`agentfile::Grants`] writes them.
+/// [`agentfile::Grants`] writes them. Read back, its rules are sorted and
+/// hold no duplicate, which changes nothing that they allow.
 fn policy_text(policy: &Policy) -> String {
     let grants = Grants {
         harness: None,
@@ -195,6 +196,7 @@ fn policy_text(policy: &Policy) -> String {
 }
 
 /// The `POLICY` of the grants in `text`, as [`policy_text`] writes them.
+/// Any other grant in `text` is left out.
 fn read_policy(text: &[u8]) -> Option<Policy> {
     let grants: Grants = std::str::from_utf8(text).ok()?.parse().ok()?;
     Some(grants.policy)

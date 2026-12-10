@@ -462,7 +462,9 @@ fn a_turn_that_fails_or_whose_run_ends_is_an_error_that_names_the_run() {
     );
     assert_eq!(chain.answer(5), refused(&why));
 
-    // A run whose first prompt can't be sent has no turn, so it stops.
+    // A run whose first prompt can't be sent has no turn, so it stops. No
+    // guest can send this prompt, because the protocol refuses one past
+    // `MAX_PROMPT`, so this is only `serve`'s own guard.
     chain.call(6, start("helper", &"x".repeat(acp::MAX_MESSAGE)));
     let (_, long) = fake.run(1);
     let why = format!(

@@ -980,7 +980,7 @@ no agent called shows `-` there.
 `ap ps -a` also lists the finished runs whose logs are kept. It adds each
 run's status: `running`, or `exited` and the run's exit status. A run that
 has ended shows `exited ?` until its `ap run` records the exit status. The
-status shows in a column `STATUS`, before `CALLER`.
+status shows in a column `STATUS` before `CALLER`.
 
 ### ap attach
 

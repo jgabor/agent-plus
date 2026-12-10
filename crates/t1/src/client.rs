@@ -211,9 +211,11 @@ pub fn ps(scratch: &Scratch, all: bool) -> Vec<Vec<String>> {
 }
 
 /// How the run named `run` ended, as `ap ps -a` lists it: `exited`, and its
-/// exit status, or `?` if none was recorded.
+/// exit status, or `?` if none was recorded. The columns after its status
+/// are left out.
 pub fn ended(scratch: &Scratch, run: &str) -> Vec<String> {
     let rows = ps(scratch, true);
     let row = rows.iter().find(|row| row[0] == run);
-    row.unwrap_or_else(|| panic!("{rows:?}"))[3..].to_vec()
+    let row = row.unwrap_or_else(|| panic!("{rows:?}"));
+    row[3..].iter().take(2).cloned().collect()
 }

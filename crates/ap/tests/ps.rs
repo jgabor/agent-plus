@@ -189,7 +189,7 @@ fn ap_ps_shows_the_ports_an_active_run_forwards() {
 
 // spec(ap ps): A run that another agent called shows the name of the run that called it, in a column `CALLER` before `PORTS`, which appears only when a run it lists was called.
 // spec(ap ps): A run that no agent called shows `-` there.
-// spec(ap ps): The status shows in a column `STATUS`, before `CALLER`.
+// spec(ap ps): The status shows in a column `STATUS` before `CALLER`.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_ps_shows_the_run_that_called_each_run_another_agent_called() {
@@ -205,7 +205,8 @@ fn ap_ps_shows_the_run_that_called_each_run_another_agent_called() {
     // A finished run that the first run called keeps its caller, but `ap ps`
     // doesn't list it.
     let finished = runs.create("web", 1_794_567_810 * SECOND).unwrap().name;
-    store::record_chain(&runs.appending(&finished).unwrap(), &[first.clone()]).unwrap();
+    let chain = std::slice::from_ref(&first);
+    store::record_chain(&runs.appending(&finished).unwrap(), chain).unwrap();
     runs.create_log(&finished).unwrap();
     store::record_exit(&runs.hold(&finished).unwrap(), 0).unwrap();
     assert_eq!(
@@ -219,8 +220,7 @@ fn ap_ps_shows_the_run_that_called_each_run_another_agent_called() {
     // The first run called the second, and the second called the third.
     let (second, _second_record, _second_socket) =
         scratch.run("review-bot", 1_794_567_790 * SECOND);
-    let chain = [first.clone()];
-    store::record_chain(&runs.appending(&second).unwrap(), &chain).unwrap();
+    store::record_chain(&runs.appending(&second).unwrap(), chain).unwrap();
     let (third, _third_record, _third_socket) = scratch.run("web", 1_794_567_800 * SECOND);
     let chain = [first.clone(), second.clone()];
     store::record_chain(&runs.appending(&third).unwrap(), &chain).unwrap();

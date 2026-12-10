@@ -16,7 +16,9 @@ set -eu
 # `editor.lua` has the editor open the project, start the agent, send a
 # prompt, allow what the agent asks, send a second prompt, cancel its turn,
 # and write its chat to a file. This script then checks the chat, `ap ps`,
-# and `ap diff`. Step 17's script runs it after step 8.
+# and `ap diff`. Step 17's script runs it after step 8, as a process of its
+# own, in a working directory outside your home, while no other run of an
+# agent named `coder` is open.
 
 here=$(cd "$(dirname "$0")" && pwd)
 pins=$here/editor.pin
@@ -35,22 +37,24 @@ sha256() {
 # the cache holds it already, and sets `file` to its path. It fails unless
 # the file has the pinned digest.
 fetch() {
-  if ! pin=$(grep "^$1 " "$pins"); then
+  url=$(awk -v name="$1" '$1 == name { print $2 }' "$pins")
+  pinned=$(awk -v name="$1" '$1 == name { print $3 }' "$pins")
+  if [ -z "$url" ] || [ -z "$pinned" ]; then
     echo "$pins pins no $1" >&2
     exit 1
   fi
-  url=$(echo "$pin" | cut -d ' ' -f 2)
-  digest=$(echo "$pin" | cut -d ' ' -f 3)
-  file=$cache/$digest
-  if [ -f "$file" ] && [ "$(sha256 "$file")" = "$digest" ]; then
+  file=$cache/$pinned
+  if [ -f "$file" ] && [ "$(sha256 "$file")" = "$pinned" ]; then
     return
   fi
+  # The time limit is a guard against a stalled download, far past the
+  # second or so that each takes.
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
-    -o "$file.part" "$url"
+    --connect-timeout 30 --max-time 300 -o "$file.part" "$url"
   got=$(sha256 "$file.part")
-  if [ "$got" != "$digest" ]; then
+  if [ "$got" != "$pinned" ]; then
     rm -f "$file.part"
-    echo "$url has the SHA-256 $got, not $digest, as $pins pins it" >&2
+    echo "$url has the SHA-256 $got, not $pinned, as $pins pins it" >&2
     exit 1
   fi
   mv "$file.part" "$file"
@@ -167,6 +171,11 @@ holder=$!
 started="$started $holder"
 tries=0
 while [ -z "$run" ]; do
+  if ! kill -0 "$holder" 2>/dev/null; then
+    reap "$holder"
+    fail "ap run editor exited $status before it showed up in ap ps:" \
+      editor.run editor.run.err
+  fi
   if [ "$tries" -ge 60 ]; then
     ap ps >ps.out 2>&1 || true
     fail "ap run editor didn't show up in ap ps within 60 seconds:" \
@@ -176,6 +185,13 @@ while [ -z "$run" ]; do
   tries=$((tries + 1))
   run=$(ap ps 2>/dev/null | awk '$2 == "editor" { print $1; exit }')
 done
+
+# Lists the active runs in `ps.out`, and fails if `ap ps` does.
+list_runs() {
+  if ! ap ps >ps.out 2>ps.err; then
+    fail "ap ps failed:" ps.err
+  fi
+}
 
 # Runs `$@` in the editor's run, with no input, and fails unless it exits 0.
 in_editor() {
@@ -207,25 +223,21 @@ timeout -k 10 600 ap exec "$run" /home/agent/nvim/bin/nvim \
 editor=$!
 started="$started $editor"
 
-# The editor writes its chat once its turns end, and then waits to quit.
-tries=0
+# The editor writes its chat once its turns end, and then waits to quit. Its
+# own waits, and the timeout it runs under, bound this one.
 until timeout -k 10 60 ap exec "$run" test -f /home/agent/chat.md \
   </dev/null 2>/dev/null; do
   if ! kill -0 "$editor" 2>/dev/null; then
-    fail "the editor ended before it wrote its chat:" nvim.out nvim.err \
-      acp.err bridge.err
-  fi
-  if [ "$tries" -ge 300 ]; then
-    fail "the editor didn't write its chat within 300 seconds:" nvim.out \
+    reap "$editor"
+    fail "the editor exited $status before it wrote its chat:" nvim.out \
       nvim.err acp.err bridge.err
   fi
   sleep 1
-  tries=$((tries + 1))
 done
 
 # While the editor is open, `ap ps` shows its session as a run of the
 # agent, and `ap diff` shows the file the agent wrote in the project.
-ap ps >ps.out
+list_runs
 session=$(awk '$2 == "coder" { print $1 }' ps.out)
 if [ -z "$session" ] || [ "$(echo "$session" | wc -l)" -ne 1 ]; then
   fail "ap ps didn't show the editor's one session:" ps.out
@@ -262,12 +274,14 @@ reap "$editor"
 if [ "$status" -ne 0 ]; then
   fail "the editor exited $status:" nvim.out nvim.err
 fi
+# The bridge's status says only whether its second `cat` was still there to
+# kill, which depends on an order that nothing here forces.
 reap "$bridge"
 reap "$acp"
 if [ "$status" -ne 0 ]; then
   fail "ap acp exited $status once the editor quit:" acp.err bridge.err
 fi
-ap ps >ps.out
+list_runs
 if awk '$2 == "coder"' ps.out | grep -q .; then
   fail "the editor's session outlasted ap acp:" ps.out
 fi

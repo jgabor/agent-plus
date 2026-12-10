@@ -5,8 +5,9 @@
 //! find, each error that stopped it from reading what a rule reads, and a
 //! `not checked` warning for each thing it didn't read.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::build::{self, Finding, Level, Located, Reach};
 use ap::output;
@@ -46,7 +47,10 @@ pub fn run(args: &Args) -> u8 {
             return 1;
         }
     };
-    let shown = located.path.display();
+    // Findings show the Agentfile by the path `ap fmt` shows, and not the
+    // path of the file that a linked Agentfile leads to.
+    let path = super::fmt::shown(args.dir.as_deref());
+    let shown = path.display();
     // What `ap fmt` can't read, it prints as `ap fmt` does.
     if let Err(errors) = agentfile::parse(&located.source) {
         for error in errors {
@@ -81,19 +85,14 @@ pub fn run(args: &Args) -> u8 {
 /// what your approval of the Agentfile covers, and a remote source only
 /// from the download cache.
 pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let home_dir = home.as_deref().map(Path::as_os_str);
-    let root = ap::store::default_root(std::env::var_os("XDG_DATA_HOME").as_deref(), home_dir);
-    let approved = match root {
-        Some(root) => ::store::Approvals::new(&root)
-            .get(located.agentfile.path())
-            .map_err(|error| format!("ap: {error}"))?,
-        None => None,
-    };
-    let cache = ap::lock::cache(std::env::var_os("XDG_CACHE_HOME").as_deref(), home_dir);
-    let home = home.unwrap_or_default();
+    let places = build::Places::read()?;
+    let cache =
+        (places.cache).ok_or("ap: HOME isn't an absolute path, so there's no download cache")?;
+    let approved = ::store::Approvals::new(&places.root)
+        .get(located.agentfile.path())
+        .map_err(|error| format!("ap: {error}"))?;
     let reach = Reach::Approved(approved);
-    let reading = build::read(located, &home, cache.as_deref(), reach, false)?;
+    let reading = build::read(located, &places.home, Some(&cache), reach, false)?;
     let texts = reading.texts;
     let system: Vec<lint::Value> = (texts.system.iter())
         .map(|value| lint::Value {
@@ -108,7 +107,13 @@ pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
         .map(|value| value.text.clone())
         .collect();
     let written = ap::adapter::system(&values);
-    let skills: Vec<lint::Skill> = (texts.skills.iter())
+    // Of two skills with one name, which `ap build` reports, the rules read
+    // only the one on the earlier line.
+    let mut skills: Vec<&build::SkillText> = texts.skills.iter().collect();
+    skills.sort_by_key(|skill| skill.line);
+    let mut named = HashSet::new();
+    skills.retain(|skill| named.insert(skill.name.as_str()));
+    let skills: Vec<lint::Skill> = (skills.into_iter())
         .map(|skill| lint::Skill {
             line: skill.line,
             name: &skill.name,

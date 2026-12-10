@@ -221,6 +221,44 @@ fn system_size_flags_a_system_text_of_more_than_200_lines_as_the_adapter_writes_
     assert_eq!(printed(&output, 0), Vec::<String>::new());
 }
 
+// spec(ap lint): `<file>` is the Agentfile, as `ap fmt` shows its path.
+#[test]
+fn a_linked_agentfile_is_shown_by_the_path_that_fmt_shows() {
+    let scratch = Scratch::new("linked");
+    scratch.write(&[
+        ("real/Agentfile", "agent claude\nSYSTEM ./system.md\n"),
+        ("real/system.md", &numbered("Line", 201)),
+    ]);
+    std::os::unix::fs::symlink("real/Agentfile", scratch.agent().join("Agentfile")).unwrap();
+    let output = scratch.ap_in(&scratch.root, &["lint", "agent"]);
+    assert_eq!(
+        printed(&output, 0),
+        ["agent/Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200"]
+    );
+    let fmt = scratch.ap_in(&scratch.root, &["fmt", "--check", "agent"]);
+    assert_eq!(lines(&fmt), ["ap: agent/Agentfile isn't formatted"]);
+}
+
+/// With no place for the store, which holds the Agentfile's approval, it
+/// stops as `ap build` does.
+#[test]
+fn a_home_that_isnt_absolute_stops_lint_as_it_stops_build() {
+    let scratch = Scratch::new("relative-home");
+    scratch.write(&[("Agentfile", "AGENT claude\nSYSTEM Be brief.\n")]);
+    for command in ["lint", "build"] {
+        let output = scratch
+            .command(&scratch.agent(), &[command])
+            .env("HOME", "home")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            lines(&output),
+            ["ap: HOME isn't an absolute path, so there's no place for the store"]
+        );
+    }
+}
+
 // spec(ap lint): `dir` defaults to the current directory.
 #[test]
 fn lint_defaults_to_the_current_directory() {
@@ -282,7 +320,7 @@ fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
 fn duplicate_text_flags_a_paragraph_of_20_words_twice() {
     let scratch = Scratch::new("duplicate-text");
     let twenty = paragraph("word", 20);
-    let wrapped = twenty.replacen(' ', "\n", 1);
+    let wrapped = twenty.replacen(' ', "\n", 1).replacen(' ', "\u{a0}", 1);
     let nineteen = paragraph("short", 19);
     let changed = twenty.replace("word7", "other7");
     scratch.write(&[
@@ -454,6 +492,17 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
     assert_eq!(fmt.status.code(), Some(1), "{fmt:?}");
     assert!(stderr(&fmt).starts_with("Agentfile:2: "), "{fmt:?}");
     assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&fmt));
+
+    // Two readers of the instructions find that two `REPO`s clone into one
+    // directory, and it prints that once, as `ap build` does.
+    scratch.write(&[(
+        "Agentfile",
+        "AGENT claude\nREPO https://localhost:1/a/tools\nREPO https://localhost:1/b/tools\n",
+    )]);
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    assert_eq!(lines(&build).len(), 1, "{build:?}");
+    assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&build));
 }
 
 // spec(ap lint): `ap lint` prints none of `ap build`'s warnings, and no rule flags what `ap build` reports, such as a name used twice, or a component that the harness doesn't take.
@@ -461,7 +510,8 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
 fn lint_prints_none_of_what_build_reports() {
     let scratch = Scratch::new("build-reports");
     // Claude Code doesn't take a skill named `synced`, and two lines bring
-    // in the skill `review`.
+    // in the skill `review`, whose body would otherwise repeat.
+    let body = format!("{}\n", paragraph("review", 20));
     scratch.write(&[
         (
             "Agentfile",
@@ -471,8 +521,8 @@ fn lint_prints_none_of_what_build_reports() {
             "kept/synced/SKILL.md",
             &skill_md("synced", &numbered("S", 600)),
         ),
-        ("one/review/SKILL.md", &skill_md("review", "Review it.\n")),
-        ("two/review/SKILL.md", &skill_md("review", "Review it.\n")),
+        ("one/review/SKILL.md", &skill_md("review", &body)),
+        ("two/review/SKILL.md", &skill_md("review", &body)),
     ]);
     let build = scratch.ap(&["build"]);
     assert_eq!(build.status.code(), Some(1), "{build:?}");

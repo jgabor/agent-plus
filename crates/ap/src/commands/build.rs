@@ -297,6 +297,35 @@ pub fn locate(dir: Option<&Path>) -> Result<Located, String> {
     })
 }
 
+/// Where `ap` keeps what it keeps for you, from `HOME` and the XDG
+/// variables.
+pub struct Places {
+    pub home: PathBuf,
+    /// The store's root.
+    pub root: PathBuf,
+    /// The download cache, if there is a place for it.
+    pub cache: Option<PathBuf>,
+}
+
+impl Places {
+    /// Reads the places from the environment. It returns the error `ap
+    /// build` prints when there's no place for the store.
+    pub fn read() -> Result<Places, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let root = ap::store::default_root(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            home.as_deref().map(Path::as_os_str),
+        )
+        .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
+        let home = home.unwrap_or_default();
+        let cache = lock::cache(
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+            Some(home.as_os_str()),
+        );
+        Ok(Places { home, root, cache })
+    }
+}
+
 /// An error or a warning about a line of the Agentfile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -579,13 +608,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         None => dir_name.to_string(),
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let root = ap::store::default_root(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        home.as_deref().map(Path::as_os_str),
-    )
-    .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
-    let home = home.unwrap_or_default();
+    let Places { home, root, cache } = Places::read()?;
 
     // A message about a line of the Agentfile, with what it quotes escaped
     // as approval prompts escape it. So it stays one line, and nothing a
@@ -614,10 +637,6 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         Ok(())
     };
-    let cache = lock::cache(
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        Some(home.as_os_str()),
-    );
     let reading = read(&located, &home, cache.as_deref(), Reach::All, args.update)?;
     let (errors, warnings): (Vec<Finding>, Vec<Finding>) =
         (reading.findings.into_iter()).partition(|finding| finding.level == Level::Error);
@@ -1115,16 +1134,22 @@ impl Resolved {
     }
 
     /// Keeps the errors `found`, which stopped the reading of what an `ap
-    /// lint` rule reads. Reading as `ap build` does keeps none.
+    /// lint` rule reads, each once, as two readers of one line can find the
+    /// same error. Reading as `ap build` does keeps none.
     fn stopped(&mut self, found: &[Error]) {
         if let Reach::All = self.reach {
             return;
         }
-        self.texts.errors.extend(found.iter().map(|error| Finding {
-            line: error.line,
-            level: Level::Error,
-            message: error.message.clone(),
-        }));
+        for error in found {
+            let finding = Finding {
+                line: error.line,
+                level: Level::Error,
+                message: error.message.clone(),
+            };
+            if !self.texts.errors.contains(&finding) {
+                self.texts.errors.push(finding);
+            }
+        }
     }
 
     /// Keeps each of the skills in `texts`, from the instruction on `line`,

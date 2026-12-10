@@ -100,14 +100,24 @@ fn a_text_past_the_size_gets_its_size_finding_and_no_other() {
     let repeated = format!("{}\n\n", paragraph("big", 20));
     let mut big = repeated.repeat(2);
     big.push_str(&"#".repeat(MAX_FILE + 1 - big.len()));
-    let values = [file(3, "./big.md", &big), file(4, "./small.md", &repeated)];
+    let values = [
+        file(3, "./big.md", &big),
+        file(4, "./small.md", &repeated),
+        file(5, "./also.md", &big),
+    ];
     let found = check(&values, b"", &[]);
     assert_eq!(
         found,
-        [warning(
-            3,
-            "system-size: ./big.md is over 1 MiB, the most that `ap lint` reads"
-        )]
+        [
+            warning(
+                3,
+                "system-size: ./also.md is over 1 MiB, the most that `ap lint` reads"
+            ),
+            warning(
+                3,
+                "system-size: ./big.md is over 1 MiB, the most that `ap lint` reads"
+            ),
+        ]
     );
 
     let big = skill_md("big", &big);
@@ -160,13 +170,14 @@ fn duplicate_text_flags_only_the_same_paragraph() {
     assert_eq!(found, []);
 }
 
-/// A paragraph is the same however its lines wrap. The finding has the line
-/// of the later place, and names the first, by the lines of its file, in a
-/// skill counted from the top of its `SKILL.md`.
+/// A paragraph is the same however its lines wrap, and whatever whitespace
+/// is between its words. The finding has the line of the later place, and
+/// names the first, by the lines of its file, in a skill counted from the
+/// top of its `SKILL.md`.
 #[test]
 fn duplicate_text_names_the_first_place_from_the_later_one() {
     let twenty = paragraph("word", 20);
-    let wrapped = twenty.replacen(' ', "\n", 3);
+    let wrapped = twenty.replacen(' ', "\n", 3).replacen(' ', "\u{a0}\t", 1);
     let system = format!("Intro.\n\n{wrapped}\n");
     let review = skill_md("review", &format!("# Review\n\n{twenty}\n"));
     let values = [file(3, "./system.md", &system)];

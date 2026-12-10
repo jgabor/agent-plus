@@ -77,18 +77,18 @@ pub struct Finding {
 /// of the `SYSTEM` text.
 pub fn check(system: &[Value], written: &[u8], skills: &[Skill]) -> Vec<Finding> {
     let mut found = Vec::new();
-    // A value past the size stands for the `SYSTEM` text, which no other
-    // rule reads.
-    let past = system.iter().find(|value| value.text.len() > MAX_FILE);
-    let system = match (system.first(), past) {
-        (Some(first), Some(past)) => {
-            found.push(Finding {
+    // Each value past the size gets a finding, and stands for the `SYSTEM`
+    // text, which no other rule reads.
+    let past = || system.iter().filter(|value| value.text.len() > MAX_FILE);
+    let system = match system.first() {
+        Some(first) if past().next().is_some() => {
+            found.extend(past().map(|past| Finding {
                 line: first.line,
                 message: format!("system-size: {} {}", value_name(past), past_size()),
-            });
+            }));
             &[]
         }
-        (Some(first), None) => {
+        Some(first) => {
             let lines = lines(written);
             if lines > SYSTEM_LINES {
                 found.push(Finding {
@@ -98,7 +98,7 @@ pub fn check(system: &[Value], written: &[u8], skills: &[Skill]) -> Vec<Finding>
             }
             system
         }
-        (None, _) => system,
+        None => system,
     };
     let mut read = Vec::new();
     for skill in skills {
@@ -163,7 +163,7 @@ type Place = (usize, usize, usize);
 /// paragraph of the same one, holds too. The pieces come in the order of
 /// their lines, then of their names, and the finding names the first place
 /// that holds the paragraph. Two paragraphs are the same when their words,
-/// the runs of bytes between whitespace, are the same, so a paragraph
+/// the runs of characters between whitespace, are the same, so a paragraph
 /// wrapped in another place is the same paragraph.
 fn duplicate_text(system: &[Value], skills: &[&Skill]) -> Vec<Finding> {
     let values = system.iter().map(|value| Piece {
@@ -226,10 +226,8 @@ fn paragraphs(text: &[u8], first: usize) -> Vec<(Vec<u8>, usize, usize)> {
     let mut open: Option<(Vec<u8>, usize, usize)> = None;
     for (index, line) in text.split(|byte| *byte == b'\n').enumerate() {
         let number = first + index;
-        let mut words = line
-            .split(u8::is_ascii_whitespace)
-            .filter(|word| !word.is_empty())
-            .peekable();
+        let line = String::from_utf8_lossy(line);
+        let mut words = line.split_whitespace().peekable();
         if words.peek().is_none() {
             found.extend(open.take());
             continue;
@@ -240,7 +238,7 @@ fn paragraphs(text: &[u8], first: usize) -> Vec<(Vec<u8>, usize, usize)> {
             if !joined.is_empty() {
                 joined.push(b' ');
             }
-            joined.extend_from_slice(word);
+            joined.extend_from_slice(word.as_bytes());
         }
     }
     found.extend(open);

@@ -25,6 +25,10 @@
 //!   the length of the PNG in decimal, a newline, and the PNG, or `Agent+
 //!   refused `, the reason, and a newline, or `Agent+ ended` and a newline
 //!   for a connection that ended with no answer.
+//! - `/call`, if present, holds frames that ask the host to call an agent.
+//!   Each goes on a connection of its own, as for `/computer`, and the
+//!   probe sends the answers as stdout, as `/computer` has them, before
+//!   anything else it reads.
 //! - `/after` holds raw bytes to send next.
 //! - `/scan`, if present, sends everything the guest can see of its world, so
 //!   that the host can search it. The guest never learns what is searched for.
@@ -37,7 +41,7 @@
 )]
 
 use guest::linux::{Linux, connect_to_host};
-use guest::protocol::{COMPUTER_PORT, MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
+use guest::protocol::{CALL_PORT, COMPUTER_PORT, MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
 use std::env;
 use std::fmt::Write as _;
@@ -67,6 +71,9 @@ impl Channel for Probe {
             let _ = ToGuest::read(&mut host);
         }
         ask_to_open(&fs::read("/open").unwrap_or_default());
+        if let Ok(frames) = fs::read("/call") {
+            let _ = send_stdout(&mut host, &ask(CALL_PORT, &frames));
+        }
         let drawn = match fs::read("/draw") {
             Ok(screen) => draw(&screen),
             Err(_) => Ok(()),
@@ -74,7 +81,7 @@ impl Channel for Probe {
         let computer = fs::read("/computer").ok();
         let read = drawn.and_then(|()| match (fs::read("/input"), computer) {
             (Ok(input), computer) => read_input(&mut host, &input, computer),
-            (Err(_), Some(requests)) => send_stdout(&mut host, &ask_computer(&requests)),
+            (Err(_), Some(requests)) => send_stdout(&mut host, &ask(COMPUTER_PORT, &requests)),
             (Err(_), None) => Ok(()),
         });
         let _ = match read {
@@ -116,10 +123,10 @@ fn ask_to_open(frames: &[u8]) {
     }
 }
 
-/// Sends each frame in `frames` on a connection of its own to
-/// [`COMPUTER_PORT`], and reads its answer before the next. Returns the
-/// answers, as the module says.
-fn ask_computer(frames: &[u8]) -> Vec<u8> {
+/// Sends each frame in `frames` on a connection of its own to `port`, and
+/// reads its answer before the next. Returns the answers, as the module
+/// says.
+fn ask(port: u32, frames: &[u8]) -> Vec<u8> {
     let mut answers = Vec::new();
     for frame in split_frames(frames) {
         let mut png = Vec::new();
@@ -138,7 +145,7 @@ fn ask_computer(frames: &[u8]) -> Vec<u8> {
                 _ => return b"Agent+ ended\n".to_vec(),
             }
         };
-        match connect_to_host(COMPUTER_PORT) {
+        match connect_to_host(port) {
             Ok(mut host) => {
                 let _ = host.write_all(frame);
                 answers.extend(answer(&mut host));
@@ -197,7 +204,7 @@ fn read_input(host: &mut File, input: &[u8], computer: Option<Vec<u8>>) -> Resul
     let devices = Devices::open()?;
     host.write_all(opened)
         .map_err(|error| format!("can't say the devices are open: {error}"))?;
-    let asking = computer.map(|requests| thread::spawn(move || ask_computer(&requests)));
+    let asking = computer.map(|requests| thread::spawn(move || ask(COMPUTER_PORT, &requests)));
     let mut stdout = devices.read(reports)?.into_bytes();
     if let Some(asking) = asking {
         stdout.extend(asking.join().map_err(|_| "asking the host panicked")?);

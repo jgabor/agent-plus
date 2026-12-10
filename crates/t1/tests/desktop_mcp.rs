@@ -1001,9 +1001,8 @@ fn no_program_the_init_starts_holds_its_connections_to_the_host() {
     assert!(!said.contains("=vsock"), "{said}");
 }
 
-/// SPEC.md's `Agents calling agents` serves the server in every guest. Only
-/// the `desktop` tier serves it until the tools for calling agents come, so
-/// this check holds what every other tier does today, not the contract.
+/// A run with no desktop, whose init isn't told that `POLICY` allows an
+/// agent, offers no tool, so it serves nothing on the server's port.
 #[test]
 fn a_run_with_no_desktop_serves_nothing_on_the_server_s_port() {
     let (status, stdout, stderr) = boot(false, "absent", &[], None);

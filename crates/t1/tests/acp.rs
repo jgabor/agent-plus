@@ -97,6 +97,13 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // An editor that ends its agent sends it a signal, and `ap acp` ends at
     // once, even while its session's process is stopped, and so can't stop
     // the session's run.
+    // The check adopts each process whose parent ends. So `timeout`'s
+    // group, which holds the stopped session's process once `ap acp` has
+    // ended, keeps a parent outside it, and isn't orphaned once `timeout`
+    // ends too: the kernel sends `SIGCONT` to an orphaned group that holds
+    // a stopped process.
+    // SAFETY: the call takes no pointer.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let (mut client, pipe) = start(&mut editor);
     let held = client.new_session("sessions", &project);
     let [_, acp, session] = processes(&client);
@@ -105,8 +112,10 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // The client exits with `ap acp`'s status, as a shell gives it.
     let status = client.end();
     let listed = ps(&scratch, false);
+    let held_still = stopped(session);
     drop(stop);
     assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
+    assert!(held_still, "the session's process went on before `ap ps`");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0][0], held);
     // Once the session's process goes on, it stops the run.

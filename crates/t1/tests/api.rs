@@ -236,12 +236,10 @@ fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
     let stopped = scratch.ap(&["stop", &session]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let status = attach.0.wait().unwrap();
-    let ended = ps(&scratch, true);
-    let row = (ended.iter().find(|row| row[0] == session)).unwrap_or_else(|| panic!("{ended:?}"));
-    assert_eq!(row[3], "exited", "{ended:?}");
+    let code = status.code().unwrap_or_else(|| panic!("{status:?}"));
     assert_eq!(
-        status.code().map(|code| code.to_string()),
-        Some(row[4].clone())
+        ended(&scratch, &session),
+        ["exited".to_owned(), code.to_string()]
     );
     drop(keys);
     client.hang_up();

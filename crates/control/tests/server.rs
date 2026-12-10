@@ -864,7 +864,7 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
     assert_eq!(error_code(&client.read(), json!(3)), INTERNAL);
 }
 
-// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in.
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in, except under OpenCode with no `MODEL` (see [MODEL](#model)).
 #[test]
 fn a_turn_that_needs_a_sign_in_ends_the_run_and_names_where_to_sign_in() {
     let fake = Fake::shared();

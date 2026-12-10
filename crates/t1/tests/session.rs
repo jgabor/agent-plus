@@ -454,7 +454,7 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
-// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in.
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in, except under OpenCode with no `MODEL` (see [MODEL](#model)).
 #[test]
 fn a_session_whose_agent_isn_t_signed_in_ends_and_names_where_to_sign_in() {
     let scratch = scratch("signed-out");

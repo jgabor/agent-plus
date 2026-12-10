@@ -2110,6 +2110,48 @@ mod tests {
         assert_eq!(*host.0.borrow(), [started]);
     }
 
+    // spec(Agents calling agents): The caller can send prompts and read results, but this server gives it no way to change the called agent's configuration.
+    #[test]
+    fn no_tool_that_calls_an_agent_takes_an_argument_that_configures_it() {
+        // Each tool takes names and a prompt, and nothing else.
+        for (tool, arguments, _) in listed(CALLING) {
+            let others: Vec<&String> = (arguments.iter())
+                .filter(|argument| !["agent", "run", "prompt"].contains(&argument.as_str()))
+                .collect();
+            assert!(others.is_empty(), "{tool} takes {others:?}");
+        }
+        // An argument that would configure the called agent, as a run's
+        // options or an Agentfile's lines do, is a tool error, and asks the
+        // host nothing.
+        let host = FakeHost::default();
+        let configures = ["share", "network", "cwd", "env", "model", "mode", "policy"];
+        let tools = [
+            ("start_agent", r#""agent":"a","prompt":"p""#),
+            ("message_agent", r#""run":"r","prompt":"p""#),
+        ];
+        let mut sent = String::new();
+        let mut said = Vec::new();
+        for (id, (setting, (tool, arguments))) in (1..).zip(
+            configures
+                .iter()
+                .flat_map(|setting| tools.map(|tool| (setting, tool))),
+        ) {
+            sent.push_str(&call(
+                id,
+                tool,
+                &format!(r#"{{{arguments},"{setting}":"+"}}"#),
+            ));
+            said.push(format!("{tool} takes no argument named {setting:?}"));
+        }
+        let results = results_offering(&sent, CALLING, &|tool| host.carry_out(tool));
+        assert_eq!(results.len(), said.len());
+        for (result, said) in results.iter().zip(said) {
+            assert_eq!(text(result, &["content", "0", "text"]), said);
+            assert_eq!(text(result, &["isError"]), "true");
+        }
+        assert!(host.0.borrow().is_empty());
+    }
+
     // spec(Agents calling agents): When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the server offers none of these tools, so a model's context holds no tool that can only fail.
     #[test]
     fn when_the_agent_may_call_no_agent_the_server_offers_none_of_the_tools_that_call_one() {

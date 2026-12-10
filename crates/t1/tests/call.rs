@@ -20,7 +20,7 @@ use t1::client::{Client, LINE_WAIT, at, editor, ended, ps, runs_of};
 use t1::os;
 use t1::report::{array, seen, string};
 use t1::scratch::Scratch;
-use t1::server::{self, turn};
+use t1::server::{self, answered, refused, start, start_agent, turn};
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest
@@ -88,41 +88,6 @@ fn called(updates: &[Value]) -> Vec<(String, String)> {
     said
 }
 
-/// Calls `tool` with `arguments` from inside the run `run`, and returns the
-/// text of a result that isn't an error.
-fn answered(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String {
-    let (text, failed) = server::call(scratch, run, tool, arguments);
-    assert!(!failed, "{tool} {arguments}: {text}");
-    text
-}
-
-/// Calls `tool` with `arguments` from inside the run `run`, and returns the
-/// text of a result that is an error.
-fn refused(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String {
-    let (text, failed) = server::call(scratch, run, tool, arguments);
-    assert!(failed, "{tool} {arguments}: {text}");
-    text
-}
-
-/// `start_agent` from inside the run `run`, of `agent` with `prompt`, which
-/// returns the text of its result once the called run's first turn ends.
-fn start_agent(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
-    let arguments = format!(
-        r#"{{"agent":{},"prompt":{}}}"#,
-        json::string(agent),
-        json::string(prompt)
-    );
-    answered(scratch, run, "start_agent", &arguments)
-}
-
-/// Starts a run of `agent` from inside the run `run`, with `prompt`, and
-/// returns the called run's name once its first turn has ended.
-fn start(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
-    let (called, stop, _) = turn(&start_agent(scratch, run, agent, prompt));
-    assert_eq!(stop.as_deref(), Some("end_turn"));
-    called
-}
-
 /// `{"run":"<run>"}`, or with a `prompt` too.
 fn naming(run: &str, prompt: Option<&str>) -> String {
     match prompt {
@@ -164,6 +129,8 @@ fn label(agent: &str, run: &str) -> String {
 // spec(Agents calling agents): A called run's first turn is the caller's prompt, never its own `PROMPT`, as in any session (see [Sessions](#sessions)).
 // spec(POLICY): `ap` decides each call from the `POLICY` you approved for the calling agent's image, never from anything the guest sends.
 // spec(Variables): They expand at run time, from the host environment of the `ap` process that starts the run (see [Agents calling agents](#agents-calling-agents)).
+// spec(Grants): A run that another agent starts never rebuilds (see [Agents calling agents](#agents-calling-agents)).
+// spec(Run): A run that another agent started stays open instead (see [Agents calling agents](#agents-calling-agents)).
 #[test]
 fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
     let scratch = scratch("talk");

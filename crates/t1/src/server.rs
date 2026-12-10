@@ -10,7 +10,7 @@ use crate::scratch::Scratch;
 
 /// What the guest runs to send its first argument to the server, and print
 /// the answer, which ends when the server closes the connection.
-const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 && cat <&3";
+pub const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 && cat <&3";
 
 /// A request to the server with `body` and the header lines in `headers`,
 /// after which it closes the connection.
@@ -57,6 +57,41 @@ pub fn call(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> (Stri
             .get("result")
             .unwrap_or_else(|| panic!("{answered:?}")),
     )
+}
+
+/// Calls `tool` with `arguments` from inside the run `name`, and returns the
+/// text of a result that isn't an error.
+pub fn answered(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> String {
+    let (text, failed) = call(scratch, name, tool, arguments);
+    assert!(!failed, "{tool} {arguments}: {text}");
+    text
+}
+
+/// Calls `tool` with `arguments` from inside the run `name`, and returns the
+/// text of a result that is an error.
+pub fn refused(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> String {
+    let (text, failed) = call(scratch, name, tool, arguments);
+    assert!(failed, "{tool} {arguments}: {text}");
+    text
+}
+
+/// `start_agent` from inside the run `name`, of `agent` with `prompt`, which
+/// returns the text of its result once the called run's first turn ends.
+pub fn start_agent(scratch: &Scratch, name: &str, agent: &str, prompt: &str) -> String {
+    let arguments = format!(
+        r#"{{"agent":{},"prompt":{}}}"#,
+        json::string(agent),
+        json::string(prompt)
+    );
+    answered(scratch, name, "start_agent", &arguments)
+}
+
+/// Starts a run of `agent` from inside the run `name`, with `prompt`, and
+/// returns the called run's name once its first turn has ended.
+pub fn start(scratch: &Scratch, name: &str, agent: &str, prompt: &str) -> String {
+    let (called, stop, _) = turn(&start_agent(scratch, name, agent, prompt));
+    assert_eq!(stop.as_deref(), Some("end_turn"));
+    called
 }
 
 /// The text of a tool's `result`, and whether it is an error.

@@ -20,7 +20,7 @@ desktop. Your real harness configuration is never touched.
 - an egress proxy that enforces network rules and injects secrets
 - a desktop with our own Wayland compositor, Chromium, and computer-use
   tools, shown in a native window
-- adapters for Claude Code, Codex, and OpenCode
+- adapters for Claude Code, Codex, Antigravity, and OpenCode
 - a control API, with an ACP bridge for editors and an in-guest MCP server
   for agents calling agents
 
@@ -228,8 +228,8 @@ costs nothing to use.
 ### One Agentfile, any harness
 
 An Agentfile describes intent, not one harness's file layout. `SYSTEM`
-becomes `CLAUDE.md` for Claude Code, and `AGENTS.md` for Codex and
-OpenCode. A plugin written for one harness is translated for the others.
+becomes `CLAUDE.md` for Claude Code, and `AGENTS.md` for Codex, Antigravity,
+and OpenCode. A plugin written for one harness is translated for the others.
 `AUTH login` maps to whatever file the harness keeps its sign-in in. To try
 the same setup in a different harness, change one line. With OpenCode,
 `AUTH key` and the default closed network also need a `MODEL` that names
@@ -381,13 +381,14 @@ harness the same way.
 The [roadmap issue](https://github.com/jgabor/agent-plus/issues/158) shows how
 far v0.1.0 is, and it updates every night.
 
-- **v0.1.0:** Linux and macOS on Apple Silicon. Claude Code, Codex, and
-  OpenCode. The store, grant approval, copy-on-write shares, network rules,
-  secrets, `AUTH`, `PERSIST`, `PERMISSIONS`, `POLICY`, the desktop (our
-  Wayland compositor, Chromium, and computer-use tools) with a native
-  window, the control API with its ACP bridge, the built-in MCP server for
-  agents calling agents, and run transcripts with their tokens and cost.
-  `ap lint` and `ap check` find wasted context and mistakes before a build.
+- **v0.1.0:** Linux and macOS on Apple Silicon. Claude Code, Codex,
+  Antigravity, and OpenCode. The store, grant approval, copy-on-write
+  shares, network rules, secrets, `AUTH`, `PERSIST`, `PERMISSIONS`,
+  `POLICY`, the desktop (our Wayland compositor, Chromium, and computer-use
+  tools) with a native window, the control API with its ACP bridge, the
+  built-in MCP server for agents calling agents, and run transcripts with
+  their tokens and cost. `ap lint` and `ap check` find wasted context and
+  mistakes before a build.
 - **Next:** Windows, Claude Desktop as a harness, running inside the
   agent's VM, the remote viewer, registries (`ap push` and `ap pull`), and
   approval on first run for pulled images.
@@ -400,6 +401,6 @@ far v0.1.0 is, and it updates every night.
 
 Apache-2.0. The full text is in [LICENSE](LICENSE).
 
-Agent+ is not affiliated with Anthropic, OpenAI, or OpenCode. Claude,
-Claude Code, Codex, ChatGPT, OpenCode, and other names are trademarks of
-their owners.
+Agent+ is not affiliated with Anthropic, OpenAI, Google, or OpenCode.
+Claude, Claude Code, Codex, ChatGPT, Antigravity, Gemini, OpenCode, and
+other names are trademarks of their owners.

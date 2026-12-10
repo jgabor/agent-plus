@@ -252,12 +252,12 @@ fn a_codex_project_cant_change_a_subagents_effort() {
     }
 }
 
-// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` |
-// spec(MODE): | `ask` | reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` |
-// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it | `acceptEdits` | `workspace-write` sandbox, approval `on-request` |
-// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex) | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` |
-// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` |
-// spec(MODE): The adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE): | `ask` | reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE): For Claude Code and Codex, the adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
 #[test]
 fn each_mode_is_set_on_the_command_line() {
     let mut lines = String::new();
@@ -270,7 +270,7 @@ fn each_mode_is_set_on_the_command_line() {
     golden("mode.txt", lines.as_bytes());
 }
 
-// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | What the model's provider sends of it |
 #[test]
 fn a_session_asks_claude_code_for_its_questions_and_its_thinking() {
     let arguments = claude::session_arguments("2.1.94");
@@ -486,12 +486,12 @@ fn codex_plan_mode_gets_the_effort() {
     }
 }
 
-// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` |
-// spec(MODE): | `ask` | reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` |
-// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it | `acceptEdits` | `workspace-write` sandbox, approval `on-request` |
-// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex) | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` |
-// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` |
-// spec(MODE): The adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE): | `ask` | reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE): For Claude Code and Codex, the adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
 // spec(MODE): With `auto`, the adapter turns it on (`sandbox_workspace_write.network_access`), because `NETWORK` already decides what the agent can reach.
 // spec(MODE): With `edit`, it stays off, so Codex asks before commands that need the network.
 // spec(MODE): In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`, which selects the same sandbox, approval policy, and reviewer.
@@ -851,7 +851,7 @@ fn shares(agent: &str) -> (String, Vec<String>) {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): The adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): For Claude Code and Codex, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
 #[test]
 fn every_share_joins_the_claude_workspace() {
@@ -866,7 +866,7 @@ fn every_share_joins_the_claude_workspace() {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): The adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): For Claude Code and Codex, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
 // spec(Run): The Codex adapter marks every share as trusted (`trust_level = "trusted"`), so Codex loads a repository's own configuration, hooks, and rules.
 #[test]
@@ -1100,7 +1100,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     }
 }
 
-// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` |
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` |
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
@@ -1142,7 +1142,7 @@ fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
     assert!(claude::SIGN_IN.contains(&claude::TOKEN));
 }
 
-// spec(AUTH): It can appear once, and the adapter maps `AUTH key` to that harness's own API key, so an `AUTH key` line still works after you change `AGENT`.
+// spec(AUTH): It can appear once, and for Claude Code and Codex, the adapter maps `AUTH key` to that harness's own API key, so an `AUTH key` line still works after you change `AGENT` from one to the other.
 #[test]
 fn auth_appears_once_and_auth_key_works_under_either_harness() {
     for (agent, key) in [("claude", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")] {
@@ -1582,7 +1582,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
 }
 
 // spec(NETWORK): | `https://api.anthropic.com/v1/messages` | allow | harness host |
-// spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host only for `codex`) |
+// spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
 #[test]
 fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
     use agentfile::Harness::{Claude, Codex};
@@ -1766,7 +1766,7 @@ fn plugin_layer(
     listing.into_bytes()
 }
 
-// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): For Claude Code and Codex, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
@@ -2271,7 +2271,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
     lines
 }
 
-// spec(PERSIST): The latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
+// spec(PERSIST): Under Claude Code and Codex, the latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {

@@ -31,7 +31,7 @@ fn methods(sent: &[Value]) -> Vec<&str> {
 }
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
-// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | What the model's provider sends of it |
 // spec(ap acp): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
 // spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 #[test]
@@ -87,8 +87,8 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
     );
 }
 
-// spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
-// spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
+// spec(ap acp): Claude Code and Codex report the agent's text, a tool call's start, and its result.
+// spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends |
 // spec(ap acp): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
 #[test]
 fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
@@ -201,7 +201,7 @@ fn a_running_command_shows_the_end_of_what_it_wrote() {
     assert!(shown.ends_with("éabc"));
 }
 
-// spec(ap acp): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` |
+// spec(ap acp): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `edit`, `write`, and `patch` |
 // spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
 #[test]
 fn apply_patch_gives_a_diff_of_each_file_it_changes() {
@@ -274,7 +274,7 @@ fn apply_patch_gives_a_diff_of_each_file_it_changes() {
     );
 }
 
-// spec(ap acp): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule |
+// spec(ap acp): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 // spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on.
 // spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else.
 // spec(ap acp): Such questions include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
@@ -357,7 +357,7 @@ fn each_answer_to_a_question_reaches_codex() {
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
-// spec(ap acp): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` |
+// spec(ap acp): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
 // spec(ap acp): When the harness ends a turn with an error and goes on running, `session/prompt` answers with an error that holds the harness's message, and the session takes the next prompt.
 #[test]
 fn each_turn_ends_with_its_stop_reason_or_codexs_error() {
@@ -382,7 +382,7 @@ fn each_turn_ends_with_its_stop_reason_or_codexs_error() {
     assert_eq!(interrupts, [Some("turn_2")]);
 }
 
-// spec(ap acp): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on |
+// spec(ap acp): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing |
 // spec(ap acp): Each entry of a plan has the `priority` `medium`, because neither harness gives one.
 #[test]
 fn update_plan_makes_a_plan() {

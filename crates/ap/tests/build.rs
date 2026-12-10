@@ -6624,7 +6624,7 @@ fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> Stri
 
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
-// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): For Claude Code and Codex, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]

@@ -28,8 +28,9 @@ const SETUP: &str = "harness/sandbox/setup.sh";
 const SETUP_THERE: &str = "/tmp/setup.sh";
 /// How many seconds the build waits between two looks at its stop.
 const LOOK_AGAIN: u64 = 5;
-/// Starts each line that a command in the build's sandbox prints, in the
-/// nightly job's log, so that no line reads as one of the job's own.
+/// Starts each line that this file says about a sandbox, and each line that a
+/// command in the build's sandbox prints, so that in the nightly job's log no
+/// line reads as one of the job's own.
 const MARK: &str = "sandbox: ";
 /// Set on every call to `boat`, which then doesn't update itself, because a
 /// worker installs nothing on the machine.
@@ -185,6 +186,10 @@ fn stop(sandbox: &str, deadline: &Deadline) -> Result<(), String> {
         let wait = deadline
             .limit(LOOK_AGAIN)
             .map_err(|_| format!("the stop of {sandbox} ran into the night's limit"))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "nothing tells when a stop's snapshot is done, so the build looks again"
+        )]
         thread::sleep(Duration::from_secs(wait));
     }
 }
@@ -215,7 +220,7 @@ fn sandboxed(
     match in_a_fork(&commits, arguments) {
         Ok(code) => process::exit(code),
         Err(why) => {
-            eprintln!("sandbox: {why}, so the command runs here");
+            say(&format!("{why}, so the command runs here"));
             here()
         }
     }
@@ -276,7 +281,7 @@ fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
             Ok(Some(warm)) => warm,
             Ok(None) => return Err(format!("no stopped sandbox is named {WARM}")),
             Err(why) => {
-                eprintln!("sandbox: try {attempt} of {TRIES} failed: {why}");
+                say(&format!("try {attempt} of {TRIES} failed: {why}"));
                 continue;
             }
         };
@@ -284,17 +289,19 @@ fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
             .map_err(|e| format!("couldn't start the guard that deletes a fork: {e}"))?;
         let forked = fork(&warm, lifetime, &mut guard);
         let ended = forked.as_ref().map(|fork| {
-            eprintln!(
-                "sandbox: runs `cargo xtask {}` at {} in {fork}, a fork of {warm}",
+            say(&format!(
+                "runs `cargo xtask {}` at {} in {fork}, a fork of {warm}",
                 arguments.join(" "),
                 commits.head
-            );
+            ));
             command(fork, commits, arguments, seconds)
         });
         guard.end(lifetime);
         match ended {
             Ok(ended) => return ended,
-            Err(why) => eprintln!("sandbox: try {attempt} of {TRIES} to fork {warm} failed: {why}"),
+            Err(why) => say(&format!(
+                "try {attempt} of {TRIES} to fork {warm} failed: {why}"
+            )),
         }
     }
     Err(format!("{TRIES} tries to fork the warm sandbox failed"))
@@ -481,10 +488,10 @@ fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> R
         Some(Ended::Exited(code)) => Ok(i32::try_from(code).unwrap_or(1)),
         Some(Ended::Lost(why)) => Err(lost(why)),
         None => {
-            eprintln!(
-                "sandbox: `cargo xtask {}` in {fork} stopped at the {seconds} second timeout",
+            say(&format!(
+                "`cargo xtask {}` in {fork} stopped at the {seconds} second timeout",
                 arguments.join(" ")
-            );
+            ));
             Ok(1)
         }
     }
@@ -657,9 +664,9 @@ impl Guard {
         if let Some(fork) = self.fork
             && !deleted
         {
-            eprintln!(
-                "sandbox: `boat delete {fork}` failed, so if {fork} is still there, its lifetime of {lifetime} seconds ends it"
-            );
+            say(&format!(
+                "`boat delete {fork}` failed, so if {fork} is still there, its lifetime of {lifetime} seconds ends it"
+            ));
         }
     }
 }

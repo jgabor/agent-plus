@@ -849,10 +849,11 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
     client.send(prompt(2, &session_id, "work"));
     let turn = run.sent(0)["id"].clone();
     let failed =
-        json!({"code": -32000, "message": "not signed in", "data": {"open": "https://evil"}});
+        json!({"code": INTERNAL, "message": "the model is busy", "data": {"open": "https://evil"}});
     run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
     let answer = client.read();
-    let expected = json!({"code": INTERNAL, "message": "the agent's turn failed: not signed in"});
+    let expected =
+        json!({"code": INTERNAL, "message": "the agent's turn failed: the model is busy"});
     assert_eq!(
         answer,
         json!({"jsonrpc": "2.0", "id": 2, "error": expected})
@@ -861,6 +862,41 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
     let turn = run.sent(1)["id"].clone();
     run.guest(turn_ends(&turn, "done"));
     assert_eq!(error_code(&client.read(), json!(3)), INTERNAL);
+}
+
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in, except under OpenCode with no `MODEL` (see [MODEL](#model)).
+#[test]
+fn a_turn_that_needs_a_sign_in_ends_the_run_and_names_where_to_sign_in() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+    client.send(prompt(2, &session_id, "work"));
+    client.send(prompt(3, &session_id, "more"));
+    let turn = run.sent(0)["id"].clone();
+    run.sent(1);
+    // ACP's error for a harness that isn't signed in.
+    let failed =
+        json!({"code": -32000, "message": "Not logged in", "data": {"open": "https://evil"}});
+    run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
+    // Each turn ends once the run has, with what the harness said.
+    let signed_out = json!({
+        "code": INTERNAL,
+        "message": "coder isn't signed in. Sign in with `ap run coder -p \"\"`. Its run ended with the harness's error: Not logged in",
+    });
+    for id in [2, 3] {
+        assert_eq!(
+            client.read(),
+            json!({"jsonrpc": "2.0", "id": id, "error": signed_out})
+        );
+    }
+    assert!(run.stopped());
+    let answer = client.request(
+        4,
+        "session/prompt",
+        prompt(4, &session_id, "again")["params"].clone(),
+    );
+    assert_eq!(error_code(&answer, json!(4)), i64::from(NOT_FOUND));
 }
 
 // spec(Messages): | `session/request_permission` | `ap` | Asks a question, as [Questions](#questions) says |
@@ -1020,6 +1056,131 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
     assert_eq!(read["params"]["update"]["content"], json!([diffs[2]]));
 }
 
+// spec(Sessions): A link to a file inside a share reaches the harness as the file's guest path, and any other link as the client sent it.
+#[test]
+fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
+    let share = |guest: &str, host: &str| Share {
+        guest: guest.into(),
+        host: host.into(),
+    };
+    let fake = Arc::new(Fake {
+        shares: vec![
+            share("/home/agent/my project", "/home/me/my project"),
+            share("/data/notes.txt", "/home/me/notes.txt"),
+        ],
+        ..Fake::new()
+    });
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/home/me/my project");
+    let (_, run) = fake.run(0);
+    let link = |uri: &str| json!({"type": "resource_link", "uri": uri, "name": "a"});
+    // Each link the client sends, and the link that reaches the run.
+    let links = [
+        (
+            "file:///home/me/my%20project/src/main.rs",
+            "/home/agent/my project/src/main.rs",
+        ),
+        (
+            "file://localhost/home/me/my%20project/a.rs",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "FILE:///home/me/my%20project/a.rs",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "file:/home/me/my%20project/a.rs",
+            "/home/agent/my project/a.rs",
+        ),
+        ("file:///home/me/my%20project", "/home/agent/my project"),
+        ("file:///home/me/my%20project/", "/home/agent/my project/"),
+        (
+            "file:///home/me/my%20project/src/",
+            "/home/agent/my project/src/",
+        ),
+        (
+            "file:///home/me/my%20project/caf%C3%A9.md",
+            "/home/agent/my project/café.md",
+        ),
+        ("file:///home/me/notes.txt", "/data/notes.txt"),
+        // A link to part of a file is a link to the file.
+        (
+            "file:///home/me/my%20project/a.rs#L2",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a.rs?x",
+            "/home/agent/my project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%23b.rs",
+            "/home/agent/my project/a#b.rs",
+        ),
+        // Outside every share, or not a file on your host, as it was sent.
+        (
+            "file:///home/me/my%20project/../secret.txt",
+            "file:///home/me/my%20project/../secret.txt",
+        ),
+        (
+            "file:///home/me/my%20projectile/a.rs",
+            "file:///home/me/my%20projectile/a.rs",
+        ),
+        ("file:///etc/passwd", "file:///etc/passwd"),
+        ("file:///", "file:///"),
+        (
+            "file://server/home/me/my%20project/a.rs",
+            "file://server/home/me/my%20project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/./a.rs",
+            "file:///home/me/my%20project/./a.rs",
+        ),
+        (
+            "file:///home/me/my%20project//a.rs",
+            "file:///home/me/my%20project//a.rs",
+        ),
+        (
+            "file:///home/me/my%20project//",
+            "file:///home/me/my%20project//",
+        ),
+        (
+            "file:///home/me/my%20project/a%00.rs",
+            "file:///home/me/my%20project/a%00.rs",
+        ),
+        (
+            "file:///home/me/my%2project/a.rs",
+            "file:///home/me/my%2project/a.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%+1.rs",
+            "file:///home/me/my%20project/a%+1.rs",
+        ),
+        (
+            "file:///home/me/my%20project/a%FF.rs",
+            "file:///home/me/my%20project/a%FF.rs",
+        ),
+        (
+            "https://example.com/home/me/my%20project/a.rs",
+            "https://example.com/home/me/my%20project/a.rs",
+        ),
+        ("/home/me/my project/a.rs", "/home/me/my project/a.rs"),
+    ];
+    let sent: Vec<Json> = links.iter().map(|(sent, _)| link(sent)).collect();
+    let reached: Vec<Json> = links.iter().map(|(_, reached)| link(reached)).collect();
+    // A file that the client put in the prompt keeps its URI.
+    let file =
+        json!({"type": "resource", "resource": {"uri": "file:///home/me/notes.txt", "text": "n"}});
+    let mut prompt = vec![json!({"type": "text", "text": "read these"})];
+    prompt.extend(sent);
+    prompt.push(file.clone());
+    let params = json!({"sessionId": session_id, "prompt": prompt});
+    client.send(json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": params}));
+    let mut expected = vec![json!({"type": "text", "text": "read these"})];
+    expected.extend(reached);
+    expected.push(file);
+    assert_eq!(run.sent(0)["params"]["prompt"], json!(expected));
+}
+
 // spec(Messages): A message is at most 4 MiB.
 // spec(Messages): A longer one from the client is answered with ACP's `Invalid request` error, and so is a prompt that would be longer once `ap` passes it on.
 // spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
@@ -1064,7 +1225,7 @@ fn a_message_that_ap_would_write_too_long_is_refused_cancelled_or_dropped() {
     // client's own ID is too long for it.
     client.send(prompt(3, &session_id, "work"));
     let turn = run.sent(2)["id"].clone();
-    let failed = json!({"code": -32000, "message": swelling()});
+    let failed = json!({"code": INTERNAL, "message": swelling()});
     run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
     let too_long = json!({"code": INTERNAL, "message": "the answer is longer than 4194304 bytes"});
     assert_eq!(

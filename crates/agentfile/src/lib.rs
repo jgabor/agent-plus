@@ -36,7 +36,7 @@ pub use secrets::{Auth, Env, Part, Reserved, Secret, Secrets, is_variable_name, 
 mod settings;
 pub use settings::{Agent, Compression, Effort, Harness, Mode, Os, Settings};
 mod sources;
-pub use sources::{Add, Form, Mcp, Plugin, Remote, Repo, Skill, Source, Sources};
+pub use sources::{Add, Form, Mcp, Plugin, Remote, Repo, Skill, Source, Sources, percent_decoded};
 mod text;
 
 use std::collections::HashMap;

@@ -234,6 +234,7 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
             Err("API Error: 529 Overloaded".to_string()),
             Err("Reached maximum number of turns (3)".to_string()),
             Ok(StopReason::EndTurn),
+            Err("Not logged in · Please run /login".to_string()),
         ]
     );
     let interrupts = (to_claude("stops").iter())

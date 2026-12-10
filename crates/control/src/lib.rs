@@ -12,7 +12,10 @@
 //! a prompt, and drops every other message. It writes the fields that it
 //! owns over what the guest sent: the session's ID, and the host path of a
 //! file inside a share. A guest path outside every share is never given as a
-//! file's location.
+//! file's location. The other way, a prompt's link to a file inside a share
+//! reaches the run as the file's guest path. A turn that fails with ACP's
+//! error for an agent that isn't signed in stops the run, and each of its
+//! turns ends once the run has, with an error that says where you sign in.
 //!
 //! [`Connection`] decides what each message does, and does no I/O. It returns
 //! [`Effect`]s, which `serve` carries out with no lock held, and it writes
@@ -323,6 +326,8 @@ pub struct Connection<'a, R> {
 
 struct Session<R> {
     run: Arc<R>,
+    /// The agent that the session runs.
+    agent: String,
     cwd: String,
     shares: Vec<Share>,
     /// The prompts sent to the run, by the ID of the request to it.
@@ -332,6 +337,9 @@ struct Session<R> {
     questions: BTreeMap<i64, Id>,
     /// The `session/close` requests, which are answered once the run ends.
     closes: Vec<Id>,
+    /// The error that answers each prompt once the run ends, when `ap`
+    /// stopped it because the agent isn't signed in.
+    signed_out: Option<String>,
 }
 
 struct Prompt {
@@ -474,11 +482,13 @@ impl<'a, R> Connection<'a, R> {
         let run = Arc::new(started.run);
         let session = Session {
             run: run.clone(),
+            agent: start.agent,
             cwd: start.cwd,
             shares: started.shares,
             prompts: BTreeMap::new(),
             questions: BTreeMap::new(),
             closes: Vec::new(),
+            signed_out: None,
         };
         self.sessions.insert(started.name.clone(), session);
         let session_id = started.name.clone();
@@ -503,7 +513,7 @@ impl<'a, R> Connection<'a, R> {
         let sent = next(&mut self.sent);
         let request = Request::Prompt {
             session_id: session_id.to_string(),
-            prompt,
+            prompt: in_guest(prompt, &session.shares),
         };
         let Ok(line) = (Message::Request {
             id: Id::Number(sent),
@@ -644,6 +654,16 @@ impl<'a, R> Connection<'a, R> {
                         let why = format!("the agent's answer to the prompt is refused: {}", why.0);
                         error(Error::INTERNAL, why)
                     }),
+                    (false, Err(failed)) if failed.code == Error::AUTH_REQUIRED => {
+                        // The turn ends once the run has.
+                        let agent = &session.agent;
+                        session.signed_out = Some(format!(
+                            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {}",
+                            failed.message
+                        ));
+                        session.prompts.insert(sent, prompt);
+                        return vec![Effect::Stop(session.run.clone())];
+                    }
                     (false, Err(failed)) => Err(error(
                         Error::INTERNAL,
                         format!("the agent's turn failed: {}", failed.message),
@@ -662,15 +682,14 @@ impl<'a, R> Connection<'a, R> {
         let Some(session) = self.sessions.remove(session_id) else {
             return Vec::new();
         };
+        let ended =
+            (session.signed_out).unwrap_or_else(|| format!("the session's run ended: {why}"));
         let prompts = session.prompts.into_values().map(|prompt| {
             let answered = match prompt.cancelled {
                 true => Ok(Answer::Prompt {
                     stop_reason: StopReason::Cancelled,
                 }),
-                false => Err(error(
-                    Error::INTERNAL,
-                    format!("the session's run ended: {why}"),
-                )),
+                false => Err(error(Error::INTERNAL, ended.clone())),
             };
             answer(prompt.id, answered)
         });
@@ -778,6 +797,57 @@ fn refused(refusal: Refusal) -> String {
     }
 }
 
+/// `prompt`, with each link to a file inside a share at the file's guest
+/// path. A link to any other file, or to anything else, is left as it is.
+fn in_guest(prompt: Vec<Content>, shares: &[Share]) -> Vec<Content> {
+    let in_guest = |content| match content {
+        Content::Link {
+            uri,
+            name,
+            mime_type,
+            size,
+        } => Content::Link {
+            uri: (file_path(&uri).and_then(|path| guest_path(&path, shares))).unwrap_or(uri),
+            name,
+            mime_type,
+            size,
+        },
+        other => other,
+    };
+    prompt.into_iter().map(in_guest).collect()
+}
+
+/// The path of the file on your host that `uri` names, a `file:` URI with
+/// no host but `localhost`, as RFC 8089 has it. Its query and fragment are
+/// left off, and each escape in its path is decoded, as RFC 3986 says.
+/// `None` when an escape is broken, or decodes to bytes that aren't UTF-8.
+pub fn file_path(uri: &str) -> Option<String> {
+    let scheme = uri.get(..5)?;
+    if !scheme.eq_ignore_ascii_case("file:") {
+        return None;
+    }
+    let rest = &uri[5..];
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let path = match rest.strip_prefix("//") {
+        Some(after) => {
+            let (host, path) = after.split_at(after.find('/')?);
+            (host.is_empty() || host.eq_ignore_ascii_case("localhost")).then_some(path)?
+        }
+        None => rest.strip_prefix('/').map(|_| rest)?,
+    };
+    agentfile::percent_decoded(path)
+}
+
+/// The guest path of `path`, a host path, as [`across`] gives it. The path
+/// of a directory that ends with `/` keeps it.
+fn guest_path(path: &str, shares: &[Share]) -> Option<String> {
+    let (path, slash) = match path.strip_suffix('/') {
+        Some(directory) if !directory.is_empty() => (directory, "/"),
+        _ => (path, ""),
+    };
+    across(path, shares, |share| (&share.host, &share.guest)).map(|guest| guest + slash)
+}
+
 /// `update`, with each file's guest path made its host path, and with no file
 /// outside every share.
 fn on_host(update: SessionUpdate, shares: &[Share]) -> SessionUpdate {
@@ -827,19 +897,30 @@ fn contents(content: Vec<ToolContent>, shares: &[Share]) -> Vec<ToolContent> {
     content.into_iter().filter_map(on_host).collect()
 }
 
-/// The host path of `path`, a guest path, if it is absolute, has no `.`,
-/// `..`, or empty name in it, nor a NUL, and is inside a share.
+/// The host path of `path`, a guest path, as [`across`] gives it.
 fn host_path(path: &str, shares: &[Share]) -> Option<String> {
+    across(path, shares, |share| (&share.guest, &share.host))
+}
+
+/// `path`, on the side of a share that `sides` gives first, at its place on
+/// the other side, if it is absolute, has no `.`, `..`, or empty name in
+/// it, nor a NUL, and is inside a share.
+fn across(
+    path: &str,
+    shares: &[Share],
+    sides: fn(&Share) -> (&PathBuf, &PathBuf),
+) -> Option<String> {
     let mut names = path.strip_prefix('/')?.split('/');
     if names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0')) {
         return None;
     }
     shares.iter().find_map(|share| {
-        let inside = Path::new(path).strip_prefix(&share.guest).ok()?;
-        let host = match inside.as_os_str().is_empty() {
-            true => share.host.clone(),
-            false => share.host.join(inside),
+        let (from, to) = sides(share);
+        let inside = Path::new(path).strip_prefix(from).ok()?;
+        let across = match inside.as_os_str().is_empty() {
+            true => to.clone(),
+            false => to.join(inside),
         };
-        host.into_os_string().into_string().ok()
+        across.into_os_string().into_string().ok()
     })
 }

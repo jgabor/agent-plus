@@ -70,5 +70,21 @@ codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId"
 codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_6","item":{"type":"agentMessage","moderation":null,"id":"msg_6","text":"6","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
 codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_6","rootTurnId":"turn_6","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
   to host: {"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}
+# A turn that fails because Codex isn't signed in, which its model's provider answered with HTTP's 401, ends with ACP's error for that.
+host> {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Seven"}]}}
+  to codex: {"id":9,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Seven","text_elements":[]}]}}
+codex> {"id":9,"result":{"turn":{"id":"turn_7","rootTurnId":"turn_7","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_7","rootTurnId":"turn_7","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"error","params":{"error":{"message":"Reconnecting... 1/5","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":401}},"additionalDetails":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1","misalignment":null},"willRetry":true,"threadId":"thr_1","turnId":"turn_7"}}
+codex> {"method":"thread/status/changed","params":{"threadId":"thr_1","status":{"type":"systemError"}}}
+codex> {"method":"error","params":{"error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}},"additionalDetails":null,"misalignment":null},"willRetry":false,"threadId":"thr_1","turnId":"turn_7"}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_7","rootTurnId":"turn_7","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}},"additionalDetails":null,"misalignment":null},"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: c1, request id: req_1"}}
+# So does one that Codex says is unauthorized.
+host> {"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Eight"}]}}
+  to codex: {"id":10,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Eight","text_elements":[]}]}}
+codex> {"id":10,"result":{"turn":{"id":"turn_8","rootTurnId":"turn_8","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_8","rootTurnId":"turn_8","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"unauthorized","codexErrorInfo":"unauthorized","additionalDetails":null,"misalignment":null},"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":8,"error":{"code":-32000,"message":"unauthorized"}}
 host>
   end

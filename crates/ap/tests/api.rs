@@ -225,6 +225,60 @@ fn line(value: &Value) -> String {
     json::line(value).unwrap()
 }
 
+// spec(ap api): `ap api` serves the control API on a local socket.
+// spec(ap api): The control API is the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), at its stable version 1, with methods of `ap`'s own for what ACP lacks.
+// spec(ap api): Building, `ap diff`, `ap apply`, `ap discard`, and `ap secret` aren't part of it, and stay commands.
+#[test]
+fn ap_api_serves_acp_version_1_with_ap_s_own_methods_and_leaves_the_rest_to_commands() {
+    let scratch = Scratch::new("acp", true);
+    let api = Api::start(&scratch);
+    // A Unix socket, which only a process on this host can connect to.
+    let metadata = fs::metadata(&api.socket).unwrap();
+    assert!(metadata.file_type().is_socket(), "{metadata:?}");
+    // Connected, the client settled version 1 with `initialize`, as ACP has
+    // it, and a later version asked for settles on 1 too.
+    let mut client = api.connect();
+    let answer = client.request("initialize", r#"{"protocolVersion":2}"#);
+    let offered = answer.get("result").unwrap_or_else(|| panic!("{answer:?}"));
+    let version = offered.get("protocolVersion");
+    assert_eq!(version.map(line).as_deref(), Some("1"), "{answer:?}");
+    // ACP lists neither your agents nor your runs, so `ap` names its own
+    // methods for them, and answers each.
+    let named = (offered.get("agentCapabilities")).and_then(|offers| offers.get("_meta"));
+    assert_eq!(
+        named.map(line).as_deref(),
+        Some(r#"{"ap/agents":true,"ap/runs":true}"#)
+    );
+    assert_eq!(line(&client.result("_ap/agents")), r#"{"agents":[]}"#);
+    assert_eq!(line(&client.result("_ap/runs")), r#"{"runs":[]}"#);
+    for method in [
+        "_ap/build",
+        "_ap/update",
+        "_ap/diff",
+        "_ap/apply",
+        "_ap/discard",
+        "_ap/secret",
+        "_ap/secrets",
+    ] {
+        let answer = client.request(method, "{}");
+        let code = (answer.get("error")).and_then(|error| error.get("code"));
+        assert_eq!(code.map(line).as_deref(), Some("-32601"), "{answer:?}");
+    }
+    // They stay commands of `ap`.
+    let usage = scratch.ap(&[]);
+    let usage = String::from_utf8(usage.stderr).unwrap();
+    for command in ["build", "update", "diff", "apply", "discard", "secret"] {
+        let listed = (usage.lines()).any(|listed| {
+            let listed = listed.trim_start_matches("usage:").trim_start();
+            listed
+                .strip_prefix("ap ")
+                .and_then(|rest| rest.split(' ').next())
+                == Some(command)
+        });
+        assert!(listed, "{command}: {usage}");
+    }
+}
+
 // spec(The socket): `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the store.
 // spec(The socket): Only you can read and write the socket.
 // spec(The socket): It prints the socket's path on standard output, and runs in the foreground until you end it.

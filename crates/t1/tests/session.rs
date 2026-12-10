@@ -320,6 +320,7 @@ fn answering_listener() -> u16 {
 // spec(ap ps): A session (see [ap api](#ap-api)) is listed as any run is.
 // spec(ap logs): A session's log holds each turn's prompt, with each of its lines started by `> `, then the agent's text, and a line for each tool call, which reads `tool: <title> (<status>)` with the call's last status in ACP's words, such as `completed`.
 // spec(ap logs): `ap logs` writes it to standard output.
+// spec(What `ap` leaves out of ACP): An agent's files and commands stay in its VM.
 #[test]
 fn a_session_takes_turns_in_a_copy_of_its_cwd_until_it_closes() {
     let scratch = scratch("turns");
@@ -453,6 +454,37 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
+// spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, and names `ap run <agent> -p ""`, where you sign in, except under OpenCode with no `MODEL` (see [MODEL](#model)).
+#[test]
+fn a_session_whose_agent_isn_t_signed_in_ends_and_names_where_to_sign_in() {
+    let scratch = scratch("signed-out");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(&scratch);
+    let session = client.session("sessions", &project);
+    let id = client.prompt(&session, "signed-in");
+    let (_, answer) = client.answer(id);
+    let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+    assert!(
+        message.starts_with("sessions isn't signed in. "),
+        "{message}"
+    );
+    assert!(
+        message.contains("Sign in with `ap run sessions -p \"\"`."),
+        "{message}"
+    );
+    // The harness's own error, as the fake says it the way Claude Code does.
+    assert!(
+        message.ends_with(": Not logged in · Please run /login"),
+        "{message}"
+    );
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+    let later = client.prompt(&session, "say again");
+    let (_, answer) = client.answer(later);
+    assert!(answer.get("error").is_some(), "{answer:?}");
+}
+
 // spec(Sessions): Where the Agentfile already shares `cwd`, its own share and mode stand, and the harness starts in that share.
 // spec(Sessions): A `cwd` inside a directory that the Agentfile shares is shared already, and the harness starts at its place in the innermost such share.
 #[test]
@@ -485,6 +517,7 @@ fn a_session_in_a_directory_that_the_agentfile_shares_starts_in_that_share() {
 const SHARING: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nSHARE data /data\n";
 
 // spec(Grants): A session asks its control API client instead (see [Questions](#questions)).
+// spec(Questions): Three questions reach the client as ACP's `session/request_permission`.
 // spec(Questions): | A grant that needs approval at a run's start, such as a share that now resolves somewhere new (see [Grants](#grants)) | In the session's first turn, before the VM starts |
 // spec(Questions): For a grant or a URL, `ap` names a tool call of its own, whose title shows what is asked, escaped as approval prompts are.
 // spec(Questions): A grant's question offers `allow_always` and `reject_once`, because a grant approved at a run's start is added to the Agentfile's approval.
@@ -560,6 +593,7 @@ fn a_share_that_resolves_somewhere_new_is_asked_about_in_the_first_turn() {
     );
 }
 
+// spec(Questions): Three questions reach the client as ACP's `session/request_permission`.
 // spec(Questions): | The guest's request to open a URL (see [Run](#run)) | When the guest asks |
 // spec(Questions): For a grant or a URL, `ap` names a tool call of its own, whose title shows what is asked, escaped as approval prompts are.
 // spec(Questions): A URL's question offers `allow_once` and `reject_once`.
@@ -614,4 +648,126 @@ fn a_url_the_guest_asks_to_open_opens_on_yes_and_its_callback_reaches_the_guest(
         Some("end_turn"),
         "{answer:?}"
     );
+}
+
+/// The `file:` URI of `path`, with each byte of it escaped but a `/` and
+/// those that a URI leaves unreserved.
+fn file_uri(path: &Path) -> String {
+    let mut uri = "file://".to_owned();
+    for byte in path.as_os_str().as_encoded_bytes() {
+        match byte.is_ascii_alphanumeric() || b"-._~/".contains(byte) {
+            true => uri.push(char::from(*byte)),
+            false => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
+}
+
+// spec(Sessions): A prompt takes text, links to files, and files that the client put in it, which reach the harness as text.
+// spec(Sessions): A link to a file inside a share reaches the harness as the file's guest path, and any other link as the client sent it.
+#[test]
+fn a_prompt_s_text_links_and_files_reach_the_harness_as_text() {
+    let scratch = scratch("prompt");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("my project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("seen.txt"), "on your host\n").unwrap();
+    let mut client = Client::start(&scratch);
+    let session = client.session("sessions", &project);
+
+    let elsewhere = file_uri(&scratch.root.join("elsewhere.txt"));
+    let notes = file_uri(&project.join("notes.md"));
+    let link = |uri: &str| {
+        format!(
+            r#"{{"type":"resource_link","uri":{},"name":"a"}}"#,
+            json::string(uri)
+        )
+    };
+    let prompt = [
+        r#"{"type":"text","text":"read these"}"#.to_owned(),
+        link(&file_uri(&project.join("seen.txt"))),
+        link(&elsewhere),
+        link("https://example.com/notes"),
+        format!(
+            r#"{{"type":"resource","resource":{{"uri":{},"text":"held by the client"}}}}"#,
+            json::string(&notes)
+        ),
+    ];
+    let params = format!(
+        r#"{{"sessionId":{},"prompt":[{}]}}"#,
+        json::string(&session),
+        prompt.join(","),
+    );
+    let id = client.request("session/prompt", &params);
+    let (updates, answer) = client.answer(id);
+    let reason = at(&answer, &["result", "stopReason"]);
+    assert_eq!(reason.as_deref(), Some("end_turn"), "{answer:?}");
+    // The harness got one block of text each, which it reports a line each.
+    assert_eq!(
+        string(&report(&updates), &["prompt"]),
+        format!(
+            "read these\n/home/agent/my project/seen.txt\n{elsewhere}\nhttps://example.com/notes\n\
+             <context ref=\"{notes}\">\nheld by the client\n</context>"
+        )
+    );
+}
+
+/// A Claude Code agent that reaches nothing, whose harness edits its files
+/// without asking, and asks before it runs a command.
+const EDITING: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nMODE edit\n";
+
+// spec(MODE): In a session (see [ap api](#ap-api)), the adapter sets the mode as it does for any run, and what the harness would ask you in its own interface, it asks the client (see [Questions](#questions)).
+// spec(Questions): Three questions reach the client as ACP's `session/request_permission`.
+// spec(Questions): | A request by the harness under [`MODE`](#mode) | When the harness asks |
+// spec(Questions): A harness's request names the harness's own tool call.
+// spec(Questions): A harness's offers what the harness does.
+#[test]
+fn what_the_harness_asks_under_its_mode_reaches_the_client_about_its_own_tool_call() {
+    let scratch = scratch("ask");
+    scratch.build("editing", EDITING);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let in_mode = |seen: &str| {
+        let arguments = array(seen, &["arguments"]);
+        (arguments.windows(2)).any(|pair| pair == ["--permission-mode", "acceptEdits"])
+    };
+    // A run that isn't a session has its harness in that mode.
+    let headless = scratch.ap(&["run", "editing", "-p", "say what you see"]);
+    assert_eq!(headless.status.code(), Some(0), "{headless:?}");
+    assert!(in_mode(&String::from_utf8(headless.stdout).unwrap()));
+
+    let mut client = Client::start(&scratch);
+    let session = client.session("editing", &project);
+    for (chosen, heard) in [("allow_once", "allowed"), ("reject_once", "rejected")] {
+        let step = "ask to run make";
+        let id = client.prompt(&session, step);
+        let mut before = Vec::new();
+        let question = loop {
+            let message = client.next();
+            if at(&message, &["method"]).as_deref() == Some("session/request_permission") {
+                break message;
+            }
+            before.push(message);
+        };
+        assert!(in_mode(&report(&before)), "{before:?}");
+        // The question is about the tool call that the harness started.
+        let started = (before.iter())
+            .find(|update| {
+                at(update, &["params", "update", "sessionUpdate"]).as_deref() == Some("tool_call")
+            })
+            .unwrap_or_else(|| panic!("{before:?}"));
+        let call = at(started, &["params", "update", "toolCallId"]);
+        assert!(call.is_some(), "{started:?}");
+        assert_eq!(at(&question, &["params", "toolCall", "toolCallId"]), call);
+        // Claude Code asks to allow the call once or to reject it, and
+        // suggests no rule that would allow it always.
+        let options = r#"[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]"#;
+        assert_eq!(asked(&question), (step.to_owned(), options.to_owned()));
+        client.choose(&question, chosen);
+        let (updates, answer) = client.answer(id);
+        let reason = at(&answer, &["result", "stopReason"]);
+        assert_eq!(reason.as_deref(), Some("end_turn"), "{answer:?}");
+        let ended = json::text(updates.last().unwrap(), Layout::Compact);
+        assert!(ended.contains(&format!("{heard} to run make")), "{ended}");
+    }
 }

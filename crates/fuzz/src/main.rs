@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 39] = [
+const TARGETS: [Target; 40] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1933,6 +1933,55 @@ const TARGETS: [Target; 39] = [
         ],
     },
     Target {
+        name: "file-link",
+        check: |input| {
+            same_file_path(input, control::file_path(input).as_deref());
+        },
+        corpus: &[
+            "",
+            "file:///home/me/my%20project/a.rs",
+            "file://localhost/home/me/caf%C3%A9.md",
+            "FILE:/home/me/a.rs#L2?x",
+            "file:///a%2F..%2Fb?q=%zz",
+            "file:///a%+1",
+            "file:///a%FF",
+            "file://server/a",
+            "file:a",
+            "file:///home/me/a b/é.md",
+            "file:///app/[id].tsx",
+            "file:///a#b#c",
+        ],
+        words: &[
+            "file:",
+            "FILE:",
+            "//",
+            "localhost",
+            "LocalHost",
+            "server",
+            "/",
+            "%",
+            "%2",
+            "%20",
+            "%2F",
+            "%2e",
+            "%25",
+            "%23",
+            "%3F",
+            "%C3%A9",
+            "%FF",
+            "%00",
+            "%+1",
+            "?",
+            "#",
+            "@",
+            ":80",
+            "[",
+            "]",
+            " ",
+            "é",
+        ],
+    },
+    Target {
         name: "marketplace",
         check: |input| {
             marketplace_input(input);
@@ -2739,6 +2788,62 @@ fn callback_input(input: &str) -> bool {
         Err(_) => assert_ne!(input.len(), 2, "{input:?}"),
     }
     ours.is_some()
+}
+
+/// Whether `ours`, the host path that `ap` reads from `uri`, a link that a
+/// client sent, is the one iri-string reads: the path of a `file:` URI with
+/// no host but `localhost`, which starts with `/`, with each escape decoded.
+/// A path that decodes to bytes that aren't UTF-8 is none. Text that a URI
+/// can't hold where it is, such as a space, a `[` in a path, or a second
+/// `#`, reads as its escape would. Where iri-string
+/// refuses `uri` even so, `ap` never reads past a broken escape in the path.
+fn same_file_path(uri: &str, ours: Option<&str>) {
+    use iri_string::percent_encode::decode::decode_whatwg_bytes;
+    use iri_string::types::UriReferenceStr;
+    // RFC 3986 allows these in a path, a query, and a fragment, and `%`
+    // starts an escape. Only the first `#` starts the fragment.
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+,;=%".contains(&b);
+    let mut fragment = false;
+    let escaped: String = (uri.bytes())
+        .map(|b| {
+            let kept = allowed(b) && !(fragment && b == b'#');
+            fragment |= b == b'#';
+            match kept {
+                true => char::from(b).to_string(),
+                false => format!("%{b:02X}"),
+            }
+        })
+        .collect();
+    let Ok(parsed) = UriReferenceStr::new(&escaped) else {
+        let path = uri.split(['?', '#']).next().unwrap_or_default();
+        let broken = path.match_indices('%').any(|(at, _)| {
+            let hex = path.as_bytes().get(at + 1..at + 3);
+            !hex.is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        });
+        assert!(
+            !broken || ours.is_none(),
+            "{uri:?}: control read {ours:?} past a broken escape"
+        );
+        return;
+    };
+    let file = parsed
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file"));
+    let local = parsed
+        .authority_str()
+        .is_none_or(|host| host.is_empty() || host.eq_ignore_ascii_case("localhost"));
+    let path = parsed.path_str();
+    let theirs = (file && local && path.starts_with('/'))
+        .then(|| {
+            decode_whatwg_bytes(path.as_bytes())
+                .into_bytes()
+                .into_owned()
+        })
+        .and_then(|decoded| String::from_utf8(decoded).ok());
+    assert!(
+        ours == theirs.as_deref(),
+        "{uri:?}: control {ours:?}, iri-string {theirs:?}"
+    );
 }
 
 /// Whether `ours`, the callback `ap` reads in `input`, is the one it should
@@ -7114,6 +7219,70 @@ mod tests {
             .map(|input| callback_input(input))
             .collect();
         assert_eq!(named, [false, true, true, true, false, false, false]);
+    }
+
+    #[test]
+    fn the_file_link_corpus_reads_as_iri_string_reads_it() {
+        let target = TARGETS.iter().find(|target| target.name == "file-link");
+        let target = target.unwrap();
+        target.corpus.iter().for_each(|uri| (target.check)(uri));
+        let read: Vec<Option<String>> = (target.corpus.iter())
+            .map(|uri| control::file_path(uri))
+            .collect();
+        let path = |path: &str| Some(path.to_string());
+        assert_eq!(
+            read,
+            [
+                None,
+                path("/home/me/my project/a.rs"),
+                path("/home/me/café.md"),
+                path("/home/me/a.rs"),
+                path("/a/../b"),
+                None,
+                None,
+                None,
+                None,
+                path("/home/me/a b/é.md"),
+                path("/app/[id].tsx"),
+                path("/a"),
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_read_from_a_host_with_a_space_is_found() {
+        same_file_path("file://my host/a", Some("/a"));
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_decoded_differently_is_found() {
+        same_file_path("file:///a%2Fb", Some("/a%2Fb"));
+    }
+
+    #[test]
+    #[should_panic(expected = "past a broken escape")]
+    fn a_file_path_read_past_a_broken_escape_is_found() {
+        same_file_path("file:///a%+1", Some("/a\u{1}"));
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_read_from_another_host_is_found() {
+        same_file_path("file://server/a", Some("/a"));
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_misread_around_a_bracket_is_found() {
+        same_file_path("file:///app/[id].tsx", Some("/app/id.tsx"));
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_read_past_the_fragment_is_found() {
+        same_file_path("file:///a#b#c", Some("/a#b"));
     }
 
     #[test]

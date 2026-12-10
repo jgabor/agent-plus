@@ -22,7 +22,9 @@
 //! only the end says what `Write` replaced. A call to `TodoWrite`, `TaskCreate`, or `TaskUpdate`
 //! becomes a `plan` instead, once it succeeds, with each entry's priority
 //! `medium`. A `result` answers the prompt with its stop reason, or with an
-//! error that holds Claude Code's message.
+//! error that holds Claude Code's message. That error is ACP's for an agent
+//! that isn't signed in when Claude Code said, in the turn, that it couldn't
+//! sign in.
 //!
 //! Claude Code's question about a tool call becomes a
 //! `session/request_permission`, and the host's answer becomes Claude
@@ -42,6 +44,7 @@ use acp::{
 };
 use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
+use std::mem;
 
 /// The tools whose calls make a plan, and are no tool call of their own.
 const PLAN_TOOLS: [&str; 3] = ["TodoWrite", "TaskCreate", "TaskUpdate"];
@@ -66,6 +69,9 @@ pub struct Claude {
     queued: VecDeque<(Id, Vec<u8>)>,
     /// The prompt whose turn runs, and whether the host cancelled it.
     turn: Option<(Id, bool)>,
+    /// Whether Claude Code said, since the last turn ended, that it couldn't
+    /// sign in.
+    signed_out: bool,
     /// The tool calls of the turn that haven't ended, by Claude Code's ID.
     calls: BTreeMap<String, Call>,
     /// Claude Code's questions that the host hasn't answered, by the ID of
@@ -102,6 +108,7 @@ impl Claude {
             lines: Lines::new(),
             queued: VecDeque::new(),
             turn: None,
+            signed_out: false,
             calls: BTreeMap::new(),
             asked: BTreeMap::new(),
             sent: 0,
@@ -213,6 +220,7 @@ impl Claude {
         };
         match string(&message, "type") {
             Some("assistant") => {
+                self.signed_out |= string(&message, "error") == Some("authentication_failed");
                 // A subagent's text and thinking are its own, and only its
                 // tool calls are the turn's.
                 let main = matches!(message.get("parent_tool_use_id"), None | Some(Value::Null));
@@ -342,6 +350,7 @@ impl Claude {
     /// and the next prompt.
     fn finished(&mut self, result: &Value) -> Vec<Out> {
         self.calls.clear();
+        let signed_out = mem::take(&mut self.signed_out);
         let Some((id, cancelled)) = self.turn.take() else {
             return Vec::new();
         };
@@ -350,7 +359,7 @@ impl Claude {
             _ if cancelled => Ok(StopReason::Cancelled),
             Some("max_tokens") => Ok(StopReason::MaxTokens),
             Some("refusal") => Ok(StopReason::Refusal),
-            _ if failed => Err(failure(result)),
+            _ if failed => Err(failure(result, signed_out)),
             _ => Ok(StopReason::EndTurn),
         };
         let mut sent: Vec<Out> = answer(id, stopped).into_iter().collect();
@@ -553,8 +562,9 @@ fn task_id(id: &Value) -> Option<String> {
 }
 
 /// The message of a `result` that ended a turn with an error, as the Agent
-/// SDK reads it.
-fn failure(result: &Value) -> Error {
+/// SDK reads it, in ACP's error for an agent that isn't signed in when
+/// `signed_out` says that it isn't.
+fn failure(result: &Value, signed_out: bool) -> Error {
     let errors = (result.get("errors").and_then(Value::as_array)).map(|errors| {
         let errors = errors.iter().filter_map(Value::as_str);
         errors.collect::<Vec<_>>().join("; ")
@@ -566,8 +576,12 @@ fn failure(result: &Value) -> Error {
     let message = (message.filter(|message| !message.is_empty()))
         .or_else(|| string(result, "subtype").map(str::to_owned))
         .unwrap_or_else(|| "Claude Code's turn failed".to_owned());
+    let code = match signed_out {
+        true => Error::AUTH_REQUIRED,
+        false => Error::INTERNAL,
+    };
     Error {
-        code: Error::INTERNAL,
+        code,
         message,
         data: None,
     }

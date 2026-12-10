@@ -36,6 +36,11 @@ pub trait Turn {
     /// Whether standard output carries the turn, so that a program a step
     /// starts can't write there.
     fn holds_output(&self) -> bool;
+    /// Says that the harness isn't signed in, as the real harness does, and
+    /// gives back why the step fails.
+    fn signed_out(&mut self) -> String {
+        "not signed in. Run /login to sign in".to_string()
+    }
 }
 
 /// A turn that prints what its steps say, as the harness does outside a
@@ -611,9 +616,7 @@ fn signed_in(turn: &mut dyn Turn) -> Result<(), String> {
             turn.say(&format!("signed in as {}", text.trim_end()));
             Ok(())
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Err("not signed in. Run /login to sign in".to_string())
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(turn.signed_out()),
         Err(e) => Err(format!("couldn't read the sign-in: {e}")),
     }
 }

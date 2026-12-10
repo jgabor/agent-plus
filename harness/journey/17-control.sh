@@ -80,16 +80,19 @@ reported() {
   fi
 }
 
-# The agent's record, and the layers in the store, with what a write would
-# change.
+# Puts the agent's record, and the layers in the store, with what a write
+# would change, in the file `$1`.
 snapshot() {
-  find "$store/agents/boss" "$store/zstd-layers" \
-    -exec stat -c '%n %i %s %y' {} + | sort
+  if ! find "$store/agents/boss" "$store/zstd-layers" \
+    -exec stat -c '%n %i %s %y' {} + >"$1.found" 2>"$1.err"; then
+    fail "the store has no record of boss, or no layers:" "$1.err"
+  fi
+  sort "$1.found" >"$1"
 }
 
-# The first run builds `boss`, named by `-t`, with exactly the grants in
-# the file. The second builds nothing. A file with fewer grants fails it
-# before the harness starts.
+# The first run builds `boss`, named by `-t`, approved by the file. The
+# second builds nothing. A file with fewer grants fails it before the
+# harness starts.
 list_agents
 if lists boss; then
   fail "ap ls lists boss before its first run:" ls.out
@@ -100,10 +103,10 @@ list_agents
 if ! lists boss || lists second; then
   fail "the first run didn't build the agent as boss:" ls.out
 fi
-snapshot >before
+snapshot before
 run_second boss.grants again
 reported again
-snapshot >after
+snapshot after
 if ! cmp -s before after; then
   diff before after >snapshot.diff || true
   fail "a second run of ./second rebuilt it:" snapshot.diff
@@ -157,14 +160,14 @@ call ap list_agents {}
   i=$((i + 1))
 done
 prompt="${prompt}await /home/agent/end"
-timeout -k 10 600 ap run boss -p "$prompt" </dev/null >headless \
+timeout -k 10 300 ap run boss -p "$prompt" </dev/null >headless \
   2>headless.err &
 holder=$!
 started="$started $holder"
 await_run boss "$holder" headless headless.err
 headless=$run
 await_line headless '^{"arguments":' "$holder" headless.err
-timeout -k 10 600 ap attach "$headless" </dev/null >attached \
+timeout -k 10 300 ap attach "$headless" </dev/null >attached \
   2>attached.err &
 attach=$!
 started="$started $attach"
@@ -185,12 +188,12 @@ done
 # shellcheck disable=SC2016
 timeout -k 10 60 ap exec "$headless" sh -c 'cd /home/agent && i=1 &&
   while [ "$i" -le "$1" ]; do touch "go-$i"; i=$((i + 1)); done && touch end' \
-  sh "$rounds" </dev/null >/dev/null 2>&1 || true
+  sh "$rounds" </dev/null >/dev/null 2>ended.err || true
 reap "$holder"
 runs=""
 if [ "$status" -ne 3 ]; then
   fail "ap run boss exited $status, not the harness's 3:" headless \
-    headless.err
+    headless.err ended.err
 fi
 reap "$attach"
 if [ "$status" -ne 3 ]; then
@@ -202,7 +205,7 @@ fi
 
 # `ap api` serves its socket, and the fake client sends what this script
 # writes to its input, a line at a time, and prints what it gets.
-timeout -k 10 900 ap api </dev/null >api.out 2>api.err &
+timeout -k 10 600 ap api </dev/null >api.out 2>api.err &
 api=$!
 started="$started $api"
 await_line api.out '^/' "$api" api.err
@@ -331,14 +334,17 @@ if ! grep -qE "^$helper +helper +[^ ]+ +exited " ps.out; then
 fi
 
 # The client hangs up once its input ends, and `ap api` ends as a signal
-# ends it.
+# ends it, which `timeout` passes on.
 exec 5>&-
 reap "$client"
 if [ "$status" -ne 0 ]; then
   fail "the fake client exited $status:" client client.err
 fi
-kill -TERM "$api"
+kill -TERM "$api" 2>/dev/null || true
 reap "$api"
+if [ "$status" -ne 143 ]; then
+  fail "ap api exited $status, not as SIGTERM ends it:" api.out api.err
+fi
 
 # Last, an editor in a guest drives an agent through `ap acp`, in a
 # directory of its own, which is outside your home too.

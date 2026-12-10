@@ -43,6 +43,11 @@
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again, with the OS image `ap` pins for the
 //! tier.
+//!
+//! [`read`] does what the build does before it asks for approval, fetches,
+//! or writes, and returns each error and warning it finds as a value. So a
+//! command that checks an agent without building it finds them as the build
+//! does, and reads outside the build context only what you approved.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -301,6 +306,8 @@ pub struct Finding {
     pub message: String,
 }
 
+/// Whether a finding fails `ap build`, or is a warning, which fails it only
+/// with `--strict`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Error,
@@ -350,8 +357,8 @@ impl Reach {
 pub struct Reading {
     /// Each error and warning in line order: those `ap build` gives before
     /// it asks you to approve the grants, fetches, or writes, and a `not
-    /// checked` warning for each thing it didn't read. When one of `ap
-    /// build`'s is an error, it gives no warning.
+    /// checked` warning for each thing it didn't read. As `ap build` prints
+    /// no warning of its own once it found an error, neither does this.
     pub findings: Vec<Finding>,
     /// What `ap build` goes on to build from, or `None` when a finding is an
     /// error.
@@ -544,8 +551,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         Some(home.as_os_str()),
     );
     let reading = read(&located, &home, cache.as_deref(), Reach::All, args.update)?;
-    let (errors, warnings): (Vec<Finding>, Vec<Finding>) = (reading.findings.into_iter())
-        .partition(|finding| finding.level == Level::Error);
+    let (errors, warnings): (Vec<Finding>, Vec<Finding>) =
+        (reading.findings.into_iter()).partition(|finding| finding.level == Level::Error);
     let found = |findings: Vec<Finding>| -> Vec<Error> {
         (findings.into_iter())
             .map(|finding| Error {
@@ -2424,7 +2431,8 @@ mod tests {
              SOURCE https://github.com/skillful/private v1 refs/tags/v1 {COMMIT} credentials\n"
         );
         let unapproved = found(&root, agentfile, Some(&lockfile), Reach::Approved(None));
-        let other = approved("CREDENTIALS https://github.com/skillful/other\nNETWORK +\nPOLICY +\n");
+        let other =
+            approved("CREDENTIALS https://github.com/skillful/other\nNETWORK +\nPOLICY +\n");
         let other = found(&root, agentfile, Some(&lockfile), other);
         let covered =
             approved("CREDENTIALS https://github.com/skillful/private\nNETWORK +\nPOLICY +\n");
@@ -2450,8 +2458,13 @@ mod tests {
     fn outside(root: &Path) -> (PathBuf, String) {
         let outside = root.join("outside");
         let skill = outside.join("skills/review");
-        let plugin = outside.join("plugins/tools/.claude-plugin");
-        for dir in [&outside.join("added"), &skill, &outside.join("mcp"), &plugin] {
+        let plugin = outside.join("plugins/.claude-plugin");
+        for dir in [
+            &outside.join("added"),
+            &skill,
+            &outside.join("mcp"),
+            &plugin,
+        ] {
             fs::create_dir_all(dir).unwrap();
         }
         fs::write(outside.join("notes.md"), "Be brief.\n").unwrap();
@@ -2564,7 +2577,8 @@ mod tests {
                 // of the name that follows, padded with NULs.
                 let mut event = &buffer[..read];
                 while event.len() >= 16 {
-                    let field = |at: usize| u32::from_ne_bytes(event[at..at + 4].try_into().unwrap());
+                    let field =
+                        |at: usize| u32::from_ne_bytes(event[at..at + 4].try_into().unwrap());
                     let (watch, len) = (field(0) as i32, field(12) as usize);
                     let name = &event[16..16 + len];
                     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(len)];
@@ -2599,13 +2613,15 @@ mod tests {
         let opened_covered = watch.opened();
         fs::remove_dir_all(&root).unwrap();
 
-        assert_eq!(unapproved.len(), 5, "{unapproved:?}");
         assert_eq!(opened_unapproved, Vec::<PathBuf>::new());
-        let unread = |finding: &Finding| finding.message.starts_with("not checked:");
-        assert!(!covered.iter().any(unread), "{covered:?}");
+        assert_eq!(unapproved.len(), 5, "{unapproved:?}");
+        assert_eq!(covered, [], "{covered:?}");
         for name in ["notes.md", "added", "skills", "mcp", "plugins"] {
             let path = outside.join(name);
-            assert!(opened_covered.contains(&path), "{path:?} in {opened_covered:?}");
+            assert!(
+                opened_covered.contains(&path),
+                "{path:?} in {opened_covered:?}"
+            );
         }
     }
 }

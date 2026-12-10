@@ -78,18 +78,32 @@ esac
 started=""
 run=""
 cleanup() {
+  if [ -n "$run" ]; then
+    timeout -k 5 30 ap stop "$run" >/dev/null 2>&1 || true
+  fi
   for pid in $started; do
     kill "$pid" 2>/dev/null || true
   done
   for pid in $started; do
     wait "$pid" 2>/dev/null || true
   done
-  if [ -n "$run" ]; then
-    timeout -k 5 30 ap stop "$run" >/dev/null 2>&1 || true
-  fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+
+# Waits for the process `$1` that this script started, sets `status` to how
+# it exited, and forgets it, so that `cleanup` sends its ID no signal.
+reap() {
+  status=0
+  wait "$1" || status=$?
+  left=""
+  for pid in $started; do
+    if [ "$pid" != "$1" ]; then
+      left="$left $pid"
+    fi
+  done
+  started=$left
+}
 
 mkdir -p "$cache" editor/nvim editor/agentic.nvim project
 fetch neovim
@@ -106,8 +120,10 @@ cp "$fake" "$cache/$digest"
 
 # The project is outside your home, at an absolute path, which the editor's
 # run shares at the same path. So the `cwd` that the editor sends names the
-# same directory here, and `ap acp` shares it with the session.
+# same directory here, and `ap acp` shares it with the session, at
+# `~/project`, as `ap run --share` would. The agent sees the file in it.
 project=$(pwd -P)/project
+echo kept >project/kept.txt
 
 # The agent that `ap acp` serves, and the editor's run.
 mkdir -p coder
@@ -178,7 +194,8 @@ mkfifo to-acp from-acp
 timeout -k 10 600 ap exec "$run" sh -c \
   'exec 3<&0; cat <&3 >/home/agent/down & cat </home/agent/up; kill $!' \
   >to-acp <from-acp 2>bridge.err &
-started="$started $!"
+bridge=$!
+started="$started $bridge"
 timeout -k 10 600 ap acp coder <to-acp >from-acp 2>acp.err &
 acp=$!
 started="$started $acp"
@@ -225,10 +242,13 @@ for line in '+++ b/made.txt' '+by the editor'; do
   fi
 done
 
-# The chat holds the agent's text, which reports the project as its
-# working directory, and the tool call that the question was part of, with
-# the output that the answer led to. The second turn ended as cancelled.
-for text in "\"directory\":\"$project\"" 'put made.txt by the editor' \
+# The chat holds the agent's text, which reports the project as its working
+# directory, with the file in it. It holds the tool calls, as the plugin
+# shows them, and the output that the answer to the question led to. The
+# second turn ended as cancelled, which the plugin says only for that stop
+# reason.
+for text in '"directory":"/home/agent/project"' '"files":["kept.txt"]' \
+  'execute(put made.txt by the editor)' 'execute(ask to go on)' \
   'allowed to go on' 'Generation stopped by the user request'; do
   if ! grep -qF -- "$text" chat.md; then
     fail "the editor's chat doesn't hold $text:" chat.md
@@ -238,13 +258,12 @@ done
 # Once the editor quits, its relay ends, then the command that `ap exec`
 # runs, and then the input of `ap acp`, which ends the session and exits 0.
 in_editor touch /home/agent/quit
-status=0
-wait "$editor" || status=$?
+reap "$editor"
 if [ "$status" -ne 0 ]; then
   fail "the editor exited $status:" nvim.out nvim.err
 fi
-status=0
-wait "$acp" || status=$?
+reap "$bridge"
+reap "$acp"
 if [ "$status" -ne 0 ]; then
   fail "ap acp exited $status once the editor quit:" acp.err bridge.err
 fi
@@ -255,9 +274,8 @@ fi
 
 # The editor's run ends as its harness does.
 in_editor touch /home/agent/end
-status=0
-wait "$holder" || status=$?
+reap "$holder"
+run=""
 if [ "$status" -ne 0 ]; then
   fail "ap run editor exited $status:" editor.run editor.run.err
 fi
-run=""

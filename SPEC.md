@@ -1505,6 +1505,9 @@ it, and stay commands.
 - When the agent isn't signed in, its run ends with the harness's error, and
   `session/prompt` answers with an error that says so, and names
   `ap run <agent> -p ""`, where you sign in.
+- OpenCode answers a prompt whose provider refuses the credentials with
+  ACP's `auth_required` error, and goes on, so the OpenCode adapter ends
+  the run then. With no `MODEL`, see [MODEL](#model).
 
 #### Turns
 
@@ -1966,6 +1969,11 @@ the part before the first `/`, so `openrouter/anthropic/claude-haiku-5-5`
 names the `openrouter` provider. A `MODEL` with no `/` is a build error
 under OpenCode, and the error names the line.
 
+Under OpenCode, with no `MODEL` and no provider signed in, the default is a
+model of OpenCode's own `opencode` provider, at `opencode.ai`. That is no
+harness host, so under `NETWORK -`, unless a rule allows it, OpenCode
+retries each turn, and a turn ends only when you cancel it or the run ends.
+
 A [session](#sessions) records the model that its harness reports as the
 session starts, which is the first model it reports (see [AGENT](#agent)),
 so that you see when an alias such as `opus`, or the harness's default,
@@ -2119,8 +2127,8 @@ default is `auto`.
   the Codex adapter sets `sandbox_workspace_write.writable_roots` to the
   workspace, in place of `--add-dir` and of the empty list.
 - The OpenCode adapter sets the mode in its file,
-  `/etc/opencode/opencode.json`, which OpenCode reads after a project's
-  configuration, every time it starts OpenCode. It writes the mode's
+  `/etc/opencode/opencode.json`, which wins over a project's configuration,
+  every time it starts OpenCode. It writes the mode's
   permission rules at the top level and for each of OpenCode's own agents,
   `build`, `plan`, `general`, and `explore`, and picks the agent with
   `default_agent`. A policy denies what no rule can allow, so with `read`,
@@ -2317,11 +2325,12 @@ commands, subagents, hooks, and MCP servers. For Claude Code and Codex,
 that model is then rendered for the harness version in the lockfile, as a
 plugin in the harness's own format. OpenCode has no format for a plugin of
 these components, so for OpenCode, each component is written where
-OpenCode reads that kind of file. Claude Code gets `.claude-plugin/plugin.json`. Codex gets a root
-`plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook
-on an event Codex fires. A plugin with such a hook gets
-`.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks
-from a root `plugin.json`. Each component goes where that format keeps it:
+OpenCode reads that kind of file. Claude Code gets
+`.claude-plugin/plugin.json`. Codex gets a root `plugin.json` in the Agent
+Plugins 1.0 format, unless the plugin has a hook on an event Codex fires. A
+plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead,
+because Codex loads no hooks from a root `plugin.json`. Each component goes
+where that format keeps it:
 
 | Component | `claude` | `codex` | `opencode` |
 |---|---|---|---|
@@ -2898,11 +2907,12 @@ it.
 **`AUTH key`** uses the harness's API key. On your host, `ap` reads
 `ANTHROPIC_API_KEY` for Claude Code and `CODEX_API_KEY` for Codex, the way
 it reads any [secret](#secret). For OpenCode, it reads the variable of
-`MODEL`'s provider, from the table below. The agent sees only a placeholder, and the
-adapter signs the harness in with it. The proxy swaps in the real value on
-the hosts the adapter lists for that key, with the same checks as for a
-hidden secret. With Claude Code, the run's `~/.claude.json` approves the
-placeholder, so an interactive run doesn't ask whether to use the key.
+`MODEL`'s provider, from the table below. The agent sees only a
+placeholder, and the adapter signs the harness in with it. The proxy swaps
+in the real value on the hosts the adapter lists for that key, with the
+same checks as for a hidden secret. With Claude Code, the run's
+`~/.claude.json` approves the placeholder, so an interactive run doesn't
+ask whether to use the key.
 
 Under OpenCode, each provider that `AUTH key` knows has a row in this
 table. The key is bound to the provider's host, and its sign-in hosts are
@@ -2929,9 +2939,10 @@ With any harness but Claude Code, it is a build error.
 
 - `AUTH key` and `AUTH token` are [grants](#grants).
 - A headless run can't complete a login flow, so one that isn't signed in,
-  including a called run, ends with the harness's error and status. Sign an
-  agent with a `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->
-  In CI, use `AUTH key`. With Claude Code, `AUTH token` works too.
+  including a called run, ends with the harness's error and status, except
+  under OpenCode with no `MODEL` (see [MODEL](#model)). Sign an agent with a
+  `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->In CI, use
+  `AUTH key`. With Claude Code, `AUTH token` works too.
 - The adapter never turns off a sign-in method the harness offers.
 - With `AUTH login` or `AUTH token`, any code in the agent, including plugin
   code, can read the credential and send it anywhere the agent can reach.
@@ -3342,9 +3353,10 @@ writing a new copy and moving it over the old one, and writes others in place.
   `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes
   the sign-in from the home, and the rest of the home stays.
 - Under Claude Code and Codex, both names keep one history per host
-  directory. Two directories with the same name both appear as `~/<name>` in the guest, and `ap` puts the right
-  history in place when the run starts. A run whose working directory isn't
-  a share uses one history for the agent.
+  directory. Two directories with the same name both appear as `~/<name>`
+  in the guest, and `ap` puts the right history in place when the run
+  starts. A run whose working directory isn't a share uses one history for
+  the agent.
 - A working directory inside a directory share, such as a `WORKDIR` in a
   subdirectory of one, uses that share's history.
 - Under OpenCode, one database holds the history of every directory, so two
@@ -3620,8 +3632,8 @@ provider, not their hosts.
   harness host.
 - A build that changes `MODEL`'s provider under `NETWORK -` asks again, and
   names the hosts the new provider adds, as a change of harness does.
-- OpenCode's other calls, such as for its catalogue of models, get no
-  harness host, and a turn works without them.
+- OpenCode's other calls, such as to `models.opencode.ai` for its catalog
+  of models, get no harness host, and a turn works without them.
 
 **Your host.** Services on your host's loopback interface are reachable
 only as `host.ap.internal`, and only when a `+` rule names it. The proxy

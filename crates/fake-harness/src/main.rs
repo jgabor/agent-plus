@@ -257,21 +257,23 @@ fn answer() {
     let mut lines = io::stdin().lock().lines();
     while let Some(Ok(line)) = lines.next() {
         let line = line.trim_end_matches('\r');
-        let answer = match line.strip_prefix("ask ") {
-            _ if line == "exit" => return,
-            _ if line == "size" => format!("size {}", size()),
-            Some(text) if !text.is_empty() => {
-                let _ = write!(stdout, "{text} [y/N] ");
-                let _ = stdout.flush();
-                let Some(Ok(reply)) = lines.next() else {
-                    return;
-                };
-                match reply.trim_end_matches('\r') {
-                    "y" => format!("allowed {text}"),
-                    _ => format!("rejected {text}"),
+        let answer = match line {
+            "exit" => return,
+            "size" => format!("size {}", size()),
+            line => match line.strip_prefix("ask ").filter(|text| !text.is_empty()) {
+                Some(text) => {
+                    let _ = write!(stdout, "{text} [y/N] ");
+                    let _ = stdout.flush();
+                    let Some(Ok(reply)) = lines.next() else {
+                        return;
+                    };
+                    match reply.trim_end_matches('\r') {
+                        "y" => format!("allowed {text}"),
+                        _ => format!("rejected {text}"),
+                    }
                 }
-            }
-            _ => format!("typed {line}"),
+                None => format!("typed {line}"),
+            },
         };
         let _ = writeln!(stdout, "{answer}");
         let _ = stdout.flush();

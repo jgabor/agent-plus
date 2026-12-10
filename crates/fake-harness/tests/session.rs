@@ -8,7 +8,7 @@ use acp::{
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -427,7 +427,7 @@ fn it_exits_when_its_input_closes_before_any_session() {
 
 /// Runs the harness outside a session, with `prompt`, as a headless run
 /// starts it.
-fn headless(prompt: &str) -> std::process::Output {
+fn headless(prompt: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fake-harness"))
         .args(["-p", "--", prompt])
         .current_dir(empty_directory("headless"))

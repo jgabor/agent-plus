@@ -50,11 +50,13 @@ fn a_session_s_harness_asks_the_client_that_started_it() {
         let about = at(question, &["params", "sessionId"]);
         assert_eq!(about.as_deref(), Some(session.as_str()), "{question:?}");
         let call = at(question, &["params", "toolCall", "toolCallId"]);
-        let started = got.iter().find(|message| {
+        let call = call.unwrap_or_else(|| panic!("{question:?}"));
+        let started = got.iter().any(|message| {
             let update = |field| at(message, &["params", "update", field]);
-            update("sessionUpdate").as_deref() == Some("tool_call") && update("toolCallId") == call
+            update("sessionUpdate").as_deref() == Some("tool_call")
+                && update("toolCallId").as_deref() == Some(call.as_str())
         });
-        assert!(started.is_some(), "{got:?}");
+        assert!(started, "{got:?}");
         // Its answer reached the harness.
         let turn: Vec<String> = (got.iter())
             .map(|message| json::text(message, Layout::Compact))

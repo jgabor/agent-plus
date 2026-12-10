@@ -21,17 +21,9 @@ set -eu
 # agent named `coder` is open.
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=SCRIPTDIR/lib.sh
+. "$here/lib.sh"
 pins=$here/editor.pin
-cache=$XDG_CACHE_HOME/ap
-
-# Prints the SHA-256 of the file `$1`.
-sha256() {
-  if command -v sha256sum >/dev/null; then
-    sha256sum "$1" | cut -d ' ' -f 1
-  else
-    shasum -a 256 "$1" | cut -d ' ' -f 1
-  fi
-}
 
 # Puts what the pin `$1` names in the download cache, by its digest, unless
 # the cache holds it already, and sets `file` to its path. It fails unless
@@ -60,54 +52,10 @@ fetch() {
   mv "$file.part" "$file"
 }
 
-# Fails with `$1`, and shows each file after it.
-fail() {
-  echo "$1" >&2
-  shift
-  for shown in "$@"; do
-    echo "--- $shown" >&2
-    cat "$shown" >&2 || true
-  done
-  exit 1
-}
-
 case $(uname -m) in
   x86_64) ;;
   *) fail "$pins pins Neovim only for x86_64, not $(uname -m)" ;;
 esac
-
-# The processes this script started, and the editor's run, so that none
-# outlasts it. Each `ap` here runs under a timeout too, which stops the VMs
-# it holds.
-started=""
-run=""
-cleanup() {
-  if [ -n "$run" ]; then
-    timeout -k 5 30 ap stop "$run" >/dev/null 2>&1 || true
-  fi
-  for pid in $started; do
-    kill "$pid" 2>/dev/null || true
-  done
-  for pid in $started; do
-    wait "$pid" 2>/dev/null || true
-  done
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-
-# Waits for the process `$1` that this script started, sets `status` to how
-# it exited, and forgets it, so that `cleanup` sends its ID no signal.
-reap() {
-  status=0
-  wait "$1" || status=$?
-  left=""
-  for pid in $started; do
-    if [ "$pid" != "$1" ]; then
-      left="$left $pid"
-    fi
-  done
-  started=$left
-}
 
 mkdir -p "$cache" editor/nvim editor/agentic.nvim project
 fetch neovim
@@ -116,11 +64,8 @@ fetch agentic.nvim
 tar -xzf "$file" -C editor/agentic.nvim --strip-components=1
 cp "$here/editor.lua" editor/
 
-# The journey puts the fake harness next to `ap`. It reaches both agents as
-# their Claude Code, as in step 7.
-fake=$(command -v fake-harness)
-digest=$(sha256 "$fake")
-cp "$fake" "$cache/$digest"
+# The fake harness reaches both agents as their Claude Code.
+put_fake
 
 # The project is outside your home, at an absolute path, which the editor's
 # run shares at the same path. So the `cwd` that the editor sends names the
@@ -169,42 +114,12 @@ timeout -k 10 900 ap run editor -p 'await /home/agent/end' </dev/null \
   >editor.run 2>editor.run.err &
 holder=$!
 started="$started $holder"
-tries=0
-while [ -z "$run" ]; do
-  if ! kill -0 "$holder" 2>/dev/null; then
-    reap "$holder"
-    fail "ap run editor exited $status before it showed up in ap ps:" \
-      editor.run editor.run.err
-  fi
-  if [ "$tries" -ge 60 ]; then
-    ap ps >ps.out 2>&1 || true
-    fail "ap run editor didn't show up in ap ps within 60 seconds:" \
-      editor.run.err ps.out
-  fi
-  sleep 1
-  tries=$((tries + 1))
-  run=$(ap ps 2>/dev/null | awk '$2 == "editor" { print $1; exit }')
-done
-
-# Lists the active runs in `ps.out`, and fails if `ap ps` does.
-list_runs() {
-  if ! ap ps >ps.out 2>ps.err; then
-    fail "ap ps failed:" ps.err
-  fi
-}
-
-# Runs `$@` in the editor's run, with no input, and fails unless it exits 0.
-in_editor() {
-  if ! timeout -k 10 60 ap exec "$run" "$@" </dev/null >exec.out 2>exec.err
-  then
-    fail "ap exec $run $* failed:" exec.out exec.err
-  fi
-}
+await_run editor "$holder" editor.run editor.run.err
 
 # The pipes between the relay and the command that `ap exec` starts, and
 # between that `ap exec` and `ap acp` here. Each side opens them in the same
 # order, so neither waits for the other forever.
-in_editor mkfifo /home/agent/up /home/agent/down
+in_run "$run" mkfifo /home/agent/up /home/agent/down
 mkfifo to-acp from-acp
 # shellcheck disable=SC2016
 timeout -k 10 600 ap exec "$run" sh -c \
@@ -242,7 +157,7 @@ session=$(awk '$2 == "coder" { print $1 }' ps.out)
 if [ -z "$session" ] || [ "$(echo "$session" | wc -l)" -ne 1 ]; then
   fail "ap ps didn't show the editor's one session:" ps.out
 fi
-in_editor cat /home/agent/chat.md
+in_run "$run" cat /home/agent/chat.md
 mv exec.out chat.md
 if ! ap diff "$session" >session.diff 2>diff.err; then
   fail "ap diff $session failed:" diff.err
@@ -269,7 +184,7 @@ done
 
 # Once the editor quits, its relay ends, then the command that `ap exec`
 # runs, and then the input of `ap acp`, which ends the session and exits 0.
-in_editor touch /home/agent/quit
+in_run "$run" touch /home/agent/quit
 reap "$editor"
 if [ "$status" -ne 0 ]; then
   fail "the editor exited $status:" nvim.out nvim.err
@@ -287,9 +202,9 @@ if awk '$2 == "coder"' ps.out | grep -q .; then
 fi
 
 # The editor's run ends as its harness does.
-in_editor touch /home/agent/end
+in_run "$run" touch /home/agent/end
 reap "$holder"
-run=""
+runs=""
 if [ "$status" -ne 0 ]; then
   fail "ap run editor exited $status:" editor.run editor.run.err
 fi

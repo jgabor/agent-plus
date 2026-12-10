@@ -14,8 +14,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -112,30 +111,34 @@ fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
 }
 
 /// The ACP project's line transport on `ap acp`'s standard input and
-/// output. Each line that `ap acp` writes is also kept in `written`.
+/// output, and the thread that reads the output, which returns each line
+/// that `ap acp` wrote, once its output ends.
 fn lines(
     input: ChildStdin,
     output: impl Read + Send + 'static,
-    written: Arc<Mutex<Vec<String>>>,
-) -> Lines<
-    impl futures::Sink<String, Error = io::Error>,
-    impl futures::Stream<Item = io::Result<String>>,
-> {
+) -> (
+    Lines<
+        impl futures::Sink<String, Error = io::Error>,
+        impl futures::Stream<Item = io::Result<String>>,
+    >,
+    JoinHandle<Vec<String>>,
+) {
     let (lines, incoming) = futures::channel::mpsc::unbounded();
-    thread::spawn(move || {
+    let reader = thread::spawn(move || {
+        let mut written = Vec::new();
         for line in BufReader::new(output).lines() {
-            let Ok(line) = line else { return };
-            written.lock().unwrap().push(line.clone());
-            if lines.unbounded_send(line).is_err() {
-                return;
-            }
+            let Ok(line) = line else { break };
+            // Once the client is gone, the rest is only kept.
+            let _ = lines.unbounded_send(line.clone());
+            written.push(line);
         }
+        written
     });
     let outgoing = futures::sink::unfold(input, async |mut input: ChildStdin, line: String| {
         input.write_all(format!("{line}\n").as_bytes())?;
         Ok::<_, io::Error>(input)
     });
-    Lines::new(outgoing, incoming.map(Ok))
+    (Lines::new(outgoing, incoming.map(Ok)), reader)
 }
 
 // spec(ap acp): It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's transport on standard input and output says, and writes nothing else to standard output.
@@ -154,12 +157,7 @@ fn the_acp_project_s_client_drives_ap_acp() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let written = Arc::new(Mutex::new(Vec::new()));
-    let transport = lines(
-        acp.stdin.take().unwrap(),
-        acp.stdout.take().unwrap(),
-        written.clone(),
-    );
+    let (transport, reader) = lines(acp.stdin.take().unwrap(), acp.stdout.take().unwrap());
     let mut stderr = acp.stderr.take().unwrap();
     let editor = Client
         .v1()
@@ -224,7 +222,7 @@ fn the_acp_project_s_client_drives_ap_acp() {
     // The client is gone, so `ap acp`'s input has ended, and so has it.
     let status = acp.wait().unwrap();
     assert_eq!(status.code(), Some(0), "{status:?}");
-    let written = written.lock().unwrap();
+    let written = reader.join().unwrap();
     assert_eq!(written.len(), 5, "{written:?}");
     for line in written.iter() {
         let message: Value = serde_json::from_str(line).unwrap();

@@ -1,6 +1,9 @@
   to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
 # A thread that can't start fails the session.
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"One"}]}}
+# A line whose `method` isn't a string is neither a request of Codex's nor
+# an answer, so the driver drops it.
+codex> {"id":0,"method":0,"result":{}}
 codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
   to codex: {"method":"initialized"}
   to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}

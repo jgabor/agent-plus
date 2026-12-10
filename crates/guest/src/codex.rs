@@ -228,10 +228,7 @@ impl Codex {
             return self.ending();
         };
         self.sent += 1;
-        let start = vec![
-            ("threadId", text(thread)),
-            ("input", Value::Array(input)),
-        ];
+        let start = vec![("threadId", text(thread)), ("input", Value::Array(input))];
         match request(self.sent, "turn/start", start) {
             Some(sent) => {
                 self.turn = Some(Turn {
@@ -283,7 +280,10 @@ impl Codex {
             return None;
         };
         let turn = self.turn.as_mut()?;
-        let id = turn.id.as_ref().filter(|_| turn.cancelled && !turn.interrupted)?;
+        let id = turn
+            .id
+            .as_ref()
+            .filter(|_| turn.cancelled && !turn.interrupted)?;
         turn.interrupted = true;
         let params = vec![("threadId", text(thread)), ("turnId", text(id))];
         self.sent += 1;
@@ -302,9 +302,11 @@ impl Codex {
             return Vec::new();
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
-        match (string(&message, "method"), message.get("id")) {
-            (Some(method), Some(id)) => self.asks(id, method, &params),
-            (Some(method), None) => self.notified(method, &params),
+        // A line whose `method` isn't a string is neither a request nor an
+        // answer.
+        match (message.get("method"), message.get("id")) {
+            (Some(Value::String(method)), Some(id)) => self.asks(id, method, &params),
+            (Some(Value::String(method)), None) => self.notified(method, &params),
             (None, Some(Value::Number(id))) => {
                 let result = match (message.get("result"), message.get("error")) {
                     (Some(result), None) => Ok(result),
@@ -339,7 +341,8 @@ impl Codex {
                 Err(why) => self.fail(format!("Codex refused initialize: {why}")),
             },
             (Stage::Starting, THREAD_START) => {
-                let thread = result.map(|result| result.get("thread").and_then(|t| string(t, "id")));
+                let thread =
+                    result.map(|result| result.get("thread").and_then(|t| string(t, "id")));
                 match thread {
                     Ok(Some(thread)) => {
                         self.stage = Stage::Open(thread.to_owned());
@@ -439,7 +442,8 @@ impl Codex {
             }
             "serverRequest/resolved" => {
                 let request = params.get("requestId");
-                self.asked.retain(|_, asked| Some(&asked.request) != request);
+                self.asked
+                    .retain(|_, asked| Some(&asked.request) != request);
                 None
             }
             _ => None,
@@ -527,7 +531,8 @@ impl Codex {
                             title: Some(now.title).filter(|title| *title != started.title),
                             status: Some(status),
                             content: Some(content),
-                            raw_input: (now.raw_input).filter(|now| started.raw_input.as_ref() != Some(now)),
+                            raw_input: (now.raw_input)
+                                .filter(|now| started.raw_input.as_ref() != Some(now)),
                             ..ToolCallUpdate::default()
                         }))
                     }
@@ -704,7 +709,9 @@ fn answered(asked: Asked, result: Result<Value, Error>) -> Option<Out> {
             // A grant names what was asked, and leaves out what wasn't.
             let asked = match asked {
                 Value::Object(members) => {
-                    let asked = members.into_iter().filter(|(_, value)| *value != Value::Null);
+                    let asked = members
+                        .into_iter()
+                        .filter(|(_, value)| *value != Value::Null);
                     Value::Object(asked.collect())
                 }
                 _ => Value::Object(Vec::new()),
@@ -811,7 +818,10 @@ fn command_title(command: &str, actions: Option<&Value>) -> (String, ToolKind) {
         Some("listFiles" | "search") => ToolKind::Search,
         _ => ToolKind::Execute,
     };
-    (string(action, "command").unwrap_or(command).to_owned(), kind)
+    (
+        string(action, "command").unwrap_or(command).to_owned(),
+        kind,
+    )
 }
 
 /// The `tool_call` that starts the item `item`, if it is a tool call.
@@ -859,7 +869,10 @@ fn started(item: &Value) -> Option<ToolCall> {
         }
         "mcpToolCall" => ToolCall {
             raw_input: input("arguments"),
-            ..call(format!("{}.{}", field("server")?, field("tool")?), ToolKind::Other)
+            ..call(
+                format!("{}.{}", field("server")?, field("tool")?),
+                ToolKind::Other,
+            )
         },
         "dynamicToolCall" => ToolCall {
             raw_input: input("arguments"),
@@ -965,7 +978,9 @@ fn diffs(change: &Value) -> Vec<ToolContent> {
 /// The path of the file that a patch's change leaves: where it moves the
 /// file, if it does.
 fn leaves(change: &Value) -> Option<&str> {
-    let moved = change.get("kind").and_then(|kind| string(kind, "move_path"));
+    let moved = change
+        .get("kind")
+        .and_then(|kind| string(kind, "move_path"));
     moved.or_else(|| string(change, "path"))
 }
 

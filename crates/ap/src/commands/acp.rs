@@ -30,28 +30,28 @@ pub fn parse(args: &[OsString]) -> Option<String> {
 /// returns the status to exit with. With no such agent in the store, it
 /// says so and fails before it reads a message.
 pub fn run(agent: &str) -> u8 {
-    let host = match Api::new() {
-        Ok(host) => host,
-        Err(error) => {
-            output::eprintln(format_args!("ap: {error}"));
-            return runs::FAILED_STATUS;
+    match host(agent) {
+        Ok(host) => {
+            control::serve(&host, Some(agent), io::stdin().lock(), output::stdout());
+            0
         }
-    };
+        Err(message) => {
+            output::eprintln(message);
+            runs::FAILED_STATUS
+        }
+    }
+}
+
+/// The host to serve `agent` from, or the message that says why there is
+/// none, such as that the store has no such agent.
+fn host(agent: &str) -> Result<Api, String> {
+    let host = Api::new().map_err(|error| format!("ap: {error}"))?;
     let stored = match ::store::valid_name(agent) {
         true => Agents::new(&host.root).get(agent),
         false => Ok(None),
     };
-    match stored {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            output::eprintln(rm::unknown(agent));
-            return runs::FAILED_STATUS;
-        }
-        Err(error) => {
-            output::eprintln(format_args!("ap: {error}"));
-            return runs::FAILED_STATUS;
-        }
+    match stored.map_err(|error| format!("ap: {error}"))? {
+        Some(_) => Ok(host),
+        None => Err(rm::unknown(agent)),
     }
-    control::serve(&host, Some(agent), io::stdin().lock(), output::stdout());
-    0
 }

@@ -10,7 +10,7 @@ use crate::scratch::Scratch;
 
 /// What the guest runs to send its first argument to the server, and print
 /// the answer, which ends when the server closes the connection.
-const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 && cat <&3";
+pub const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 && cat <&3";
 
 /// A request to the server with `body` and the header lines in `headers`,
 /// after which it closes the connection.

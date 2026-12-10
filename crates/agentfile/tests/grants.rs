@@ -240,6 +240,7 @@ fn the_network_policy_is_a_grant_with_its_default() {
 }
 
 // spec(Grants): | Other agents it may call | `POLICY`, including the default |
+// spec(POLICY): `POLICY` is a [grant](#grants).
 #[test]
 fn the_agents_it_may_call_are_a_grant_with_the_default() {
     assert_eq!(

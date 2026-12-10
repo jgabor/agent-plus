@@ -139,6 +139,15 @@ fn refused(why: &str) -> Vec<ToGuest> {
     vec![ToGuest::Refused(why.as_bytes().to_vec())]
 }
 
+/// The answer to `list_agents` that lists `agents`.
+fn listed(agents: &[&str]) -> Vec<ToGuest> {
+    let mut listed: Vec<ToGuest> = (agents.iter())
+        .map(|agent| ToGuest::Agent(agent.to_string()))
+        .collect();
+    listed.push(ToGuest::Done);
+    listed
+}
+
 /// The answer to a call whose turn of the run `run` ended with `stop`, in
 /// which the agent wrote `text`.
 fn turn(run: &str, stop: &str, text: &str) -> Vec<ToGuest> {
@@ -204,17 +213,55 @@ fn list_agents_lists_what_the_caller_s_policy_allows_of_the_store_but_its_chain(
     ]);
     let mut chain = Chain::serve(&fake, &["helper", "boss", "ghost", "deep"]);
     chain.call(1, Call::List);
-    let agents = |names: &[&str]| {
-        let mut listed: Vec<ToGuest> = (names.iter())
-            .map(|name| ToGuest::Agent(name.to_string()))
-            .collect();
-        listed.push(ToGuest::Done);
-        listed
-    };
-    assert_eq!(chain.answer(1), agents(&["deep", "helper"]));
+    assert_eq!(chain.answer(1), listed(&["deep", "helper"]));
     let helper = started(&mut chain, &fake, 2, "helper", 0);
     helper.call(1, Call::List);
-    assert_eq!(helper.answer(1), agents(&["deep"]));
+    assert_eq!(helper.answer(1), listed(&["deep"]));
+    chain.end();
+}
+
+// spec(POLICY): `POLICY` decides which other agents this agent may list, start, and message through the built-in MCP server (see [Agents calling agents](#agents-calling-agents)).
+// spec(Agents calling agents): An agent it may not call doesn't appear in the list.
+#[test]
+fn policy_decides_which_agents_a_run_lists_starts_and_messages() {
+    let fake = store(&[("boss", &[]), ("helper", &["other"]), ("other", &[])]);
+    // `boss` may call `helper`, and not `other`, which is in the store too.
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    chain.call(1, Call::List);
+    assert_eq!(chain.answer(1), listed(&["helper"]));
+    chain.call(2, start("other", "go"));
+    let why = "agent other isn't one that this agent may call";
+    assert_eq!(chain.answer(2), refused(why));
+    let helper = started(&mut chain, &fake, 3, "helper", 0);
+    chain.call(4, message(helper.name(), "again"));
+    let (prompt, _) = prompted(&helper, 1);
+    end_turn(&helper, prompt, "end_turn");
+    assert_eq!(chain.answer(4), turn(helper.name(), "end_turn", ""));
+    // `helper`'s own `POLICY` starts `other`, whose run `boss` can't
+    // message.
+    helper.call(1, start("other", "go"));
+    let (_, other) = fake.run(1);
+    let (prompt, _) = prompted(&other, 0);
+    end_turn(&other, prompt, "end_turn");
+    helper.answer(1);
+    chain.call(5, message(other.name(), "go"));
+    let why = format!("run {} isn't one that this agent started", other.name());
+    assert_eq!(chain.answer(5), refused(&why));
+    chain.end();
+
+    // In the same store, `POLICY +other` decides the other way.
+    let mut chain = Chain::serve(&fake, &["other"]);
+    chain.call(1, Call::List);
+    assert_eq!(chain.answer(1), listed(&["other"]));
+    chain.call(2, start("helper", "go"));
+    let why = "agent helper isn't one that this agent may call";
+    assert_eq!(chain.answer(2), refused(why));
+    let other = started(&mut chain, &fake, 3, "other", 2);
+    chain.call(4, message(other.name(), "again"));
+    let (prompt, _) = prompted(&other, 1);
+    end_turn(&other, prompt, "end_turn");
+    assert_eq!(chain.answer(4), turn(other.name(), "end_turn", ""));
+    assert_eq!(fake.started(), 3);
     chain.end();
 }
 
@@ -253,6 +300,7 @@ fn start_agent_with_any_other_name_is_one_error_and_starts_nothing() {
 // spec(Agents calling agents): | `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |
 // spec(Agents calling agents): | `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
 // spec(Agents calling agents): It starts a run with a prompt only, never with run options such as `--share` or `--network`.
+// spec(Grants): An agent that starts another agent can pass a prompt, but no options.
 // spec(Agents calling agents): The label is a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
 // spec(Agents calling agents): A called run is a session.
 // spec(Agents calling agents): It stays open after it answers, so the caller can message it again.

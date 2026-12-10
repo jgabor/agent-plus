@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Button, CALL_PORT, COMPUTER_PORT, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY,
+    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY,
     MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
 };
 #[cfg(target_os = "linux")]
@@ -114,6 +114,10 @@ pub enum Report<'a> {
     /// A program in the guest asks to open this URL. The guest chose every
     /// byte.
     Open(&'a [u8]),
+    /// A program in the guest calls an agent, as the call with this id,
+    /// which [`Input::answer_call`] answers. The guest chose every byte of
+    /// the call.
+    Call(u32, &'a Call),
 }
 
 /// What a machine hands on from its guest: a report, or in a session, one
@@ -187,6 +191,9 @@ pub struct Input {
     /// UTF-8, and the keyboard layout that computer use types in: that of
     /// the keymap's layout last selected.
     keymap: Mutex<(Option<String>, Arc<Layout>)>,
+    /// The answers to the guest's calls of agents, by the id of each call,
+    /// not yet handed to the vsock device.
+    answers: Mutex<BTreeMap<u32, Vec<u8>>>,
 }
 
 /// A command beside the harness, until it ends.
@@ -213,7 +220,25 @@ impl Input {
             execs: Mutex::new(BTreeMap::new()),
             events: Mutex::new(Vec::new()),
             keymap: Mutex::default(),
+            answers: Mutex::default(),
         }
+    }
+
+    /// Answers the call of an agent that has this id, as [`Report::Call`]
+    /// reported it, with `frames`, which the guest gets before the call's
+    /// connection closes. An answer to a call whose connection has gone is
+    /// dropped.
+    pub fn answer_call(&self, id: u32, frames: &[u8]) {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.insert(id, frames.to_vec());
+        drop(answers);
+        self.waker.wake();
+    }
+
+    /// The answers given since the last time, which the machine takes.
+    fn answers(&self) -> BTreeMap<u32, Vec<u8>> {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        mem::take(&mut answers)
     }
 
     /// Queues `events` for the desktop's keyboard or pointer, which reports
@@ -550,8 +575,9 @@ fn bare_output(
         Report::Stderr(bytes) => {
             let _ = stderr.write_all(&stderr_filter.push(bytes));
         }
-        // `ap boot` has no harness, so nothing asks to open a URL.
-        Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) => {}
+        // `ap boot` has no harness, so nothing asks to open a URL or calls
+        // an agent.
+        Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) | Report::Call(..) => {}
     }
 }
 
@@ -662,6 +688,7 @@ fn relayed(
                 Report::Exec(id, message) => Piece::Exec(id, message.clone()),
                 Report::ExecTook(id) => Piece::ExecTook(id),
                 Report::Open(url) => Piece::Open(url.to_vec()),
+                Report::Call(id, call) => Piece::Call(id, call.clone()),
             }),
             FromGuest::Acp(message) => relay.send(Piece::Acp(message.to_vec())),
         },
@@ -677,6 +704,7 @@ enum Piece {
     Exec(u32, ToHost),
     ExecTook(u32),
     Open(Vec<u8>),
+    Call(u32, Call),
     Acp(Vec<u8>),
 }
 
@@ -748,6 +776,7 @@ fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMu
             Piece::Exec(id, message) => FromGuest::Report(Report::Exec(*id, message)),
             Piece::ExecTook(id) => FromGuest::Report(Report::ExecTook(*id)),
             Piece::Open(url) => FromGuest::Report(Report::Open(url)),
+            Piece::Call(id, call) => FromGuest::Report(Report::Call(*id, call)),
             Piece::Acp(message) => FromGuest::Acp(message),
         });
         if written.send(()).is_err() {
@@ -1099,6 +1128,8 @@ struct Machine<'vm, F, I> {
     /// The connections that ask to call an agent, each with how far the
     /// host has come with it. The vsock device bounds them.
     calling: Vec<(Connection, Calling)>,
+    /// The id of the last call of an agent reported.
+    called: u32,
     /// What tells the time, and wakes the machine when a wait for the screen
     /// to settle, or for a computer-use request to arrive whole, has come to
     /// an end.
@@ -1203,6 +1234,8 @@ enum Computing {
 enum Calling {
     /// What the guest has sent of its frame so far.
     Reading(Vec<u8>),
+    /// The call was reported with this id, and waits for its answer.
+    Asked(u32),
     /// The frames of the answer, and how many of their bytes the guest has
     /// taken.
     Answering(Vec<u8>, usize),
@@ -1312,6 +1345,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             computing: None,
             waiting: VecDeque::new(),
             calling: Vec::new(),
+            called: 0,
             clock,
         }
     }
@@ -1588,13 +1622,20 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         }
     }
 
-    /// Answers each request to call an agent, as far as it can go now: reads
-    /// it once it has all come, and sends the answer, then closes the
-    /// connection. `ap` calls no agent yet, so the answer refuses the call,
-    /// or the request, when it is malformed. One that ends before its answer
-    /// is sent, or that comes before the init's request is sent or after the
-    /// machine is finished, is reset. Each goes on beside the others.
+    /// Passes on each request to call an agent, as far as it can go now:
+    /// reads it once it has all come, reports it with an id of its own,
+    /// and sends the answer that [`Input::answer_call`] gives that id, then
+    /// closes the connection. A malformed request is refused. One that ends
+    /// before its answer is sent, or that comes before the init's request
+    /// is sent or after the machine is finished, is reset, and an answer
+    /// that comes after that is dropped. Each goes on beside the others.
     fn serve_calls(&mut self) {
+        // Only a run takes calls, and an answer comes only once its call
+        // was reported, so one for no connection here has nowhere to go.
+        let Some(input) = self.input else {
+            return;
+        };
+        let mut answers = input.answers();
         for (connection, mut calling) in mem::take(&mut self.calling) {
             if !self.ready || self.run_frame.is_some() || self.finished {
                 self.vsock.reset(connection);
@@ -1602,14 +1643,27 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             }
             if let Calling::Reading(frame) = &mut calling {
                 if read_frame(&mut self.vsock, connection, frame) {
-                    let reason = match ToHost::read(&mut &frame[..]) {
-                        Ok(Some(ToHost::Call(_))) => NOT_CALLED,
-                        _ => MALFORMED,
+                    calling = match ToHost::read(&mut &frame[..]) {
+                        Ok(Some(ToHost::Call(call))) => {
+                            self.called = self.called.wrapping_add(1);
+                            self.report(Report::Call(self.called, &call));
+                            Calling::Asked(self.called)
+                        }
+                        _ => Calling::Answering(frames(&[ToGuest::Refused(MALFORMED.into())]), 0),
                     };
-                    calling = Calling::Answering(frames(&[ToGuest::Refused(reason.into())]), 0);
                 } else if self.vsock.guest_finished(connection) {
                     self.vsock.reset(connection);
                     continue;
+                }
+            }
+            if let Calling::Asked(id) = calling {
+                match answers.remove(&id) {
+                    Some(frames) => calling = Calling::Answering(frames, 0),
+                    None if self.vsock.guest_finished(connection) => {
+                        self.vsock.reset(connection);
+                        continue;
+                    }
+                    None => {}
                 }
             }
             if let Calling::Answering(frames, sent) = &mut calling {
@@ -1807,9 +1861,6 @@ fn frame_is_complete(bytes: &[u8], session: bool) -> bool {
     };
     length > most || bytes.len() >= HEADER_SIZE + length
 }
-
-/// Why the host refuses each call of an agent, which it doesn't make yet.
-const NOT_CALLED: &str = "ap can't call an agent yet";
 
 /// Why the host refuses a request that isn't the one its port takes.
 const MALFORMED: &str = "the request is malformed";
@@ -2595,6 +2646,7 @@ mod tests {
         Exec(u32, ToHost),
         ExecTook(u32),
         Open(Vec<u8>),
+        Call(u32, Call),
         Acp(Vec<u8>),
     }
 
@@ -2722,6 +2774,7 @@ mod tests {
                     FromGuest::Report(Report::Exec(id, message)) => Seen::Exec(id, message.clone()),
                     FromGuest::Report(Report::ExecTook(id)) => Seen::ExecTook(id),
                     FromGuest::Report(Report::Open(url)) => Seen::Open(url.to_vec()),
+                    FromGuest::Report(Report::Call(id, call)) => Seen::Call(id, call.clone()),
                     FromGuest::Acp(message) => Seen::Acp(message.to_vec()),
                 });
             });
@@ -3690,7 +3743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_refuses_each_call_of_an_agent_and_reports_nothing() {
+    fn a_run_reports_each_call_of_an_agent_and_sends_the_answer_that_it_gets() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started(&memory, &input);
@@ -3700,20 +3753,54 @@ mod tests {
             agent: "helper".to_owned(),
             prompt: "Review it.".to_owned(),
         };
-        ToHost::Call(call).write(&mut frame).unwrap();
+        ToHost::Call(call.clone()).write(&mut frame).unwrap();
         // A call that hasn't all come holds up no other.
         driver.connect(CALLING, CALL_PORT);
         driver.packet(CALLING, CALL_PORT, OP_RW, 0, &frame[..5]);
-        assert_eq!(driver.received(CALLING), []);
+        assert_eq!(driver.seen(), []);
         driver.connect(MORE_CALLING, CALL_PORT);
         driver.say(MORE_CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
-        assert_eq!(driver.received(MORE_CALLING), refusal(NOT_CALLED));
-        assert!(driver.shut_down(MORE_CALLING));
+        assert_eq!(driver.seen(), [Seen::Call(1, Call::List)]);
         driver.packet(CALLING, CALL_PORT, OP_RW, 0, &frame[5..]);
-        assert_eq!(driver.received(CALLING), refusal(NOT_CALLED));
+        assert_eq!(driver.seen(), [Seen::Call(2, call)]);
+        // Each answer goes to its own call, in the order that they come.
+        let turn = frames(&[ToGuest::Turn {
+            run: "helper1".to_owned(),
+            stop: Some("end_turn".to_owned()),
+        }]);
+        input.answer_call(2, &turn);
+        driver.woken();
+        assert_eq!(driver.received(CALLING), turn);
         assert!(driver.shut_down(CALLING));
-        assert!(!driver.was_reset(CALLING));
+        assert_eq!(driver.received(MORE_CALLING), []);
+        let listed = frames(&[ToGuest::Agent("helper".to_owned()), ToGuest::Done]);
+        input.answer_call(1, &listed);
+        driver.woken();
+        assert_eq!(driver.received(MORE_CALLING), listed);
+        assert!(driver.shut_down(MORE_CALLING));
+        assert!(!driver.was_reset(CALLING) && !driver.was_reset(MORE_CALLING));
         assert_eq!(driver.seen(), []);
+        assert!(!driver.shut_down(INIT));
+    }
+
+    #[test]
+    fn a_call_that_the_guest_ends_before_its_answer_is_reset_and_gets_none() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        driver.connect(CALLING, CALL_PORT);
+        driver.say(CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
+        assert_eq!(driver.seen(), [Seen::Call(1, Call::List)]);
+        driver.packet(CALLING, CALL_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
+        assert!(driver.was_reset(CALLING));
+        input.answer_call(1, &frames(&[ToGuest::Done]));
+        driver.woken();
+        assert_eq!(driver.received(CALLING), []);
+        // The next call has an id of its own.
+        driver.connect(MORE_CALLING, CALL_PORT);
+        driver.say(MORE_CALLING, CALL_PORT, &[ToHost::Call(Call::List)]);
+        assert_eq!(driver.seen(), [Seen::Call(2, Call::List)]);
         assert!(!driver.shut_down(INIT));
     }
 

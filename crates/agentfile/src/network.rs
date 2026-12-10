@@ -657,17 +657,6 @@ pub struct Policy {
     pub rules: Vec<(Sign, String)>,
 }
 
-/// The `POLICY` of an Agentfile with no `POLICY` line, which may call no
-/// agent.
-impl Default for Policy {
-    fn default() -> Policy {
-        Policy {
-            default: Sign::Deny,
-            rules: Vec::new(),
-        }
-    }
-}
-
 impl Policy {
     /// Reads the `POLICY` lines of the instructions that [`crate::parse`]
     /// returned, and returns every error it finds, in line order.

@@ -124,7 +124,7 @@ fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
             touched = Some(resident_past(DESKTOP_MEMORY, BOOT_MEMORY));
         }
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
-        Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) => {}
+        Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) | Report::Call(..) => {}
     });
     let stderr = String::from_utf8_lossy(&stderr);
     assert_eq!(status.unwrap(), Some(0), "the probe said: {stderr}");

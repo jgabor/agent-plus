@@ -10,11 +10,18 @@
 //!
 //! The two processes speak in messages framed as a run's processes frame
 //! theirs, on the session process's standard input and output. It first
-//! sends that the run started, with the run's name and its shares, or why it
-//! started nothing. Then it sends each of the harness's ACP messages, and
-//! last, how the run ended. The other way go the client's ACP messages for
-//! the harness, and a stop. The end of its input stops the run too, so a
-//! client that dies leaves no VM running.
+//! sends that the run started, with the run's name, the `POLICY` approved
+//! for its image, and its shares, or why it started nothing. Then it sends
+//! each of the harness's ACP messages and each call of an agent that its
+//! guest makes, and last, how the run ended. The other way go the client's
+//! ACP messages for the harness, the answer to each call, and a stop. The
+//! end of its input stops the run too, so a client that dies leaves no VM
+//! running.
+//!
+//! A run that an agent called is a session whose client is the `ap` process
+//! of its chain's first run, which answers its calls, as
+//! [`control::calls`] says. Its session process gets the chain, the names
+//! of the runs from the first one down to its caller.
 //!
 //! The session process asks the client `ap`'s own questions among the
 //! harness's messages, as [`Question`]s, by SPEC.md's Questions section,
@@ -35,19 +42,25 @@ use acp::{
     PermissionOption, Request, RequestPermission, Resource, SessionUpdate, ToolCallUpdate,
     ToolStatus,
 };
-use control::{Run, Share, Start, Started};
+use agentfile::{Policy, Sign};
+use control::{Received, Run, Share, Start, Started};
 
 use crate::filter::Filter;
-use crate::runs::{self, ACP, End, FromRun, REFUSED, STARTED, STOP};
+use crate::runs::{self, ACP, ANSWER, End, FromRun, REFUSED, STARTED, STOP};
 
 /// The `argv[0]` that starts `ap` as a session process, whose arguments are
-/// the agent, the client's `cwd`, [`SHARED`] or [`UNSHARED`], then each
-/// network rule.
+/// the agent, the client's `cwd`, [`SHARED`] or [`UNSHARED`], the chain,
+/// then each network rule. The chain is its runs' names, each followed by a
+/// [`CHAIN_SEPARATOR`] but the last, or [`NO_CHAIN`] for a first run.
 pub const PROGRAM: &str = "ap-session";
 /// The argument that shares the client's `cwd`.
 pub const SHARED: &str = "share";
 /// The argument that leaves the client's `cwd` unshared.
 pub const UNSHARED: &str = "-";
+/// The chain of a session that no agent called. No run's name is this.
+pub const NO_CHAIN: &str = "-";
+/// What separates the names in the chain. No run's name holds it.
+pub const CHAIN_SEPARATOR: char = ',';
 
 /// The most tool calls a session's log keeps open, and the most bytes their
 /// IDs and titles hold. Past either, the oldest one's line is written as it
@@ -80,6 +93,10 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
         .arg(&start.agent)
         .arg(&start.cwd)
         .arg(if start.share { SHARED } else { UNSHARED })
+        .arg(match start.chain.is_empty() {
+            true => NO_CHAIN.to_owned(),
+            false => start.chain.join(&CHAIN_SEPARATOR.to_string()),
+        })
         .args(&start.network)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
@@ -106,22 +123,24 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
         output: Mutex::new(Output::Reading(stdout)),
     };
     // Dropped, a session that didn't start leaves nothing running.
-    let (name, shares) = started?;
+    let (name, policy, shares) = started?;
     Ok(Started {
         name,
         shares,
+        policy,
         run: session,
     })
 }
 
-/// The run's name and shares, from the body of a [`STARTED`] message, as
-/// [`started`] writes them.
-fn read_started(body: &[u8]) -> Result<(String, Vec<Share>), Error> {
+/// The run's name, its `POLICY`, and its shares, from the body of a
+/// [`STARTED`] message, as [`started`] writes them.
+fn read_started(body: &[u8]) -> Result<(String, Policy, Vec<Share>), Error> {
     let malformed = || failed("the session's process sent a malformed message".to_owned());
     let body = body.strip_suffix(&[0]).ok_or_else(malformed)?;
     let mut parts = body.split(|byte| *byte == 0);
     let name = parts.next().ok_or_else(malformed)?;
     let name = String::from_utf8(name.to_vec()).map_err(|_| malformed())?;
+    let policy = parts.next().and_then(read_policy).ok_or_else(malformed)?;
     let paths: Vec<PathBuf> = parts
         .map(|part| PathBuf::from(OsStr::from_bytes(part)))
         .collect();
@@ -135,14 +154,16 @@ fn read_started(body: &[u8]) -> Result<(String, Vec<Share>), Error> {
             host: host.clone(),
         })
         .collect();
-    Ok((name, shares))
+    Ok((name, policy, shares))
 }
 
-/// The body of a [`STARTED`] message: the run's `name`, then the guest and
-/// the host path of each of `shares`, each ended by a NUL, which no name or
-/// path holds.
-fn started(name: &str, shares: &[Share]) -> Vec<u8> {
+/// The body of a [`STARTED`] message: the run's `name`, its `policy`, as
+/// [`policy_text`] writes it, then the guest and the host path of each of
+/// `shares`, each ended by a NUL, which no name, policy, or path holds.
+fn started(name: &str, policy: &Policy, shares: &[Share]) -> Vec<u8> {
     let mut body = name.as_bytes().to_vec();
+    body.push(0);
+    body.extend_from_slice(policy_text(policy).as_bytes());
     body.push(0);
     for share in shares {
         for path in [&share.guest, &share.host] {
@@ -153,12 +174,51 @@ fn started(name: &str, shares: &[Share]) -> Vec<u8> {
     body
 }
 
+/// `policy` as text: `+` or `-`, as it allows or denies an agent it doesn't
+/// name, then a space and a rule's sign and agent for each rule, in order.
+/// No agent's name holds a space.
+fn policy_text(policy: &Policy) -> String {
+    let sign = |sign| match sign {
+        Sign::Allow => '+',
+        Sign::Deny => '-',
+    };
+    let mut text = sign(policy.default).to_string();
+    for (rule, agent) in &policy.rules {
+        text.push(' ');
+        text.push(sign(*rule));
+        text.push_str(agent);
+    }
+    text
+}
+
+/// The `POLICY` in `text`, as [`policy_text`] writes it.
+fn read_policy(text: &[u8]) -> Option<Policy> {
+    let sign = |sign| match sign {
+        '+' => Some(Sign::Allow),
+        '-' => Some(Sign::Deny),
+        _ => None,
+    };
+    let mut words = std::str::from_utf8(text).ok()?.split(' ');
+    let mut default = words.next()?.chars();
+    let default = sign(default.next()?).filter(|_| default.next().is_none())?;
+    let rules = words
+        .map(|word| {
+            let mut chars = word.chars();
+            let rule = sign(chars.next()?)?;
+            let agent = chars.as_str();
+            (!agent.is_empty()).then(|| (rule, agent.to_owned()))
+        })
+        .collect::<Option<_>>()?;
+    Some(Policy { default, rules })
+}
+
 /// What the session process first sends to [`start`]. Then it sends each
-/// of the harness's messages and how the run ended, as the run process
-/// sends them to `ap run`, with [`runs::send_to_exec`].
+/// of the harness's messages, each call of an agent, and how the run ended,
+/// as the run process sends them to `ap run`, with [`runs::send_to_exec`].
 pub enum ToClient<'a> {
-    /// The run started, with this name and these shares.
-    Started(&'a str, &'a [Share]),
+    /// The run started, with this name, the `POLICY` approved for its
+    /// image, and these shares.
+    Started(&'a str, &'a Policy, &'a [Share]),
     /// `ap run` would refuse the session, for this reason.
     Refused(&'a str),
 }
@@ -168,8 +228,8 @@ impl ToClient<'_> {
     pub fn send(&self, output: &mut impl Write) -> io::Result<()> {
         let mut message = Vec::new();
         match self {
-            ToClient::Started(name, shares) => {
-                runs::push_frame(&mut message, STARTED, &started(name, shares));
+            ToClient::Started(name, policy, shares) => {
+                runs::push_frame(&mut message, STARTED, &started(name, policy, shares));
             }
             ToClient::Refused(why) => runs::push_frame(&mut message, REFUSED, why.as_bytes()),
         }
@@ -194,6 +254,9 @@ fn ended(sent: io::Result<Option<FromRun>>) -> String {
 pub enum FromClient {
     /// An ACP message for the harness.
     Acp(Vec<u8>),
+    /// The answer to the guest's call of an agent with this id: the frames
+    /// that the guest gets.
+    Answer(u32, Vec<u8>),
     /// A stop.
     Stop,
 }
@@ -204,6 +267,10 @@ impl FromClient {
     pub fn read(input: &mut impl Read) -> Option<FromClient> {
         match runs::read_frame(input) {
             Ok(Some((ACP, message))) => Some(FromClient::Acp(message)),
+            Ok(Some((ANSWER, body))) => {
+                let (id, frames) = runs::read_answer(&body)?;
+                Some(FromClient::Answer(id, frames.to_vec()))
+            }
             Ok(Some((STOP, body))) if body.is_empty() => Some(FromClient::Stop),
             _ => None,
         }
@@ -311,19 +378,25 @@ impl Run for Session {
         self.send_message(|input| runs::send_acp(input, line.as_bytes()));
     }
 
-    fn receive(&self) -> Result<Vec<u8>, String> {
+    fn receive(&self) -> Result<Received, String> {
         let mut output = lock(&self.output);
         let sent = match &mut *output {
             Output::Reading(stdout) => runs::read_from_run(stdout),
             Output::Ended(why) => return Err(why.clone()),
         };
-        if let Ok(Some(FromRun::Acp(message))) = sent {
-            return Ok(message);
+        match sent {
+            Ok(Some(FromRun::Acp(message))) => return Ok(Received::Acp(message)),
+            Ok(Some(FromRun::Call(id, call))) => return Ok(Received::Call(id, call)),
+            _ => {}
         }
         let why = ended(sent);
         // What the process sends from here goes nowhere, and never waits.
         *output = Output::Ended(why.clone());
         Err(why)
+    }
+
+    fn answer(&self, id: u32, frames: &[u8]) {
+        self.send_message(|input| runs::send_answer(input, id, frames));
     }
 
     fn stop(&self) {
@@ -695,11 +768,29 @@ mod tests {
             share("/home/agent/project", "/src/project"),
             share("/home/agent/notes.txt", "/src/notes.txt"),
         ];
-        let (name, read) = read_started(&started("agent-1", &shares)).unwrap();
+        let policy = Policy {
+            default: Sign::Deny,
+            rules: vec![
+                (Sign::Allow, "helper".to_owned()),
+                (Sign::Deny, "other".to_owned()),
+            ],
+        };
+        let (name, read_policy, read) =
+            read_started(&started("agent-1", &policy, &shares)).unwrap();
         assert_eq!(name, "agent-1");
+        assert_eq!(read_policy, policy);
         assert_eq!(read, shares);
-        assert!(read_started(b"agent-1\0/home/agent\0").is_err());
-        assert!(read_started(b"agent-1\0/home/agent\0\0").is_err());
+        let none = Policy {
+            default: Sign::Allow,
+            rules: Vec::new(),
+        };
+        let (_, read_policy, read) = read_started(&started("agent-1", &none, &[])).unwrap();
+        assert_eq!((read_policy, read), (none, Vec::new()));
+        assert!(read_started(b"agent-1\0-\0/home/agent\0").is_err());
+        assert!(read_started(b"agent-1\0-\0/home/agent\0\0").is_err());
+        assert!(read_started(b"agent-1\0/home/agent\0/home/agent\0").is_err());
+        assert!(read_started(b"agent-1\0- +\0").is_err());
+        assert!(read_started(b"agent-1\0").is_err());
         assert!(read_started(b"agent-1").is_err());
     }
 

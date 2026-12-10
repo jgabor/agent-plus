@@ -146,7 +146,11 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
             }
             Some(FromRun::End(end)) => return Ok(end),
             Some(
-                FromRun::ForExec(..) | FromRun::Open(_) | FromRun::Attached(_) | FromRun::Acp(_),
+                FromRun::ForExec(..)
+                | FromRun::Open(_)
+                | FromRun::Attached(_)
+                | FromRun::Acp(_)
+                | FromRun::Call(..),
             )
             | None => {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));

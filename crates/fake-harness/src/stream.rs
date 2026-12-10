@@ -63,7 +63,7 @@ impl Harness {
     fn turn(&mut self, prompt: &str, arguments: &[String]) {
         assistant(vec![object(vec![
             ("type", text("text")),
-            ("text", text(&crate::report(arguments))),
+            ("text", text(&crate::report(arguments, Some(prompt)))),
         ])]);
         let mut turn = Streaming {
             harness: self,

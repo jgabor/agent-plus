@@ -126,7 +126,8 @@ impl Client {
                 _ => None,
             })
             .collect();
-        let report = Content::Text(crate::report(arguments));
+        let text = text.join("\n");
+        let report = Content::Text(crate::report(arguments, Some(&text)));
         self.update(session, SessionUpdate::AgentMessage(report));
         let mut turn = Taking {
             client: self,
@@ -134,7 +135,7 @@ impl Client {
             step: None,
             cancelled: false,
         };
-        let taken = steps::take(&text.join("\n"), arguments, &mut turn);
+        let taken = steps::take(&text, arguments, &mut turn);
         let stop_reason = match (turn.cancelled, taken) {
             (true, _) => StopReason::Cancelled,
             (false, Ok(())) => StopReason::EndTurn,

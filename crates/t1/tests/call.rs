@@ -331,21 +331,19 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
     }
 
     // While a turn goes on, the run takes no other prompt.
-    let waiting = thread::spawn({
-        let root = scratch.root.clone();
-        let boss = boss.clone();
-        move || {
-            let scratch = Scratch::open(&root, TIMEOUT);
+    let (busy, waited) = thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
             let started = r#"{"agent":"helper","prompt":"await /tmp/go"}"#;
             answered(&scratch, &boss, "start_agent", started)
-        }
+        });
+        let busy = await_another_run(&scratch, "helper", std::slice::from_ref(&helper));
+        let why = await_known(&scratch, &boss, &busy);
+        assert_eq!(why, format!("the turn of run {busy} goes on"));
+        let touched = scratch.ap(&["exec", &busy, "touch", "/tmp/go"]);
+        assert_eq!(touched.status.code(), Some(0), "{touched:?}");
+        (busy, waiting.join().unwrap())
     });
-    let busy = await_another_run(&scratch, "helper", &[helper.clone()]);
-    let why = await_known(&scratch, &boss, &busy);
-    assert_eq!(why, format!("the turn of run {busy} goes on"));
-    let touched = scratch.ap(&["exec", &busy, "touch", "/tmp/go"]);
-    assert_eq!(touched.status.code(), Some(0), "{touched:?}");
-    let (run, stop, _) = turn(&waiting.join().unwrap());
+    let (run, stop, _) = turn(&waited);
     assert_eq!((run.as_str(), stop.as_deref()), (busy.as_str(), Some("end_turn")));
 
     // `helper`, `deep`, `last`, and this one are 4 of the chain's 8.

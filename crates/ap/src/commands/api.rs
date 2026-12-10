@@ -226,7 +226,7 @@ fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
 /// runs' sockets in `dir`.
 pub(super) struct Api {
     pub(super) root: PathBuf,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
 }
 
 impl Api {
@@ -274,8 +274,7 @@ impl Host for Api {
                 started: ps::utc(run.started),
                 run: run.name,
                 agent: run.agent,
-                // No agent calls another yet.
-                caller: None,
+                caller: run.chain.last().cloned(),
             })
             .collect()
     }

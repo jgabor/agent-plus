@@ -28,7 +28,10 @@
 //! - `/call`, if present, holds frames that ask the host to call an agent.
 //!   Each goes on a connection of its own, as for `/computer`, and the
 //!   probe sends the answers as stdout, as `/computer` has them, before
-//!   anything else it reads.
+//!   anything else it reads. An answer can be `Agent+ agent `, an agent's
+//!   name, and a newline for each agent before its done, and a turn is
+//!   `Agent+ turn `, the run, the stop reason or `-`, the length of the
+//!   turn's text in decimal, a newline, and the text.
 //! - `/after` holds raw bytes to send next.
 //! - `/scan`, if present, sends everything the guest can see of its world, so
 //!   that the host can search it. The guest never learns what is searched for.
@@ -129,20 +132,33 @@ fn ask_to_open(frames: &[u8]) {
 fn ask(port: u32, frames: &[u8]) -> Vec<u8> {
     let mut answers = Vec::new();
     for frame in split_frames(frames) {
-        let mut png = Vec::new();
-        let mut answer = |host: &mut File| loop {
-            match ToGuest::read(host) {
-                Ok(Some(ToGuest::Png(part))) => png.extend(part),
-                Ok(Some(ToGuest::Done)) => {
-                    let mut done = format!("Agent+ done {}\n", png.len()).into_bytes();
-                    done.append(&mut png);
-                    return done;
+        let answer = |host: &mut File| {
+            let (mut said, mut png, mut text) = (Vec::new(), Vec::new(), Vec::new());
+            loop {
+                match ToGuest::read(host) {
+                    Ok(Some(ToGuest::Png(part))) => png.extend(part),
+                    Ok(Some(ToGuest::Agent(agent))) => {
+                        said.extend(format!("Agent+ agent {agent}\n").into_bytes());
+                    }
+                    Ok(Some(ToGuest::Text(part))) => text.extend(part),
+                    Ok(Some(ToGuest::Done)) => {
+                        said.extend(format!("Agent+ done {}\n", png.len()).into_bytes());
+                        said.append(&mut png);
+                        return said;
+                    }
+                    Ok(Some(ToGuest::Turn { run, stop })) => {
+                        let stop = stop.as_deref().unwrap_or("-");
+                        let turn = format!("Agent+ turn {run} {stop} {}\n", text.len());
+                        said.extend(turn.into_bytes());
+                        said.append(&mut text);
+                        return said;
+                    }
+                    Ok(Some(ToGuest::Refused(reason))) => {
+                        let reason = String::from_utf8_lossy(&reason);
+                        return format!("Agent+ refused {reason}\n").into_bytes();
+                    }
+                    _ => return b"Agent+ ended\n".to_vec(),
                 }
-                Ok(Some(ToGuest::Refused(reason))) => {
-                    let reason = String::from_utf8_lossy(&reason);
-                    return format!("Agent+ refused {reason}\n").into_bytes();
-                }
-                _ => return b"Agent+ ended\n".to_vec(),
             }
         };
         match connect_to_host(port) {

@@ -146,7 +146,10 @@ use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, Question, ToClient, Transcript};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
-use guest::protocol::{Driver, GuestFile, Size, Start};
+use control::calls::First;
+
+use super::api::Api;
+use guest::protocol::{Call, Driver, GuestFile, Size, Start};
 
 /// The `PATH` the harness gets, unless `ENV` sets one.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -207,6 +210,9 @@ pub struct Args {
     not_built: Option<&'static str>,
     /// Whether the run is a session, as [`session`] runs one.
     session: bool,
+    /// For a run that an agent called, the names of the runs in its chain,
+    /// from the first run down to its caller. Empty for any other run.
+    chain: Vec<String>,
 }
 
 /// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`, and
@@ -245,6 +251,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
                 approve,
                 not_built: Some(not_built),
                 session: false,
+                chain: Vec::new(),
             });
         }
         if (arg == "-p" || arg == "--prompt") && prompt.is_none() {
@@ -287,20 +294,35 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         approve,
         not_built: None,
         session: false,
+        chain: Vec::new(),
     })
 }
 
 /// Reads the session process's arguments, as [`ap::session`] gives them:
-/// the agent's name, the client's `cwd`, whether to share it, then each
-/// network rule. The `cwd` it shares is what `--share` is to `ap run`.
+/// the agent's name, the client's `cwd`, whether to share it, the chain,
+/// then each network rule. The `cwd` it shares is what `--share` is to `ap
+/// run`.
 fn parse_session(args: &[OsString]) -> Option<Args> {
-    let [agent, cwd, share, network @ ..] = args else {
+    let [agent, cwd, share, chain, network @ ..] = args else {
         return None;
     };
     let shares = match share.to_str()? {
         ap::session::SHARED => vec![cwd.clone()],
         ap::session::UNSHARED => Vec::new(),
         _ => return None,
+    };
+    let chain = match chain.to_str()? {
+        ap::session::NO_CHAIN => Vec::new(),
+        names => {
+            let names: Vec<String> = names
+                .split(ap::session::CHAIN_SEPARATOR)
+                .map(str::to_owned)
+                .collect();
+            if !names.iter().all(|name| ::store::valid_run_name(name)) {
+                return None;
+            }
+            names
+        }
     };
     Some(Args {
         agent: agent.clone(),
@@ -314,6 +336,7 @@ fn parse_session(args: &[OsString]) -> Option<Args> {
         approve: None,
         not_built: None,
         session: true,
+        chain,
     })
 }
 
@@ -461,8 +484,8 @@ impl SessionLog {
 
 /// Passes what a session's client sends on to its run, after `held`, what
 /// it sent while it was asked about the run's shares: each ACP message to
-/// the run process on `keys`, once a prompt in it is in `log`, and a stop
-/// on `to_run`. An answer to the question in `opening` goes no further. The
+/// the run process on `keys`, once a prompt in it is in `log`, and each
+/// answer to a call of an agent, and a stop, on `to_run`. An answer to the question in `opening` goes no further. The
 /// end of the client's input, or anything else it sends, stops the run
 /// too. One thread reads the client until its input ends, and another
 /// writes to the run, so the client never waits for the guest, even once
@@ -496,6 +519,12 @@ fn pass_client(
                     // Once the run process has stopped reading, a message
                     // goes nowhere.
                     let _ = messages.send(message);
+                }
+                // As with a message, once the run process has stopped
+                // reading, an answer goes nowhere.
+                Some(FromClient::Answer(id, frames)) => {
+                    let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _ = runs::send_answer(&mut *to_run, id, &frames);
                 }
                 stop => {
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
@@ -589,7 +618,7 @@ fn run_agent(
     network: &[OsString],
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
-    (os, calls): (Os, bool),
+    (os, policy): (Os, Policy),
     client: Option<(Client, Option<approval::Shares>)>,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
@@ -609,6 +638,9 @@ fn run_agent(
         let forwards: Vec<Forward> = ports.iter().map(|(_, forward)| *forward).collect();
         ::store::record_ports(&adding, &forwards).map_err(fail("can't record the run"))?;
     }
+    if !args.chain.is_empty() {
+        ::store::record_chain(&adding, &args.chain).map_err(fail("can't record the run"))?;
+    }
     // A session's client says a file's host path by these. Kept state is no
     // part of the agent's workspace.
     let workspace: Vec<control::Share> = (start.shares.iter().zip(&shares))
@@ -625,7 +657,7 @@ fn run_agent(
         Some((mut client, Some(pending))) => {
             // As with a run's output, a client that went away changes
             // nothing: the end of its input stops the run.
-            let _ = ToClient::Started(&run.name, &workspace).send(client.output);
+            let _ = ToClient::Started(&run.name, &policy, &workspace).send(client.output);
             let held = approve_in_turn(&mut client, &run.name, pending, root);
             // A run that never started leaves no record behind.
             let held = held.inspect_err(|_| {
@@ -752,7 +784,7 @@ fn run_agent(
         .arg(their_layers.as_raw_fd().to_string())
         .arg(their_record.as_raw_fd().to_string())
         .arg(&their_screen.0)
-        .arg(if calls { runs::CALLS } else { "-" });
+        .arg(if policy.allows_any() { runs::CALLS } else { "-" });
     for server in serving {
         command.arg(share_sockets[server].as_raw_fd().to_string());
     }
@@ -825,7 +857,7 @@ fn run_agent(
         Some((Client { input, output }, held)) => {
             // Unless it was told before it was asked.
             if held.is_none() {
-                let _ = ToClient::Started(&run.name, &workspace).send(output);
+                let _ = ToClient::Started(&run.name, &policy, &workspace).send(output);
             }
             let log = log
                 .try_clone()
@@ -857,6 +889,23 @@ fn run_agent(
         }
         false => None,
     };
+    // A called run's client answers its calls. A first run answers its
+    // chain's.
+    let mut calls = Calls {
+        first: args.chain.is_empty().then(|| {
+            let first = First {
+                name: run.name.clone(),
+                agent: name.to_owned(),
+                policy,
+            };
+            let host = Api {
+                root: root.to_owned(),
+                dir: dir.clone(),
+            };
+            (first, host, Arc::clone(&writer))
+        }),
+        chain: None,
+    };
     let end = relay(
         &mut stream,
         &execs,
@@ -865,8 +914,10 @@ fn run_agent(
         session
             .as_mut()
             .map(|(output, log, opening)| (&mut **output, &**log, &**opening)),
+        &mut calls,
     )
     .map_err(fail("lost the run"));
+    calls.end();
     // A call still open when the run ends shows the status it has.
     if let Some((_, log, _)) = &session {
         log.add(Transcript::end);
@@ -915,6 +966,57 @@ fn run_agent(
         let _ = output::stderr().write_all(report.as_bytes());
     }
     ended
+}
+
+/// Where a run's calls of agents go, as SPEC.md's `Agents calling agents`
+/// says. A chain's first run answers every call in its chain, with
+/// [`control::calls::serve`] on a thread that starts with the first call,
+/// so a run that calls no agent starts nothing more. A called run sends
+/// each of its calls to its client, the first run's `ap`.
+struct Calls {
+    /// For a first run whose chain hasn't started: the run, your host, and
+    /// where its answers go, to the run process.
+    first: Option<(First, Api, Arc<Mutex<UnixStream>>)>,
+    /// The first run's chain, once it started: where its calls go, and its
+    /// thread.
+    chain: Option<(mpsc::Sender<(u32, Call)>, thread::JoinHandle<()>)>,
+}
+
+impl Calls {
+    /// Passes on the call with this id: to the chain, or to `client`.
+    fn call(&mut self, id: u32, call: Call, client: Option<&mut File>) {
+        if let Some((first, host, to_run)) = self.first.take() {
+            let (calls, taken) = mpsc::channel();
+            let served = thread::spawn(move || {
+                control::calls::serve(&host, first, taken, |id, frames: &[u8]| {
+                    let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
+                    // A run process that has gone needs no answer.
+                    let _ = runs::send_answer(&mut *to_run, id, frames);
+                });
+            });
+            self.chain = Some((calls, served));
+        }
+        match (&self.chain, client) {
+            (Some((calls, _)), _) => {
+                let _ = calls.send((id, call));
+            }
+            (None, Some(client)) => {
+                // A client that went away has stopped the run.
+                let _ = runs::send_to_exec(client, &FromRun::Call(id, call));
+            }
+            // Only a session's run is a called run.
+            (None, None) => {}
+        }
+    }
+
+    /// Ends a first run's chain, which stops each run that it called, and
+    /// returns once each one has ended.
+    fn end(self) {
+        if let Some((calls, served)) = self.chain {
+            drop(calls);
+            let _ = served.join();
+        }
+    }
 }
 
 /// The screen that a window shows.
@@ -1376,14 +1478,16 @@ pub(super) fn terminal_size() -> Size {
 /// which asks you about each URL the guest asks to open. A session's run
 /// sends each of the harness's ACP messages to its client, and adds them to
 /// its log, and its client is asked about each URL, as [`AskingClient`]
-/// says. Write errors are ignored: a reader that went away, or a full disk,
-/// shouldn't change what the harness does or how it ends.
+/// says. Each call of an agent goes where `calls` says. Write errors are
+/// ignored: a reader that went away, or a full disk, shouldn't change what
+/// the harness does or how it ends.
 fn relay(
     stream: &mut UnixStream,
     execs: &runs::Execs,
     log: &mut File,
     asking: Option<&Asking>,
     mut session: Option<(&mut File, &SessionLog, &AskingClient)>,
+    calls: &mut Calls,
 ) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
@@ -1411,6 +1515,11 @@ fn relay(
                     log.add(|transcript| transcript.from_guest(&message));
                     let _ = runs::send_to_exec(client, &FromRun::Acp(message));
                 }
+                continue;
+            }
+            Some(FromRun::Call(id, call)) => {
+                let client = session.as_mut().map(|(client, _, _)| &mut **client);
+                calls.call(id, call, client);
                 continue;
             }
             Some(FromRun::End(end)) => return Ok(end),
@@ -1745,8 +1854,8 @@ fn keep_pending(
 /// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
 /// to start its harness, the network process's arguments, what it puts in
 /// requests, what the run holds while it is active, its ports, bound, its
-/// tier and whether its `POLICY` allows it to call an agent, and what a
-/// session's client must approve before its VM starts.
+/// tier and the `POLICY` approved for its image, and what a session's
+/// client must approve before its VM starts.
 type Prepared = (
     String,
     PathBuf,
@@ -1758,7 +1867,7 @@ type Prepared = (
     Injection,
     Active,
     Vec<(TcpListener, Forward)>,
-    (Os, bool),
+    (Os, Policy),
     Option<approval::Shares>,
 );
 
@@ -2121,9 +2230,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     };
     let settings = Settings::read(&instructions).map_err(unreadable)?;
     // SPEC.md's POLICY: from the `POLICY` approved for the agent's image.
-    let calls = Policy::read(&instructions)
-        .map_err(unreadable)?
-        .allows_any();
+    let policy = Policy::read(&instructions).map_err(unreadable)?;
+    let calls = policy.allows_any();
     if args.gui && settings.os != Os::Desktop {
         return Err(fail(format!(
             "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {}`",
@@ -2468,7 +2576,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         injection,
         active,
         ports,
-        (settings.os, calls),
+        (settings.os, policy),
         pending,
     ))
 }

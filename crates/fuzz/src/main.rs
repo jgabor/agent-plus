@@ -3177,7 +3177,10 @@ impl control::Host for ControlHost {
         Ok(control::Started {
             name: format!("run{}", self.0.fetch_add(1, Ordering::Relaxed) + 1),
             shares: vec![share],
-            policy: agentfile::Policy::default(),
+            policy: agentfile::Policy {
+                default: agentfile::Sign::Deny,
+                rules: Vec::new(),
+            },
             run: ControlRun,
         })
     }

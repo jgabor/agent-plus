@@ -5,7 +5,7 @@
 #![allow(dead_code, reason = "each test file uses its own part of the fake")]
 
 use acp::{AgentInfo, Error, RunInfo};
-use agentfile::Policy;
+use agentfile::{Policy, Sign};
 use control::{Host, Received, Run, Share, Start, Started};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
@@ -136,7 +136,10 @@ impl Host for Fake {
             run = Some(started_run);
         });
         let run = run.unwrap();
-        let policy = self.policies.get(&start.agent).cloned().unwrap_or_default();
+        let policy = (self.policies.get(&start.agent).cloned()).unwrap_or(Policy {
+            default: Sign::Deny,
+            rules: Vec::new(),
+        });
         Ok(Started {
             name: run.0.name.clone(),
             shares: self.shares.clone(),

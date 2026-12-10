@@ -3,15 +3,17 @@
 //! says, and asks to attach. `ap run` says whether the run is interactive,
 //! then, for an interactive run, sends the harness's whole screen, drawn
 //! again as `ap run`'s terminal shows it. Then it sends the output it shows
-//! from then on. All of it is filtered already, and `ap attach` writes it to
-//! its own output.
+//! from then on. A session is answered as a headless run is, and its output
+//! from then on is what the session process adds to the session's log, as
+//! `ap logs` prints it. All of it is filtered already, and `ap attach`
+//! writes it to its own output.
 //!
 //! For an interactive run, what you type goes to the harness, as `ap run`'s
 //! keys do, and your terminal, if your input is one, is put in raw mode for
 //! as long as `ap attach` lasts, as `ap run` puts its own. The run's
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
-//! up, as closing its terminal would, and exits 0. For a headless run, `ap
-//! attach` reads none of your input.
+//! up, as closing its terminal would, and exits 0. For a headless run, and a
+//! session, `ap attach` reads none of your input.
 //!
 //! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
 //! no Wayland socket, before it connects. Otherwise it asks `ap run` for the

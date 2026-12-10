@@ -436,16 +436,26 @@ struct Client<'a> {
 
 /// A session's log, which the client's prompts and the guest's messages
 /// add to from threads of their own, each in its turn, as [`Transcript`]
-/// writes it.
-struct SessionLog(Mutex<(File, Transcript)>);
+/// writes it. Each `ap attach` gets what is added, as it gets a headless
+/// run's output.
+struct SessionLog {
+    written: Mutex<(File, Transcript)>,
+    execs: Arc<runs::Execs>,
+}
 
 impl SessionLog {
     /// Adds what `add` makes of the transcript. As with a run's output, a
     /// failed write changes nothing.
     fn add(&self, add: impl FnOnce(&mut Transcript) -> Vec<u8>) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let (log, transcript) = &mut *held;
-        let _ = runs::write_log(log, false, &add(transcript));
+        let added = add(transcript);
+        if added.is_empty() {
+            return;
+        }
+        let _ = runs::write_log(log, false, &added);
+        // Under the same lock, so each `ap attach` gets it in the log's order.
+        self.execs.show(false, &added);
     }
 }
 
@@ -819,7 +829,10 @@ fn run_agent(
             let log = log
                 .try_clone()
                 .map_err(fail("can't create the run's log"))?;
-            let log = Arc::new(SessionLog(Mutex::new((log, Transcript::default()))));
+            let log = Arc::new(SessionLog {
+                written: Mutex::new((log, Transcript::default())),
+                execs: Arc::clone(&execs),
+            });
             let opening = Arc::new(AskingClient::new(&run.name, Arc::clone(&execs)));
             pass_client(
                 input,

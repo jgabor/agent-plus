@@ -1,18 +1,19 @@
 //! `ap api` on its socket, with the static `ap` in a scratch home, and the
 //! fake client in place of a tool of yours. The client starts a session of
 //! the fake harness, takes two turns, and closes it. A session also ends
-//! when its connection closes, and when `ap api` ends.
+//! when its connection closes, and when `ap api` ends. `ap attach` prints a
+//! session's log, and the commands that take a run take a session.
 
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use extensions::json::{self, Value};
 use t1::report::string;
@@ -147,6 +148,22 @@ impl Client {
         at(&answer, &["result", "sessionId"]).unwrap_or_else(|| panic!("{answer:?}"))
     }
 
+    /// Takes a turn of the last session that the client started, with
+    /// `text`, and returns its updates, once it has ended with `end_turn`.
+    fn turn(&mut self, text: &str) -> Vec<Value> {
+        let prompt = format!(
+            r#"{{"sessionId":"{{session}}","prompt":[{{"type":"text","text":{}}}]}}"#,
+            json::string(text)
+        );
+        let (updates, answer) = self.request("session/prompt", &prompt);
+        assert_eq!(
+            at(&answer, &["result", "stopReason"]).as_deref(),
+            Some("end_turn"),
+            "{answer:?}"
+        );
+        updates
+    }
+
     /// Ends the client's script, which ends its connection, and waits for
     /// it to exit, which it does once `ap api` hangs up.
     fn hang_up(mut self) {
@@ -168,6 +185,12 @@ impl Client {
 fn at(value: &Value, path: &[&str]) -> Option<String> {
     let found = path.iter().try_fold(value, |value, name| value.get(name))?;
     found.as_str().map(str::to_owned)
+}
+
+/// The fake harness's report, which is the first update of each of its
+/// turns, as the agent's text.
+fn report(updates: &[Value]) -> String {
+    at(&updates[0], &["params", "update", "content", "text"]).unwrap()
 }
 
 /// The `result` of `answer`, as one line of JSON.
@@ -228,16 +251,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     );
 
     for text in ["put made.txt by the session", "put again.txt and again"] {
-        let prompt = format!(
-            r#"{{"sessionId":"{{session}}","prompt":[{{"type":"text","text":{}}}]}}"#,
-            json::string(text)
-        );
-        let (updates, answer) = client.request("session/prompt", &prompt);
-        assert_eq!(
-            at(&answer, &["result", "stopReason"]).as_deref(),
-            Some("end_turn"),
-            "{answer:?}"
-        );
+        let updates = client.turn(text);
         let kinds: Vec<String> = (updates.iter())
             .map(|update| at(update, &["params", "update", "sessionUpdate"]).unwrap())
             .collect();
@@ -245,8 +259,10 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
             kinds,
             ["agent_message_chunk", "tool_call", "tool_call_update"]
         );
-        let report = at(&updates[0], &["params", "update", "content", "text"]).unwrap();
-        assert_eq!(string(&report, &["directory"]), "/home/agent/project");
+        assert_eq!(
+            string(&report(&updates), &["directory"]),
+            "/home/agent/project"
+        );
     }
     let close = format!(r#"{{"sessionId":{}}}"#, json::string(&session));
     let (_, closed) = client.request("session/close", &close);
@@ -283,4 +299,105 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     assert_eq!(row[3..], ["exited", "143"], "{ended:?}");
     assert!(!Path::new(&socket).exists());
     client.hang_up();
+}
+
+// spec(ap attach): For a session (see [ap api](#ap-api)), it prints the session's log from then on, as `ap logs` prints it, and sends no input.
+// spec(Sessions): `ap ps`, `ap logs`, `ap exec`, `ap stop`, `ap attach`, `ap diff`, `ap apply`, and `ap discard` take it as they take any run.
+#[test]
+fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
+    let scratch = scratch("attach");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let (_api, socket) = api(&scratch);
+    let mut client = Client::start(&socket);
+    let session = client.new_session("sessions", &project);
+    let rows = ps(&scratch, false);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0][0], session);
+    // Its log holds this turn before `ap attach` starts.
+    let before = "before ap attach";
+    client.turn(before);
+
+    let mut attach = scratch.command(&["attach", &session]);
+    attach.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut attach = Started(attach.spawn().unwrap());
+    // Typed into `ap attach`, a prompt that would put a file in the share,
+    // if it reached the harness.
+    let mut keys = attach.0.stdin.take().unwrap();
+    writeln!(
+        keys,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":"put typed.txt by ap attach"}}]}}}}"#,
+        json::string(&session)
+    )
+    .unwrap();
+    let mut stdout = attach.0.stdout.take().unwrap();
+    let (pieces, printed) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(count @ 1..) = stdout.read(&mut buffer) {
+            if pieces.send(buffer[..count].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+
+    // Nothing says when `ap attach` has attached, so the client takes turns
+    // until it prints one.
+    let mut shown = Vec::new();
+    let deadline = Instant::now() + LINE_WAIT;
+    while shown.is_empty() {
+        assert!(Instant::now() < deadline, "`ap attach` printed no turn");
+        assert_eq!(attach.0.try_wait().unwrap(), None, "`ap attach` exited");
+        client.turn("hello");
+        shown.extend(printed.try_iter().flatten());
+    }
+    // It was attached before this turn, so it prints all of it.
+    let text = "put made.txt by the session";
+    let turn = format!(
+        "> {text}\n{}\ntool: {text} (completed)\n",
+        report(&client.turn(text))
+    );
+    while !shown.ends_with(turn.as_bytes()) {
+        let piece = printed.recv_timeout(LINE_WAIT);
+        shown.extend(piece.unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&shown))));
+    }
+    let logged = scratch.ap(&["logs", &session]);
+    assert_eq!(logged.status.code(), Some(0), "{logged:?}");
+    let logged = String::from_utf8(logged.stdout).unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(logged.starts_with(&format!("> {before}\n")), "{logged}");
+    assert!(logged.ends_with(&shown), "{logged}");
+    assert!(!shown.contains(before), "{shown}");
+
+    // What was typed never reached the harness.
+    let listed = scratch.ap(&["exec", &session, "ls", "/home/agent/project"]);
+    assert_eq!(listed.stdout, b"made.txt\n", "{listed:?}");
+    let diff = scratch.ap(&["diff", &session]);
+    assert_eq!(diff.status.code(), Some(0), "{diff:?}");
+    let diff = String::from_utf8(diff.stdout).unwrap();
+    assert!(diff.lines().any(|line| line == "+by the session"), "{diff}");
+
+    // `ap attach` exits with the run's status once the session ends.
+    let stopped = scratch.ap(&["stop", &session]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let status = attach.0.wait().unwrap();
+    let ended = ps(&scratch, true);
+    let row = (ended.iter().find(|row| row[0] == session)).unwrap_or_else(|| panic!("{ended:?}"));
+    assert_eq!(row[3], "exited", "{ended:?}");
+    assert_eq!(
+        status.code().map(|code| code.to_string()),
+        Some(row[4].clone())
+    );
+    drop(keys);
+    client.hang_up();
+
+    let applied = scratch.ap(&["apply", &session]);
+    assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+    assert_eq!(
+        fs::read_to_string(project.join("made.txt")).unwrap(),
+        "by the session\n"
+    );
+    let discarded = scratch.ap(&["discard", &session]);
+    assert_eq!(discarded.status.code(), Some(0), "{discarded:?}");
 }

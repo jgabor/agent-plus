@@ -5,7 +5,8 @@
 //! starts the run as `ap run` does, with no terminal and no prompt, and in
 //! the harness's structured mode. It holds the run as `ap run` does, so the
 //! run's socket takes `ap exec`, `ap stop`, and `ap attach`, and it writes
-//! the session's log, as [`Transcript`] makes it.
+//! the session's log, as [`Transcript`] makes it, and sends each `ap attach`
+//! what it adds there.
 //!
 //! The two processes speak in messages framed as a run's processes frame
 //! theirs, on the session process's standard input and output. It first

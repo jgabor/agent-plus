@@ -187,6 +187,12 @@ fn at(value: &Value, path: &[&str]) -> Option<String> {
     found.as_str().map(str::to_owned)
 }
 
+/// The fake harness's report, which is the first update of each of its
+/// turns, as the agent's text.
+fn report(updates: &[Value]) -> String {
+    at(&updates[0], &["params", "update", "content", "text"]).unwrap()
+}
+
 /// The `result` of `answer`, as one line of JSON.
 fn result(answer: &Value) -> String {
     let result = answer.get("result").unwrap_or_else(|| panic!("{answer:?}"));
@@ -253,8 +259,10 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
             kinds,
             ["agent_message_chunk", "tool_call", "tool_call_update"]
         );
-        let report = at(&updates[0], &["params", "update", "content", "text"]).unwrap();
-        assert_eq!(string(&report, &["directory"]), "/home/agent/project");
+        assert_eq!(
+            string(&report(&updates), &["directory"]),
+            "/home/agent/project"
+        );
     }
     let close = format!(r#"{{"sessionId":{}}}"#, json::string(&session));
     let (_, closed) = client.request("session/close", &close);
@@ -307,6 +315,9 @@ fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
     let rows = ps(&scratch, false);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0][0], session);
+    // Its log holds this turn before `ap attach` starts.
+    let before = "before ap attach";
+    client.turn(before);
 
     let mut attach = scratch.command(&["attach", &session]);
     attach.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -343,20 +354,21 @@ fn ap_attach_prints_a_session_s_log_from_then_on_and_sends_no_input() {
     }
     // It was attached before this turn, so it prints all of it.
     let text = "put made.txt by the session";
-    let updates = client.turn(text);
-    let report = at(&updates[0], &["params", "update", "content", "text"]).unwrap();
-    let turn = format!("> {text}\n{report}\ntool: {text} (completed)\n");
+    let turn = format!(
+        "> {text}\n{}\ntool: {text} (completed)\n",
+        report(&client.turn(text))
+    );
     while !shown.ends_with(turn.as_bytes()) {
         let piece = printed.recv_timeout(LINE_WAIT);
         shown.extend(piece.unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&shown))));
     }
     let logged = scratch.ap(&["logs", &session]);
     assert_eq!(logged.status.code(), Some(0), "{logged:?}");
-    assert!(
-        logged.stdout.ends_with(&shown),
-        "{}",
-        String::from_utf8_lossy(&logged.stdout)
-    );
+    let logged = String::from_utf8(logged.stdout).unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(logged.starts_with(&format!("> {before}\n")), "{logged}");
+    assert!(logged.ends_with(&shown), "{logged}");
+    assert!(!shown.contains(before), "{shown}");
 
     // What was typed never reached the harness.
     let listed = scratch.ap(&["exec", &session, "ls", "/home/agent/project"]);

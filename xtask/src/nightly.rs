@@ -10,6 +10,8 @@ use crate::{
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 use std::{env, fs, io, thread};
 
 const ISSUE_BODY: &str = "Each night's report is a comment on this issue.";
@@ -54,10 +56,11 @@ pub fn run() -> Result<Verdict, Problem> {
     // The warm sandbox is built in a sandbox of its own, while the checks
     // below run here, so it takes nothing here. It waits for the bench, which
     // measures on the quietest machine. Its sandbox lives as long as the run.
-    let building = {
+    let (built, building) = mpsc::channel();
+    {
         let (root, commit) = (root.clone(), commit.clone());
-        thread::spawn(move || sandbox::build(&root, &commit, seconds, deadline))
-    };
+        thread::spawn(move || built.send(sandbox::build(&root, &commit, seconds, deadline)));
+    }
     // Between its checks, the job lets waiting work go first, as each run of
     // the tests does between packages. A check that a bench waits for too
     // long, such as fuzzing, pauses for it.
@@ -95,8 +98,20 @@ pub fn run() -> Result<Verdict, Problem> {
     let mutated = mutation::run(&root, &hold, deadline).transpose();
     checks.push(("mutation", mutated.map_or(SKIP, state)));
     drop((giving_way, hold));
-    let panicked = |_| Err(Problem("the warm sandbox's build panicked".to_string()));
-    let warmed = building.join().unwrap_or_else(panicked);
+    // The build stops at the night's limit, and then gets the time a step gets
+    // to wind down. A call to `boat` that holds it longer, which nothing
+    // stops, leaves it behind, as a kill does.
+    let left = deadline.limit(u64::MAX).unwrap_or(0) + limit::STOP_SECONDS;
+    let warmed = match building.recv_timeout(Duration::from_secs(left)) {
+        Ok(warmed) => warmed,
+        Err(RecvTimeoutError::Timeout) => Err(Problem(
+            "the warm sandbox stays as it was, because its build ran into the night's limit"
+                .to_string(),
+        )),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(Problem("the warm sandbox's build panicked".to_string()))
+        }
+    };
     checks.push(("sandbox", warmed.transpose().map_or(SKIP, state)));
 
     // A report that can't be built still leaves its result on the commit.

@@ -30,9 +30,11 @@ const CHECKS_PASSED: &str = "\nChecks: 3 passed, 7 skipped (`t2`, `release`, `ha
 /// The fake `boat`, first on `PATH` in every test, so that no test reaches
 /// boat.dev. It records each call in `boat-calls`, with its `BOAT_NO_UPDATE`,
 /// and keeps the account's sandboxes in `sandboxes`, a line for each with its
-/// id, name, state, and when it was made. `boat new` makes `bx_new`. Call `n`
-/// of `exec` prints `exec-<n>`, or `exec` when there is none, and then waits
-/// at the FIFO `hold-<n>` if there is one. Look `n` at a stop gives
+/// id, name, state, and when it was made. `boat new` makes `bx_new`, and
+/// waits at the FIFO `hold-new`, if there is one, before it is ready, with
+/// its stderr closed, so that it doesn't hold the night's. Call `n` of `exec`
+/// prints `exec-<n>`, or `exec` when there is none, and then waits at the
+/// FIFO `hold-<n>` if there is one. Look `n` at a stop gives
 /// `stop-status-<n>`, or `stop-status`, and once that says `completed`, the
 /// sandbox is stopped.
 const BOAT: &str = r#"#!/bin/sh
@@ -50,6 +52,7 @@ case "$1" in
     while [ $# -gt 1 ] && [ "$1" != --name ]; do shift; done
     echo "bx_new $2 running 2026-12-09T03:00:00.000Z" >> "$d/sandboxes"
     echo '{"event":"created","id":"bx_new"}'
+    if [ -p "$d/hold-new" ]; then exec 2>&-; read _ < "$d/hold-new"; fi
     echo '{"event":"ready","id":"bx_new","state":"ready"}' ;;
   exec)
     answer exec
@@ -449,7 +452,12 @@ impl Repo {
 
     /// Each call to the fake `boat`, as `BOAT_NO_UPDATE` and the arguments.
     fn boat_calls(&self) -> Vec<String> {
-        match fs::read_to_string(self.bin.join("boat-calls")) {
+        self.lines("boat-calls")
+    }
+
+    /// The lines of the file `name`, or none when it isn't there.
+    fn lines(&self, name: &str) -> Vec<String> {
+        match fs::read_to_string(self.bin.join(name)) {
             Ok(text) => text.lines().map(str::to_string).collect(),
             Err(_) => Vec::new(),
         }
@@ -500,10 +508,7 @@ impl Repo {
     }
 
     fn calls(&self) -> Vec<String> {
-        match fs::read_to_string(self.bin.join("calls")) {
-            Ok(text) => text.lines().map(str::to_string).collect(),
-            Err(_) => Vec::new(),
-        }
+        self.lines("calls")
     }
 
     fn comment(&self) -> String {
@@ -1785,11 +1790,7 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     let comment = repo.comment();
     assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
-    let why = "nightly: the warm sandbox stays as it was, because ";
-    let stopped = said
-        .lines()
-        .any(|line| line.starts_with(why) && line.ends_with("the night's limit"));
-    assert!(stopped, "{said}");
+    assert_stopped_at_the_limit(&said);
     // A busy machine can leave the build no time to make a sandbox at all.
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
     let calls = repo.boat_calls();
@@ -1798,6 +1799,59 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
         assert!(calls[1].starts_with(made), "{calls:#?}");
         assert_eq!(calls.last().unwrap(), "1 delete bx_new --yes --json");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_to_boat_that_hangs_leaves_the_build_behind_at_the_night_s_limit() {
+    let repo = sandbox_repo("sandbox-hangs");
+    // boat.dev makes the sandbox, and never readies it.
+    let hold = repo.bin.join("hold-new");
+    common::fifo(&hold);
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_NIGHTLY_SECONDS", "615")
+        .output()
+        .unwrap();
+    let calls = repo.boat_calls();
+    // A busy machine can leave the build no time to make a sandbox at all.
+    // Otherwise the fake `boat new` that the night left behind still waits.
+    let made = calls.len() > 1;
+    if made {
+        common::meet(&hold, true);
+    }
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    assert_stopped_at_the_limit(&said);
+    // The night left the build behind, as a kill does.
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.contains("rename") || call.contains("delete")),
+        "{calls:#?}"
+    );
+    let left = if made {
+        "bx_new agent-plus-build running 2026-12-09T03:00:00.000Z"
+    } else {
+        ""
+    };
+    let sandboxes = format!("{SANDBOXES}{left}");
+    assert_eq!(repo.read_bin("sandboxes"), sandboxes.trim_end());
+    assert_forks(&repo, "bx_warm");
+}
+
+/// Asserts that the night's log says that the warm sandbox stays as it was,
+/// because its build ran into the night's limit.
+#[track_caller]
+fn assert_stopped_at_the_limit(said: &str) {
+    let why = "nightly: the warm sandbox stays as it was, because ";
+    let stopped = said
+        .lines()
+        .any(|line| line.starts_with(why) && line.ends_with("the night's limit"));
+    assert!(stopped, "{said}");
 }
 
 #[cfg(target_os = "linux")]

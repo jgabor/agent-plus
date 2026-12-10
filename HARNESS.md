@@ -1753,7 +1753,9 @@ it. A step with a limit of its own stops at that limit, or at the time the run
 has left before the report's share, whichever comes first. It ends as it does at
 its own limit, and a step with no time left fails. The build of the warm
 sandbox has no limit of its own, so it stops at the report's share, and its
-sandbox lives for the whole run's limit.
+sandbox lives for the whole run's limit. When a call to `boat` holds the build
+past that, the job waits for it 30 seconds more, the time a step gets to wind
+down, and then fails the check and goes on, as if the build were killed.
 
 The command's result is final. If it fails, the agent files an issue describing
 the failure, with no `auto:*` label. The body stays at 60,000 bytes or fewer,

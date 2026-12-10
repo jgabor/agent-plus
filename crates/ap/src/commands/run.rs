@@ -1759,6 +1759,9 @@ struct AskingClient<W = File> {
     /// What forwards the callback of a URL the client said yes to.
     forwarding: Option<Arc<runs::Execs>>,
     output: Mutex<W>,
+    /// The question open for the client. A called run's stays open after
+    /// its run ends, because the client still shows it, and its answer must
+    /// go no further than this.
     asked: Mutex<(Opening, Option<Question>)>,
 }
 
@@ -1779,21 +1782,10 @@ impl<W: Write> AskingClient<W> {
         let _ = runs::send_to_exec(&mut *output, message);
     }
 
-    /// The question open for the client, once a called run's question whose
-    /// run has ended is closed, because no answer reaches it.
-    fn open(&self) -> MutexGuard<'_, (Opening, Option<Question>)> {
-        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        if asked.0.is_gone() {
-            asked.0.close(false);
-            asked.1 = None;
-        }
-        asked
-    }
-
     /// Asks the client about `url`, unless [`Opening`] refuses it or drops
     /// it.
     fn ask(&self, url: &[u8]) {
-        let mut asked = self.open();
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(shown) = asked.0.ask(url) else {
             return;
         };
@@ -1806,7 +1798,7 @@ impl<W: Write> AskingClient<W> {
     /// unless one is open, which drops it, so it says no.
     fn ask_called(&self, question: calls::Question) {
         let options = question.options.clone();
-        let mut asked = self.open();
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         let Some((asks, what)) = asked.0.ask_called(question) else {
             return;
         };
@@ -3908,7 +3900,7 @@ mod tests {
     // spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
     // spec(Agents calling agents): On a terminal, `y` or `Y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
     // spec(Agents calling agents): A question that is denied picks that one too, and a question with no such option is cancelled.
-    // spec(Agents calling agents): When a called run ends while its question is open, the question closes as soon as anything else is shown or asked.
+    // spec(Agents calling agents): When a called run ends while its question is open on a terminal, the question closes as soon as anything else is shown or asked.
     #[test]
     fn a_called_run_s_question_is_on_the_bottom_row_and_your_key_answers_it() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -3945,6 +3937,17 @@ mod tests {
         assert_eq!(stdout.take(), on_the_bottom_row(question));
         assert!(asking.answer(b"Y"));
         assert_eq!(third.answered().as_deref(), Some("allow_once"));
+        stdout.take();
+
+        // So does the next question, with nothing shown before it.
+        let (gone, fourth) = (Arc::new(CalledRun::default()), Arc::default());
+        asking.ask_called(called_question(&gone), SIZE);
+        drop(gone);
+        asking.ask_called(called_question(&fourth), SIZE);
+        let shown = on_the_bottom_row(question) + &on_the_bottom_row("");
+        assert_eq!(stdout.take(), shown + &on_the_bottom_row(question));
+        assert!(asking.answer(b"n"));
+        assert_eq!(fourth.answered().as_deref(), Some("reject_once"));
         stdout.take();
 
         // Once nothing reads your keys, a question is denied, and draws
@@ -4009,7 +4012,7 @@ mod tests {
     // spec(Agents calling agents): A session's client gets none of the run's tool call but that title.
     // spec(Agents calling agents): It gets the options that the run offers, and its choice goes back to the run.
     // spec(Agents calling agents): A question that is denied picks that one too, and a question with no such option is cancelled.
-    // spec(Agents calling agents): When a called run ends while its question is open, the question closes as soon as anything else is shown or asked.
+    // spec(Agents calling agents): In a session, such a question stays open until the client answers it, and that answer goes nowhere.
     #[test]
     fn a_session_s_client_gets_a_called_run_s_question_with_its_options() {
         let sent = Sent::default();
@@ -4046,15 +4049,23 @@ mod tests {
         assert_eq!(first.answered().as_deref(), Some("allow_once"));
         assert!(!client.answer(&chose(&id, "allow_once")));
 
-        // A question whose run ends holds nothing back: the next one is
-        // asked, and an answer to the first goes nowhere.
-        let (gone, next) = (Arc::new(CalledRun::default()), Arc::default());
+        // A question whose run ends stays open, because the client still
+        // shows it, so the next one is denied. Its answer goes nowhere,
+        // not to the guest, and then the next one is asked.
+        let (gone, denied, next) = (
+            Arc::new(CalledRun::default()),
+            Arc::default(),
+            Arc::default(),
+        );
         client.ask_called(called_question(&gone));
         let (gone_id, _) = asked_of(&sent);
         drop(gone);
+        client.ask_called(called_question(&denied));
+        assert_eq!(denied.answered().as_deref(), Some("reject_once"));
+        assert_eq!(sent.take_bytes(), b"");
+        assert!(client.answer(&chose(&gone_id, "allow_once")));
         client.ask_called(called_question(&next));
         let (next_id, _) = asked_of(&sent);
-        assert!(!client.answer(&chose(&gone_id, "allow_once")));
         assert!(client.answer(&chose(&next_id, "reject_once")));
         assert_eq!(next.answered().as_deref(), Some("reject_once"));
     }

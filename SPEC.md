@@ -3788,8 +3788,10 @@ for this server, are these:
   picks the run's option that allows once, or else the one that allows
   always, and any other key picks the one that rejects once, or else always.
   A question that is denied picks that one too, and a question with no such
-  option is cancelled. When a called run ends while its question is open,
-  the question closes as soon as anything else is shown or asked.
+  option is cancelled. When a called run ends while its question is open on
+  a terminal, the question closes as soon as anything else is shown or
+  asked. In a session, such a question stays open until the client answers
+  it, and that answer goes nowhere.
 - When the first run is an interactive `ap run`, a called run's questions are
   asked on the bottom line of its terminal, as the question to open a URL is
   (see [Run](#run)). One question is open at a time, and a called run's

@@ -562,7 +562,7 @@ fn selected(id: &str, chosen: &str) -> Json {
 
 // spec(Agents calling agents): Approvals for a called run, such as a share that now resolves somewhere new or a request under `MODE ask`, go to you, never to the calling agent (see [Grants](#grants) and [MODE](#mode)).
 // spec(MODE): A run that another agent started sends its requests to whoever started the first run in the chain, never to the calling agent.
-// spec(Agents calling agents): A session's client gets the options that the run offers, and its choice goes back to the run.
+// spec(Agents calling agents): It gets the options that the run offers, and its choice goes back to the run.
 #[test]
 fn a_called_run_s_question_goes_to_whoever_started_the_first_run_and_comes_back_answered() {
     let fake = store(&[("boss", &[]), ("helper", &["deep"]), ("deep", &[])]);
@@ -609,8 +609,8 @@ fn a_called_run_s_question_goes_to_whoever_started_the_first_run_and_comes_back_
 /// Yes picks the option that allows once, or else always, and no the one
 /// that rejects once, or else always. A question that is dropped says no,
 /// and one with no such option is cancelled.
-// spec(Agents calling agents): On a terminal, `y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
-// spec(Agents calling agents): A question that offers no option to pick is cancelled.
+// spec(Agents calling agents): On a terminal, `y` or `Y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
+// spec(Agents calling agents): A question that is denied picks that one too, and a question with no such option is cancelled.
 #[test]
 fn a_called_run_s_question_answered_yes_or_no_picks_one_of_its_options() {
     let fake = store(&[("boss", &[]), ("helper", &[])]);

@@ -350,6 +350,12 @@ impl Opening {
         self.asked.is_some()
     }
 
+    /// Whether the open question is a called run's whose run has ended, so
+    /// that no answer reaches it.
+    pub fn is_gone(&self) -> bool {
+        matches!(&self.asked, Some(Asked::Called(question)) if question.is_gone())
+    }
+
     /// Closes the question with your answer, the first key you typed: `y` or
     /// `Y` is yes, and any other no. Returns the URL to open on yes.
     pub fn answer(&mut self, key: u8) -> Option<String> {

@@ -224,6 +224,13 @@ pub fn ps(scratch: &Scratch, all: bool) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The names of the active runs of `agent`, as `ap ps` lists them.
+pub fn runs_of(scratch: &Scratch, agent: &str) -> Vec<String> {
+    let rows = ps(scratch, false);
+    let rows = rows.iter().filter(|row| row[1] == agent);
+    rows.map(|row| row[0].clone()).collect()
+}
+
 /// How the run named `run` ended, as `ap ps -a` lists it: `exited`, and its
 /// exit status, or `?` if none was recorded. The columns after its status
 /// are left out.

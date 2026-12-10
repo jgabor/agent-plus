@@ -124,6 +124,11 @@ impl Question {
         }
     }
 
+    /// Whether the run that asks has ended, so that no answer reaches it.
+    pub fn is_gone(&self) -> bool {
+        (self.asked.as_ref()).is_none_or(|(run, _)| run.strong_count() == 0)
+    }
+
     /// Answers the question with `chosen`, such as an option it offers.
     pub fn answer(mut self, chosen: Outcome) {
         self.send(chosen);

@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 
 use agentfile::{print_argument, printable};
 use extensions::json::{self, Layout, Value};
-use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
+use t1::client::{Client, LINE_WAIT, at, editor, ended, ps, runs_of};
 use t1::os;
 use t1::report::{array, seen, string};
 use t1::scratch::Scratch;
-use t1::server;
+use t1::server::{self, turn};
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest
@@ -88,24 +88,6 @@ fn called(updates: &[Value]) -> Vec<(String, String)> {
     said
 }
 
-/// A turn's result, as `start_agent`, `message_agent`, and `wait_agent`
-/// give it: the run, the stop reason, and the text.
-fn turn(result: &str) -> (String, Option<String>, String) {
-    let turn = json::parse(result).unwrap_or_else(|| panic!("{result}"));
-    let field = |name: &str| turn.get(name).unwrap_or_else(|| panic!("{result}"));
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .unwrap_or_else(|| panic!("{result}"))
-            .to_owned()
-    };
-    let stop = match field("stop") {
-        Value::Null => None,
-        stop => Some(text(stop)),
-    };
-    (text(field("run")), stop, text(field("text")))
-}
-
 /// Calls `tool` with `arguments` from inside the run `run`, and returns the
 /// text of a result that isn't an error.
 fn answered(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String {
@@ -151,13 +133,6 @@ fn naming(run: &str, prompt: Option<&str>) -> String {
             json::string(prompt)
         ),
     }
-}
-
-/// The names of the active runs of `agent`, as `ap ps` lists them.
-fn runs_of(scratch: &Scratch, agent: &str) -> Vec<String> {
-    let rows = ps(scratch, false);
-    let rows = rows.iter().filter(|row| row[1] == agent);
-    rows.map(|row| row[0].clone()).collect()
 }
 
 /// The label of a prompt from the run `run` of `agent`, and the blank line
@@ -519,7 +494,7 @@ fn options(question: &Value) -> String {
 // spec(Grants): When it needs approval, `ap` asks you, on the terminal or control API client that started the first run, never the calling agent.
 // spec(MODE): A run that another agent started sends its requests to whoever started the first run in the chain, never to the calling agent.
 // spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
-// spec(Agents calling agents): A session's client gets the options that the run offers, and its choice goes back to the run.
+// spec(Agents calling agents): It gets the options that the run offers, and its choice goes back to the run.
 #[test]
 fn a_called_run_s_questions_go_to_the_first_run_s_client_and_never_to_the_caller() {
     let scratch = scratch("questions");

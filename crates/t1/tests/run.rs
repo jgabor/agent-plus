@@ -20,9 +20,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use extensions::json::{self, Value};
+use extensions::json;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
+use t1::client::runs_of;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::scratch::{Scratch, opened_once};
 use t1::started::{Started, stopped};
@@ -1346,26 +1347,8 @@ fn start_helper(scratch: &Scratch, run: &str, prompt: &str) -> (String, Option<S
     let arguments = format!(r#"{{"agent":"helper","prompt":{}}}"#, json::string(prompt));
     let (text, failed) = server::call(scratch, run, "start_agent", &arguments);
     assert!(!failed, "{text}");
-    let turn = json::parse(&text).unwrap_or_else(|| panic!("{text}"));
-    let field = |name| turn.get(name).and_then(Value::as_str).map(str::to_owned);
-    (
-        field("run").unwrap_or_else(|| panic!("{text}")),
-        field("stop"),
-    )
-}
-
-/// The name of the one active run of `agent`.
-fn run_of(scratch: &Scratch, agent: &str) -> String {
-    let rows = scratch.ps();
-    let names: Vec<&str> = (rows.iter())
-        .filter_map(|row| {
-            let mut columns = row.split_whitespace();
-            let name = columns.next()?;
-            (columns.next() == Some(agent)).then_some(name)
-        })
-        .collect();
-    assert_eq!(names.len(), 1, "{rows:?}");
-    names[0].to_owned()
+    let (called, stop, _) = server::turn(&text);
+    (called, stop)
 }
 
 // spec(Agents calling agents): When the first run is an interactive `ap run`, a called run's questions are asked on the bottom line of its terminal, as the question to open a URL is (see [Run](#run)).
@@ -1386,21 +1369,24 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
         let first = scope.spawn(|| start_helper(&scratch, &boss, "ask may I?"));
         let asked = "ap: approve for agent helper, run ";
         let screen = run.wait_for(asked);
-        let helper = run_of(&scratch, "helper");
+        let helpers = runs_of(&scratch, "helper");
+        let [helper] = helpers.as_slice() else {
+            panic!("{helpers:?}")
+        };
         let line = format!("{bottom}{asked}{helper}? [y/N] ask may I?\x1b8");
         assert!(screen.contains(&line), "{screen:?}");
 
         // While it is open, another called run's question is denied, so
         // that run's turn goes on without an answer from you.
         let (second, stop) = start_helper(&scratch, &boss, "ask again?");
-        assert_ne!(second, helper);
+        assert_ne!(&second, helper);
         assert_eq!(stop.as_deref(), Some("end_turn"));
         assert!(!first.is_finished());
         assert_eq!(run.screen().matches(asked).count(), 1);
 
         // Your key answers it, which clears the line, and the turn ends.
         run.controller.write_all(b"y").unwrap();
-        let ended = (helper, Some("end_turn".to_owned()));
+        let ended = (helper.clone(), Some("end_turn".to_owned()));
         assert_eq!(first.join().unwrap(), ended);
         run.wait_for(&format!("{bottom}\x1b8"));
     });
@@ -1430,9 +1416,8 @@ fn a_headless_run_denies_a_called_run_s_question() {
     let result = json::parse(called).unwrap_or_else(|| panic!("{called}"));
     let (text, failed) = server::result(&result);
     assert!(!failed, "{text}");
-    let turn = json::parse(&text).unwrap_or_else(|| panic!("{text}"));
-    let stop = turn.get("stop").and_then(Value::as_str);
-    assert_eq!(stop, Some("end_turn"), "{text}");
+    let (_, stop, _) = server::turn(&text);
+    assert_eq!(stop.as_deref(), Some("end_turn"), "{text}");
 }
 
 /// A program for the guest that listens on its loopback, at the address and

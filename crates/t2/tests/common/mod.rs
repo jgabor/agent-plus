@@ -8,17 +8,22 @@
 )]
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, PipeWriter, Read};
+use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use acp::{AgentInfo, Error, RunInfo};
 use ap::fetch;
+use ap::session::Session;
 use ap::store::Store;
+use control::{Host, Start};
+use extensions::json::{self, Value};
 use guest::linux::{open_terminal, program_has_ended, take_terminal};
 use guest::protocol::Size;
 use t1::started::Started;
@@ -404,5 +409,158 @@ pub fn requests(upstream: &Path) -> Vec<String> {
     let requests = fs::read_dir(upstream.join("requests")).unwrap();
     (requests.flatten())
         .filter_map(|request| fs::read_to_string(request.path()).ok())
+        .collect()
+}
+
+/// How long a session may take to send its next message, its harness's
+/// start in a guest included. Claude Code took 38 to 132 seconds to start
+/// on a loaded machine in journey step 8.
+const NEXT_WITHIN: Duration = Duration::from_secs(600);
+
+/// What the control API needs of your host, to start one session, whose
+/// run this command starts with the static `ap`.
+struct OneSession(Mutex<Option<Command>>);
+
+impl Host for OneSession {
+    type Run = Session;
+
+    fn agents(&self) -> Vec<AgentInfo> {
+        Vec::new()
+    }
+
+    fn runs(&self) -> Vec<RunInfo> {
+        Vec::new()
+    }
+
+    fn start(&self, start: &Start) -> Result<control::Started<Session>, Error> {
+        let command = self.0.lock().unwrap().take().ok_or_else(|| Error {
+            code: Error::INTERNAL,
+            message: "this host starts one session".to_owned(),
+            data: None,
+        })?;
+        ap::session::start(command, start)
+    }
+
+    fn warn(&self, warning: &str) {
+        eprintln!("{warning}");
+    }
+}
+
+/// A client of the control API, served on a thread of its own, which
+/// answers each question with `allow_once`.
+pub struct Client {
+    to_server: Option<PipeWriter>,
+    lines: Receiver<String>,
+    server: Option<JoinHandle<()>>,
+    sent: i64,
+}
+
+impl Client {
+    /// A client that has sent `initialize`, and read its answer, whose
+    /// session's run `command` starts.
+    pub fn start(command: Command) -> Client {
+        let (from_client, to_server) = io::pipe().unwrap();
+        let (from_server, to_client) = io::pipe().unwrap();
+        let host = OneSession(Mutex::new(Some(command)));
+        let server = thread::spawn(move || control::serve(&host, None, from_client, to_client));
+        let (lines, received) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(from_server).lines() {
+                if lines.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut client = Client {
+            to_server: Some(to_server),
+            lines: received,
+            server: Some(server),
+            sent: 0,
+        };
+        let initialize = client.request("initialize", r#"{"protocolVersion":1}"#);
+        client.answer(initialize);
+        client
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.to_server.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    /// Sends a request for `method` with `params`, and returns its ID.
+    pub fn request(&mut self, method: &str, params: &str) -> i64 {
+        self.sent += 1;
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
+            self.sent
+        );
+        self.send(&line);
+        self.sent
+    }
+
+    /// The messages from the server before the answer to the request `id`,
+    /// with each question answered, and the answer.
+    pub fn answer(&mut self, id: i64) -> (Vec<Value>, Value) {
+        let mut before = Vec::new();
+        loop {
+            let line = self.lines.recv_timeout(NEXT_WITHIN);
+            let line = line.expect("the server's next line");
+            let message = json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"));
+            let method = message.get("method").and_then(Value::as_str);
+            match (message.get("id"), method) {
+                (Some(Value::Number(answered)), None) if *answered == id.to_string() => {
+                    return (before, message);
+                }
+                (Some(asked), Some("session/request_permission")) => {
+                    let asked = json::line(asked).unwrap();
+                    self.send(&format!(
+                        r#"{{"jsonrpc":"2.0","id":{asked},"result":{{"outcome":{{"outcome":"selected","optionId":"allow_once"}}}}}}"#
+                    ));
+                }
+                _ => {}
+            }
+            before.push(message);
+        }
+    }
+
+    /// Takes a turn of `session` with `text`, and returns its updates and
+    /// questions, and its stop reason.
+    pub fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String) {
+        let params = format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
+            json::string(session),
+            json::string(text),
+        );
+        let id = self.request("session/prompt", &params);
+        let (before, answer) = self.answer(id);
+        let reason = at(&answer, &["result", "stopReason"]);
+        (before, reason.unwrap_or_else(|| panic!("{answer:?}")))
+    }
+}
+
+impl Drop for Client {
+    /// Hangs up, which stops the session's run, and waits for the server,
+    /// which returns once the run has ended.
+    fn drop(&mut self) {
+        drop(self.to_server.take());
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+/// The string at `path` in `value`.
+pub fn at(value: &Value, path: &[&str]) -> Option<String> {
+    let found = path.iter().try_fold(value, |value, name| value.get(name))?;
+    found.as_str().map(str::to_owned)
+}
+
+/// The kind of each update of `messages`, and the method of each other one.
+pub fn kinds(messages: &[Value]) -> Vec<String> {
+    (messages.iter())
+        .map(|message| {
+            (at(message, &["params", "update", "sessionUpdate"]))
+                .or_else(|| at(message, &["method"]))
+                .unwrap_or_default()
+        })
         .collect()
 }

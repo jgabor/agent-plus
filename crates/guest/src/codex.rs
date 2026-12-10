@@ -7,7 +7,8 @@
 //! a thread in the session's working directory, which runs hooks without
 //! asking you to trust them, as the adapter's other runs of Codex do. The
 //! adapter gives the app server everything else on its command line. What
-//! the host sends waits until the thread has started.
+//! the host sends waits until the thread has started. If it can't start,
+//! the session fails, and nothing more passes either way.
 //!
 //! Each of the host's prompts starts a turn with `turn/start`, once the turn
 //! before it has ended with `turn/completed`, because a `turn/start` during
@@ -187,7 +188,7 @@ impl Drive for Codex {
 
 impl Codex {
     /// What a message from the host sends: nothing, once the thread
-    /// couldn't start.
+    /// couldn't start, as for a line of Codex's.
     fn message(&mut self, message: &[u8]) -> Vec<Out> {
         if let Stage::Failed = self.stage {
             return Vec::new();
@@ -289,9 +290,13 @@ impl Codex {
         request(self.sent, "turn/interrupt", params)
     }
 
-    /// What one line of Codex's sends. A line that names a member twice
-    /// sends nothing, as ACP's reader takes no such message.
+    /// What one line of Codex's sends: nothing, once the thread couldn't
+    /// start, or for a line that names a member twice, as ACP's reader takes
+    /// no such message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
+        if let Stage::Failed = self.stage {
+            return Vec::new();
+        }
         let message = json::object(line, MAX_MESSAGE);
         let Some(message) = message.ok().filter(|message| message.repeated().is_none()) else {
             return Vec::new();

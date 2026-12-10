@@ -410,7 +410,7 @@ fn update_plan_makes_a_plan() {
 /// runs, because the app server stops a turn when its input ends.
 // spec(ap acp): A prompt that Codex gets during a turn waits for that turn to end too, because Codex would add it to that turn.
 #[test]
-fn prompts_take_turns() {
+fn a_prompt_waits_for_the_turn_codex_runs() {
     let sent = golden("turns");
     assert_eq!(
         answers(&sent),

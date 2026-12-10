@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 37] = [
+const TARGETS: [Target; 38] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2226,6 +2226,145 @@ const TARGETS: [Target; 37] = [
             "\"method\":\"session/cancel\",",
         ],
     },
+    Target {
+        name: "codex-driver",
+        check: |input| {
+            codex_input(input);
+        },
+        corpus: &[
+            "",
+            // The thread starts, and a turn has a summary of its reasoning,
+            // text, a command that writes and asks, the host's answer, a
+            // plan, and its end, and then the host's input ends.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"id":2,"result":{"turn":{"id":"u"}}}"#,
+                "\n",
+                r#"{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"t","turnId":"u","itemId":"r","delta":"hm","summaryIndex":0}}"#,
+                "\n",
+                r#"{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"u","itemId":"m","delta":"hi"}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","turnId":"u","item":{"type":"commandExecution","id":"c","command":"ls","cwd":"/w","status":"inProgress","commandActions":[{"type":"listFiles","command":"ls"}]}}}"#,
+                "\n",
+                r#"{"method":"item/commandExecution/outputDelta","params":{"threadId":"t","turnId":"u","itemId":"c","delta":"a\n"}}"#,
+                "\n",
+                r#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"threadId":"t","turnId":"u","itemId":"c","availableDecisions":["accept","acceptForSession","cancel"]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":3,"result":{"outcome":{"outcome":"selected","optionId":"allow_always"}}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"commandExecution","id":"c","command":"ls","cwd":"/w","status":"completed","aggregatedOutput":"a\n"}}}"#,
+                "\n",
+                r#"{"method":"turn/plan/updated","params":{"threadId":"t","turnId":"u","plan":[{"step":"s","status":"inProgress"}]}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+                "\n>!",
+            ),
+            // Three prompts, so two wait, a cancel before Codex names the
+            // turn, which ends those that wait, and the interrupted turn's
+            // end, after the host's input has ended.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n",
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"resource_link","uri":"/w/a","name":"a"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n>!\n",
+                r#"{"id":2,"result":{"turn":{"id":"u"}}}"#,
+                "\n",
+                r#"{"id":3,"result":{}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"interrupted"}}}"#,
+            ),
+            // Questions that want more than a yes or a no, another request,
+            // a question about more permissions that the host refuses, and
+            // a turn that fails.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n>!\n",
+                r#"{"method":"item/tool/requestUserInput","id":"q","params":{"threadId":"t","turnId":"u","itemId":"i","questions":[]}}"#,
+                "\n",
+                r#"{"method":"mcpServer/elicitation/request","id":1,"params":{"threadId":"t","serverName":"m","mode":"url"}}"#,
+                "\n",
+                r#"{"method":"item/tool/call","id":2,"params":{"threadId":"t","turnId":"u","tool":"x"}}"#,
+                "\n",
+                r#"{"method":"item/permissions/requestApproval","id":3,"params":{"threadId":"t","turnId":"u","itemId":"p","permissions":{"network":{"enabled":true}}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":3,"result":{"outcome":{"outcome":"selected","optionId":"reject_once"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"failed","error":{"message":"no"}}}}"#,
+            ),
+            // A thread that can't start.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"error":{"code":-32600,"message":"no"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
+            ),
+        ],
+        words: &[
+            "\n",
+            ">",
+            ">!",
+            "{",
+            "}",
+            ",",
+            "\"",
+            "null",
+            "\"id\":0,",
+            "\"id\":1,",
+            "\"id\":2,",
+            "\"id\":3,",
+            "\"result\":{}",
+            "\"error\":{\"message\":\"no\"}",
+            "\"threadId\":\"t\",",
+            "\"turnId\":\"u\",",
+            "\"itemId\":\"c\",",
+            "\"thread\":{\"id\":\"t\"}",
+            "\"turn\":{\"id\":\"u\"}",
+            "\"method\":\"turn/started\",",
+            "\"method\":\"turn/completed\",",
+            "\"method\":\"item/started\",",
+            "\"method\":\"item/completed\",",
+            "\"method\":\"item/agentMessage/delta\",",
+            "\"method\":\"item/reasoning/summaryPartAdded\",",
+            "\"method\":\"item/commandExecution/outputDelta\",",
+            "\"method\":\"item/fileChange/outputDelta\",",
+            "\"method\":\"item/mcpToolCall/progress\",",
+            "\"method\":\"item/commandExecution/requestApproval\",",
+            "\"method\":\"item/fileChange/requestApproval\",",
+            "\"method\":\"item/permissions/requestApproval\",",
+            "\"method\":\"serverRequest/resolved\",",
+            "\"type\":\"agentMessage\",",
+            "\"type\":\"reasoning\",",
+            "\"type\":\"fileChange\",",
+            "\"type\":\"mcpToolCall\",",
+            "\"type\":\"webSearch\",",
+            "\"type\":\"update\",\"move_path\":\"/w/b\"",
+            "\"changes\":[{\"path\":\"/w/a\",\"kind\":{\"type\":\"add\"},\"diff\":\"@@\\n-a\\n+b\\n\"}]",
+            "\"status\":\"interrupted\"",
+            "\"status\":\"failed\"",
+            "\"availableDecisions\":[{\"acceptWithExecpolicyAmendment\":{}}]",
+            "\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}",
+            "\"method\":\"session/prompt\",",
+            "\"method\":\"session/cancel\",",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -3656,6 +3795,236 @@ fn answered(asked: &mut Vec<acp::Id>, id: &acp::Id, input: &str) {
     let at = asked.iter().position(|asked| asked == id);
     let at = at.unwrap_or_else(|| panic!("an answer to {id:?}, which nobody asked, in {input:?}"));
     asked.remove(at);
+}
+
+/// Plays `input` through Codex's driver, as [`pass_through_input`] does
+/// through the pass-through driver, with lines of Codex's app server for
+/// the harness's. Returns how many messages reached the host, and whether
+/// Codex's input ended.
+fn codex_input(input: &str) -> (usize, bool) {
+    let (mut driver, sent) = guest::session::start(guest::protocol::Driver::Codex, "/work");
+    let mut coded = Coded::default();
+    coded.check(input, sent);
+    for line in input.split('\n') {
+        let sent = match line.strip_prefix('>') {
+            Some(_) if coded.host_ended => continue,
+            Some("!") => {
+                coded.host_ended = true;
+                driver.host_ended()
+            }
+            Some(message) => {
+                coded.host_sends(message);
+                driver.host_message(message.as_bytes())
+            }
+            None => {
+                coded.codex_says(line);
+                let (first, second) = line.as_bytes().split_at(line.len() / 2);
+                let mut sent = driver.harness_output(first);
+                sent.extend(driver.harness_output(&[second, b"\n"].concat()));
+                sent
+            }
+        };
+        coded.check(input, sent);
+    }
+    if !coded.host_ended {
+        coded.host_ended = true;
+        coded.check(input, driver.host_ended());
+    }
+    (coded.reached, coded.ended)
+}
+
+/// What each side sent Codex's driver, and what it sent on.
+#[derive(Default)]
+struct Coded {
+    /// The IDs of the host's prompts that no answer has reached.
+    prompts: Vec<acp::Id>,
+    /// The IDs of the host's prompts that wait for a turn.
+    waiting: std::collections::VecDeque<acp::Id>,
+    /// The ID of the prompt whose turn runs.
+    running: Option<acp::Id>,
+    /// Whether the host's message that the driver has now is a cancel.
+    cancelling: bool,
+    /// Whether the host has cancelled since the turn that runs started.
+    cancelled: bool,
+    /// Whether the driver has interrupted the turn that runs.
+    interrupted: bool,
+    /// Whether Codex has answered `initialize`, and then `thread/start`,
+    /// with a result, which starts the thread.
+    initialized: bool,
+    opened: bool,
+    /// The IDs of Codex's requests that nothing has answered, as JSON.
+    asked: Vec<String>,
+    /// The methods of the driver's own first requests that reached Codex.
+    started: Vec<String>,
+    host_ended: bool,
+    reached: usize,
+    /// Whether Codex's input has ended.
+    ended: bool,
+    failed: bool,
+}
+
+impl Coded {
+    fn host_sends(&mut self, message: &str) {
+        self.cancelling = false;
+        if self.failed {
+            return;
+        }
+        match acp::read(message.as_bytes()) {
+            Ok(acp::Message::Request {
+                id,
+                request: acp::Request::Prompt { .. },
+            }) => {
+                self.prompts.push(id.clone());
+                self.waiting.push_back(id);
+            }
+            Ok(acp::Message::Notification(acp::Notification::Cancel { .. })) => {
+                self.cancelling = true;
+                self.cancelled = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn codex_says(&mut self, line: &str) {
+        self.cancelling = false;
+        let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
+            return;
+        };
+        if self.failed || message.repeated().is_some() {
+            return;
+        }
+        let id = message.get("id");
+        if message.get("method").is_some() {
+            if let Some(id) = id {
+                self.asked.push(extensions::json::line(id).unwrap());
+            }
+            return;
+        }
+        let succeeded = match (message.get("result"), message.get("error")) {
+            (Some(result), None) => Some(result),
+            (None, Some(_)) => None,
+            _ => return,
+        };
+        let number = |n: &str| *id.unwrap_or(&acp::Value::Null) == acp::Value::Number(n.into());
+        match (self.initialized, self.opened) {
+            (false, _) if number("0") => {
+                self.initialized = succeeded.is_some();
+            }
+            (true, false) if number("1") => {
+                let thread = succeeded.and_then(|result| result.get("thread"));
+                self.opened = text(thread.and_then(|thread| thread.get("id"))).is_some();
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks that the host gets only a session's update, a permission
+    /// request, and the answer to one of its prompts, once, and that Codex
+    /// gets only a line of JSON each time: `initialize`, `initialized`,
+    /// and `thread/start`, once each and in order, then a turn for one of
+    /// the host's prompts when no other turn runs, an interrupt of a turn
+    /// the host cancelled, once, and an answer to a request it made, once.
+    /// A cancel ends the prompts that wait at once. Codex's input ends once,
+    /// after the host's has, once no turn runs and no prompt waits, and
+    /// nothing passes either way once the thread couldn't start.
+    fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
+        for out in sent {
+            assert!(!self.failed, "{out:?} after the session failed in {input:?}");
+            match out {
+                guest::session::Out::Host(message) => {
+                    assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
+                    match acp::read(&message) {
+                        Ok(acp::Message::Notification(acp::Notification::Update { .. }))
+                        | Ok(acp::Message::Request {
+                            request: acp::Request::RequestPermission(_),
+                            ..
+                        }) => {}
+                        Ok(acp::Message::Response { id, .. }) => {
+                            answered(&mut self.prompts, &id, input);
+                            let waits = self.waiting.iter().position(|waits| *waits == id);
+                            match (self.cancelling, waits) {
+                                (true, Some(at)) => {
+                                    self.waiting.remove(at);
+                                }
+                                _ if self.running.as_ref() == Some(&id) => self.running = None,
+                                (_, Some(at)) => {
+                                    self.waiting.remove(at);
+                                }
+                                _ => panic!("an answer to {id:?}, which waits for nothing, in {input:?}"),
+                            }
+                        }
+                        other => panic!("the host got {other:?} from {input:?}"),
+                    }
+                    self.reached += 1;
+                }
+                guest::session::Out::Harness(line) => {
+                    assert!(!self.ended, "Codex got {line:?} after its input ended in {input:?}");
+                    let Some((b'\n', message)) = line.split_last() else {
+                        panic!("Codex got {line:?} from {input:?}");
+                    };
+                    assert!(!message.contains(&b'\n'), "{input:?}");
+                    let message = extensions::json::object(message, usize::MAX);
+                    let message = message.unwrap_or_else(|_| panic!("{line:?} from {input:?}"));
+                    match text(message.get("method")) {
+                        Some(method @ ("initialize" | "initialized" | "thread/start")) => {
+                            let order = ["initialize", "initialized", "thread/start"];
+                            assert_eq!(order.get(self.started.len()), Some(&method), "{input:?}");
+                            assert!(method == "initialize" || self.initialized, "{input:?}");
+                            self.started.push(method.to_owned());
+                        }
+                        Some("turn/start") => {
+                            assert!(
+                                self.opened && self.running.is_none(),
+                                "Codex got a turn during a turn, or before its thread, in {input:?}"
+                            );
+                            let prompt = self.waiting.pop_front();
+                            let prompt = prompt.unwrap_or_else(|| panic!("a turn for no prompt in {input:?}"));
+                            self.running = Some(prompt);
+                            self.cancelled = false;
+                            self.interrupted = false;
+                        }
+                        Some("turn/interrupt") => {
+                            assert!(
+                                self.running.is_some() && self.cancelled && !self.interrupted,
+                                "{input:?}"
+                            );
+                            self.interrupted = true;
+                        }
+                        Some(_) => panic!("Codex got {line:?} from {input:?}"),
+                        None => {
+                            let id = message.get("id").unwrap();
+                            let id = extensions::json::line(id).unwrap();
+                            let at = self.asked.iter().position(|asked| *asked == id);
+                            let at = at.unwrap_or_else(|| {
+                                panic!("an answer to {id}, which Codex didn't ask, in {input:?}")
+                            });
+                            self.asked.remove(at);
+                        }
+                    }
+                }
+                guest::session::Out::End => {
+                    assert!(self.host_ended && !self.ended, "{input:?}");
+                    assert!(
+                        self.running.is_none() && self.waiting.is_empty(),
+                        "Codex's input ended during a turn in {input:?}"
+                    );
+                    self.ended = true;
+                }
+                guest::session::Out::Failed(_) => {
+                    assert!(!self.opened, "{input:?}");
+                    self.failed = true;
+                }
+            }
+        }
+        if self.cancelling {
+            assert!(self.waiting.is_empty(), "a cancel left prompts waiting in {input:?}");
+        }
+        let idle = self.running.is_none() && self.waiting.is_empty();
+        assert!(
+            !(self.host_ended && self.opened && idle) || self.ended,
+            "Codex's input didn't end in {input:?}"
+        );
+    }
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -7116,6 +7485,46 @@ mod tests {
             .map(|input| claude_input(input))
             .collect();
         assert_eq!(drove, [(0, true), (6, true), (3, true), (2, true)]);
+    }
+
+    #[test]
+    fn the_codex_driver_corpus_reaches_the_host_and_ends_codex_s_input() {
+        let target = TARGETS.iter().find(|t| t.name == "codex-driver").unwrap();
+        let coded: Vec<_> = (target.corpus.iter())
+            .map(|input| codex_input(input))
+            .collect();
+        assert_eq!(
+            coded,
+            [(0, false), (8, true), (3, true), (2, true), (0, false)]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a turn during a turn")]
+    fn a_second_turn_that_reaches_codex_during_a_turn_is_found() {
+        let turn = b"{\"method\":\"turn/start\"}\n".to_vec();
+        let mut coded = Coded {
+            opened: true,
+            waiting: [acp::Id::Number(1), acp::Id::Number(2)].into(),
+            ..Coded::default()
+        };
+        let sent = vec![
+            guest::session::Out::Harness(turn.clone()),
+            guest::session::Out::Harness(turn),
+        ];
+        coded.check("", sent);
+    }
+
+    #[test]
+    #[should_panic(expected = "ended during a turn")]
+    fn codexs_input_that_ends_during_a_turn_is_found() {
+        let mut coded = Coded {
+            opened: true,
+            host_ended: true,
+            running: Some(acp::Id::Number(1)),
+            ..Coded::default()
+        };
+        coded.check("", vec![guest::session::Out::End]);
     }
 
     #[test]

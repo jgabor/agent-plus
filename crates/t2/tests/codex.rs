@@ -18,6 +18,7 @@ use acp::{
     SessionUpdate, StopReason, ToolStatus,
 };
 use agentfile::{Effort, Mode};
+use ap::adapter::Taking;
 use guest::protocol::Driver;
 use guest::session::{Drive, Out};
 use t1::started::Started;
@@ -733,14 +734,6 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
             "{shown}"
         );
     }
-}
-
-/// How a check starts Codex.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Taking {
-    Headless,
-    Interactive,
-    Session,
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the

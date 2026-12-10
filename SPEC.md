@@ -1320,10 +1320,11 @@ result. What else each reports differs:
   `diff`.
 - Claude Code reports a subagent's tool calls, and not its text or its
   reasoning.
-- Codex reports a call that starts a subagent as a tool call, and nothing
-  that the subagent does itself.
-- While a Codex command runs, its tool call shows the last 4 KiB of what the
-  command has written so far.
+- Codex reports a call that starts a subagent as a tool call, and none of
+  the subagent's own text, reasoning, or tool calls. A question that the
+  subagent asks still goes to the client.
+- While a Codex command runs, its tool call shows at most the last 4 KiB of
+  what the command has written so far, cut where a character starts.
 - A prompt that Claude Code gets during a turn waits for that turn to end,
   so each `session/prompt` answers for its own turn.
 - A prompt that Codex gets during a turn waits for that turn to end too,

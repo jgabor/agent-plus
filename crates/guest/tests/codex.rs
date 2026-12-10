@@ -32,7 +32,7 @@ fn methods(sent: &[Value]) -> Vec<&str> {
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
 // spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
-// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and nothing that the subagent does itself.
+// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
 // spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 #[test]
 fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
@@ -89,7 +89,7 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
 
 // spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
 // spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
-// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and nothing that the subagent does itself.
+// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and none of the subagent's own text, reasoning, or tool calls.
 #[test]
 fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
     let sent = golden("tools");
@@ -158,7 +158,7 @@ fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
 
 /// A command that writes more than [`SHOWN`] bytes shows the last of them,
 /// cut where a character starts, and its result is what Codex kept.
-// spec(ap acp): While a Codex command runs, its tool call shows the last 4 KiB of what the command has written so far.
+// spec(ap acp): While a Codex command runs, its tool call shows at most the last 4 KiB of what the command has written so far, cut where a character starts.
 #[test]
 fn a_running_command_shows_the_end_of_what_it_wrote() {
     assert_eq!(SHOWN, 4096);
@@ -278,6 +278,7 @@ fn apply_patch_gives_a_diff_of_each_file_it_changes() {
 // spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on.
 // spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else.
 // spec(ap acp): Such questions include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
+// spec(ap acp): A question that the subagent asks still goes to the client.
 #[test]
 fn each_answer_to_a_question_reaches_codex() {
     let sent = golden("questions");
@@ -304,6 +305,7 @@ fn each_answer_to_a_question_reaches_codex() {
             always(),
             always(),
             always(),
+            once(),
             once(),
             once()
         ]
@@ -343,6 +345,7 @@ fn each_answer_to_a_question_reaches_codex() {
             "1 for the session",
             "0 for the turn",
             "decline",
+            "accept",
             "accept",
             "{\"answers\":{}}",
             "{\"action\":\"decline\",\"content\":null,\"_meta\":null}",

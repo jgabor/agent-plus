@@ -135,7 +135,7 @@ use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Port, Rule, Secrets, Settings,
     Share, ShareMode, Sources, State, Workdir,
 };
-use ap::adapter::{Keeps, RunFiles};
+use ap::adapter::{Keeps, RunFiles, Taking};
 use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
@@ -2570,18 +2570,6 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
             contents,
         })
         .collect()
-}
-
-/// How a harness takes its prompts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Taking {
-    /// One, as its last argument, with pipes.
-    Headless,
-    /// What you type in its terminal.
-    Interactive,
-    /// One after another, in its own structured mode, as SPEC.md's `ap acp`
-    /// says a session's harness does.
-    Session,
 }
 
 /// The harness's command line up to the prompt, taking its prompts as

@@ -84,6 +84,11 @@ codex> {"method":"item/commandExecution/requestApproval","id":9,"params":{"threa
   to host: {"jsonrpc":"2.0","id":12,"method":"session/request_permission","params":{"sessionId":"","toolCall":{"toolCallId":"call_10","title":"cat /etc/hosts","kind":"execute","content":[],"locations":[],"rawInput":{"command":"/usr/bin/bash -lc 'cat /etc/hosts'","cwd":"/work"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}
 host> {"jsonrpc":"2.0","id":12,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}
   to codex: {"id":9,"result":{"decision":"accept"}}
+# A subagent's question reaches the host too, though nothing else of the subagent's does.
+codex> {"method":"item/commandExecution/requestApproval","id":20,"params":{"threadId":"thr_2","turnId":"turn_9","kind":"command","itemId":"call_20","environmentId":"local","reason":null,"command":"/usr/bin/bash -lc ls","cwd":"/work","commandActions":[{"type":"unknown","command":"ls"}],"proposedExecpolicyAmendment":null,"availableDecisions":["accept","decline"]}}
+  to host: {"jsonrpc":"2.0","id":13,"method":"session/request_permission","params":{"sessionId":"","toolCall":{"toolCallId":"call_20","title":"ls","kind":"execute","content":[],"locations":[],"rawInput":{"command":"/usr/bin/bash -lc ls","cwd":"/work"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}
+host> {"jsonrpc":"2.0","id":13,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}
+  to codex: {"id":20,"result":{"decision":"accept"}}
 # request_user_input gets no answers, and an MCP server's form or link is declined, without asking the host.
 codex> {"method":"item/tool/requestUserInput","id":10,"params":{"threadId":"thr_1","turnId":"turn_1","itemId":"call_11","isBlocking":true,"autoResolutionMs":null,"questions":[{"id":"q1","header":"Folder","question":"Which folder?","isOther":false,"isSecret":false,"options":[{"label":"src","description":"The code"},{"label":"docs","description":"The docs"}]}]}}
   to codex: {"id":10,"result":{"answers":{}}}

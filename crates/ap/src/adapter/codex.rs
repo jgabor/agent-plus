@@ -86,7 +86,7 @@ use std::collections::BTreeMap;
 use agentfile::{Effort, Mode};
 use extensions::mcp::{Server, Transport};
 
-use super::{effort_name, version};
+use super::{Taking, effort_name, version};
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
@@ -496,18 +496,6 @@ pub fn effort(version_text: &str, effort: Effort) -> (&'static str, Option<Strin
         format!("Codex {version_text} doesn't accept `EFFORT {asked}`, so it uses `{given}`")
     });
     (given, warning)
-}
-
-/// How Codex takes its prompts, which decides what it takes on its command
-/// line.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Taking {
-    /// One, with `codex exec`.
-    Headless,
-    /// What you type in its terminal.
-    Interactive,
-    /// One after another, from a session's driver, with `codex app-server`.
-    Session,
 }
 
 /// The arguments after `codex` for this version: `exec` for a headless run,

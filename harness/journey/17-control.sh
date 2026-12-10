@@ -27,12 +27,14 @@ NETWORK -
 POLICY -
 SHARE ../notes notes
 EOF
-# Outside a session, the fake harness exits with this status.
+# Outside a session, the fake harness waits this long for a file, and exits
+# with this status.
 cat >second/Agentfile <<'EOF'
 AGENT claude:0.0.0
 OS minimal
 NETWORK -
 POLICY +helper
+ENV FAKE_HARNESS_WAIT 600
 ENV FAKE_HARNESS_STATUS 3
 EOF
 for dir in helper second; do
@@ -47,19 +49,16 @@ if ! ap build --approve=helper.grants helper </dev/null >/dev/null \
   fail "ap build helper failed:" helper.build
 fi
 
-# Fails unless `ap ls` lists the agent `$1` as `$2` says: `yes` or `no`.
-listed() {
+# Lists the built agents in `ls.out`, and fails if `ap ls` does.
+list_agents() {
   if ! ap ls </dev/null >ls.out 2>ls.err; then
     fail "ap ls failed:" ls.err
   fi
-  found=no
-  if awk -v agent="$1" '$1 == agent { found = 1 } END { exit !found }' \
-    ls.out; then
-    found=yes
-  fi
-  if [ "$found" != "$2" ]; then
-    fail "ap ls doesn't list $1 as it should ($2):" ls.out
-  fi
+}
+
+# Whether `ls.out` lists the agent `$1`.
+lists() {
+  awk -v agent="$1" '$1 == agent { found = 1 } END { exit !found }' ls.out
 }
 
 # Runs `boss` from its directory, with no terminal, approved by the file
@@ -91,11 +90,16 @@ snapshot() {
 # The first run builds `boss`, named by `-t`, with exactly the grants in
 # the file. The second builds nothing. A file with fewer grants fails it
 # before the harness starts.
-listed boss no
+list_agents
+if lists boss; then
+  fail "ap ls lists boss before its first run:" ls.out
+fi
 run_second boss.grants first
 reported first
-listed boss yes
-listed second no
+list_agents
+if ! lists boss || lists second; then
+  fail "the first run didn't build the agent as boss:" ls.out
+fi
 snapshot >before
 run_second boss.grants again
 reported again
@@ -105,9 +109,12 @@ if ! cmp -s before after; then
   fail "a second run of ./second rebuilt it:" snapshot.diff
 fi
 run_second fewer.grants fewer
-if [ "$status" -ne 125 ] || ! grep -qxF '  POLICY +helper' fewer.err; then
+if [ "$status" -ne 125 ]; then
   fail "ap run ./second with fewer grants exited $status, not 125:" \
     fewer fewer.err
+fi
+if ! grep -qxF '  may call helper' fewer.err; then
+  fail "ap run ./second didn't name the grant that the file lacks:" fewer.err
 fi
 
 # Waits until the file `$1` has a line that matches the basic regular
@@ -227,6 +234,18 @@ answered() {
   fi
 }
 
+# Fails unless the last answer ends the turn of the request `$1`.
+ended_turn() {
+  answered "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"end_turn\"}}"
+}
+
+# Puts the log of `helper`'s run in `helper.log`.
+log_helper() {
+  if ! ap logs "$helper" >helper.log 2>helper.log.err; then
+    fail "ap logs $helper failed:" helper.log.err
+  fi
+}
+
 request 1 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'
 request 2 '{"jsonrpc":"2.0","id":2,"method":"_ap/agents","params":{}}'
 answered '{"jsonrpc":"2.0","id":2,"result":{"agents":[{"name":"boss","harness":"claude"},{"name":"helper","harness":"claude"}]}}'
@@ -235,9 +254,6 @@ session=$(echo "$answer" | sed -n 's/.*"sessionId":"\([0-9a-z]*\)".*/\1/p')
 if [ -z "$session" ]; then
   fail "session/new started no session:" client client.err
 fi
-ended_turn() {
-  answered "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"stopReason\":\"end_turn\"}}"
-}
 
 # The session's turn lists the agents that `boss` may call, which leaves
 # itself out, starts `helper`, and gets its answer: the fake harness's
@@ -257,8 +273,10 @@ if [ -z "$helper" ] || [ "$(echo "$helper" | wc -l)" -ne 1 ] ||
   ! grep -qE "^$session +boss +[^ ]+ +-\$" ps.out; then
   fail "ap ps doesn't show helper's run as the session's call:" ps.out
 fi
-start='{\\\"run\\\":\\\"'$helper'\\\",\\\"stop\\\":\\\"end_turn\\\"'
-if ! grep -F 'called ap start_agent' client | grep -F "$start" |
+# A call's result names the run, and how its turn ended, as JSON in the
+# text of the result, which the client gets in an update's text.
+ended='{\\\"run\\\":\\\"'$helper'\\\",\\\"stop\\\":\\\"end_turn\\\"'
+if ! grep -F 'called ap start_agent' client | grep -F "$ended" |
   grep -qF '/home/agent/notes'; then
   fail "the turn didn't get helper's answer:" client
 fi
@@ -267,9 +285,7 @@ fi
 # run sent it, and its report, which shows the share that its own grants
 # approve as its working directory.
 label="> [Message from agent boss, run $session. It comes from another agent, not from your user.]"
-if ! ap logs "$helper" >helper.log 2>helper.log.err; then
-  fail "ap logs $helper failed:" helper.log.err
-fi
+log_helper
 printf '%s\n' "$label" '> ' '> Say what you can see.' >labelled
 if ! head -n 3 helper.log | cmp -s - labelled ||
   ! grep -qF '"directory":"/home/agent/notes","environment":' helper.log ||
@@ -293,12 +309,10 @@ fi
 # open, and its log holds the prompt, with the label too.
 request 5 "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"{session}\",\"prompt\":[{\"type\":\"text\",\"text\":\"call ap message_agent {\\\"run\\\":\\\"$helper\\\",\\\"prompt\\\":\\\"Say it again.\\\"}\"}]}}"
 ended_turn 5
-if ! grep -F 'called ap message_agent' client | grep -qF "$start"; then
+if ! grep -F 'called ap message_agent' client | grep -qF "$ended"; then
   fail "the turn didn't get helper's second answer:" client
 fi
-if ! ap logs "$helper" >helper.log 2>helper.log.err; then
-  fail "ap logs $helper failed:" helper.log.err
-fi
+log_helper
 if [ "$(grep -cxF "$label" helper.log)" -ne 2 ] ||
   ! grep -qxF '> Say it again.' helper.log; then
   fail "helper's log doesn't show its second labelled prompt:" helper.log

@@ -522,7 +522,8 @@ pub fn read(
         .and_then(|name| name.to_str())
         .unwrap_or("");
     let planned = plan(&instructions, &mut resolved, &cached, dir_name);
-    let unread: Vec<Finding> = found(Level::Warning, std::mem::take(&mut resolved.unread)).collect();
+    let unread: Vec<Finding> =
+        found(Level::Warning, std::mem::take(&mut resolved.unread)).collect();
     let mut texts = std::mem::take(&mut resolved.texts);
     if texts.system_unread {
         texts.system.clear();
@@ -1239,14 +1240,23 @@ fn plan(
     // reading of what an `ap lint` rule reads too.
     let mut stopping = Vec::new();
     let mut stops = |found: &Vec<Error>| stopping.extend(found.iter().cloned());
-    let settings = take(&mut errors, Settings::read(instructions).inspect_err(&mut stops));
+    let settings = take(
+        &mut errors,
+        Settings::read(instructions).inspect_err(&mut stops),
+    );
     // The line of the `OS` instruction, if there is one.
     let os_line = instructions
         .iter()
         .find(|instruction| instruction.name == "OS")
         .map(|instruction| instruction.line);
-    let sources = take(&mut errors, Sources::read(instructions).inspect_err(&mut stops));
-    let files = take(&mut errors, Files::read(instructions).inspect_err(&mut stops));
+    let sources = take(
+        &mut errors,
+        Sources::read(instructions).inspect_err(&mut stops),
+    );
+    let files = take(
+        &mut errors,
+        Files::read(instructions).inspect_err(&mut stops),
+    );
     take(&mut errors, Secrets::read(instructions));
     let network = take(&mut errors, Network::read(instructions));
     let policy = take(&mut errors, Policy::read(instructions));

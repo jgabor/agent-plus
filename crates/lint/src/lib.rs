@@ -126,7 +126,10 @@ pub fn check(system: &[Value], written: &[u8], skills: &[Skill]) -> Vec<Finding>
 
 /// What a size finding says of a text past [`MAX_FILE`].
 fn past_size() -> String {
-    format!("is over {} MiB, the most that `ap lint` reads", MAX_FILE >> 20)
+    format!(
+        "is over {} MiB, the most that `ap lint` reads",
+        MAX_FILE >> 20
+    )
 }
 
 /// The lines of `text`. A last line with no newline is one.

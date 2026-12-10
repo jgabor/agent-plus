@@ -102,7 +102,11 @@ pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
             text: &value.text,
         })
         .collect();
-    let values: Vec<Vec<u8>> = texts.system.iter().map(|value| value.text.clone()).collect();
+    let values: Vec<Vec<u8>> = texts
+        .system
+        .iter()
+        .map(|value| value.text.clone())
+        .collect();
     let written = ap::adapter::system(&values);
     let skills: Vec<lint::Skill> = (texts.skills.iter())
         .map(|skill| lint::Skill {

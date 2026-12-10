@@ -86,7 +86,10 @@ fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
     let found = check(&[], b"", &skills);
     assert_eq!(
         found,
-        [warning(9, "skill-size: skill report has 501 lines, over 500")]
+        [warning(
+            9,
+            "skill-size: skill report has 501 lines, over 500"
+        )]
     );
 }
 

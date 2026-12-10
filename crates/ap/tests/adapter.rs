@@ -1864,6 +1864,7 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
 
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
+// spec(MCP): When `ap`'s own server would offer no tool, the adapter leaves it out of that file.
 #[test]
 fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
     use agentfile::Harness::{Claude, Codex};

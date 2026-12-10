@@ -463,7 +463,7 @@ impl Call {
 
 /// Whether `name` can name an agent or a run in a [`Call`]: from 1 to
 /// [`MAX_TEXT`] bytes, with no NUL.
-fn is_name(name: &[u8]) -> bool {
+pub fn is_name(name: &[u8]) -> bool {
     (1..=MAX_TEXT).contains(&name.len()) && !name.contains(&0)
 }
 

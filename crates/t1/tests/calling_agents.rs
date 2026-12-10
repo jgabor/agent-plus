@@ -93,6 +93,7 @@ fn started(scratch: &Scratch, agentfile: &str) -> Run {
 // spec(Agents calling agents): Inside every guest, a built-in MCP server lets the agent list, start, and message the agents that [`POLICY`](#policy) allows.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
 // spec(Agents calling agents): It refuses a request that carries an `Origin` header, as a web page's request does, so a page in the guest's browser can't use it.
+// spec(Agents calling agents): Outside the `desktop` tier, the guest serves the server only when `POLICY` allows an agent.
 #[test]
 fn a_run_whose_policy_allows_an_agent_serves_the_tools_that_call_one() {
     let scratch = scratch("allowed");
@@ -145,6 +146,7 @@ fn the_fake_harness_calls_list_agents_from_its_prompt_and_ap_refuses_it_for_now(
 }
 
 // spec(Agents calling agents): When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the server offers none of these tools, so a model's context holds no tool that can only fail.
+// spec(Agents calling agents): Outside the `desktop` tier, the guest serves the server only when `POLICY` allows an agent.
 #[test]
 fn a_run_whose_policy_allows_no_agent_serves_nothing_on_the_server_s_port() {
     let scratch = scratch("denied");

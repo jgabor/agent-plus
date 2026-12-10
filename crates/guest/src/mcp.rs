@@ -32,7 +32,7 @@ use crate::agent::{self, DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
 use crate::protocol::{
     Button, CALL_PORT, COMPUTER_PORT, Call, Computer, FromCompositor, LAUNCH_WAIT, MAX_PROMPT,
-    MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window,
+    MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window, is_name,
 };
 use acp::{Envelope, Error, Id};
 use base64::Engine;
@@ -230,7 +230,7 @@ const COMPUTER_TOOLS: &str = concat!(
     r#"its own call would, and stops at the first that fails. Each step that sends "#,
     r#"input or changes a window waits for the screen to settle before the next "#,
     r#"starts. Returns how many steps ran, then the last one's result. A step "#,
-    r#"can't be batch.","#,
+    r#"can't be batch, or a tool that calls an agent.","#,
     r#""inputSchema":{"type":"object","properties":{"steps":{"type":"array","#,
     r#""minItems":1,"maxItems":32,"items":{"type":"object","properties":{"#,
     r#""name":{"type":"string","description":"The tool's name."},"#,
@@ -248,6 +248,12 @@ pub struct Offered {
     /// an agent has.
     pub agents: bool,
 }
+
+/// The tools a step of a batch can be.
+const COMPUTER: Offered = Offered {
+    computer: true,
+    agents: false,
+};
 
 /// What a tool asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -692,7 +698,7 @@ fn call(params: Option<&Value>, offered: Offered, host: Host) -> Result<String, 
     };
     let arguments = params.and_then(|params| params.get("arguments"));
     let result = match name {
-        "batch" if offered.computer => batch(arguments, offered, host),
+        "batch" if offered.computer => batch(arguments, host),
         _ => carried(name, arguments, offered, host)
             .map_err(|reason| (Error::INVALID_PARAMS, reason))?,
     };
@@ -776,12 +782,12 @@ fn carried(
 
 /// What `batch` returns. It carries out each step in turn, as its own call
 /// would, so a step that sends input waits for the screen before the next
-/// starts, until a step fails. A step that names no tool, or names `batch`,
-/// fails. The result is a text that says how many steps ran, the failed one
+/// starts, until a step fails. A step that names no computer-use tool, or
+/// names `batch`, fails, so no batch waits on an agent's turn. The result is a text that says how many steps ran, the failed one
 /// included, and how many there are, and then the last step's result, and
 /// fails when that step failed. Steps that aren't a list of steps are a bad
 /// argument, and run nothing.
-fn batch(arguments: Option<&Value>, offered: Offered, host: Host) -> Outcome {
+fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
     let steps = Arguments::read("batch", &["steps"], arguments).and_then(|read| read.steps());
     let steps = match steps {
         Ok(steps) => steps,
@@ -793,7 +799,7 @@ fn batch(arguments: Option<&Value>, offered: Offered, host: Host) -> Outcome {
         ran += 1;
         let outcome = match name {
             "batch" => Outcome::text("a step can't be batch", true),
-            _ => carried(name, arguments, offered, host)
+            _ => carried(name, arguments, COMPUTER, host)
                 .unwrap_or_else(|reason| Outcome::text(&reason, true)),
         };
         if outcome.failed || ran == steps.len() {
@@ -1029,9 +1035,7 @@ impl<'a> Arguments<'a> {
     /// bytes, with no NUL.
     fn name(&self, name: &str) -> Result<String, String> {
         match self.get(name) {
-            Some(Value::String(text))
-                if text.is_empty() || text.len() > MAX_TEXT || text.contains('\0') =>
-            {
+            Some(Value::String(text)) if !is_name(text.as_bytes()) => {
                 Err(format!("{name} is from 1 to {MAX_TEXT} bytes, with no NUL"))
             }
             _ => self.text(name),
@@ -1119,9 +1123,10 @@ impl<'a> Arguments<'a> {
 }
 
 /// Carries out `tool`: through the host, for a pixel-level tool or a call
-/// of an agent, and through the compositor, for one of its own. A pixel-level tool asks the
-/// compositor for the windows first, and goes on whatever it answers, so
-/// the first computer-use call starts the desktop, whichever tool it is.
+/// of an agent, and through the compositor, for one of its own. A
+/// pixel-level tool asks the compositor for the windows first, and goes on
+/// whatever it answers, so the first computer-use call starts the desktop,
+/// whichever tool it is.
 /// The compositor answers once it runs, so it runs when the tool goes on.
 /// `launch` starts the program that `launch` the tool names, and the
 /// compositor says which window it opened first, unless the program, and
@@ -2014,6 +2019,7 @@ mod tests {
         }
     }
 
+    // spec(Agents calling agents): A `prompt` longer than 32 KiB is an error, and starts or messages nothing.
     #[test]
     fn a_bad_argument_to_a_tool_that_calls_an_agent_is_a_tool_error_and_asks_the_host_nothing() {
         let host = FakeHost::default();
@@ -2078,6 +2084,21 @@ mod tests {
             assert_eq!(text(result, &["isError"]), "true");
         }
         assert!(host.0.borrow().is_empty());
+        // The longest prompt reaches the host.
+        let prompt = &prompt[1..];
+        assert_eq!(prompt.len(), 32 * 1024);
+        let sent = call(
+            1,
+            "start_agent",
+            &format!(r#"{{"agent":"a","prompt":"{prompt}"}}"#),
+        );
+        let results = results_offering(&sent, CALLING, &|tool| host.carry_out(tool));
+        assert_eq!(results[0].get("isError"), None, "{:?}", results[0]);
+        let started = Tool::Call(Call::Start {
+            agent: "a".to_owned(),
+            prompt: prompt.to_owned(),
+        });
+        assert_eq!(*host.0.borrow(), [started]);
     }
 
     // spec(Agents calling agents): When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the server offers none of these tools, so a model's context holds no tool that can only fail.
@@ -2135,6 +2156,29 @@ mod tests {
             text(&answer, &["error", "message"]),
             "no tool is named \"batch\""
         );
+        assert!(host.0.borrow().is_empty());
+    }
+
+    // spec(OS): A step that calls an agent fails the same way, so a batch never waits on another agent's turn.
+    #[test]
+    fn a_step_of_a_batch_can_t_call_an_agent() {
+        let both = Offered {
+            computer: true,
+            agents: true,
+        };
+        let host = FakeHost::default();
+        for (name, arguments) in calling_table() {
+            let arguments: Vec<String> = (arguments.iter())
+                .map(|argument| format!(r#""{argument}":"a""#))
+                .collect();
+            let steps = [step(&name, &format!("{{{}}}", arguments.join(",")))];
+            let ran = results_offering(&batch(1, &steps), both, &|tool| host.carry_out(tool));
+            assert_eq!(
+                text(&ran[0], &["content", "1", "text"]),
+                format!("no tool is named {name:?}")
+            );
+            assert_eq!(text(&ran[0], &["isError"]), "true");
+        }
         assert!(host.0.borrow().is_empty());
     }
 

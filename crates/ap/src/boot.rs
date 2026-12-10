@@ -1457,17 +1457,12 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             self.vsock.reset(connection);
             return;
         }
-        let mut buffer = [0; 4096];
-        while !frame_is_complete(&frame, false) {
-            let len = self.vsock.recv(connection, &mut buffer);
-            if len == 0 {
-                match self.vsock.guest_finished(connection) {
-                    true => self.vsock.reset(connection),
-                    false => self.opening = Some((connection, frame)),
-                }
-                return;
+        if !read_frame(&mut self.vsock, connection, &mut frame) {
+            match self.vsock.guest_finished(connection) {
+                true => self.vsock.reset(connection),
+                false => self.opening = Some((connection, frame)),
             }
-            frame.extend_from_slice(&buffer[..len]);
+            return;
         }
         match ToHost::read(&mut frame.as_slice()) {
             Ok(Some(ToHost::Open(url))) => {
@@ -1570,7 +1565,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     fn carry_out(&self, frame: &[u8]) -> Computing {
         let request = match ToHost::read(&mut &frame[..]) {
             Ok(Some(ToHost::Computer(request))) => request,
-            _ => return refused("the request is malformed"),
+            _ => return refused(MALFORMED),
         };
         let Some((display, _)) = &self.display else {
             return refused("this machine has no desktop");
@@ -1606,18 +1601,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 continue;
             }
             if let Calling::Reading(frame) = &mut calling {
-                let mut buffer = [0; 4096];
-                while !frame_is_complete(frame, false) {
-                    let len = self.vsock.recv(connection, &mut buffer);
-                    if len == 0 {
-                        break;
-                    }
-                    frame.extend_from_slice(&buffer[..len]);
-                }
-                if frame_is_complete(frame, false) {
+                if read_frame(&mut self.vsock, connection, frame) {
                     let reason = match ToHost::read(&mut &frame[..]) {
                         Ok(Some(ToHost::Call(_))) => NOT_CALLED,
-                        _ => "the request is malformed",
+                        _ => MALFORMED,
                     };
                     calling = Calling::Answering(frames(&[ToGuest::Refused(reason.into())]), 0);
                 } else if self.vsock.guest_finished(connection) {
@@ -1823,6 +1810,23 @@ fn frame_is_complete(bytes: &[u8], session: bool) -> bool {
 
 /// Why the host refuses each call of an agent, which it doesn't make yet.
 const NOT_CALLED: &str = "ap can't call an agent yet";
+
+/// Why the host refuses a request that isn't the one its port takes.
+const MALFORMED: &str = "the request is malformed";
+
+/// Reads what has come of the frame on `connection` into `frame`, until the
+/// frame is whole or nothing more has come. Returns whether it is whole.
+fn read_frame(vsock: &mut Vsock, connection: Connection, frame: &mut Vec<u8>) -> bool {
+    let mut buffer = [0; 4096];
+    while !frame_is_complete(frame, false) {
+        let len = vsock.recv(connection, &mut buffer);
+        if len == 0 {
+            return false;
+        }
+        frame.extend_from_slice(&buffer[..len]);
+    }
+    true
+}
 
 /// The frames of `messages`, in order.
 fn frames(messages: &[ToGuest]) -> Vec<u8> {

@@ -1565,34 +1565,6 @@ const TARGETS: [Target; 39] = [
         ],
     },
     Target {
-        name: "call",
-        check: |input| {
-            call_input(input);
-        },
-        corpus: &[
-            "",
-            "\x01",
-            "\x02reviewer\0Review the diff.",
-            "\x03ab12cd34\0",
-            "\x04ab12cd34",
-            "\x05ab12cd34",
-            "\x02\0Review the diff.",
-            "\x03ab12cd34\0\u{ff}",
-        ],
-        words: &[
-            "\0",
-            "\x01",
-            "\x02",
-            "\x03",
-            "\x04",
-            "\x05",
-            "reviewer",
-            "ab12cd34",
-            "\u{c3}\u{a9}",
-            "\u{ff}",
-        ],
-    },
-    Target {
         name: "compositor",
         check: |input| {
             compositor_input(input);
@@ -2391,6 +2363,34 @@ const TARGETS: [Target; 39] = [
             "\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}",
             "\"method\":\"session/prompt\",",
             "\"method\":\"session/cancel\",",
+        ],
+    },
+    Target {
+        name: "call",
+        check: |input| {
+            call_input(input);
+        },
+        corpus: &[
+            "",
+            "\x01",
+            "\x02reviewer\0Review the diff.",
+            "\x03ab12cd34\0",
+            "\x04ab12cd34",
+            "\x05ab12cd34",
+            "\x02\0Review the diff.",
+            "\x03ab12cd34\0\u{ff}",
+        ],
+        words: &[
+            "\0",
+            "\x01",
+            "\x02",
+            "\x03",
+            "\x04",
+            "\x05",
+            "reviewer",
+            "ab12cd34",
+            "\u{c3}\u{a9}",
+            "\u{ff}",
         ],
     },
 ];

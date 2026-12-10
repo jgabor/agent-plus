@@ -561,12 +561,12 @@ directory) and writes an image into the local store.
   trust no directory, so the OpenCode adapter marks none. OpenCode loads a
   project's configuration, agents, commands, and skills from its working
   directory and every directory above it.
-- **OpenCode.** An interactive run starts `opencode --standalone`, and a
-  headless run starts `opencode run --standalone`, with its standard input
-  closed, so each run has a private OpenCode server, which ends with the
-  run. A session starts `opencode acp` (see [`ap acp`](#ap-acp)). OpenCode
-  asks nothing at its first launch, so the adapter prepares no first-launch
-  state for it.
+- **Starting OpenCode.** An interactive run starts
+  `opencode --standalone`, and a headless run starts
+  `opencode run --standalone`, with its standard input closed, so each run
+  has a private OpenCode server, which ends with the run. A session starts
+  `opencode acp` (see [`ap acp`](#ap-acp)). The adapter prepares no
+  first-launch state for OpenCode (see [PERSIST](#persist)).
 - **Ephemeral.** Every run starts from the image with an empty writable
   overlay, and the overlay is discarded when the run ends. Four things
   outlast it: the state that `AUTH login` and `PERSIST` keep (see
@@ -1966,13 +1966,14 @@ Without `MODEL`, the harness uses its default model.
 Under OpenCode, `<model>` names a provider and a model, as
 `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`. The provider is
 the part before the first `/`, so `openrouter/anthropic/claude-haiku-5-5`
-names the `openrouter` provider. A `MODEL` with no `/` is a build error
-under OpenCode, and the error names the line.
+names the `openrouter` provider. A `MODEL` that OpenCode can't read as
+`<provider>/<model>`, such as one with no `/`, is a build error under
+OpenCode, and the error names the line.
 
 Under OpenCode, with no `MODEL` and no provider signed in, the default is a
 model of OpenCode's own `opencode` provider, at `opencode.ai`. That is no
 harness host, so under `NETWORK -`, unless a rule allows it, OpenCode
-retries each turn, and a turn ends only when you cancel it or the run ends.
+retries each turn for up to an hour, and then the turn fails.
 
 A [session](#sessions) records the model that its harness reports as the
 session starts, which is the first model it reports (see [AGENT](#agent)),
@@ -2028,7 +2029,8 @@ EFFORT high
 - Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL`
   names, as `<provider>/<model>#<level>`. A variant belongs to a model, so
   `EFFORT` with no `MODEL` is a build error under OpenCode, and the error
-  says that `EFFORT` needs `MODEL`.
+  says that `EFFORT` needs `MODEL`. So is `EFFORT` with a `MODEL` that
+  already names a variant, after a `#`.
 - The adapter knows which levels each harness version accepts. A level the
   harness doesn't accept is a build warning, and the adapter uses the
   nearest lower level, or the harness's lowest level if none is lower.
@@ -2138,8 +2140,9 @@ default is `auto`.
   after the adapter's. So a subagent that a project defines can run with a
   looser mode than the agent's. With `read`, `ask`, and `edit`, starting a
   subagent asks first.
-- OpenCode has no sandbox. With `read`, `ask`, and `edit`, a command that
-  you approve runs with everything that the agent can reach.
+- Under OpenCode, a command that you approve with `read`, `ask`, or `edit`
+  runs with everything that the agent can reach, because OpenCode has no
+  sandbox.
 - OpenCode saves a rule in its database when you answer a request with
   `allow_always`. `AUTH login` keeps that database, so with it, the rule
   holds in later runs too.
@@ -2323,14 +2326,14 @@ skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. For Claude Code and Codex,
 that model is then rendered for the harness version in the lockfile, as a
-plugin in the harness's own format. OpenCode has no format for a plugin of
-these components, so for OpenCode, each component is written where
-OpenCode reads that kind of file. Claude Code gets
+plugin in the harness's own format. Claude Code gets
 `.claude-plugin/plugin.json`. Codex gets a root `plugin.json` in the Agent
 Plugins 1.0 format, unless the plugin has a hook on an event Codex fires. A
 plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead,
-because Codex loads no hooks from a root `plugin.json`. Each component goes
-where that format keeps it:
+because Codex loads no hooks from a root `plugin.json`. OpenCode has no
+format for a plugin of these components, so for OpenCode, each component
+is written where OpenCode reads that kind of file. Each component goes
+here:
 
 | Component | `claude` | `codex` | `opencode` |
 |---|---|---|---|
@@ -2368,6 +2371,9 @@ where that format keeps it:
   skill, because OpenCode shows a skill by its name alone. A command shows
   as `/<plugin>/<name>`, and a subagent as `<plugin>/<name>`, so each may
   share its name with one from another plugin.
+- Under `AGENT opencode`, a `SKILL` with the name of a plugin that has
+  skills is an error, because its folder would hide that plugin's skills
+  from OpenCode.
 - Under `AGENT claude`, a plugin's MCP server may share its name with one
   from another plugin or from `MCP`, because Claude Code shows it as
   `plugin:<plugin>:<name>`. Under `AGENT codex`, that is an error, because
@@ -2409,7 +2415,8 @@ where that format keeps it:
   and its MCP servers get its directory in the guest in place of
   `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}`, and a data directory of its
   own, `~/.local/share/ap/plugins/<plugin>`, in place of
-  `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`.
+  `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`. `ap build` makes that
+  directory, empty, in the image, as it does for `MCP`.
 - Under OpenCode, every hook is a component with no equivalent, because
   OpenCode runs no hooks of this kind.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with
@@ -2425,8 +2432,9 @@ where that format keeps it:
   build warning that names it, and isn't installed. One with a `${VAR}`
   that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`,
   produces a build warning that names it, and gets the text as it is.
-- `ap` writes each component's fields as its plugin sets them, such as a
-  command's `model` and allowed tools, a skill's or subagent's `model`, and
+- Except for those fields under OpenCode, `ap` writes each component's
+  fields as its plugin sets them, such as a command's `model` and allowed
+  tools, a skill's or subagent's `model`, and
   an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`
   don't change them, and a `${VAR}` in a server still resolves as
   [MCP](#mcp) says.
@@ -2551,6 +2559,10 @@ Rules:
 - Under OpenCode, that file is the adapter's `/etc/opencode/opencode.json`,
   and the servers go under its `mcp.servers`. A stdio server becomes a
   `local` server, and an HTTP server a `remote` one, with OAuth off.
+- The OpenCode adapter sets `codemode` to false for each server in its
+  file, a plugin's included, so OpenCode offers the server's tools to the
+  model as tools of their own, as Claude Code and Codex do, and not through
+  OpenCode's `execute` tool.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the
@@ -2943,10 +2955,9 @@ With any harness but Claude Code, it is a build error.
 
 - `AUTH key` and `AUTH token` are [grants](#grants).
 - A headless run can't complete a login flow, so one that isn't signed in,
-  including a called run, ends with the harness's error and status, except
-  under OpenCode with no `MODEL` (see [MODEL](#model)). Sign an agent with a
-  `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->In CI, use
-  `AUTH key`. With Claude Code, `AUTH token` works too.
+  including a called run, ends with the harness's error and status. Sign an
+  agent with a `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->
+  In CI, use `AUTH key`. With Claude Code, `AUTH token` works too.
 - The adapter never turns off a sign-in method the harness offers.
 - With `AUTH login` or `AUTH token`, any code in the agent, including plugin
   code, can read the credential and send it anywhere the agent can reach.
@@ -3308,7 +3319,7 @@ writing a new copy and moving it over the old one, and writes others in place.
 |---|---|---|---|---|
 | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
 | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. OpenCode asks nothing at its first launch |
-| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in, so `AUTH login` keeps it too |
+| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in |
 
 - For Claude Code and Codex, the adapter maps each name to that harness's
   own files, so a `PERSIST` line still works after you change `AGENT` from
@@ -3413,7 +3424,7 @@ writing a new copy and moving it over the old one, and writes others in place.
   session goes on.
 - Under OpenCode, the latest session is the one that OpenCode's own session
   list shows first for that directory, which is the session that OpenCode
-  updated last. OpenCode has no file for each session.
+  updated last.
 
 ### PERMISSIONS
 
@@ -3598,7 +3609,7 @@ NETWORK +https://codeberg.org/forgejo/forgejo
 | `https://codeberg.org/forgejo/forgejo/issues` | allow | URL rule |
 | `https://codeberg.org/other/repo` | deny | default `-` |
 | `https://api.anthropic.com/v1/messages` | allow | harness host |
-| `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`, and for `opencode` with an `openai` model) |
+| `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
 
 **Command line.** `ap run --network=<rule>` adds rules for a single run. A
 bare rule on the command line replaces the Agentfile's default, and
@@ -3607,7 +3618,9 @@ command-line rules win ties against Agentfile rules. The checks that
 rules, and a failure fails the run.
 
 **Harness hosts.** The hosts the harness needs for its model API and sign-in
-stay allowed under `NETWORK -`, so an agent never loses its own model. An
+stay allowed under `NETWORK -`, so an agent never loses its own model,
+except under OpenCode with no `MODEL`, or with a provider outside the table
+under [AUTH](#auth). An
 explicit `-` rule for such a host still wins. For Claude Code and Codex, the
 hosts follow from `AGENT`, so the grants you approve name the harness, not
 its hosts. A build that changes the harness under `NETWORK -` asks again,
@@ -3915,10 +3928,6 @@ for this server, are these:
 | `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
 | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
 | `opencode` | 12 hours | 24 hours, the time limit of a run, as the server's `timeout.execution` |
-
-The OpenCode adapter also sets this server's `codemode` to false, so
-OpenCode offers its tools to the model as tools of their own, and not
-through OpenCode's `execute` tool.
 
 - `message_agent` to a run whose turn goes on is an error.
 - A `prompt` longer than 32 KiB is an error, and starts or messages

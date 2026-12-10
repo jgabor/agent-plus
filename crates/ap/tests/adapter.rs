@@ -1582,7 +1582,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
 }
 
 // spec(NETWORK): | `https://api.anthropic.com/v1/messages` | allow | harness host |
-// spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`, and for `opencode` with an `openai` model) |
+// spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
 #[test]
 fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
     use agentfile::Harness::{Claude, Codex};

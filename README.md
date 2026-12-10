@@ -231,7 +231,8 @@ An Agentfile describes intent, not one harness's file layout. `SYSTEM`
 becomes `CLAUDE.md` for Claude Code, and `AGENTS.md` for Codex and
 OpenCode. A plugin written for one harness is translated for the others.
 `AUTH login` maps to whatever file the harness keeps its sign-in in. To try
-the same setup in a different harness, change one line.
+the same setup in a different harness, change one line. OpenCode also needs
+a `MODEL` that names the provider.
 
 Every harness gets the same machine: the same Debian-based OS, the same
 toolchains (Rust, Go, Python, and Node through `vp`), Chromium, and the same
@@ -297,8 +298,10 @@ harness gets the same tools for it:
 
 `AUTH login` keeps the harness's own credential file between runs, like a
 dev container that keeps credentials in a volume. Anything in the agent can
-read it. With Claude Code, it also keeps `.claude.json`, which can list MCP
-servers, so code that ran once can add a server that starts on later runs.
+read it. With OpenCode, that file is OpenCode's database, which holds the
+conversation history too. With Claude Code, it also keeps `.claude.json`,
+which can list MCP servers, so code that ran once can add a server that
+starts on later runs.
 
 ### Fast and small
 

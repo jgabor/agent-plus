@@ -4026,7 +4026,7 @@ fn kept(path: &str, text: &str) -> (String, String) {
 
 // spec(PERSIST): Runs are ephemeral.
 // spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.local/share/opencode/opencode.db` |
-// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in, so `AUTH login` keeps it too |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in |
 // spec(PERSIST): It survives rebuilds.
 // spec(PERSIST): A run whose working directory isn't a share uses one history for the agent.
 // spec(PERSIST): Persisted state is readable by everything in the guest.
@@ -4181,7 +4181,7 @@ fn concurrent_runs_share_the_sessions_and_their_locks() {
 }
 
 // spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.local/share/opencode/opencode.db` |
-// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in, so `AUTH login` keeps it too |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in |
 // spec(PERSIST): For Claude Code and Codex, the adapter maps each name to that harness's own files, so a `PERSIST` line still works after you change `AGENT` from one to the other.
 // spec(PERSIST): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
 // spec(PERSIST): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
@@ -4452,7 +4452,7 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
 // spec(AUTH): With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
-// spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL](#model)).
+// spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status.
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
 // spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST): With `AUTH login`, Claude Code writes these files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.

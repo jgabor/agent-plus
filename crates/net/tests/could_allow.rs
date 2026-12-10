@@ -115,7 +115,7 @@ fn under_a_closed_network_with_ip_rules_only_the_harness_hosts_resolve() {
     resolves(lines, &names);
 }
 
-// spec(NETWORK): **Harness hosts.** The hosts the harness needs for its model API and sign-in stay allowed under `NETWORK -`, so an agent never loses its own model.
+// spec(NETWORK): **Harness hosts.** The hosts the harness needs for its model API and sign-in stay allowed under `NETWORK -`, so an agent never loses its own model, except under OpenCode with no `MODEL`, or with a provider outside the table under [AUTH](#auth).
 // spec(NETWORK): An explicit `-` rule for such a host still wins.
 #[test]
 fn an_explicit_deny_rule_for_a_harness_host_still_wins() {

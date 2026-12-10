@@ -202,7 +202,7 @@ fn under_the_open_default_a_literal_address_meets_only_ip_rules() {
     assert!(allows(lines, None, "93.184.215.15"));
 }
 
-// spec(NETWORK): **Harness hosts.** The hosts the harness needs for its model API and sign-in stay allowed under `NETWORK -`, so an agent never loses its own model.
+// spec(NETWORK): **Harness hosts.** The hosts the harness needs for its model API and sign-in stay allowed under `NETWORK -`, so an agent never loses its own model, except under OpenCode with no `MODEL`, or with a provider outside the table under [AUTH](#auth).
 // spec(NETWORK): An explicit `-` rule for such a host still wins.
 #[test]
 fn harness_hosts_stay_allowed_unless_a_rule_denies_them() {

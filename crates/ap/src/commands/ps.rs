@@ -7,7 +7,9 @@
 //! active or has a log, with its status.
 //!
 //! When a run it lists is active and forwards ports, a last column shows
-//! each, as its record keeps them.
+//! each, as its record keeps them. When another agent called a run it lists,
+//! a column before the ports shows the run that called each run: the last in
+//! its record's chain, or `-` for a run that no agent called.
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -127,19 +129,22 @@ fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
 }
 
 /// The header and a row per run, newest first, in aligned columns, with a
-/// column for the status with `all`, and one for the ports when a run
-/// forwards any.
+/// column for the status with `all`, one for the caller when another agent
+/// called a run, and one for the ports when a run forwards any.
 fn table(mut runs: Vec<Row>, all: bool) -> String {
     runs.sort_by(|a, b| newest_first(&a.run, &b.run));
+    let called = runs.iter().any(|row| !row.run.chain.is_empty());
     let ports = runs.iter().any(|row| !row.run.ports.is_empty());
     let mut header = vec!["NAME", "AGENT", "STARTED"];
     header.extend(all.then_some("STATUS"));
+    header.extend(called.then_some("CALLER"));
     header.extend(ports.then_some("PORTS"));
     let mut rows = vec![header.into_iter().map(str::to_owned).collect::<Vec<_>>()];
     rows.extend(runs.into_iter().map(|row| {
         let run = row.run;
         let mut cells = vec![run.name, run.agent, utc(run.started)];
         cells.extend(all.then(|| row.status.unwrap_or_default()));
+        cells.extend(called.then(|| run.chain.last().map_or("-", String::as_str).to_owned()));
         cells.extend(ports.then(|| {
             (run.ports.iter())
                 .map(|port| format!("127.0.0.1:{}->{}", port.host, port.guest))

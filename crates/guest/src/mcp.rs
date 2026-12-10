@@ -698,7 +698,7 @@ fn call(params: Option<&Value>, offered: Offered, host: Host) -> Result<String, 
     };
     let arguments = params.and_then(|params| params.get("arguments"));
     let result = match name {
-        "batch" if offered.computer => batch(arguments, host),
+        "batch" if offered.computer => batch(arguments, offered, host),
         _ => carried(name, arguments, offered, host)
             .map_err(|reason| (Error::INVALID_PARAMS, reason))?,
     };
@@ -783,11 +783,12 @@ fn carried(
 /// What `batch` returns. It carries out each step in turn, as its own call
 /// would, so a step that sends input waits for the screen before the next
 /// starts, until a step fails. A step that names no computer-use tool, or
-/// names `batch`, fails, so no batch waits on an agent's turn. The result is a text that says how many steps ran, the failed one
-/// included, and how many there are, and then the last step's result, and
-/// fails when that step failed. Steps that aren't a list of steps are a bad
-/// argument, and run nothing.
-fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
+/// names `batch`, fails, so no batch waits on an agent's turn. The result
+/// is a text that says how many steps ran, the failed one included, and
+/// how many there are, and then the last step's result, and fails when that
+/// step failed. Steps that aren't a list of steps are a bad argument, and
+/// run nothing.
+fn batch(arguments: Option<&Value>, offered: Offered, host: Host) -> Outcome {
     let steps = Arguments::read("batch", &["steps"], arguments).and_then(|read| read.steps());
     let steps = match steps {
         Ok(steps) => steps,
@@ -799,6 +800,9 @@ fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
         ran += 1;
         let outcome = match name {
             "batch" => Outcome::text("a step can't be batch", true),
+            _ if offered.agents && agent_tool(name, None).is_some() => {
+                Outcome::text("a step can't call an agent", true)
+            }
             _ => carried(name, arguments, COMPUTER, host)
                 .unwrap_or_else(|reason| Outcome::text(&reason, true)),
         };
@@ -1453,10 +1457,7 @@ mod tests {
     }
 
     /// The tools of a boot with a desktop, whose agent may call no agent.
-    const DESKTOP: Offered = Offered {
-        computer: true,
-        agents: false,
-    };
+    const DESKTOP: Offered = COMPUTER;
     /// The tools of a boot with no desktop, whose agent may call an agent.
     const CALLING: Offered = Offered {
         computer: false,
@@ -2075,6 +2076,14 @@ mod tests {
                 call(11, "stop_agent", r#"{"run":""}"#),
                 "run is from 1 to 4096 bytes, with no NUL",
             ),
+            (
+                call(
+                    12,
+                    "start_agent",
+                    &format!(r#"{{"agent":"a","prompt":"{prompt}"}}"#),
+                ),
+                "prompt is at most 32768 bytes",
+            ),
         ];
         let sent: String = calls.iter().map(|(sent, _)| sent.as_str()).collect();
         let results = results_offering(&sent, CALLING, &|tool| host.carry_out(tool));
@@ -2175,7 +2184,7 @@ mod tests {
             let ran = results_offering(&batch(1, &steps), both, &|tool| host.carry_out(tool));
             assert_eq!(
                 text(&ran[0], &["content", "1", "text"]),
-                format!("no tool is named {name:?}")
+                "a step can't call an agent"
             );
             assert_eq!(text(&ran[0], &["isError"]), "true");
         }

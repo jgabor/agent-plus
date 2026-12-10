@@ -1846,9 +1846,9 @@ and none of them runs. A step that names no tool, names `batch`, or has a bad
 argument, fails like a step that the host refuses. A step that calls an
 agent fails the same way, so a batch never waits on another agent's turn.
 The result of a batch that ran starts with a text that says how many steps
-ran, the one that failed included, and how many were given. The last step's result follows,
-as that tool's own call returns it, and the batch fails when that step
-fails.
+ran, the one that failed included, and how many were given. The last step's
+result follows, as that tool's own call returns it, and the batch fails when
+that step fails.
 
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.

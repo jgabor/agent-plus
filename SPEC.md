@@ -2931,6 +2931,10 @@ the other hosts that OpenCode's own sign-in to that provider needs.
 - Under OpenCode, `AUTH key` with a provider outside the table is a build
   error. The error says to write a `SECRET` line for the provider's key,
   bound to its host, and a `NETWORK` rule for that host, in its place.
+- The `opencode` and `opencode-go` providers send the key for a model in
+  Google's format, such as a Gemini model, in `x-goog-api-key`, which isn't
+  on the adapter's allowlist (see [SECRET](#secret)). So with `AUTH key`,
+  such a model gets the placeholder, and the provider refuses it.
 
 **`AUTH token`** uses a subscription token you created, such as one from
 `claude setup-token`. On your host, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN`

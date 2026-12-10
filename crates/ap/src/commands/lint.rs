@@ -86,13 +86,12 @@ pub fn run(args: &Args) -> u8 {
 /// from the download cache.
 pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
     let places = build::Places::read()?;
-    let cache =
-        (places.cache).ok_or("ap: HOME isn't an absolute path, so there's no download cache")?;
+    let cache = places.cache()?;
     let approved = ::store::Approvals::new(&places.root)
         .get(located.agentfile.path())
         .map_err(|error| format!("ap: {error}"))?;
     let reach = Reach::Approved(approved);
-    let reading = build::read(located, &places.home, Some(&cache), reach, false)?;
+    let reading = build::read(located, &places.home, Some(cache), reach, false)?;
     let texts = reading.texts;
     let system: Vec<lint::Value> = (texts.system.iter())
         .map(|value| lint::Value {

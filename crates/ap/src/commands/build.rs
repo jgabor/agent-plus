@@ -324,6 +324,13 @@ impl Places {
         );
         Ok(Places { home, root, cache })
     }
+
+    /// The download cache, or the error `ap build` prints when it needs it
+    /// and there's no place for it.
+    pub fn cache(&self) -> Result<&Path, &'static str> {
+        (self.cache.as_deref())
+            .ok_or("ap: HOME isn't an absolute path, so there's no download cache")
+    }
 }
 
 /// An error or a warning about a line of the Agentfile.
@@ -608,7 +615,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         None => dir_name.to_string(),
     };
-    let Places { home, root, cache } = Places::read()?;
+    let places = Places::read()?;
+    let (home, root) = (&places.home, &places.root);
 
     // A message about a line of the Agentfile, with what it quotes escaped
     // as approval prompts escape it. So it stays one line, and nothing a
@@ -637,7 +645,13 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         Ok(())
     };
-    let reading = read(&located, &home, cache.as_deref(), Reach::All, args.update)?;
+    let reading = read(
+        &located,
+        home,
+        places.cache.as_deref(),
+        Reach::All,
+        args.update,
+    )?;
     let (errors, warnings): (Vec<Finding>, Vec<Finding>) =
         (reading.findings.into_iter()).partition(|finding| finding.level == Level::Error);
     let found = |findings: Vec<Finding>| -> Vec<Error> {
@@ -662,8 +676,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         plan: first,
     } = checked;
 
-    let agents = ::store::Agents::new(&root);
-    let layers = ::store::Layers::new(&root);
+    let agents = ::store::Agents::new(root);
+    let layers = ::store::Layers::new(root);
     if let Some(old) = agents.get(&name).map_err(|error| format!("ap: {error}"))?
         && old.directory != directory
         && !args.replace
@@ -690,7 +704,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
     }
     let approver = ap::approval::Approver::from(args.approve.as_deref());
-    let approvals = ::store::Approvals::new(&root);
+    let approvals = ::store::Approvals::new(root);
     let mut approving = Approving {
         approvals: &approvals,
         agentfile: agentfile.path(),
@@ -722,10 +736,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
 
     let agent_line = agent_line(&instructions);
     let agent = Settings::read(&instructions).map_err(report)?.agent;
-    let cache = cache.ok_or("ap: HOME isn't an absolute path, so there's no download cache")?;
+    let cache = places.cache()?;
     let lock_path = context.join("Agentfile.lock");
     let settle = |lock: &Lock, approving: &mut Approving| {
-        settle_sources(&instructions, lock, &cache, approving).map_err(|(line, error)| match line {
+        settle_sources(&instructions, lock, cache, approving).map_err(|(line, error)| match line {
             Some(line) => at(line, &error),
             None => error,
         })
@@ -742,7 +756,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         &agent,
         &Client::new(),
         &lock::ORIGINS,
-        &cache,
+        cache,
         |locked| {
             stored(&agents, &layers, &harness_key(locked), BASE_LEVEL)
                 .is_ok_and(|found| found.is_some())
@@ -782,7 +796,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     lock: &lock,
                     unread: None,
                     image: &image,
-                    cache: Some(&cache),
+                    cache: Some(cache),
                 };
                 let again =
                     plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;

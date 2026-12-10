@@ -645,4 +645,3 @@ fn success(request_id: &Value, response: Value) -> Value {
         ),
     ])
 }
-

@@ -225,7 +225,11 @@ fn apply_patch_gives_a_diff_of_each_file_it_changes() {
                 Completed,
                 vec![
                     diff("/work/new.txt", None, "hello\n"),
-                    diff("/work/notes.md", Some("ship it\nlater\n"), "ship it today\nlater\n"),
+                    diff(
+                        "/work/notes.md",
+                        Some("ship it\nlater\n"),
+                        "ship it today\nlater\n"
+                    ),
                     diff("/work/notes.md", Some("context\nold\n"), "context\nnew\n"),
                 ]
             ),
@@ -307,10 +311,11 @@ fn each_answer_to_a_question_reaches_codex() {
             let decision = result.and_then(|result| result.get("decision"));
             let rule = decision.and_then(|decision| decision.get("acceptWithExecpolicyAmendment"));
             let scope = text(result.and_then(|result| result.get("scope")));
-            let granted = path(line, &["result", "permissions"]).and_then(|granted| match granted {
-                Value::Object(members) => Some(members.len()),
-                _ => None,
-            });
+            let granted =
+                path(line, &["result", "permissions"]).and_then(|granted| match granted {
+                    Value::Object(members) => Some(members.len()),
+                    _ => None,
+                });
             match (text(decision), rule, scope, granted) {
                 (Some(decision), _, _, _) => decision.to_string(),
                 (_, Some(_), _, _) => "the rule".to_string(),

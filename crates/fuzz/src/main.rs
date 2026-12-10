@@ -3929,7 +3929,10 @@ impl Coded {
     /// nothing passes either way once the thread couldn't start.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
-            assert!(!self.failed, "{out:?} after the session failed in {input:?}");
+            assert!(
+                !self.failed,
+                "{out:?} after the session failed in {input:?}"
+            );
             match out {
                 guest::session::Out::Host(message) => {
                     assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
@@ -3950,7 +3953,9 @@ impl Coded {
                                 (_, Some(at)) => {
                                     self.waiting.remove(at);
                                 }
-                                _ => panic!("an answer to {id:?}, which waits for nothing, in {input:?}"),
+                                _ => panic!(
+                                    "an answer to {id:?}, which waits for nothing, in {input:?}"
+                                ),
                             }
                         }
                         other => panic!("the host got {other:?} from {input:?}"),
@@ -3958,7 +3963,10 @@ impl Coded {
                     self.reached += 1;
                 }
                 guest::session::Out::Harness(line) => {
-                    assert!(!self.ended, "Codex got {line:?} after its input ended in {input:?}");
+                    assert!(
+                        !self.ended,
+                        "Codex got {line:?} after its input ended in {input:?}"
+                    );
                     let Some((b'\n', message)) = line.split_last() else {
                         panic!("Codex got {line:?} from {input:?}");
                     };
@@ -3978,7 +3986,8 @@ impl Coded {
                                 "Codex got a turn during a turn, or before its thread, in {input:?}"
                             );
                             let prompt = self.waiting.pop_front();
-                            let prompt = prompt.unwrap_or_else(|| panic!("a turn for no prompt in {input:?}"));
+                            let prompt = prompt
+                                .unwrap_or_else(|| panic!("a turn for no prompt in {input:?}"));
                             self.running = Some(prompt);
                             self.cancelled = false;
                             self.interrupted = false;
@@ -4017,7 +4026,10 @@ impl Coded {
             }
         }
         if self.cancelling {
-            assert!(self.waiting.is_empty(), "a cancel left prompts waiting in {input:?}");
+            assert!(
+                self.waiting.is_empty(),
+                "a cancel left prompts waiting in {input:?}"
+            );
         }
         let idle = self.running.is_none() && self.waiting.is_empty();
         assert!(

@@ -547,9 +547,10 @@ fn a_codex_session_sets_what_an_interactive_run_does_with_overrides() {
                         value => &[value],
                     },
                     "--model" => &[&format!("model=\"{}\"", given.next().unwrap())],
-                    "--dangerously-bypass-approvals-and-sandbox" => {
-                        &["sandbox_mode=\"danger-full-access\"", "approval_policy=\"never\""]
-                    }
+                    "--dangerously-bypass-approvals-and-sandbox" => &[
+                        "sandbox_mode=\"danger-full-access\"",
+                        "approval_policy=\"never\"",
+                    ],
                     "--no-daemon" | "--dangerously-bypass-hook-trust" => &[],
                     other => panic!("{version} {mode:?}: {other}"),
                 };

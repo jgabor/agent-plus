@@ -554,7 +554,14 @@ pub fn session_arguments(
     mode: Mode,
     directories: &[&str],
 ) -> Vec<String> {
-    let mut arguments = configured(version_text, model, effort, mode, Taking::Session, directories);
+    let mut arguments = configured(
+        version_text,
+        model,
+        effort,
+        mode,
+        Taking::Session,
+        directories,
+    );
     arguments.extend(trusted(directories));
     arguments
 }
@@ -644,7 +651,9 @@ fn configured(
         }
     }
     match model {
-        Some(model) if taking == Taking::Session => set(&mut arguments, "model", &toml_string(model)),
+        Some(model) if taking == Taking::Session => {
+            set(&mut arguments, "model", &toml_string(model))
+        }
         Some(model) => arguments.extend(["--model".to_owned(), model.to_owned()]),
         None => {}
     }
@@ -692,7 +701,10 @@ fn trusted(directories: &[&str]) -> Vec<String> {
     let projects: Vec<String> = (directories.iter())
         .map(|directory| format!("{}={{trust_level=\"trusted\"}}", toml_string(directory)))
         .collect();
-    vec!["-c".to_owned(), format!("projects={{{}}}", projects.join(","))]
+    vec![
+        "-c".to_owned(),
+        format!("projects={{{}}}", projects.join(",")),
+    ]
 }
 
 /// `text` as a TOML basic string.

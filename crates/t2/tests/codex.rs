@@ -4,13 +4,22 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ChildStdin, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::Duration;
 
+use acp::{
+    Answer, Content, Id, Message, Method, Notification, OptionKind, Outcome, Request,
+    SessionUpdate, StopReason, ToolStatus,
+};
 use agentfile::{Effort, Mode};
+use guest::protocol::Driver;
+use guest::session::{Drive, Out};
 use t1::started::Started;
 
 mod common;
@@ -896,4 +905,208 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     let data = "/home/agent/.codex/plugins/data/tools-ap";
     let made = scratch.ap(&["exec", &name, "test", "-d", data]);
     assert_eq!(made.status.code(), Some(0), "{answers:?}");
+}
+
+// The fake model calls Codex's tool until it has a tool's output, so the
+// first turn calls it, and the second, whose history holds that output,
+// doesn't. It asks to run the command outside Codex's `read-only` sandbox,
+// which `ask` asks you about first. The check is the host of Codex's driver
+// itself, because a session that `ap` starts takes its model's provider
+// from nothing an Agentfile sets: `ap` sets `CODEX_HOME`, `/etc` is
+// reserved, a project can't choose one, and the app server ignores
+// `OPENAI_BASE_URL`.
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
+// spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
+#[test]
+fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
+    let scratch = Scratch::new("codex-session");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    fs::write(upstream.join("escalate"), "Write tool-ran.").unwrap();
+    let (_run, name) = start_codex(&scratch, &upstream, "ask", "");
+    let project = "/home/agent/project";
+    let made = scratch.ap(&["exec", &name, "mkdir", project]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    let mut session = Driven::start(&scratch, &name, port, project);
+
+    let (first, stop) = session.turn("Run the tool.");
+    assert_eq!(stop, StopReason::EndTurn, "{first:?}");
+    // Codex reports the call and then asks. The call ends once it is
+    // allowed, and the model's text comes last.
+    let updated = |message: &Message| match message {
+        Message::Notification(Notification::Update { update, .. }) => Some(update.clone()),
+        _ => None,
+    };
+    let [call, asked, ended, said] = &first[..] else {
+        panic!("{first:?}");
+    };
+    let Some(SessionUpdate::ToolCall(call)) = updated(call) else {
+        panic!("{first:?}");
+    };
+    assert_eq!(call.title, "echo the tool ran > tool-ran");
+    let Message::Request {
+        request: Request::RequestPermission(asked),
+        ..
+    } = asked
+    else {
+        panic!("{first:?}");
+    };
+    assert_eq!(asked.tool_call.id, call.id);
+    let kinds: Vec<OptionKind> = asked.options.iter().map(|option| option.kind).collect();
+    assert!(kinds.contains(&OptionKind::AllowOnce), "{kinds:?}");
+    assert!(kinds.contains(&OptionKind::RejectOnce), "{kinds:?}");
+    let Some(SessionUpdate::ToolCallUpdate(ended)) = updated(ended) else {
+        panic!("{first:?}");
+    };
+    assert_eq!(
+        (&ended.id, ended.status),
+        (&call.id, Some(ToolStatus::Completed))
+    );
+    let done = Some(SessionUpdate::AgentMessage(Content::Text(
+        "done".to_owned(),
+    )));
+    assert_eq!(updated(said), done, "{first:?}");
+    // The command ran once it was allowed, where the sandbox would have
+    // refused its write.
+    let wrote = scratch.ap(&["exec", &name, "cat", &format!("{project}/tool-ran")]);
+    assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
+
+    let (second, stop) = session.turn("Say that it's done.");
+    assert_eq!(stop, StopReason::EndTurn, "{second:?}");
+    let [said] = &second[..] else {
+        panic!("{second:?}");
+    };
+    assert_eq!(updated(said), done, "{second:?}");
+}
+
+/// Codex's driver in this process, as a session's host: real Codex, whose
+/// `codex app-server` runs in the run with the adapter's arguments for a
+/// session in `ask`, and with the fake upstream as its model's provider.
+struct Driven {
+    driver: Box<dyn Drive>,
+    input: Option<ChildStdin>,
+    lines: Receiver<String>,
+    prompts: i64,
+    _server: Started,
+}
+
+impl Driven {
+    /// Starts Codex's app server in the run `name`, with the fake upstream
+    /// at `port`, and its driver, whose thread works in `cwd`.
+    fn start(scratch: &Scratch, name: &str, port: u16, cwd: &str) -> Driven {
+        let version = pin("codex").version;
+        let arguments =
+            ap::adapter::codex::session_arguments(version, None, None, Mode::Ask, &[cwd]);
+        let provider = provider(port);
+        let mut args = vec!["exec", name, "/usr/local/bin/codex"];
+        args.extend(arguments.iter().map(String::as_str));
+        args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
+        let mut server = Started(
+            scratch
+                .ap_command(&args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let output = server.0.stdout.take().unwrap();
+        let (lines, received) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if lines.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let (driver, sent) = guest::session::start(Driver::Codex, cwd);
+        let mut driven = Driven {
+            driver,
+            input: server.0.stdin.take(),
+            lines: received,
+            prompts: 0,
+            _server: server,
+        };
+        let to_host = driven.pass(sent);
+        assert!(to_host.is_empty(), "{to_host:?}");
+        driven
+    }
+
+    /// Sends each line in `sent` for Codex to Codex, and returns the
+    /// messages for the host.
+    fn pass(&mut self, sent: Vec<Out>) -> Vec<Message> {
+        let mut to_host = Vec::new();
+        for out in sent {
+            match out {
+                Out::Harness(line) => {
+                    let input = self.input.as_mut().expect("Codex's input is open");
+                    input.write_all(&line).unwrap();
+                }
+                Out::Host(message) => to_host.push(acp::read(&message).unwrap()),
+                Out::Failed(why) => panic!("the session failed: {why}"),
+                Out::End => drop(self.input.take()),
+            }
+        }
+        to_host
+    }
+
+    /// Takes a turn with `text`, and returns what reached the host before
+    /// its answer, with each question answered with `allow_once`, and its
+    /// stop reason.
+    fn turn(&mut self, text: &str) -> (Vec<Message>, StopReason) {
+        self.prompts += 1;
+        let prompt = Message::Request {
+            id: Id::Number(self.prompts),
+            request: Request::Prompt {
+                session_id: "s".to_owned(),
+                prompt: vec![Content::Text(text.to_owned())],
+            },
+        };
+        let sent = self.driver.host_message(prompt.write().unwrap().as_bytes());
+        let mut pending = VecDeque::from(self.pass(sent));
+        let mut before = Vec::new();
+        loop {
+            while let Some(message) = pending.pop_front() {
+                match &message {
+                    Message::Response { id, result } if *id == Id::Number(self.prompts) => {
+                        let result = result.as_ref().unwrap_or_else(|error| panic!("{error:?}"));
+                        let Answer::Prompt { stop_reason } =
+                            Answer::read(Method::Prompt, result).unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        return (before, stop_reason);
+                    }
+                    Message::Request {
+                        id,
+                        request: Request::RequestPermission(_),
+                    } => {
+                        let allowed =
+                            Answer::RequestPermission(Outcome::Selected("allow_once".to_owned()));
+                        let answer = Message::Response {
+                            id: id.clone(),
+                            result: Ok(allowed.value()),
+                        };
+                        let sent = self.driver.host_message(answer.write().unwrap().as_bytes());
+                        pending.extend(self.pass(sent));
+                    }
+                    _ => {}
+                }
+                before.push(message);
+            }
+            let line = self.lines.recv_timeout(ANSWERS_WITHIN);
+            let line = line.expect("Codex's next line before the turn's answer");
+            let sent = self.driver.harness_output(format!("{line}\n").as_bytes());
+            pending.extend(self.pass(sent));
+        }
+    }
+}
+
+impl Drop for Driven {
+    /// Ends the host's input, which ends Codex's once no turn runs.
+    fn drop(&mut self) {
+        let sent = self.driver.host_ended();
+        let _ = self.pass(sent);
+        drop(self.input.take());
+    }
 }

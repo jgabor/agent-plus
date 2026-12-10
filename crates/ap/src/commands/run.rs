@@ -144,12 +144,12 @@ use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, Question, ToClient, Transcript};
+use control::calls::First;
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
-use control::calls::First;
+use guest::protocol::{Call, Driver, GuestFile, Size, Start};
 
 use super::api::Api;
-use guest::protocol::{Call, Driver, GuestFile, Size, Start};
 
 /// The `PATH` the harness gets, unless `ENV` sets one.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -485,11 +485,12 @@ impl SessionLog {
 /// Passes what a session's client sends on to its run, after `held`, what
 /// it sent while it was asked about the run's shares: each ACP message to
 /// the run process on `keys`, once a prompt in it is in `log`, and each
-/// answer to a call of an agent, and a stop, on `to_run`. An answer to the question in `opening` goes no further. The
-/// end of the client's input, or anything else it sends, stops the run
-/// too. One thread reads the client until its input ends, and another
-/// writes to the run, so the client never waits for the guest, even once
-/// the run is stopping, and what the guest hasn't read yet waits in memory.
+/// answer to a call of an agent, and a stop, on `to_run`. An answer to the
+/// question in `opening` goes no further. The end of the client's input,
+/// or anything else it sends, stops the run too. One thread reads the
+/// client until its input ends, and another writes to the run, so the
+/// client never waits for the guest, even once the run is stopping, and
+/// what the guest hasn't read yet waits in memory.
 fn pass_client(
     mut input: File,
     held: Vec<Vec<u8>>,
@@ -784,7 +785,11 @@ fn run_agent(
         .arg(their_layers.as_raw_fd().to_string())
         .arg(their_record.as_raw_fd().to_string())
         .arg(&their_screen.0)
-        .arg(if policy.allows_any() { runs::CALLS } else { "-" });
+        .arg(if policy.allows_any() {
+            runs::CALLS
+        } else {
+            "-"
+        });
     for server in serving {
         command.arg(share_sockets[server].as_raw_fd().to_string());
     }
@@ -977,10 +982,13 @@ struct Calls {
     /// For a first run whose chain hasn't started: the run, your host, and
     /// where its answers go, to the run process.
     first: Option<(First, Api, Arc<Mutex<UnixStream>>)>,
-    /// The first run's chain, once it started: where its calls go, and its
-    /// thread.
-    chain: Option<(mpsc::Sender<(u32, Call)>, thread::JoinHandle<()>)>,
+    /// The first run's chain, once it started.
+    chain: Option<Chain>,
 }
+
+/// A first run's chain: where its calls go, and the thread that answers
+/// them.
+type Chain = (mpsc::Sender<(u32, Call)>, thread::JoinHandle<()>);
 
 impl Calls {
     /// Passes on the call with this id: to the chain, or to `client`.

@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY,
-    MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
+    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP,
+    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
 };
 #[cfg(target_os = "linux")]
 use guest::{

@@ -468,7 +468,11 @@ pub fn send_acp(stream: &mut impl Write, message: &[u8]) -> io::Result<()> {
 /// its client.
 pub fn send_answer(stream: &mut impl Write, id: u32, frames: &[u8]) -> io::Result<()> {
     let mut frame = Vec::new();
-    push_frame(&mut frame, ANSWER, &[&id.to_le_bytes()[..], frames].concat());
+    push_frame(
+        &mut frame,
+        ANSWER,
+        &[&id.to_le_bytes()[..], frames].concat(),
+    );
     stream.write_all(&frame)
 }
 

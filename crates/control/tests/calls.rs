@@ -308,7 +308,10 @@ fn only_the_run_that_started_a_run_can_message_wait_for_or_stop_it() {
     let calls = [message("deep2", "go"), wait("deep2"), stop("deep2")];
     for (id, call) in (2..).zip(calls) {
         chain.call(id, call);
-        assert_eq!(chain.answer(id), refused("run deep2 isn't one that this agent started"));
+        assert_eq!(
+            chain.answer(id),
+            refused("run deep2 isn't one that this agent started")
+        );
     }
     for (id, run) in [(5, "first"), (6, "nobody"), (7, "helper1")] {
         deep.call(id, stop(run));
@@ -374,7 +377,8 @@ fn a_run_past_3_calls_below_the_first_or_past_8_open_is_an_error_that_names_the_
         below = run;
     }
     below.call(1, start("d", "go"));
-    let why = "can't start agent d: a called run is at most 3 calls below the first run of its chain";
+    let why =
+        "can't start agent d: a called run is at most 3 calls below the first run of its chain";
     assert_eq!(below.answer(1), refused(why));
     assert_eq!(fake.started(), 3);
 
@@ -396,7 +400,12 @@ fn a_run_past_3_calls_below_the_first_or_past_8_open_is_an_error_that_names_the_
 // spec(Agents calling agents): It also stops when that run ends, and a message to a stopped run is an error.
 #[test]
 fn a_called_run_stops_when_the_run_that_started_it_ends_and_so_on_down_the_chain() {
-    let fake = store(&[("boss", &[]), ("helper", &["deep"]), ("deep", &["last"]), ("last", &[])]);
+    let fake = store(&[
+        ("boss", &[]),
+        ("helper", &["deep"]),
+        ("deep", &["last"]),
+        ("last", &[]),
+    ]);
     let mut chain = Chain::serve(&fake, &["helper"]);
     let helper = started(&mut chain, &fake, 1, "helper", 0);
     helper.call(1, start("deep", "go"));
@@ -446,7 +455,10 @@ fn a_turn_that_fails_or_whose_run_ends_is_an_error_that_names_the_run() {
 
     // The host's own error says why it couldn't start one.
     chain.call(5, start(fake::MISSING, "go"));
-    let why = format!("can't start agent {0}: your store has no agent {0}", fake::MISSING);
+    let why = format!(
+        "can't start agent {0}: your store has no agent {0}",
+        fake::MISSING
+    );
     assert_eq!(chain.answer(5), refused(&why));
     chain.end();
 }

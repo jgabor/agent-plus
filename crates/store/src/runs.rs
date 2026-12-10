@@ -550,9 +550,7 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
                     .map(|(guest, host)| Forward { host, guest });
                 ports.push(port.ok_or_else(|| format!("bad line {line:?}"))?);
             }
-            Some(("CHAIN", names))
-                if chain.is_none() && names.split(' ').all(valid_run_name) =>
-            {
+            Some(("CHAIN", names)) if chain.is_none() && names.split(' ').all(valid_run_name) => {
                 chain = Some(names.split(' ').map(str::to_owned).collect());
             }
             _ => return Err(format!("bad line {line:?}")),

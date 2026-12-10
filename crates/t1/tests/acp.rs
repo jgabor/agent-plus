@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use extensions::json;
 use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
+use t1::os;
 use t1::scratch::Scratch;
 use t1::started::{children, still_stopped, stopped};
-use t1::os;
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest

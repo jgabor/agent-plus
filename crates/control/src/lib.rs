@@ -129,7 +129,7 @@ pub struct Start {
     /// `ap/share`: whether `cwd` is shared.
     pub share: bool,
     /// For a run that an agent calls, the names of the runs of the chain
-    /// that calls it, from the first run down to the caller. None for a
+    /// that calls it, from the first run down to the caller. Empty for a
     /// session that a client starts.
     pub chain: Vec<String>,
 }
@@ -245,7 +245,9 @@ impl<H: Host, W: Write + Send> Server<'_, H, W> {
     fn relay<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, session: &str, run: &H::Run) {
         loop {
             let (effects, ended) = match run.receive() {
-                Ok(Received::Acp(bytes)) => (lock(&self.connection).from_run(session, &bytes), false),
+                Ok(Received::Acp(bytes)) => {
+                    (lock(&self.connection).from_run(session, &bytes), false)
+                }
                 Ok(Received::Call(..)) => (Vec::new(), false),
                 Err(why) => (lock(&self.connection).ended(session, &why), true),
             };

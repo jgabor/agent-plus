@@ -174,7 +174,9 @@ impl<R> Chain<R> {
                 listed.push(ToGuest::Done);
                 Ok(frames(&listed))
             }
-            Call::Start { agent, prompt } => return self.start(to, from, id, agent, prompt, agents),
+            Call::Start { agent, prompt } => {
+                return self.start(to, from, id, agent, prompt, agents);
+            }
             Call::Message { run, prompt } => return self.message(to, &from, id, &run, &prompt),
             Call::Wait { run } => self.wait(&from, id, &run),
             Call::Stop { run } => return self.stop(to, &from, id, &run),
@@ -253,7 +255,10 @@ impl<R> Chain<R> {
             Ok(started) => started,
             Err(failed) => {
                 let why = format!("can't start agent {agent}: {}", failed.message);
-                return to.map(|to| Effect::Answer(to, id, refusal(&why))).into_iter().collect();
+                return to
+                    .map(|to| Effect::Answer(to, id, refusal(&why)))
+                    .into_iter()
+                    .collect();
             }
         };
         let run = Arc::new(started.run);
@@ -282,7 +287,13 @@ impl<R> Chain<R> {
             Err(why) => {
                 effects.push(Effect::Answer(to, id, refusal(&why)));
                 let stop = Err(why);
-                (Turn::Ended { stop, text: String::new() }, None)
+                (
+                    Turn::Ended {
+                        stop,
+                        text: String::new(),
+                    },
+                    None,
+                )
             }
         };
         effects.extend(sent);
@@ -298,7 +309,14 @@ impl<R> Chain<R> {
         effects
     }
 
-    fn message(&mut self, to: To<R>, from: &Caller, id: u32, name: &str, prompt: &str) -> Vec<Effect<R>> {
+    fn message(
+        &mut self,
+        to: To<R>,
+        from: &Caller,
+        id: u32,
+        name: &str,
+        prompt: &str,
+    ) -> Vec<Effect<R>> {
         let refuse = |why: String| vec![Effect::Answer(to, id, refusal(&why))];
         let (from_agent, from_name) = self.who(from);
         let labelled = format!(
@@ -335,7 +353,12 @@ impl<R> Chain<R> {
             request,
         })
         .write()
-        .map_err(|_| format!("the prompt is longer than {} bytes once ap passes it on", acp::MAX_MESSAGE))?;
+        .map_err(|_| {
+            format!(
+                "the prompt is longer than {} bytes once ap passes it on",
+                acp::MAX_MESSAGE
+            )
+        })?;
         let turn = Turn::Going {
             prompt: sent,
             text: String::new(),
@@ -422,9 +445,12 @@ impl<R> Chain<R> {
                             "the turn of run {name} failed: its answer is malformed"
                         )),
                     },
-                    Err(failed) => Err(format!("the turn of run {name} failed: {}", failed.message)),
+                    Err(failed) => {
+                        Err(format!("the turn of run {name} failed: {}", failed.message))
+                    }
                 };
-                let Turn::Going { text, waiting, .. } = mem::replace(&mut called.turn, Turn::Stopped)
+                let Turn::Going { text, waiting, .. } =
+                    mem::replace(&mut called.turn, Turn::Stopped)
                 else {
                     unreachable!("the turn goes on");
                 };
@@ -572,11 +598,8 @@ fn turn(name: &str, stop: Option<StopReason>, text: &str) -> Vec<u8> {
 /// The frame that refuses a call for `why`, cut to [`MAX_TEXT`] bytes where
 /// a character starts, so it fits a frame whatever a guest put in it.
 fn refusal(why: &str) -> Vec<u8> {
-    let mut end = why.len().min(MAX_TEXT);
-    while !why.is_char_boundary(end) {
-        end -= 1;
-    }
-    frames(&[ToGuest::Refused(why[..end].as_bytes().to_vec())])
+    let end = why.floor_char_boundary(MAX_TEXT);
+    frames(&[ToGuest::Refused(why.as_bytes()[..end].to_vec())])
 }
 
 fn too_many(name: &str) -> String {
@@ -588,10 +611,7 @@ fn too_many(name: &str) -> String {
 fn keep_last(text: &mut String, part: &str) {
     text.push_str(part);
     if text.len() > MAX_TURN_TEXT {
-        let mut start = text.len() - MAX_TURN_TEXT;
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
+        let start = text.ceil_char_boundary(text.len() - MAX_TURN_TEXT);
         text.drain(..start);
     }
 }
@@ -629,10 +649,21 @@ struct Driver<'a, H: Host, A> {
 
 impl<H: Host, A: Fn(u32, &[u8]) + Sync> Driver<'_, H, A> {
     /// Carries out the call with this ID that `from` made.
-    fn call<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, from: Caller, id: u32, call: Call) {
+    fn call<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        from: Caller,
+        id: u32,
+        call: Call,
+    ) {
         // Only these read your store, and not under the lock.
         let agents = match call {
-            Call::List | Call::Start { .. } => self.host.agents().into_iter().map(|agent| agent.name).collect(),
+            Call::List | Call::Start { .. } => self
+                .host
+                .agents()
+                .into_iter()
+                .map(|agent| agent.name)
+                .collect(),
             Call::Message { .. } | Call::Wait { .. } | Call::Stop { .. } => Vec::new(),
         };
         let effects = lock(&self.chain).call(from, id, call, &agents);
@@ -641,7 +672,11 @@ impl<H: Host, A: Fn(u32, &[u8]) + Sync> Driver<'_, H, A> {
 
     /// Carries out `effects`, with no lock held, so that a run that is slow
     /// to read, or to start, holds up no other.
-    fn perform<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, effects: Vec<Effect<H::Run>>) {
+    fn perform<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        effects: Vec<Effect<H::Run>>,
+    ) {
         for effect in effects {
             match effect {
                 Effect::Answer(To::First, id, frames) => (self.answer)(id, &frames),

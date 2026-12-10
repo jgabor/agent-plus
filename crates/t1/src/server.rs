@@ -52,7 +52,11 @@ pub fn call(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> (Stri
     );
     let (status, answered) = answer(&ask(scratch, name, &post("", &body)));
     assert_eq!(status, 200, "{answered:?}");
-    result(answered.get("result").unwrap_or_else(|| panic!("{answered:?}")))
+    result(
+        answered
+            .get("result")
+            .unwrap_or_else(|| panic!("{answered:?}")),
+    )
 }
 
 /// The text of a tool's `result`, and whether it is an error.

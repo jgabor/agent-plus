@@ -49,6 +49,8 @@ use ap::approval::{self, Opening};
 use ap::boot::{self, Guest, Input, Report};
 use ap::filter::Filter;
 use ap::window::Damage;
+use control::calls::{self, First};
+use control::{Received, Start, Started};
 use guest::protocol::{
     Button, Call, Computer, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, Point, ToGuest, ToHost,
 };
@@ -62,11 +64,9 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{mem, ptr, thread};
-use control::calls::{self, First};
-use control::{Received, Start, Started};
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
 use vmm::gpu::{SHARED_BYTES, Shared};
@@ -754,6 +754,7 @@ fn call_cases(tripwire: &Path) -> Vec<Case> {
     };
     let each_tool = vec![
         call(Call::List),
+        start("helper", &touch),
         start(&touch, &touch),
         message(&touch),
         call(Call::Wait { run: touch.clone() }),
@@ -766,6 +767,7 @@ fn call_cases(tripwire: &Path) -> Vec<Case> {
     let longest_name = not_callable(&longest(MAX_TEXT));
     let mut each_tool_answers = listed(&[]);
     each_tool_answers.extend(refused(&[
+        &not_callable("helper"),
         &not_callable(&touch),
         &not_started,
         &not_started,
@@ -878,8 +880,11 @@ fn call_cases(tripwire: &Path) -> Vec<Case> {
 #[derive(Default)]
 struct CallHost {
     /// What each start asked for, and each prompt of its run, in order.
-    started: Mutex<Vec<(Start, Arc<Mutex<Vec<String>>>)>>,
+    started: Mutex<Vec<(Start, Prompts)>>,
 }
+
+/// Each prompt that a run got, in order.
+type Prompts = Arc<Mutex<Vec<String>>>;
 
 impl CallHost {
     /// What [`started`] says of what the host started, or why a start asked
@@ -941,7 +946,7 @@ impl control::Host for CallHost {
 struct CallRun {
     sender: Mutex<mpsc::Sender<Result<Received, String>>>,
     received: Mutex<mpsc::Receiver<Result<Received, String>>>,
-    prompts: Arc<Mutex<Vec<String>>>,
+    prompts: Prompts,
 }
 
 impl control::Run for CallRun {

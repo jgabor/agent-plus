@@ -91,7 +91,12 @@ fn called(updates: &[Value]) -> Vec<(String, String)> {
 fn turn(result: &str) -> (String, Option<String>, String) {
     let turn = json::parse(result).unwrap_or_else(|| panic!("{result}"));
     let field = |name: &str| turn.get(name).unwrap_or_else(|| panic!("{result}"));
-    let text = |value: &Value| value.as_str().unwrap_or_else(|| panic!("{result}")).to_owned();
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("{result}"))
+            .to_owned()
+    };
     let stop = match field("stop") {
         Value::Null => None,
         stop => Some(text(stop)),
@@ -204,11 +209,14 @@ fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
         r#"call ap start_agent {"agent":"helper","prompt":"put from-boss.txt hello"}"#,
     ));
     let said = called(&updates);
-    assert_eq!(said[0], ("list_agents".to_owned(), r#"["helper"]"#.to_owned()));
+    assert_eq!(
+        said[0],
+        ("list_agents".to_owned(), r#"["helper"]"#.to_owned())
+    );
     assert_eq!(said[1].0, "start_agent");
     let (run, stop, report) = turn(&said[1].1);
     assert_eq!(stop.as_deref(), Some("end_turn"));
-    assert_eq!(runs_of(&scratch, "helper"), [run.clone()]);
+    assert_eq!(runs_of(&scratch, "helper"), std::slice::from_ref(&run));
     assert_eq!(
         string(&report, &["prompt"]),
         format!("{}put from-boss.txt hello", label("boss", &boss))
@@ -224,14 +232,23 @@ fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
     let updates = client.turn(&format!("call ap message_agent {prompt}"));
     let said = called(&updates);
     let (again, stop, report) = turn(&said[0].1);
-    assert_eq!((again.as_str(), stop.as_deref()), (run.as_str(), Some("end_turn")));
+    assert_eq!(
+        (again.as_str(), stop.as_deref()),
+        (run.as_str(), Some("end_turn"))
+    );
     assert_eq!(
         string(&report, &["prompt"]),
         format!("{}put again.txt twice", label("boss", &boss))
     );
     let files = array(&report, &["files"]);
-    assert!(files.iter().any(|file| file == "from-boss.txt"), "{files:?}");
-    assert!(!files.iter().any(|file| file == "from-its-prompt.txt"), "{files:?}");
+    assert!(
+        files.iter().any(|file| file == "from-boss.txt"),
+        "{files:?}"
+    );
+    assert!(
+        !files.iter().any(|file| file == "from-its-prompt.txt"),
+        "{files:?}"
+    );
 
     // A turn that has ended is waited for at once, and gives its text.
     let updates = client.turn(&format!("call ap wait_agent {}", naming(&run, None)));
@@ -246,7 +263,10 @@ fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
         .map(|row| (at(row, &["run"]).unwrap(), at(row, &["caller"])))
         .collect();
     assert!(callers.contains(&(boss.clone(), None)), "{callers:?}");
-    assert!(callers.contains(&(run.clone(), Some(boss.clone()))), "{callers:?}");
+    assert!(
+        callers.contains(&(run.clone(), Some(boss.clone()))),
+        "{callers:?}"
+    );
 
     // `boss`'s `POLICY` allows neither `other` nor `ghost`, which isn't in
     // the store, and `boss` can't call itself: each is the same error, but
@@ -260,13 +280,13 @@ fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
     assert_eq!(refusal("ghost"), other);
     assert_eq!(refusal("boss"), other);
     assert_eq!(runs_of(&scratch, "other"), Vec::<String>::new());
-    assert_eq!(runs_of(&scratch, "boss"), [boss.clone()]);
+    assert_eq!(runs_of(&scratch, "boss"), std::slice::from_ref(&boss));
 
     // Stopped as `ap stop` stops a run, after which a message is an error,
     // and a stop does nothing.
     let updates = client.turn(&format!("call ap stop_agent {}", naming(&run, None)));
     let stopped = ("stop_agent".to_owned(), "The run stopped.".to_owned());
-    assert_eq!(called(&updates), [stopped.clone()]);
+    assert_eq!(called(&updates), std::slice::from_ref(&stopped));
     assert_eq!(runs_of(&scratch, "helper"), Vec::<String>::new());
     assert_eq!(ended(&scratch, &run), ["exited", "143"]);
     let message = naming(&run, Some("put late.txt x"));
@@ -311,9 +331,15 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
     let why = refused(&scratch, &helper, "start_agent", looped);
     assert_eq!(why, "agent boss isn't one that this agent may call");
     let deep = start(&scratch, &helper, "deep", "put a.txt b");
-    assert_eq!(answered(&scratch, &deep, "list_agents", "{}"), r#"["last"]"#);
+    assert_eq!(
+        answered(&scratch, &deep, "list_agents", "{}"),
+        r#"["last"]"#
+    );
     let last = start(&scratch, &deep, "last", "put a.txt b");
-    assert_eq!(answered(&scratch, &last, "list_agents", "{}"), r#"["extra"]"#);
+    assert_eq!(
+        answered(&scratch, &last, "list_agents", "{}"),
+        r#"["extra"]"#
+    );
     let deeper = r#"{"agent":"extra","prompt":"put never.txt x"}"#;
     assert_eq!(
         refused(&scratch, &last, "start_agent", deeper),
@@ -326,8 +352,14 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
         let why = format!("run {run} isn't one that this agent started");
         let message = naming(run, Some("put never.txt x"));
         assert_eq!(refused(&scratch, from, "message_agent", &message), why);
-        assert_eq!(refused(&scratch, from, "wait_agent", &naming(run, None)), why);
-        assert_eq!(refused(&scratch, from, "stop_agent", &naming(run, None)), why);
+        assert_eq!(
+            refused(&scratch, from, "wait_agent", &naming(run, None)),
+            why
+        );
+        assert_eq!(
+            refused(&scratch, from, "stop_agent", &naming(run, None)),
+            why
+        );
     }
 
     // While a turn goes on, the run takes no other prompt.
@@ -344,7 +376,10 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
         (busy, waiting.join().unwrap())
     });
     let (run, stop, _) = turn(&waited);
-    assert_eq!((run.as_str(), stop.as_deref()), (busy.as_str(), Some("end_turn")));
+    assert_eq!(
+        (run.as_str(), stop.as_deref()),
+        (busy.as_str(), Some("end_turn"))
+    );
 
     // `helper`, `deep`, `last`, and this one are 4 of the chain's 8.
     let mut open = Vec::new();
@@ -365,7 +400,10 @@ fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
         &format!(r#"{{"sessionId":{}}}"#, json::string(&boss)),
     );
     assert!(closed.get("result").is_some(), "{closed:?}");
-    let mut left: Vec<String> = ps(&scratch, false).into_iter().map(|row| row[0].clone()).collect();
+    let mut left: Vec<String> = ps(&scratch, false)
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
     left.sort();
     let mut expected = [neighbour.clone(), other];
     expected.sort();

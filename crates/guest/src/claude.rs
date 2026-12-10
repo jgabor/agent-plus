@@ -32,13 +32,13 @@
 //! everything else that either side sends.
 
 use crate::session::{
-    Closing, Drive, Lines, Out, answer, ask, call_update, json_line as to_harness, object, options,
-    prompt_text, string, text, update,
+    Closing, Drive, Lines, Out, answer, ask, call_update, chosen, json_line as to_harness, object,
+    options, prompt_text, string, text, update,
 };
 use acp::{
-    Answer, Content, Error, Id, MAX_MESSAGE, Message, Method, Notification, OptionKind, Outcome,
-    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
-    ToolContent, ToolKind, ToolStatus, Value,
+    Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
+    Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
+    ToolStatus, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -600,13 +600,7 @@ fn user_message(prompt: &[Content]) -> Vec<u8> {
 
 /// Claude Code's answer to its question `asked`, from the host's answer.
 fn answered(asked: Asked, result: Result<Value, Error>) -> Option<Out> {
-    let chosen = result.map(|result| Answer::read(Method::RequestPermission, &result));
-    let chosen = match chosen {
-        Ok(Ok(Answer::RequestPermission(Outcome::Selected(option)))) => {
-            OptionKind::from_name(&option)
-        }
-        _ => None,
-    };
+    let chosen = chosen(result);
     let allow = |rules: Option<Value>| {
         let mut allow = vec![
             ("behavior", text("allow")),

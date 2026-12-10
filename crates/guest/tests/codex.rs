@@ -32,6 +32,7 @@ fn methods(sent: &[Value]) -> Vec<&str> {
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
 // spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and nothing that the subagent does itself.
 // spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 #[test]
 fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
@@ -88,6 +89,7 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
 
 // spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
 // spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
+// spec(ap acp): Codex reports a call that starts a subagent as a tool call, and nothing that the subagent does itself.
 #[test]
 fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
     let sent = golden("tools");
@@ -156,8 +158,10 @@ fn a_tool_call_is_reported_when_it_starts_while_it_runs_and_when_it_ends() {
 
 /// A command that writes more than [`SHOWN`] bytes shows the last of them,
 /// cut where a character starts, and its result is what Codex kept.
+// spec(ap acp): While a Codex command runs, its tool call shows the last 4 KiB of what the command has written so far.
 #[test]
 fn a_running_command_shows_the_end_of_what_it_wrote() {
+    assert_eq!(SHOWN, 4096);
     let (mut driver, _) = session::start(Driver::Codex, "/work");
     let lines = [
         r#"{"id":0,"result":{}}"#,
@@ -432,10 +436,7 @@ fn a_prompt_waits_for_the_turn_codex_runs() {
         .filter(|method| *method == "turn/start")
         .count();
     assert_eq!(starts, 4, "a cancelled prompt that waited never starts");
-    let golden = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/codex/turns.txt"),
-    )
-    .unwrap();
+    let golden = std::fs::read_to_string(driven::file("codex", "turns")).unwrap();
     let lines: Vec<&str> = golden.lines().collect();
     let end = lines.iter().position(|line| *line == "  end").unwrap();
     let last_answer = (lines.iter())

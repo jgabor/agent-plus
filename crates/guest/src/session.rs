@@ -31,8 +31,8 @@ use crate::codex::Codex;
 use crate::protocol::Driver;
 use acp::{
     Answer, Content, Error, Id, MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind,
-    PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason,
-    ToolCall, ToolCallUpdate, VERSION, Value,
+    Outcome, PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate,
+    StopReason, ToolCall, ToolCallUpdate, VERSION, Value,
 };
 use extensions::json;
 
@@ -489,6 +489,18 @@ pub(crate) fn ask(id: i64, call: ToolCallUpdate, options: Vec<PermissionOption>)
     };
     let bare = bare(&call);
     to_host(&request(call)).or_else(|| to_host(&request(bare)))
+}
+
+/// The kind of the option that the host's answer `result` to a question
+/// chose, if it chose one.
+pub(crate) fn chosen(result: Result<Value, Error>) -> Option<OptionKind> {
+    let chosen = result.map(|result| Answer::read(Method::RequestPermission, &result));
+    match chosen {
+        Ok(Ok(Answer::RequestPermission(Outcome::Selected(option)))) => {
+            OptionKind::from_name(&option)
+        }
+        _ => None,
+    }
 }
 
 /// `value` as a line for a translating driver's harness, or nothing if it

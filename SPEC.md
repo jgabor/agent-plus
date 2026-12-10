@@ -1320,6 +1320,10 @@ result. What else each reports differs:
   `diff`.
 - Claude Code reports a subagent's tool calls, and not its text or its
   reasoning.
+- Codex reports a call that starts a subagent as a tool call, and nothing
+  that the subagent does itself.
+- While a Codex command runs, its tool call shows the last 4 KiB of what the
+  command has written so far.
 - A prompt that Claude Code gets during a turn waits for that turn to end,
   so each `session/prompt` answers for its own turn.
 - A prompt that Codex gets during a turn waits for that turn to end too,
@@ -2041,9 +2045,9 @@ default is `auto`.
   which selects the same sandbox, approval policy, and reviewer.
 - In a session, `codex app-server` takes only `-c` overrides. So `full` is
   the `danger-full-access` sandbox and approval `never`, which
-  `--dangerously-bypass-approvals-and-sandbox` sets, and with `edit` and
-  `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to
-  the workspace, in place of `--add-dir`.
+  `--dangerously-bypass-approvals-and-sandbox` sets. With `edit` and `auto`,
+  the Codex adapter sets `sandbox_workspace_write.writable_roots` to the
+  workspace, in place of `--add-dir` and of the empty list.
 
 When the harness needs an approval, the request goes to whoever started the
 run: your terminal for `ap run`, or the control API client. A run that

@@ -651,6 +651,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(Run): In a headless run, Codex warns that the flag is on.
 // spec(PLUGIN): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run](#run) says.
 // spec(PLUGIN): Such a hook runs outside Codex's sandbox.
+// spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
@@ -675,21 +676,20 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let link = format!("{LINK_WORKTREE} && mkdir \"$1/.codex\"");
     let linked = scratch.ap(&["exec", &name, "sh", "-c", &link, main, worktree]);
     assert_eq!(linked.status.code(), Some(0), "{linked:?}");
-    let cases = [false, true].into_iter().flat_map(|interactive| {
-        [
-            (interactive, project, project),
-            (interactive, worktree, main),
-        ]
-    });
-    for (runs, (interactive, cwd, checkout)) in cases.enumerate() {
-        let case = format!("interactive {interactive}, working directory {cwd}");
+    // A session runs last, so each run before it counts the tools' outputs.
+    let cases = [Taking::Headless, Taking::Interactive].into_iter();
+    let cases = cases.flat_map(|taking| [(taking, project, project), (taking, worktree, main)]);
+    let cases = cases.chain([(Taking::Session, project, project)]);
+    for (runs, (taking, cwd, checkout)) in cases.enumerate() {
+        let interactive = taking == Taking::Interactive;
+        let case = format!("{taking:?}, working directory {cwd}");
         // A hook of its own each time, which writes outside the workspace.
         // The model's command writes in the workspace, which shows that it
         // ran, and then beside the hook's file, where the sandbox refuses it.
-        let ran = format!("{checkout}-hook-ran-{interactive}");
+        let ran = format!("{checkout}-hook-ran-{taking:?}");
         let hook = HOOK.replace("$0", &ran);
-        let wrote = format!("{cwd}/tool-ran-{interactive}");
-        let refused = format!("{cwd}-tool-ran-{interactive}");
+        let wrote = format!("{cwd}/tool-ran-{taking:?}");
+        let refused = format!("{cwd}-tool-ran-{taking:?}");
         let command = format!("echo ran > {wrote}; echo ran > {refused}");
         fs::write(upstream.join("command"), command).unwrap();
         let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/hooks.json\"";
@@ -700,14 +700,21 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
             ap::adapter::codex::arguments(version, None, None, Mode::Edit, interactive);
         arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
         arguments.extend(ap::adapter::codex::workspace(&shares, Mode::Edit));
-        let shown = if interactive {
+        let shown = match taking {
             // Codex runs a `SessionStart` hook before the session's first
             // request, so it has run once the model has the tool's output.
             // Without the bypass, Codex 0.171.0 asks whether to trust the
             // hook first, and sends nothing.
-            interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs)
-        } else {
-            exec_codex(&scratch, &name, port, arguments)
+            Taking::Interactive => {
+                interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs)
+            }
+            Taking::Headless => exec_codex(&scratch, &name, port, arguments),
+            Taking::Session => {
+                let mut session = Driven::start(&scratch, &name, port, Mode::Edit, cwd, &shares);
+                let (sent, stop) = session.turn("Run the tool.");
+                assert_eq!(stop, StopReason::EndTurn, "{case}: {sent:?}");
+                format!("{sent:?}")
+            }
         };
         let hooked = scratch.ap(&["exec", &name, "test", "-e", &ran]);
         assert_eq!(hooked.status.code(), Some(0), "{case}: {shown}");
@@ -721,8 +728,19 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
             assert_eq!(tool.status.code(), Some(code), "{case}: {shown}{answers}");
         }
         // An interactive Codex 0.171.0 shows only how many warnings it has.
-        assert!(interactive || shown.contains(WARNING), "{shown}");
+        assert!(
+            taking != Taking::Headless || shown.contains(WARNING),
+            "{shown}"
+        );
     }
+}
+
+/// How a check starts Codex.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Taking {
+    Headless,
+    Interactive,
+    Session,
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the
@@ -913,8 +931,8 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
 // which `ask` asks you about first. The check is the host of Codex's driver
 // itself, because a session that `ap` starts takes its model's provider
 // from nothing an Agentfile sets: `ap` sets `CODEX_HOME`, `/etc` is
-// reserved, a project can't choose one, and the app server ignores
-// `OPENAI_BASE_URL`.
+// reserved, and a project can't choose one. With `OPENAI_BASE_URL` set,
+// Codex 0.171.0's app server still sent its requests to `api.openai.com`.
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
 // spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
 #[test]
@@ -927,19 +945,30 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let project = "/home/agent/project";
     let made = scratch.ap(&["exec", &name, "mkdir", project]);
     assert_eq!(made.status.code(), Some(0), "{made:?}");
-    let mut session = Driven::start(&scratch, &name, port, project);
+    let mut session = Driven::start(&scratch, &name, port, Mode::Ask, project, &[project]);
 
     let (first, stop) = session.turn("Run the tool.");
     assert_eq!(stop, StopReason::EndTurn, "{first:?}");
-    // Codex reports the call and then asks. The call ends once it is
-    // allowed, and the model's text comes last.
-    let updated = |message: &Message| match message {
-        Message::Notification(Notification::Update { update, .. }) => Some(update.clone()),
-        _ => None,
-    };
-    let [call, asked, ended, said] = &first[..] else {
+    // Codex may ask while it reports the call, or after. The call ends only
+    // once it is allowed, and the model's text comes last.
+    fn updated(message: &Message) -> Option<SessionUpdate> {
+        match message {
+            Message::Notification(Notification::Update { update, .. }) => Some(update.clone()),
+            _ => None,
+        }
+    }
+    let place = |is: fn(&Message) -> bool| first.iter().position(is);
+    let places = (
+        place(|message| matches!(updated(message), Some(SessionUpdate::ToolCall(_)))),
+        place(|message| matches!(message, Message::Request { .. })),
+        place(|message| matches!(updated(message), Some(SessionUpdate::ToolCallUpdate(_)))),
+    );
+    let (Some(call), Some(asked), Some(ended)) = places else {
         panic!("{first:?}");
     };
+    assert!(call < ended && asked < ended, "{first:?}");
+    assert_eq!(first.len(), 4, "{first:?}");
+    let (call, asked, ended, said) = (&first[call], &first[asked], &first[ended], &first[3]);
     let Some(SessionUpdate::ToolCall(call)) = updated(call) else {
         panic!("{first:?}");
     };
@@ -981,7 +1010,7 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
 
 /// Codex's driver in this process, as a session's host: real Codex, whose
 /// `codex app-server` runs in the run with the adapter's arguments for a
-/// session in `ask`, and with the fake upstream as its model's provider.
+/// session, and with the fake upstream as its model's provider.
 struct Driven {
     driver: Box<dyn Drive>,
     input: Option<ChildStdin>,
@@ -991,16 +1020,25 @@ struct Driven {
 }
 
 impl Driven {
-    /// Starts Codex's app server in the run `name`, with the fake upstream
-    /// at `port`, and its driver, whose thread works in `cwd`.
-    fn start(scratch: &Scratch, name: &str, port: u16, cwd: &str) -> Driven {
+    /// Starts Codex's app server in the run `name`, in `mode` with the
+    /// workspace `directories`, with the fake upstream at `port`, and its
+    /// driver, whose thread works in `cwd`.
+    fn start(
+        scratch: &Scratch,
+        name: &str,
+        port: u16,
+        mode: Mode,
+        cwd: &str,
+        directories: &[&str],
+    ) -> Driven {
         let version = pin("codex").version;
         let arguments =
-            ap::adapter::codex::session_arguments(version, None, None, Mode::Ask, &[cwd]);
+            ap::adapter::codex::session_arguments(version, None, None, mode, directories);
         let provider = provider(port);
         let mut args = vec!["exec", name, "/usr/local/bin/codex"];
         args.extend(arguments.iter().map(String::as_str));
-        args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
+        // `ap` ends a harness's arguments with `--`, and so does this.
+        args.extend(["-c", "model_provider=\"fake\"", "-c", &provider, "--"]);
         let mut server = Started(
             scratch
                 .ap_command(&args)

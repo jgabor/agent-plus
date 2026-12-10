@@ -62,7 +62,8 @@ fn write(harness: &str, played: &mut String, sent: Vec<Out>) {
     }
 }
 
-fn file(harness: &str, name: &str) -> PathBuf {
+/// The golden file `golden/<harness>/<name>.txt`.
+pub fn file(harness: &str, name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(harness)

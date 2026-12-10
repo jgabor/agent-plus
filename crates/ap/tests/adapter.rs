@@ -524,7 +524,8 @@ fn each_codex_mode_is_set_on_the_command_line() {
 }
 
 // spec(MODE): In a session, `codex app-server` takes only `-c` overrides.
-// spec(MODE): So `full` is the `danger-full-access` sandbox and approval `never`, which `--dangerously-bypass-approvals-and-sandbox` sets, and with `edit` and `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to the workspace, in place of `--add-dir`.
+// spec(MODE): So `full` is the `danger-full-access` sandbox and approval `never`, which `--dangerously-bypass-approvals-and-sandbox` sets.
+// spec(MODE): With `edit` and `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to the workspace, in place of `--add-dir` and of the empty list.
 #[test]
 fn a_codex_session_sets_what_an_interactive_run_does_with_overrides() {
     let (model, effort) = (Some("gpt-5.5-codex"), Some(Effort::High));

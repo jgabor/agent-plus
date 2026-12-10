@@ -406,7 +406,8 @@ directory) and writes an image into the local store.
   URL digests, and file hashes. Layers are independent, so changing one
   instruction rebuilds only that layer. A final, small layer holds the
   harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and
-  from `MODE` for Claude Code and `PLUGIN` for Codex.
+  from other instructions where the harness needs them, such as `MODE` for
+  Claude Code and `PLUGIN` for Codex.
 - **Store.** Layers are stored by the digest of their uncompressed content
   and shared across every agent in the store. A kernel, OS, or harness layer
   is downloaded once, however many agents use it. When the connection ends
@@ -1340,7 +1341,7 @@ through the harness's own structured mode, and translates what the harness
 writes into ACP's messages, unless the harness speaks ACP itself. For Claude
 Code, that is `claude -p` with `stream-json` for its input and its output.
 For Codex, it is `codex app-server`. For Antigravity, it is `agy acp`, which
-speaks ACP itself, so the adapter passes its messages on. For OpenCode, it
+speaks ACP itself, so the adapter doesn't translate it. For OpenCode, it
 is `opencode acp`, which speaks ACP itself, and starts a private OpenCode
 server for the session.
 
@@ -2084,7 +2085,7 @@ default is `auto`.
 
 | Mode | The harness | `claude` | `codex` | `antigravity` | `opencode` |
 |---|---|---|---|---|---|
-| `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+| `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
 | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
 | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
 | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
@@ -2093,8 +2094,8 @@ default is `auto`.
 - The adapter sets the mode every time it starts the harness, including on
   `--resume`, so a project's settings or an earlier session can't pick a
   different one. Except under OpenCode, it sets it on the harness's command
-  line, with flags or Codex's `-c` overrides, or, in an Antigravity session,
-  with `session/set_mode`.
+  line, with flags or Codex's `-c` overrides, and, in an Antigravity session,
+  also with `session/set_mode`.
   A project's Claude Code settings can still turn a mode off:
   `disableAutoMode` makes `auto` start in manual mode, and
   `permissions.disableBypassPermissionsMode` makes Claude Code reject
@@ -2298,7 +2299,7 @@ Recognized formats:
 | Claude Code | `.claude-plugin/plugin.json` | `.claude-plugin/marketplace.json` |
 | Agent Plugins 1.0 | `plugin.json` at the plugin root, with `$schema` set to `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` | none |
 | Codex | The Agent Plugins 1.0 `plugin.json` at the plugin root, with `.codex-plugin/plugin.json` as a fallback | `.agents/plugins/marketplace.json` |
-| Antigravity | `.antigravity-plugin/plugin.json`, or `plugin.json` at the plugin root with `$schema` set to `https://antigravity.google/schemas/v1/plugin.json` | none |
+| Antigravity | `.antigravity-plugin/plugin.json`, with a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as a fallback | none |
 
 A plugin that ships several manifests is read from the one native to the
 target harness, then from Agent Plugins 1.0, then from the others in table
@@ -2577,9 +2578,9 @@ Rules:
   only a run knows its host. Neither does a server on the guest's own
   loopback, or one that the harness doesn't register.
 - The adapter writes the servers from `MCP`, and `ap`'s own (see
-  [Agents calling agents](#agents-calling-agents)), into a file it manages
-  and points the harness at it (`--mcp-config` for Claude Code), so a
-  rebuild's changes reach a persisted home.
+  [Agents calling agents](#agents-calling-agents)), into a file it manages,
+  and points the harness at it (`--mcp-config` for Claude Code) or writes it
+  where the harness reads it, so a rebuild's changes reach a persisted home.
 - Under OpenCode, that file is the adapter's `/etc/opencode/opencode.json`,
   and the servers go under its `mcp.servers`. A stdio server becomes a
   `local` server, and an HTTP server a `remote` one, with OAuth off.
@@ -2781,8 +2782,8 @@ the real value only under both of these conditions.
 - in request headers on the adapter's allowlist (for example,
   `Authorization` and `x-api-key`), never in query strings or bodies
 
-Each adapter's allowlist is `Authorization` and `x-api-key`, and only
-Antigravity's also has `x-goog-api-key`. A value that holds a line break
+The allowlist is `Authorization` and `x-api-key` for every adapter but
+Antigravity's, which adds `x-goog-api-key`. A value that holds a line break
 replaces the placeholder only in `Basic` credentials, where it is encoded,
 so the proxy never puts a line break in a header.
 
@@ -3000,7 +3001,8 @@ With any harness but Claude Code, it is a build error.
 - Google's [terms for Antigravity](https://antigravity.google/terms), read
   on 2026-12-10, permit running the unmodified harness through its supported
   interfaces, such as ACP and its headless mode, and forbid using its
-  sign-in in other software, or sharing it with other people.
+  sign-in in other software, changing or bypassing the harness, using it as
+  a raw model proxy, or sharing a sign-in with other people.
 
 ### SHARE
 

@@ -641,7 +641,7 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./b"]);
 }
 
-// spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from `MODE` for Claude Code and `PLUGIN` for Codex.
+// spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from other instructions where the harness needs them, such as `MODE` for Claude Code and `PLUGIN` for Codex.
 #[test]
 fn the_last_layer_holds_the_configuration_the_adapter_renders() {
     use ap::adapter::{claude, codex};
@@ -5749,7 +5749,7 @@ const NOTES_PLUGINS_MCP: &str = r#"{
 // spec(MCP): `ap build` captures the source's directory.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
-// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 #[test]
 fn a_local_mcp_source_registers_its_servers_for_claude_code() {
     let scratch = Scratch::new("mcp-local-claude");
@@ -5797,7 +5797,7 @@ fn a_local_mcp_source_registers_its_servers_for_claude_code() {
 // spec(MCP): `ap build` captures the source's directory.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
-// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 #[test]
 fn a_local_mcp_source_registers_its_servers_for_codex() {
     let scratch = Scratch::new("mcp-local-codex");

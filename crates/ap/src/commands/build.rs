@@ -43,6 +43,11 @@
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again, with the OS image `ap` pins for the
 //! tier.
+//!
+//! [`read`] does what the build does before it asks for approval, fetches,
+//! or writes, and returns each error and warning it finds as a value. So a
+//! command that checks an agent without building it finds them as the build
+//! does, and reads outside the build context only what you approved.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -219,22 +224,35 @@ enum Content {
     Repo(source::Repo, PathBuf),
 }
 
-/// Builds the agent, and returns its name, what each layer did, and the
-/// hosts its servers name.
-fn build(args: &Args) -> Result<(String, Vec<String>), String> {
-    let (path, context) = match &args.dir {
+/// An Agentfile, as `ap build` finds it.
+pub struct Located {
+    /// The Agentfile, at its canonical path, which its approval is kept
+    /// with.
+    agentfile: HostPath,
+    /// The Agentfile's path, as errors show it.
+    path: PathBuf,
+    /// The build context: the canonical directory that holds the Agentfile.
+    context: PathBuf,
+    /// The Agentfile's text.
+    source: String,
+}
+
+/// Finds the Agentfile in `dir`, or else in the current directory, and
+/// reads it. It returns the error `ap build` prints when it can't.
+pub fn locate(dir: Option<&Path>) -> Result<Located, String> {
+    let (path, context) = match dir {
         Some(dir) => {
             if !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
                 return Err(format!("ap: {} isn't a directory", dir.display()));
             }
-            (dir.join("Agentfile"), dir.clone())
+            (dir.join("Agentfile"), dir.to_path_buf())
         }
         None => (PathBuf::from("Agentfile"), PathBuf::from(".")),
     };
     // The approval is kept with the canonical path, so the Agentfile is read
     // from there, and not through a symlink swapped in since.
     let missing = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound => match &args.dir {
+        io::ErrorKind::NotFound => match dir {
             Some(dir) => format!("ap: no Agentfile in {}", dir.display()),
             None => "ap: no Agentfile in the current directory".to_string(),
         },
@@ -265,13 +283,227 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         _ => (path, given),
     };
     let shown = path.display();
-    let lockfile = path.with_file_name("Agentfile.lock");
     let mut bytes = Vec::new();
     agentfile
         .open()
         .and_then(|mut file| file.read_to_end(&mut bytes))
         .map_err(|error| format!("ap: {shown}: {error}"))?;
     let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
+    Ok(Located {
+        agentfile,
+        path,
+        context,
+        source,
+    })
+}
+
+/// An error or a warning about a line of the Agentfile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub line: usize,
+    pub level: Level,
+    /// What it says, as `ap build` says it, before it escapes it to print it.
+    pub message: String,
+}
+
+/// Whether a finding fails `ap build`, or is a warning, which fails it only
+/// with `--strict`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Error,
+    Warning,
+}
+
+/// How far [`read`] reads beyond the build context.
+pub enum Reach {
+    /// As `ap build` reads before it asks you to approve the grants: every
+    /// host path, and each source that your git credentials fetched.
+    All,
+    /// Only what the grants you approved for the Agentfile cover, if you
+    /// approved any: a host path outside the build context, by its canonical
+    /// path, and what your git credentials fetched, by its repository.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "`ap lint` and `ap check` read this way, by #166")
+    )]
+    Approved(Option<Grants>),
+}
+
+impl Reach {
+    /// Whether it reads the host path `host`.
+    fn path(&self, host: &HostPath) -> bool {
+        match self {
+            Reach::All => true,
+            Reach::Approved(approved) => {
+                let mut paths = approved.iter().flat_map(|grants| &grants.paths);
+                !host.outside() || paths.any(|grant| Path::new(&grant.path) == host.path())
+            }
+        }
+    }
+
+    /// Whether it reads what your git credentials fetched from
+    /// `repository`.
+    fn credentials(&self, repository: &str) -> bool {
+        match self {
+            Reach::All => true,
+            Reach::Approved(approved) => (approved.iter())
+                .flat_map(|grants| &grants.credentials)
+                .any(|approved| approved == repository),
+        }
+    }
+}
+
+/// What [`read`] finds.
+pub struct Reading {
+    /// Each error and warning in line order: those `ap build` gives before
+    /// it asks you to approve the grants, fetches, or writes, and a `not
+    /// checked` warning for each thing it didn't read. Once it finds an
+    /// error, it gives none of `ap build`'s warnings, as `ap build` prints
+    /// none, but it still gives the `not checked` warnings for what it got
+    /// as far as reading.
+    pub findings: Vec<Finding>,
+    /// What `ap build` goes on to build from, or `None` when a finding is an
+    /// error.
+    checked: Option<Checked>,
+}
+
+/// What `ap build` builds from, once [`read`] found no error.
+struct Checked {
+    instructions: Vec<Instruction>,
+    /// The lock the layers were planned with, which for `ap update` has
+    /// forgotten what it resolves again.
+    lock: Lock,
+    /// What the lockfile on disk pins, before `ap update` forgets it.
+    on_disk: Vec<lock::Source>,
+    /// The layers of the OS image the layers are built with, lowest first.
+    image: Vec<lock::Image>,
+    resolved: Resolved,
+    plan: Plan,
+}
+
+/// Reads the agent that `located` holds as `ap build` reads it before it
+/// asks you to approve the grants, fetches, or writes, as far as `reach`
+/// goes. It reads the Agentfile, `Agentfile.lock`, each file that a line
+/// names, and each `SKILL`, `PLUGIN`, and `MCP` source: one on your disk
+/// as it is, and a remote one from the download cache `cache`, at the
+/// commit the lockfile pins. `~/` is `home`. With `update`, it reads as `ap
+/// update` does, once `ap::lock::Lock::forget` has forgotten what it
+/// resolves again, with the OS image `ap` pins for the tier. Only `ap
+/// update` reads that way, with [`Reach::All`], because what the lock
+/// forgot would be `not checked`.
+///
+/// What it doesn't read gets a warning that starts with `not checked:`,
+/// says why, and names `ap build` when the build supplies it: a remote
+/// source that the lockfile doesn't pin, or whose commit isn't in the
+/// download cache, and what `reach` doesn't read. Each thing gets one, on
+/// the first line that needed it. A lockfile that links outside the build
+/// context gets one on the `AGENT` line, which stands for each source it
+/// pins. Reading as `ap build` does gives none, because it fetches
+/// what isn't there, and asks you to approve it. A lockfile that `ap build`
+/// can't read, or that pins an OS image it can't build with, stops it with
+/// the error `ap build` prints.
+///
+/// It never asks you anything, fetches, resolves a ref, starts `git` or a
+/// VM, connects to a host, reads a secret's value or a host variable, or
+/// writes a file.
+pub fn read(
+    located: &Located,
+    home: &Path,
+    cache: Option<&Path>,
+    reach: Reach,
+    update: bool,
+) -> Result<Reading, String> {
+    let found = |level: Level, errors: Vec<Error>| {
+        (errors.into_iter()).map(move |error| Finding {
+            line: error.line,
+            level,
+            message: error.message,
+        })
+    };
+    let instructions = match agentfile::parse_for(&located.source, ap::adapter::reserved) {
+        Ok(instructions) => instructions,
+        Err(errors) => {
+            return Ok(Reading {
+                findings: found(Level::Error, errors).collect(),
+                checked: None,
+            });
+        }
+    };
+    let context = &located.context;
+    let lockfile = located.path.with_file_name("Agentfile.lock");
+    let read = read_lock(&lockfile, context, &reach)?;
+    // A lockfile that links outside the build context, where `reach` doesn't
+    // go, has a `not checked` warning on the `AGENT` line.
+    let unread = read.is_none().then_some(
+        "not checked: Agentfile.lock links outside the build context, so nothing it pins was read",
+    );
+    let mut lock = read.unwrap_or_default();
+    let on_disk = lock.sources.clone();
+    // The OS image the layers are built with: the one the lock records for
+    // the tier, or for `ap update` the one `ap` pins. The lock keeps the
+    // image it records until the store has this one. Without settings,
+    // planning fails before it needs one.
+    let mut image = Vec::new();
+    if let Ok(settings) = Settings::read(&instructions) {
+        if update {
+            lock.forget(&settings.agent);
+        }
+        image = match update {
+            true => lock::pinned(settings.os),
+            false => lock.image(settings.os),
+        };
+    }
+    if let Some(error) = image.iter().find_map(lock::Image::unsupported) {
+        return Err(format!("{}: {error}", lockfile.display()));
+    }
+    let mut resolved = Resolved {
+        context: context.clone(),
+        home: home.to_path_buf(),
+        paths: HashMap::new(),
+        reach,
+        unread: Vec::new(),
+    };
+    if let Some(unread) = unread {
+        resolved.unread(agent_line(&instructions), unread.to_string());
+    }
+    let cached = Cached {
+        lock: &lock,
+        unread,
+        image: &image,
+        cache,
+    };
+    let dir_name = context
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let planned = plan(&instructions, &mut resolved, &cached, dir_name);
+    let unread = std::mem::take(&mut resolved.unread);
+    let (mut findings, plan): (Vec<Finding>, _) = match planned {
+        Ok(mut plan) => {
+            let warnings = std::mem::take(&mut plan.warnings);
+            (found(Level::Warning, warnings).collect(), Some(plan))
+        }
+        Err(errors) => (found(Level::Error, errors).collect(), None),
+    };
+    findings.extend(found(Level::Warning, unread));
+    findings.sort_by_key(|finding| finding.line);
+    let checked = plan.map(|plan| Checked {
+        instructions,
+        lock,
+        on_disk,
+        image,
+        resolved,
+        plan,
+    });
+    Ok(Reading { findings, checked })
+}
+
+/// Builds the agent, and returns its name, what each layer did, and the
+/// hosts its servers name.
+fn build(args: &Args) -> Result<(String, Vec<String>), String> {
+    let located = locate(args.dir.as_deref())?;
+    let (agentfile, path, context) = (&located.agentfile, &located.path, &located.context);
+    let shown = path.display();
 
     let Some(directory) = context.to_str() else {
         return Err(format!("ap: {} isn't UTF-8", context.display()));
@@ -327,44 +559,34 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         Ok(())
     };
-    let instructions = agentfile::parse_for(&source, ap::adapter::reserved).map_err(report)?;
-    let mut lock = read_lock(&lockfile, &context)?;
-    // What the lockfile on disk pins, before `ap update` forgets it.
-    let on_disk = lock.sources.clone();
-    // The OS image the layers are built with: the one the lock records for
-    // the tier, or for `ap update` the one `ap` pins. The lock keeps the
-    // image it records until the store has this one. Without settings,
-    // planning fails before it needs one.
-    let mut image = Vec::new();
-    if let Ok(settings) = Settings::read(&instructions) {
-        if args.update {
-            lock.forget(&settings.agent);
-        }
-        image = match args.update {
-            true => lock::pinned(settings.os),
-            false => lock.image(settings.os),
-        };
-    }
-    if let Some(error) = image.iter().find_map(lock::Image::unsupported) {
-        return Err(format!("{}: {error}", lockfile.display()));
-    }
     let cache = lock::cache(
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         Some(home.as_os_str()),
     );
-    let mut resolved = Resolved {
-        context: context.clone(),
-        home: home.clone(),
-        paths: HashMap::new(),
+    let reading = read(&located, &home, cache.as_deref(), Reach::All, args.update)?;
+    let (errors, warnings): (Vec<Finding>, Vec<Finding>) =
+        (reading.findings.into_iter()).partition(|finding| finding.level == Level::Error);
+    let found = |findings: Vec<Finding>| -> Vec<Error> {
+        (findings.into_iter())
+            .map(|finding| Error {
+                line: finding.line,
+                message: finding.message,
+            })
+            .collect()
     };
-    let cached = Cached {
-        lock: &lock,
-        image: &image,
-        cache: cache.as_deref(),
+    let Some(checked) = reading.checked else {
+        return Err(report(found(errors)));
     };
-    let first = plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
-    let mut warned = first.warnings;
+    let mut warned = found(warnings);
     warn(&warned)?;
+    let Checked {
+        instructions,
+        mut lock,
+        on_disk,
+        image,
+        mut resolved,
+        plan: first,
+    } = checked;
 
     let agents = ::store::Agents::new(&root);
     let layers = ::store::Layers::new(&root);
@@ -484,6 +706,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             None => {
                 let cached = Cached {
                     lock: &lock,
+                    unread: None,
                     image: &image,
                     cache: Some(&cache),
                 };
@@ -773,11 +996,15 @@ fn stored(
 
 /// Each host path a build resolved, by its text, so that approval and every
 /// plan of the layers use the same resolution. A layer opens its path
-/// without following a symlink swapped in since.
+/// without following a symlink swapped in since. It also holds how far
+/// reading goes beyond the build context, and what reading didn't reach.
 struct Resolved {
     context: PathBuf,
     home: PathBuf,
     paths: HashMap<String, Result<HostPath, String>>,
+    reach: Reach,
+    /// A `not checked` warning for each thing that reading didn't reach.
+    unread: Vec<Error>,
 }
 
 impl Resolved {
@@ -788,6 +1015,37 @@ impl Resolved {
             HostPath::resolve(text, context, home).map_err(|error| error.to_string())
         });
         resolved.clone().map_err(io::Error::other)
+    }
+
+    /// Resolves `text` as [`Resolved::get`] does, for the instruction on
+    /// `line` to read, or `None` when the reach doesn't read the path. Then
+    /// the path gets its `not checked` warning.
+    fn read(&mut self, text: &str, line: usize) -> Option<io::Result<HostPath>> {
+        let host = self.get(text);
+        if let Ok(host) = &host
+            && !self.reach.path(host)
+        {
+            let message = format!(
+                "not checked: {} is outside the build context, and the Agentfile's approval doesn't cover it. Run `ap build` to approve it",
+                host.path().display()
+            );
+            self.unread(line, message);
+            return None;
+        }
+        Some(host)
+    }
+
+    /// Keeps the `not checked` warning `message` for the instruction on
+    /// `line`, once, on the first line that needs it. Reading as `ap build`
+    /// does keeps none, because the build fetches what isn't there.
+    fn unread(&mut self, line: usize, message: String) {
+        if let Reach::All = self.reach {
+            return;
+        }
+        match self.unread.iter_mut().find(|kept| kept.message == message) {
+            Some(kept) => kept.line = kept.line.min(line),
+            None => self.unread.push(Error { line, message }),
+        }
     }
 }
 
@@ -836,6 +1094,9 @@ fn check_rules(
 /// What the lockfile pins, and the download cache that holds it.
 struct Cached<'a> {
     lock: &'a Lock,
+    /// The `not checked` warning of a lockfile that wasn't read, which
+    /// stands for each source it would pin.
+    unread: Option<&'a str>,
     /// The layers of the OS image to build with, lowest first.
     image: &'a [lock::Image],
     /// `None` when there is no place for the cache.
@@ -843,21 +1104,25 @@ struct Cached<'a> {
 }
 
 /// Reads the lockfile at `path`, shown as it is, through its canonical path
-/// in `context`. A missing lockfile pins nothing.
-fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
+/// in `context`, or `None` when `reach` doesn't read it. A missing lockfile
+/// pins nothing.
+fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<Option<Lock>, String> {
     let shown = path.display();
     let name = path.file_name().unwrap_or_default();
     let host = match HostPath::resolve(&name.to_string_lossy(), context, Path::new("/")) {
         Ok(host) => host,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Lock::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(Lock::default())),
         Err(error) => return Err(format!("ap: {shown}: {error}")),
     };
+    if !reach.path(&host) {
+        return Ok(None);
+    }
     let mut bytes = Vec::new();
     host.open()
         .and_then(|mut file| file.read_to_end(&mut bytes))
         .map_err(|error| format!("ap: {shown}: {error}"))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Lock::read(&text).map_err(|error| {
+    Lock::read(&text).map(Some).map_err(|error| {
         let message = agentfile::printable(&error.message);
         format!("{shown}:{}: {message}", error.line)
     })
@@ -911,13 +1176,18 @@ fn plan(
         text_line.get_or_insert(line);
         let value = match text {
             Text::Literal(value) => value.as_bytes().to_vec(),
-            Text::Path(path) => match resolved.get(path).and_then(|host| read_text(&host)) {
-                Ok(value) => value,
-                Err(error) => {
-                    errors.push(fail(line, error.to_string()));
+            Text::Path(path) => {
+                let Some(host) = resolved.read(path, line) else {
                     continue;
+                };
+                match host.and_then(|host| read_text(&host)) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        errors.push(fail(line, error.to_string()));
+                        continue;
+                    }
                 }
-            },
+            }
         };
         if instruction.name == "SYSTEM" {
             system.push(value);
@@ -984,9 +1254,10 @@ fn plan(
         let Some(guest) = guest.iter().find(|path| path.line == add.line) else {
             continue;
         };
-        let layer = resolved
-            .get(&add.source)
-            .and_then(|host| add::Layer::read(add, &host, &guest.path));
+        let Some(host) = resolved.read(&add.source, add.line) else {
+            continue;
+        };
+        let layer = host.and_then(|host| add::Layer::read(add, &host, &guest.path));
         match layer {
             Ok(layer) => {
                 warnings.extend(layer.warnings.iter().map(|w| fail(add.line, w.clone())));
@@ -1044,7 +1315,10 @@ fn plan(
     for skill in &sources.skill {
         let (content, found, key) = match &skill.source {
             Source::Local(path) => {
-                let layer = (resolved.get(path))
+                let Some(host) = resolved.read(path, skill.line) else {
+                    continue;
+                };
+                let layer = host
                     .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills, nested));
                 match layer {
                     Ok((layer, found)) => {
@@ -1061,20 +1335,52 @@ fn plan(
                 }
             }
             Source::Remote(remote) => {
+                let repository = &remote.repository;
                 let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
-                let locked = cached.lock.source(&remote.repository, reference);
-                let fetched = locked.zip(cached.cache).and_then(|(locked, cache)| {
-                    let credentials = match locked.credentials {
-                        true => Credentials::Yours,
-                        false => Credentials::Off,
-                    };
-                    let commit = &locked.resolved.commit;
-                    source::cached(&remote.repository, commit, false, cache, credentials)
-                        .map(|fetched| (locked, fetched))
-                });
-                let Some((locked, fetched)) = fetched else {
-                    // `ap build` fetches it after approval, and plans again.
+                // `ap build` fetches what isn't in the download cache after
+                // approval, and plans again.
+                let Some(locked) = cached.lock.source(repository, reference) else {
                     left_out.get_or_insert(skill.line);
+                    let message = match (cached.unread, &remote.reference) {
+                        (Some(unread), _) => unread.to_string(),
+                        (None, Some(reference)) => format!(
+                            "not checked: Agentfile.lock doesn't pin {repository}@{reference}. Run `ap build` to fetch it"
+                        ),
+                        (None, None) => format!(
+                            "not checked: Agentfile.lock doesn't pin {repository}. Run `ap build` to fetch it"
+                        ),
+                    };
+                    resolved.unread(skill.line, message);
+                    continue;
+                };
+                if locked.credentials && !resolved.reach.credentials(repository) {
+                    resolved.unread(
+                        skill.line,
+                        format!(
+                            "not checked: {repository} needs your git credentials, and the Agentfile's approval doesn't cover them. Run `ap build` to approve them"
+                        ),
+                    );
+                    continue;
+                }
+                let credentials = match locked.credentials {
+                    true => Credentials::Yours,
+                    false => Credentials::Off,
+                };
+                let commit = &locked.resolved.commit;
+                let fetched = (cached.cache).and_then(|cache| {
+                    source::cached(repository, commit, false, cache, credentials)
+                });
+                let Some(fetched) = fetched else {
+                    left_out.get_or_insert(skill.line);
+                    // With no download cache, the harness fails the plan.
+                    if cached.cache.is_some() {
+                        resolved.unread(
+                            skill.line,
+                            format!(
+                                "not checked: the download cache doesn't hold {repository} at {commit}. Run `ap build` to fetch it"
+                            ),
+                        );
+                    }
                     continue;
                 };
                 let read = source::Skills::read(
@@ -1152,8 +1458,10 @@ fn plan(
                 let dir = format!("{MCP_SOURCES}/{captured}");
                 let data = format!("{MCP_DATA}/{}", &::store::sha256(path.as_bytes())[..16]);
                 let format = ap::adapter::mcp_format(harness);
-                let layer = (resolved.get(path))
-                    .and_then(|host| add::Layer::mcp(path, &host, &dir, format));
+                let Some(host) = resolved.read(path, line) else {
+                    continue;
+                };
+                let layer = host.and_then(|host| add::Layer::mcp(path, &host, &dir, format));
                 let (layer, found) = match layer {
                     Ok(read) => read,
                     Err(error) => {
@@ -1248,8 +1556,11 @@ fn plan(
             }
         };
         let first = plugins.len() + 1;
-        let layer = (resolved.get(path))
-            .and_then(|host| add::Layer::plugins(path, &plugin.names, &host, harness, first));
+        let Some(host) = resolved.read(path, line) else {
+            continue;
+        };
+        let layer =
+            host.and_then(|host| add::Layer::plugins(path, &plugin.names, &host, harness, first));
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
@@ -1319,9 +1630,15 @@ fn plan(
     planned.extend(placed);
     // Each share's guest path, and whether it is a directory.
     let mut shares = Vec::new();
+    // Whether a share wasn't read, so that where the `PERMISSIONS` rules
+    // land isn't known. Its `not checked` warning stands for them.
+    let mut unread = false;
     for share in &files.share {
-        let directory = resolved.get(&share.source).and_then(|host| host.is_dir());
-        let directory = match directory {
+        let Some(host) = resolved.read(&share.source, share.line) else {
+            unread = true;
+            continue;
+        };
+        let directory = match host.and_then(|host| host.is_dir()) {
             Ok(directory) => directory,
             Err(error) => {
                 errors.push(fail(share.line, error.to_string()));
@@ -1332,7 +1649,9 @@ fn plan(
             shares.push((guest.path.clone(), directory));
         }
     }
-    errors.extend(check_rules(instructions, &settings, &files, &shares));
+    if !unread {
+        errors.extend(check_rules(instructions, &settings, &files, &shares));
+    }
     if !errors.is_empty() {
         errors.sort_by_key(|error| error.line);
         return Err(errors);
@@ -2030,4 +2349,344 @@ fn configuration_key(image: &[u8]) -> String {
     hash.update(b"harness configuration\0");
     hash.update(image);
     ::store::hex(hash.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::*;
+
+    /// An empty directory of the test's own, at its canonical path.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ap-build-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// What [`read`] finds in the agent in `root/agent`, whose Agentfile is
+    /// `agentfile`, and whose lockfile is `lockfile` if there is one, with
+    /// its home and its download cache in `root`, as far as `reach` goes.
+    fn found(root: &Path, agentfile: &str, lockfile: Option<&str>, reach: Reach) -> Vec<Finding> {
+        let context = root.join("agent");
+        fs::create_dir_all(&context).unwrap();
+        fs::write(context.join("Agentfile"), agentfile).unwrap();
+        if let Some(lockfile) = lockfile {
+            fs::write(context.join("Agentfile.lock"), lockfile).unwrap();
+        }
+        let located = locate(Some(&context)).unwrap();
+        let cache = root.join("cache");
+        read(&located, &root.join("home"), Some(&cache), reach, false)
+            .unwrap()
+            .findings
+    }
+
+    /// The grants in their text form, `listed`, as you approved them.
+    fn approved(listed: &str) -> Reach {
+        Reach::Approved(Some(Grants::from_str(listed).unwrap()))
+    }
+
+    fn not_checked(line: usize, why: &str) -> Finding {
+        Finding {
+            line,
+            level: Level::Warning,
+            message: format!("not checked: {why}"),
+        }
+    }
+
+    const COMMIT: &str = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";
+
+    /// Two lines that name one source that the lockfile doesn't pin give
+    /// one warning, on the first, and reading as `ap build` does gives none,
+    /// because it fetches the source.
+    #[test]
+    fn a_source_the_lockfile_does_not_pin_is_not_checked_once() {
+        let root = scratch("unpinned");
+        let agentfile = "AGENT claude\n\
+                         SKILL skillful/skills/alpha@main\n\
+                         SKILL skillful/skills/beta@main\n";
+        let unapproved = found(&root, agentfile, None, Reach::Approved(None));
+        let built = found(&root, agentfile, None, Reach::All);
+        fs::remove_dir_all(&root).unwrap();
+
+        let why = "Agentfile.lock doesn't pin https://github.com/skillful/skills@main. \
+                   Run `ap build` to fetch it";
+        assert_eq!(unapproved, [not_checked(2, why)]);
+        assert_eq!(built, []);
+    }
+
+    /// Two refs that the lockfile pins to one commit, which the download
+    /// cache doesn't hold, give one warning, on the first line.
+    #[test]
+    fn a_commit_the_download_cache_does_not_hold_is_not_checked_once() {
+        let root = scratch("uncached");
+        let agentfile = "AGENT claude\n\
+                         SKILL skillful/skills/alpha@main\n\
+                         SKILL skillful/skills/beta@v1\n";
+        let lockfile = format!(
+            "SOURCE https://github.com/skillful/skills main refs/heads/main {COMMIT}\n\
+             SOURCE https://github.com/skillful/skills v1 refs/tags/v1 {COMMIT}\n"
+        );
+        let unapproved = found(&root, agentfile, Some(&lockfile), Reach::Approved(None));
+        fs::remove_dir_all(&root).unwrap();
+
+        let why = format!(
+            "the download cache doesn't hold https://github.com/skillful/skills at {COMMIT}. \
+             Run `ap build` to fetch it"
+        );
+        assert_eq!(unapproved, [not_checked(2, &why)]);
+    }
+
+    /// Two refs of a source whose fetch needed your git credentials give one
+    /// warning, on the first line, until your approval covers them. Then
+    /// the source is looked for in the download cache.
+    #[test]
+    fn a_source_that_needs_credentials_you_did_not_approve_is_not_checked_once() {
+        let root = scratch("credentials");
+        let agentfile = "AGENT claude\n\
+                         SKILL skillful/private/alpha@main\n\
+                         SKILL skillful/private/beta@v1\n";
+        let lockfile = format!(
+            "SOURCE https://github.com/skillful/private main refs/heads/main {COMMIT} credentials\n\
+             SOURCE https://github.com/skillful/private v1 refs/tags/v1 {COMMIT} credentials\n"
+        );
+        let unapproved = found(&root, agentfile, Some(&lockfile), Reach::Approved(None));
+        let other =
+            approved("CREDENTIALS https://github.com/skillful/other\nNETWORK +\nPOLICY +\n");
+        let other = found(&root, agentfile, Some(&lockfile), other);
+        let covered =
+            approved("CREDENTIALS https://github.com/skillful/private\nNETWORK +\nPOLICY +\n");
+        let covered = found(&root, agentfile, Some(&lockfile), covered);
+        fs::remove_dir_all(&root).unwrap();
+
+        let why = "https://github.com/skillful/private needs your git credentials, and the \
+                   Agentfile's approval doesn't cover them. Run `ap build` to approve them";
+        assert_eq!(unapproved, [not_checked(2, why)]);
+        assert_eq!(other, [not_checked(2, why)]);
+        let uncached = format!(
+            "the download cache doesn't hold https://github.com/skillful/private at {COMMIT}. \
+             Run `ap build` to fetch it"
+        );
+        assert_eq!(covered, [not_checked(2, &uncached)]);
+    }
+
+    /// A lockfile that links outside the build context gives one warning,
+    /// on the `AGENT` line, for itself and for each source it pins. It is
+    /// read only when the approval passed in covers where it leads, which
+    /// an approval from the Agentfile's own lines rarely does.
+    #[test]
+    fn a_lockfile_that_links_outside_the_context_is_not_checked_once() {
+        let root = scratch("linked-lock");
+        let agentfile = "AGENT claude\n\
+                         SKILL skillful/skills/alpha@main\n\
+                         SKILL skillful/skills/beta@v1\n";
+        let pins = root.join("pins.lock");
+        let lockfile = format!(
+            "SOURCE https://github.com/skillful/skills main refs/heads/main {COMMIT}\n\
+             SOURCE https://github.com/skillful/skills v1 refs/tags/v1 {COMMIT}\n"
+        );
+        fs::write(&pins, lockfile).unwrap();
+        fs::create_dir(root.join("agent")).unwrap();
+        std::os::unix::fs::symlink(&pins, root.join("agent/Agentfile.lock")).unwrap();
+        let unapproved = found(&root, agentfile, None, Reach::Approved(None));
+        let listed = format!("PATH {}\nNETWORK +\nPOLICY +\n", pins.display());
+        let covered = found(&root, agentfile, None, approved(&listed));
+        fs::remove_dir_all(&root).unwrap();
+
+        let why = "Agentfile.lock links outside the build context, so nothing it pins was read";
+        assert_eq!(unapproved, [not_checked(1, why)]);
+        let uncached = format!(
+            "the download cache doesn't hold https://github.com/skillful/skills at {COMMIT}. \
+             Run `ap build` to fetch it"
+        );
+        assert_eq!(covered, [not_checked(2, &uncached)]);
+    }
+
+    /// A directory beside the agent's, which holds a file that `SYSTEM` and
+    /// `PROMPT` both name, a directory that `ADD` and `SHARE` both name, the
+    /// sources of a `SKILL`, an `MCP`, and a `PLUGIN`, and a lockfile that
+    /// pins nothing. It returns the directory, and an Agentfile that names
+    /// each of them by its absolute path.
+    fn outside(root: &Path) -> (PathBuf, String) {
+        let outside = root.join("outside");
+        let skill = outside.join("skills/review");
+        let plugin = outside.join("plugins/.claude-plugin");
+        for dir in [
+            &outside.join("added"),
+            &skill,
+            &outside.join("mcp"),
+            &plugin,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(outside.join("notes.md"), "Be brief.\n").unwrap();
+        fs::write(outside.join("pins.lock"), "# It pins nothing.\n").unwrap();
+        fs::write(outside.join("added/data.txt"), "data\n").unwrap();
+        let skill_md = "---\nname: review\ndescription: Reviews a change.\n---\nReview it.\n";
+        fs::write(skill.join("SKILL.md"), skill_md).unwrap();
+        fs::write(outside.join("mcp/.mcp.json"), "{\"mcpServers\": {}}\n").unwrap();
+        fs::write(plugin.join("plugin.json"), "{\"name\": \"tools\"}\n").unwrap();
+        let o = outside.display();
+        let agentfile = format!(
+            "AGENT claude\n\
+             SYSTEM {o}/notes.md\n\
+             PROMPT {o}/notes.md\n\
+             ADD {o}/added /opt/added\n\
+             SKILL {o}/skills\n\
+             MCP {o}/mcp\n\
+             PLUGIN {o}/plugins\n\
+             SHARE {o}/added /srv/shared\n"
+        );
+        (outside, agentfile)
+    }
+
+    /// Each host path outside the build context that no approval covers
+    /// gets one warning, on the first line that names it, however many
+    /// lines read it.
+    #[test]
+    fn a_host_path_outside_the_context_that_no_approval_covers_is_not_checked_once() {
+        let root = scratch("outside");
+        let (outside, agentfile) = outside(&root);
+        let unapproved = found(&root, &agentfile, None, Reach::Approved(None));
+        let o = outside.display();
+        let notes = approved(&format!("PATH {o}/notes.md\nNETWORK +\nPOLICY +\n"));
+        let notes = found(&root, &agentfile, None, notes);
+        fs::remove_dir_all(&root).unwrap();
+
+        let why = |line: usize, name: &str| {
+            let why = format!(
+                "{o}/{name} is outside the build context, and the Agentfile's approval doesn't \
+                 cover it. Run `ap build` to approve it"
+            );
+            not_checked(line, &why)
+        };
+        let expected = [
+            why(2, "notes.md"),
+            why(4, "added"),
+            why(5, "skills"),
+            why(6, "mcp"),
+            why(7, "plugins"),
+        ];
+        assert_eq!(unapproved, expected);
+        assert_eq!(notes, expected[1..]);
+    }
+
+    /// What inotify reports opened or read in a directory and each directory
+    /// below it, as they were when it began to watch them. It leaves out
+    /// directories, which other programs list, such as one that cleans
+    /// `/tmp`, so that it reports only what reading a file opened.
+    #[cfg(target_os = "linux")]
+    struct Watch {
+        events: fs::File,
+        /// The directory of each watch.
+        dirs: HashMap<i32, PathBuf>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Watch {
+        fn new(root: &Path) -> Watch {
+            use std::os::fd::FromRawFd;
+            use std::os::unix::ffi::OsStrExt;
+
+            // SAFETY: inotify_init1 takes no pointers.
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            assert!(fd >= 0, "{}", io::Error::last_os_error());
+            // SAFETY: inotify_init1 returned a new descriptor that nothing
+            // else owns.
+            let events = unsafe { fs::File::from_raw_fd(fd) };
+            let mut dirs = HashMap::new();
+            let mut left = vec![root.to_path_buf()];
+            while let Some(dir) = left.pop() {
+                let name = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+                let mask = libc::IN_OPEN | libc::IN_ACCESS;
+                // SAFETY: the descriptor is open, and the name is a valid C
+                // string that outlives the call.
+                let watch = unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) };
+                assert!(watch >= 0, "{}", io::Error::last_os_error());
+                for entry in fs::read_dir(&dir).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_dir() {
+                        left.push(entry.path());
+                    }
+                }
+                dirs.insert(watch, dir);
+            }
+            Watch { events, dirs }
+        }
+
+        /// Each file that was opened or read since the last call, once, in
+        /// order.
+        fn opened(&mut self) -> Vec<PathBuf> {
+            let mut opened: Vec<PathBuf> = Vec::new();
+            let mut buffer = vec![0u8; 64 << 10];
+            loop {
+                let read = match self.events.read(&mut buffer) {
+                    Ok(read) => read,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("{error}"),
+                };
+                // Each event is a watch, a mask, a cookie, and the length
+                // of the name that follows, padded with NULs.
+                let mut event = &buffer[..read];
+                while event.len() >= 16 {
+                    let field =
+                        |at: usize| u32::from_ne_bytes(event[at..at + 4].try_into().unwrap());
+                    let (watch, mask, len) = (field(0) as i32, field(4), field(12) as usize);
+                    let name = &event[16..16 + len];
+                    let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(len)];
+                    let path = self.dirs[&watch].join(String::from_utf8_lossy(name).as_ref());
+                    if mask & libc::IN_ISDIR == 0 && !opened.contains(&path) {
+                        opened.push(path);
+                    }
+                    event = &event[16 + len..];
+                }
+            }
+            opened
+        }
+    }
+
+    /// Reading opens nothing outside the build context that no approval
+    /// covers, through a line or the lockfile. Once an approval covers each
+    /// path, reading opens a file in each of them, which shows that the
+    /// watch would have seen it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_outside_the_context_is_read_without_its_approval() {
+        let root = scratch("unread");
+        let (outside, agentfile) = outside(&root);
+        fs::create_dir(root.join("agent")).unwrap();
+        let lockfile = root.join("agent/Agentfile.lock");
+        std::os::unix::fs::symlink(outside.join("pins.lock"), lockfile).unwrap();
+        let mut watch = Watch::new(&outside);
+        let unapproved = found(&root, &agentfile, None, Reach::Approved(None));
+        let opened_unapproved = watch.opened();
+        let o = outside.display();
+        let every = approved(&format!(
+            "PATH {o}/notes.md\nPATH {o}/added\nPATH {o}/skills\nPATH {o}/mcp\n\
+             PATH {o}/plugins\nPATH {o}/pins.lock\nNETWORK +\nPOLICY +\n"
+        ));
+        let covered = found(&root, &agentfile, None, every);
+        let opened_covered = watch.opened();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(opened_unapproved, Vec::<PathBuf>::new());
+        assert_eq!(unapproved.len(), 6, "{unapproved:?}");
+        assert_eq!(covered, [], "{covered:?}");
+        let read = [
+            "notes.md",
+            "added/data.txt",
+            "skills/review/SKILL.md",
+            "mcp/.mcp.json",
+            "plugins/.claude-plugin/plugin.json",
+            "pins.lock",
+        ];
+        for name in read {
+            let path = outside.join(name);
+            assert!(
+                opened_covered.contains(&path),
+                "{path:?} in {opened_covered:?}"
+            );
+        }
+    }
 }

@@ -228,13 +228,13 @@ enum Content {
 pub struct Located {
     /// The Agentfile, at its canonical path, which its approval is kept
     /// with.
-    agentfile: HostPath,
+    pub agentfile: HostPath,
     /// The Agentfile's path, as errors show it.
-    path: PathBuf,
+    pub path: PathBuf,
     /// The build context: the canonical directory that holds the Agentfile.
     context: PathBuf,
     /// The Agentfile's text.
-    source: String,
+    pub source: String,
 }
 
 /// Finds the Agentfile in `dir`, or else in the current directory, and
@@ -321,11 +321,8 @@ pub enum Reach {
     All,
     /// Only what the grants you approved for the Agentfile cover, if you
     /// approved any: a host path outside the build context, by its canonical
-    /// path, and what your git credentials fetched, by its repository.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "`ap lint` and `ap check` read this way, by #166")
-    )]
+    /// path, and what your git credentials fetched, by its repository. A
+    /// `SYSTEM` file is read only as far as `ap lint` reads it.
     Approved(Option<Grants>),
 }
 
@@ -362,9 +359,49 @@ pub struct Reading {
     /// none, but it still gives the `not checked` warnings for what it got
     /// as far as reading.
     pub findings: Vec<Finding>,
+    /// The `not checked` warnings among the findings.
+    pub unread: Vec<Finding>,
+    /// What `ap lint`'s rules read.
+    pub texts: Texts,
     /// What `ap build` goes on to build from, or `None` when a finding is an
     /// error.
     checked: Option<Checked>,
+}
+
+/// What `ap lint`'s rules read, as [`read`] read it, whatever else it found.
+#[derive(Default)]
+pub struct Texts {
+    /// Each `SYSTEM` value, in file order, or none when one of them wasn't
+    /// read.
+    pub system: Vec<SystemText>,
+    /// Each skill that the harness takes, from the `SKILL` and `PLUGIN`
+    /// sources that were read.
+    pub skills: Vec<SkillText>,
+    /// Each error that stopped the reading of what a rule reads: an error
+    /// in the Agentfile, in a `SYSTEM` file, or in a `SKILL` or `PLUGIN`
+    /// source.
+    pub errors: Vec<Finding>,
+    /// Whether a `SYSTEM` value wasn't read.
+    system_unread: bool,
+}
+
+/// A `SYSTEM` value.
+pub struct SystemText {
+    /// The line of its `SYSTEM`.
+    pub line: usize,
+    /// The file that a bare path names, as written, or `None` for text in
+    /// the Agentfile.
+    pub file: Option<String>,
+    /// Its bytes: a file's as far as `ap lint` reads it.
+    pub text: Vec<u8>,
+}
+
+/// A skill, with as much of its `SKILL.md` as `ap lint` reads.
+pub struct SkillText {
+    /// The line of the instruction that brought it in.
+    pub line: usize,
+    pub name: String,
+    pub text: Vec<u8>,
 }
 
 /// What `ap build` builds from, once [`read`] found no error.
@@ -423,8 +460,15 @@ pub fn read(
     let instructions = match agentfile::parse_for(&located.source, ap::adapter::reserved) {
         Ok(instructions) => instructions,
         Err(errors) => {
+            let findings: Vec<Finding> = found(Level::Error, errors).collect();
+            let texts = Texts {
+                errors: findings.clone(),
+                ..Texts::default()
+            };
             return Ok(Reading {
-                findings: found(Level::Error, errors).collect(),
+                findings,
+                unread: Vec::new(),
+                texts,
                 checked: None,
             });
         }
@@ -462,6 +506,7 @@ pub fn read(
         paths: HashMap::new(),
         reach,
         unread: Vec::new(),
+        texts: Texts::default(),
     };
     if let Some(unread) = unread {
         resolved.unread(agent_line(&instructions), unread.to_string());
@@ -477,7 +522,11 @@ pub fn read(
         .and_then(|name| name.to_str())
         .unwrap_or("");
     let planned = plan(&instructions, &mut resolved, &cached, dir_name);
-    let unread = std::mem::take(&mut resolved.unread);
+    let unread: Vec<Finding> = found(Level::Warning, std::mem::take(&mut resolved.unread)).collect();
+    let mut texts = std::mem::take(&mut resolved.texts);
+    if texts.system_unread {
+        texts.system.clear();
+    }
     let (mut findings, plan): (Vec<Finding>, _) = match planned {
         Ok(mut plan) => {
             let warnings = std::mem::take(&mut plan.warnings);
@@ -485,7 +534,7 @@ pub fn read(
         }
         Err(errors) => (found(Level::Error, errors).collect(), None),
     };
-    findings.extend(found(Level::Warning, unread));
+    findings.extend(unread.iter().cloned());
     findings.sort_by_key(|finding| finding.line);
     let checked = plan.map(|plan| Checked {
         instructions,
@@ -495,7 +544,12 @@ pub fn read(
         resolved,
         plan,
     });
-    Ok(Reading { findings, checked })
+    Ok(Reading {
+        findings,
+        unread,
+        texts,
+        checked,
+    })
 }
 
 /// Builds the agent, and returns its name, what each layer did, and the
@@ -1005,6 +1059,8 @@ struct Resolved {
     reach: Reach,
     /// A `not checked` warning for each thing that reading didn't reach.
     unread: Vec<Error>,
+    /// What `ap lint`'s rules read.
+    texts: Texts,
 }
 
 impl Resolved {
@@ -1045,6 +1101,45 @@ impl Resolved {
         match self.unread.iter_mut().find(|kept| kept.message == message) {
             Some(kept) => kept.line = kept.line.min(line),
             None => self.unread.push(Error { line, message }),
+        }
+    }
+
+    /// How much of a `SYSTEM` file to read: all of it as `ap build` reads,
+    /// and otherwise as much as `ap lint` reads.
+    fn limit(&self) -> Option<usize> {
+        match self.reach {
+            Reach::All => None,
+            Reach::Approved(_) => Some(lint::MAX_FILE + 1),
+        }
+    }
+
+    /// Keeps the errors `found`, which stopped the reading of what an `ap
+    /// lint` rule reads. Reading as `ap build` does keeps none.
+    fn stopped(&mut self, found: &[Error]) {
+        if let Reach::All = self.reach {
+            return;
+        }
+        self.texts.errors.extend(found.iter().map(|error| Finding {
+            line: error.line,
+            level: Level::Error,
+            message: error.message.clone(),
+        }));
+    }
+
+    /// Keeps each of the skills in `texts`, from the instruction on `line`,
+    /// that `harness` takes. Reading as `ap build` does keeps none.
+    fn skills(&mut self, line: usize, harness: Harness, texts: &[(String, Vec<u8>)]) {
+        if let Reach::All = self.reach {
+            return;
+        }
+        for (name, text) in texts {
+            if ap::adapter::unloaded(harness, name).is_none() {
+                self.texts.skills.push(SkillText {
+                    line,
+                    name: name.clone(),
+                    text: text.clone(),
+                });
+            }
         }
     }
 }
@@ -1140,18 +1235,23 @@ fn plan(
     dir_name: &str,
 ) -> Result<Plan, Vec<Error>> {
     let mut errors = Vec::new();
-    let settings = take(&mut errors, Settings::read(instructions));
+    // The errors of the reads that planning stops at, which stop the
+    // reading of what an `ap lint` rule reads too.
+    let mut stopping = Vec::new();
+    let mut stops = |found: &Vec<Error>| stopping.extend(found.iter().cloned());
+    let settings = take(&mut errors, Settings::read(instructions).inspect_err(&mut stops));
     // The line of the `OS` instruction, if there is one.
     let os_line = instructions
         .iter()
         .find(|instruction| instruction.name == "OS")
         .map(|instruction| instruction.line);
-    let sources = take(&mut errors, Sources::read(instructions));
-    let files = take(&mut errors, Files::read(instructions));
+    let sources = take(&mut errors, Sources::read(instructions).inspect_err(&mut stops));
+    let files = take(&mut errors, Files::read(instructions).inspect_err(&mut stops));
     take(&mut errors, Secrets::read(instructions));
     let network = take(&mut errors, Network::read(instructions));
     let policy = take(&mut errors, Policy::read(instructions));
-    let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
+    let guest = GuestPath::read(instructions, dir_name).inspect_err(&mut stops);
+    let guest = take(&mut errors, guest);
 
     let mut warnings = Vec::new();
     let mut planned = Vec::new();
@@ -1174,22 +1274,36 @@ fn plan(
             continue;
         };
         text_line.get_or_insert(line);
-        let value = match text {
-            Text::Literal(value) => value.as_bytes().to_vec(),
+        let is_system = instruction.name == "SYSTEM";
+        let (value, file) = match text {
+            Text::Literal(value) => (value.as_bytes().to_vec(), None),
             Text::Path(path) => {
                 let Some(host) = resolved.read(path, line) else {
+                    resolved.texts.system_unread |= is_system;
                     continue;
                 };
-                match host.and_then(|host| read_text(&host)) {
-                    Ok(value) => value,
+                match host.and_then(|host| read_text(&host, resolved.limit())) {
+                    Ok(value) => (value, Some(path)),
                     Err(error) => {
-                        errors.push(fail(line, error.to_string()));
+                        let error = fail(line, error.to_string());
+                        if is_system {
+                            resolved.texts.system_unread = true;
+                            resolved.stopped(std::slice::from_ref(&error));
+                        }
+                        errors.push(error);
                         continue;
                     }
                 }
             }
         };
-        if instruction.name == "SYSTEM" {
+        if is_system {
+            if !matches!(resolved.reach, Reach::All) {
+                resolved.texts.system.push(SystemText {
+                    line,
+                    file: file.cloned(),
+                    text: value.clone(),
+                });
+            }
             system.push(value);
         } else {
             // An empty prompt is no prompt, which leaves runs interactive.
@@ -1214,6 +1328,7 @@ fn plan(
     let (Some(settings), Some(sources), Some(files), Some(guest)) =
         (settings, sources, files, guest)
     else {
+        resolved.stopped(&stopping);
         errors.sort_by_key(|error| error.line);
         errors.dedup();
         return Err(errors);
@@ -1322,6 +1437,7 @@ fn plan(
                     .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills, nested));
                 match layer {
                     Ok((layer, found)) => {
+                        resolved.skills(skill.line, settings.agent.harness, &layer.texts);
                         let warned = layer.warnings.iter();
                         warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         let key = layer.key.clone();
@@ -1329,7 +1445,9 @@ fn plan(
                         (Content::Add(layer), found, key)
                     }
                     Err(error) => {
-                        errors.push(fail(skill.line, error.to_string()));
+                        let error = fail(skill.line, error.to_string());
+                        resolved.stopped(std::slice::from_ref(&error));
+                        errors.push(error);
                         continue;
                     }
                 }
@@ -1394,12 +1512,15 @@ fn plan(
                 );
                 match read {
                     Ok(read) => {
+                        resolved.skills(skill.line, settings.agent.harness, read.texts());
                         let found = read.names().map(str::to_string).collect();
                         let key = read.key().to_string();
                         (Content::Skills(read), found, key)
                     }
                     Err(error) => {
-                        errors.push(fail(skill.line, format!("{}: {error}", remote.repository)));
+                        let error = fail(skill.line, format!("{}: {error}", remote.repository));
+                        resolved.stopped(std::slice::from_ref(&error));
+                        errors.push(error);
                         continue;
                     }
                 }
@@ -1545,13 +1666,15 @@ fn plan(
         let path = match &plugin.source {
             Source::Local(path) => path,
             Source::Remote(remote) => {
-                errors.push(fail(
+                let error = fail(
                     line,
                     format!(
                         "`PLUGIN` with a remote source, `{}`, is not built yet",
                         remote.repository
                     ),
-                ));
+                );
+                resolved.stopped(std::slice::from_ref(&error));
+                errors.push(error);
                 continue;
             }
         };
@@ -1564,10 +1687,13 @@ fn plan(
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
-                errors.push(fail(line, error.to_string()));
+                let error = fail(line, error.to_string());
+                resolved.stopped(std::slice::from_ref(&error));
+                errors.push(error);
                 continue;
             }
         };
+        resolved.skills(line, harness, &layer.texts);
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
             // Claude Code shows a plugin's server as `plugin:<plugin>:<name>`,
@@ -1956,10 +2082,12 @@ fn take<T>(errors: &mut Vec<Error>, result: Result<T, Vec<Error>>) -> Option<T> 
 }
 
 /// Reads the file a `SYSTEM` or `PROMPT` path names, through the handle that
-/// its checked path opens.
-fn read_text(host: &HostPath) -> io::Result<Vec<u8>> {
+/// its checked path opens, or with a `limit`, no more bytes of it than that.
+fn read_text(host: &HostPath, limit: Option<usize>) -> io::Result<Vec<u8>> {
     let mut value = Vec::new();
-    host.open()?.read_to_end(&mut value).map_err(|error| {
+    let limit = limit.map_or(u64::MAX, |limit| limit as u64);
+    let file = host.open()?;
+    file.take(limit).read_to_end(&mut value).map_err(|error| {
         io::Error::new(error.kind(), format!("{}: {error}", host.path().display()))
     })?;
     Ok(value)

@@ -97,6 +97,7 @@ dependencies = [
  "h2",
  "http",
  "libc",
+ "lint",
  "miniz_oxide 0.9.1",
  "net",
  "netstack",

@@ -20,6 +20,12 @@ use std::collections::HashMap;
 /// The most bytes of a file that `ap lint` reads.
 pub const MAX_FILE: usize = 1 << 20;
 
+/// The first bytes of `text`, as many as a rule reads: [`MAX_FILE`], and one
+/// more, which tells a text that fits from one that doesn't.
+pub fn head(text: &[u8]) -> &[u8] {
+    &text[..text.len().min(MAX_FILE + 1)]
+}
+
 /// The most lines that the `SYSTEM` text has before `system-size` flags it.
 /// Claude Code's page on memory, <https://code.claude.com/docs/en/memory>,
 /// says "target under 200 lines per CLAUDE.md file".

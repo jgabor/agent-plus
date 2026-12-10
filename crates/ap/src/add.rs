@@ -62,6 +62,9 @@ pub struct Layer {
     pub key: String,
     /// One line for each special file that was skipped.
     pub warnings: Vec<String>,
+    /// The name of each skill that the layer installs, in the order they
+    /// were found, with as much of its `SKILL.md` as `ap lint` reads.
+    pub texts: Vec<(String, Vec<u8>)>,
     root: BTreeMap<Vec<u8>, Entry>,
 }
 
@@ -136,6 +139,7 @@ impl Layer {
             }
         }
         one_name_each(&found, &shown)?;
+        let texts = texts(&found, |path| read_listed(&files, path));
         let mut placed = BTreeMap::new();
         for one in &found[..installed] {
             let entry = match one.directory.as_str() {
@@ -145,7 +149,7 @@ impl Layer {
             };
             placed.insert(one.name.as_bytes().to_vec(), entry);
         }
-        let layer = Layer::new(walk, skills, Some(Entry::Dir(PARENT, placed)), |hash| {
+        let mut layer = Layer::new(walk, skills, Some(Entry::Dir(PARENT, placed)), |hash| {
             field(hash, b"SKILL");
             field(hash, source.as_bytes());
             hash.update(&(names.len() as u64).to_le_bytes());
@@ -153,6 +157,7 @@ impl Layer {
                 field(hash, name.as_bytes());
             }
         });
+        layer.texts = texts;
         Ok((layer, found))
     }
 
@@ -300,6 +305,7 @@ impl Layer {
         }
         let mut children = BTreeMap::new();
         let mut read_plugins = Vec::new();
+        let mut all_texts = Vec::new();
         let mut warnings = Vec::new();
         for (index, (dir, name)) in dirs.into_iter().enumerate() {
             let tree = match dir.as_str() {
@@ -324,6 +330,8 @@ impl Layer {
                 read_listed(&files, &inside(path))
             })
             .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
+            let as_written = |path: &str| read_listed(&files, &inside(path));
+            let mut plugin_texts = texts(&plugin.skills, as_written);
             if crate::adapter::plugin::own(harness, plugin.format) {
                 // The plugin goes in as it is, so the harness could read a
                 // component through a symlink that the reader didn't follow.
@@ -376,6 +384,7 @@ impl Layer {
                     plugin
                         .skills
                         .retain(|one| skills.iter().any(|(from, _)| *from == one.directory));
+                    plugin_texts = texts(&plugin.skills, as_written);
                     for (from, to) in &skills {
                         let written = |path: &str| match path.strip_prefix(to.as_str()) {
                             Some(rest) if from.is_empty() => at(&inside(&rest[1..])),
@@ -383,6 +392,7 @@ impl Layer {
                             None => at(&inside(path)),
                         };
                         let nested = nested_skills(&plugin.name, &rendered, to, &shown, written)?;
+                        plugin_texts.extend(texts(&nested, |path| read_listed(&rendered, path)));
                         plugin.skills.extend(nested);
                     }
                 }
@@ -390,6 +400,7 @@ impl Layer {
             let place = crate::adapter::plugin_dir(harness, first + index, &plugin.name);
             put(&mut children, &place, Entry::Dir(dir_mode, tree));
             read_plugins.push(plugin);
+            all_texts.extend(plugin_texts);
         }
         let guest = crate::adapter::plugins(harness);
         let mut layer = Layer::new(walk, guest, Some(Entry::Dir(PARENT, children)), |hash| {
@@ -401,6 +412,7 @@ impl Layer {
             }
         });
         layer.warnings.extend(warnings);
+        layer.texts = all_texts;
         Ok((layer, read_plugins))
     }
 
@@ -455,6 +467,7 @@ impl Layer {
             content: content_at,
             key,
             warnings: walk.warnings,
+            texts: Vec::new(),
             root,
         }
     }
@@ -496,6 +509,20 @@ fn read_listed<'a>(files: &BTreeMap<String, Option<&'a [u8]>>, path: &str) -> io
         Some(None) => Err(io::Error::other("it is a symlink")),
         None => Err(io::ErrorKind::NotFound.into()),
     }
+}
+
+/// The name of each skill in `found`, with as much of its `SKILL.md`, which
+/// `read` gives by its path, as `ap lint` reads.
+fn texts<'a>(
+    found: &[extensions::skill::Skill],
+    read: impl Fn(&str) -> io::Result<&'a [u8]>,
+) -> Vec<(String, Vec<u8>)> {
+    (found.iter())
+        .filter_map(|one| {
+            let text = read(&extensions::skill::skill_md(&one.directory)).ok()?;
+            Some((one.name.clone(), lint::head(text).to_vec()))
+        })
+        .collect()
 }
 
 /// The skills that [`extensions::skill::find`] found in the tree shown as

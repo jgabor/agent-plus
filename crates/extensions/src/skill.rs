@@ -197,10 +197,7 @@ pub fn find<'a, R: io::Read>(
         .into_iter()
         .filter(|directory| names.is_empty() || names.contains(&named(directory).as_str()))
         .map(|directory| {
-            let path = match directory {
-                "" => SKILL_MD.to_string(),
-                directory => format!("{directory}/{SKILL_MD}"),
-            };
+            let path = skill_md(directory);
             let bytes = match open(&path).and_then(|file| crate::bounded(file, MAX_FRONT_MATTER)) {
                 Ok(bytes) => bytes,
                 Err(error) => return Err(Error::Read { path, error }),
@@ -257,6 +254,15 @@ pub fn holder(path: &str) -> Option<&str> {
     match path.strip_suffix(SKILL_MD)? {
         "" => Some(""),
         parent => parent.strip_suffix('/'),
+    }
+}
+
+/// The path of the `SKILL.md` of the skill in `directory`, which is
+/// relative to the tree's root, as [`Skill::directory`] is.
+pub fn skill_md(directory: &str) -> String {
+    match directory {
+        "" => SKILL_MD.to_string(),
+        directory => format!("{directory}/{SKILL_MD}"),
     }
 }
 

@@ -15,6 +15,7 @@ extensions = { path = "../extensions" }
 erofs = { path = "../erofs" }
 git = { path = "../git" }
 guest = { path = "../guest" }
+lint = { path = "../lint" }
 net = { path = "../net" }
 netstack = { path = "../netstack" }
 share = { path = "../share" }

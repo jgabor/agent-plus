@@ -271,7 +271,7 @@ pub(crate) fn ancestors(directory: &str) -> impl Iterator<Item = &str> {
 /// Reads the `SKILL.md` of the skill in `directory`, whose last part is
 /// `name`, from its first bytes.
 fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
-    let yaml = front_matter(bytes)?;
+    let (yaml, _) = front_matter(bytes)?;
     let yaml = std::str::from_utf8(yaml).map_err(|_| Problem::NotUtf8)?;
     let keys = Keys::read(yaml)?;
     let skill = Skill {
@@ -305,13 +305,21 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
 /// matter that this reader takes, and a `name` in it. A Claude Code
 /// subagent's file starts with front matter of the same form.
 pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
-    let yaml = std::str::from_utf8(front_matter(bytes).ok()?).ok()?;
+    let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
     Keys::read(yaml).ok()?.name
 }
 
-/// The YAML between a first line of `---` and the next line of `---`. A
-/// fence line may end in spaces or tabs, and a line may end in `\r\n`.
-fn front_matter(bytes: &[u8]) -> Result<&[u8], Problem> {
+/// Where the body of the `SKILL.md` whose first bytes are `bytes` starts:
+/// the byte after the `---` line that ends its front matter, or 0 when it
+/// has no front matter that this reader takes.
+pub fn body(bytes: &[u8]) -> usize {
+    front_matter(bytes).map_or(0, |(_, body)| body)
+}
+
+/// The YAML between a first line of `---` and the next line of `---`, and
+/// the byte after that line. A fence line may end in spaces or tabs, and a
+/// line may end in `\r\n`.
+fn front_matter(bytes: &[u8]) -> Result<(&[u8], usize), Problem> {
     let scanned = &bytes[..bytes.len().min(MAX_FRONT_MATTER)];
     let mut lines = scanned.split_inclusive(|byte| *byte == b'\n');
     let first = lines.next().ok_or(Problem::NoFrontMatter)?;
@@ -324,7 +332,7 @@ fn front_matter(bytes: &[u8]) -> Result<&[u8], Problem> {
         // A last line cut off by the bound may not be the whole line.
         let whole = line.ends_with(b"\n") || scanned.len() == bytes.len();
         if whole && is_fence(line) {
-            return Ok(&scanned[start..end]);
+            return Ok((&scanned[start..end], end + line.len()));
         }
         end += line.len();
     }

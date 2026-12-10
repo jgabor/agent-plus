@@ -2,6 +2,7 @@
 //! or VM behind.
 
 use std::fs;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,11 +54,21 @@ pub fn stopped(pid: u32) -> bool {
     let tasks = fs::read_dir(format!("/proc/{pid}/task"))
         .into_iter()
         .flatten();
-    tasks.flatten().all(|task| {
-        let stat = fs::read_to_string(task.path().join("stat")).unwrap_or_default();
-        let state = stat.rsplit_once(") ").and_then(|(_, after)| after.get(..1));
-        matches!(state, None | Some("T" | "Z"))
-    })
+    (tasks.flatten()).all(|task| matches!(state(&task.path()), None | Some('T' | 'Z')))
+}
+
+/// Whether process `pid` is still there, and every thread of it stopped, as
+/// [`stopped`] says. Unlike there, one that has ended hasn't stopped.
+pub fn still_stopped(pid: u32) -> bool {
+    state(Path::new(&format!("/proc/{pid}"))) == Some('T') && stopped(pid)
+}
+
+/// The state of the process or thread whose directory in `/proc` is `dir`,
+/// as `ps` shows it, such as `T` for stopped, or `None` once it has gone.
+fn state(dir: &Path) -> Option<char> {
+    let stat = fs::read_to_string(dir.join("stat")).ok()?;
+    let (_, after) = stat.rsplit_once(") ")?;
+    after.chars().next()
 }
 
 /// The processes that process `pid` started, from each of its threads, and

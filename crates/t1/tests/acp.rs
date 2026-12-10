@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use extensions::json;
 use t1::client::{Client, LINE_WAIT, at, ended, ps};
 use t1::scratch::Scratch;
-use t1::started::{children, stopped};
+use t1::started::{children, still_stopped, stopped};
 use t1::{guest_binary, os};
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
@@ -101,7 +101,8 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // group, which holds the stopped session's process once `ap acp` has
     // ended, keeps a parent outside it, and isn't orphaned once `timeout`
     // ends too: the kernel sends `SIGCONT` to an orphaned group that holds
-    // a stopped process.
+    // a stopped process. It holds for the rest of this test's process, so
+    // a second test here would adopt this one's processes too.
     // SAFETY: the call takes no pointer.
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let (mut client, pipe) = start(&mut editor);
@@ -112,7 +113,7 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // The client exits with `ap acp`'s status, as a shell gives it.
     let status = client.end();
     let listed = ps(&scratch, false);
-    let held_still = stopped(session);
+    let held_still = still_stopped(session);
     drop(stop);
     assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
     assert!(held_still, "the session's process went on before `ap ps`");

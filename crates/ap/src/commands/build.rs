@@ -357,8 +357,9 @@ impl Reach {
 pub struct Reading {
     /// Each error and warning in line order: those `ap build` gives before
     /// it asks you to approve the grants, fetches, or writes, and a `not
-    /// checked` warning for each thing it didn't read. As `ap build` prints
-    /// no warning of its own once it found an error, neither does this.
+    /// checked` warning for each thing it didn't read. Once it finds an
+    /// error, it gives none of `ap build`'s warnings, as `ap build` prints
+    /// none, but it still gives each `not checked` warning.
     pub findings: Vec<Finding>,
     /// What `ap build` goes on to build from, or `None` when a finding is an
     /// error.
@@ -386,13 +387,17 @@ struct Checked {
 /// as it is, and a remote one from the download cache `cache`, at the
 /// commit the lockfile pins. `~/` is `home`. With `update`, it reads as `ap
 /// update` does, once `ap::lock::Lock::forget` has forgotten what it
-/// resolves again, with the OS image `ap` pins for the tier.
+/// resolves again, with the OS image `ap` pins for the tier. Only `ap
+/// update` reads that way, with [`Reach::All`], because what the lock
+/// forgot would be `not checked`.
 ///
 /// What it doesn't read gets a warning that starts with `not checked:`,
-/// says why, and names `ap build`, which supplies it: a remote source that
-/// the lockfile doesn't pin, or whose commit isn't in the download cache,
-/// and what `reach` doesn't. Each thing gets one, on the first line that
-/// needed it. Reading as `ap build` does gives none, because it fetches
+/// says why, and names `ap build` when the build supplies it: a remote
+/// source that the lockfile doesn't pin, or whose commit isn't in the
+/// download cache, and what `reach` doesn't read. Each thing gets one, on
+/// the first line that needed it. A lockfile that links outside the build
+/// context gets one on the `AGENT` line, which stands for each source it
+/// pins. Reading as `ap build` does gives none, because it fetches
 /// what isn't there, and asks you to approve it. A lockfile that `ap build`
 /// can't read, or that pins an OS image it can't build with, stops it with
 /// the error `ap build` prints.
@@ -407,28 +412,31 @@ pub fn read(
     reach: Reach,
     update: bool,
 ) -> Result<Reading, String> {
-    let error = |error: Error| Finding {
-        line: error.line,
-        level: Level::Error,
-        message: error.message,
-    };
-    let warning = |warning: Error| Finding {
-        line: warning.line,
-        level: Level::Warning,
-        message: warning.message,
+    let found = |level: Level, errors: Vec<Error>| {
+        (errors.into_iter()).map(move |error| Finding {
+            line: error.line,
+            level,
+            message: error.message,
+        })
     };
     let instructions = match agentfile::parse_for(&located.source, ap::adapter::reserved) {
         Ok(instructions) => instructions,
         Err(errors) => {
             return Ok(Reading {
-                findings: errors.into_iter().map(error).collect(),
+                findings: found(Level::Error, errors).collect(),
                 checked: None,
             });
         }
     };
     let context = &located.context;
     let lockfile = located.path.with_file_name("Agentfile.lock");
-    let mut lock = read_lock(&lockfile, context)?;
+    let read = read_lock(&lockfile, context, &reach)?;
+    // A lockfile that links outside the build context, where `reach` doesn't
+    // go, has a `not checked` warning on the `AGENT` line.
+    let unread = read.is_none().then_some(
+        "not checked: Agentfile.lock links outside the build context, so nothing it pins was read",
+    );
+    let mut lock = read.unwrap_or_default();
     let on_disk = lock.sources.clone();
     // The OS image the layers are built with: the one the lock records for
     // the tier, or for `ap update` the one `ap` pins. The lock keeps the
@@ -454,8 +462,12 @@ pub fn read(
         reach,
         unread: Vec::new(),
     };
+    if let Some(unread) = unread {
+        resolved.unread(agent_line(&instructions), unread.to_string());
+    }
     let cached = Cached {
         lock: &lock,
+        unread,
         image: &image,
         cache,
     };
@@ -465,14 +477,14 @@ pub fn read(
         .unwrap_or("");
     let planned = plan(&instructions, &mut resolved, &cached, dir_name);
     let unread = std::mem::take(&mut resolved.unread);
-    let (mut findings, plan) = match planned {
+    let (mut findings, plan): (Vec<Finding>, _) = match planned {
         Ok(mut plan) => {
             let warnings = std::mem::take(&mut plan.warnings);
-            (warnings.into_iter().map(warning).collect(), Some(plan))
+            (found(Level::Warning, warnings).collect(), Some(plan))
         }
-        Err(errors) => (errors.into_iter().map(error).collect::<Vec<_>>(), None),
+        Err(errors) => (found(Level::Error, errors).collect(), None),
     };
-    findings.extend(unread.into_iter().map(warning));
+    findings.extend(found(Level::Warning, unread));
     findings.sort_by_key(|finding| finding.line);
     let checked = plan.map(|plan| Checked {
         instructions,
@@ -693,6 +705,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             None => {
                 let cached = Cached {
                     lock: &lock,
+                    unread: None,
                     image: &image,
                     cache: Some(&cache),
                 };
@@ -1080,6 +1093,9 @@ fn check_rules(
 /// What the lockfile pins, and the download cache that holds it.
 struct Cached<'a> {
     lock: &'a Lock,
+    /// The `not checked` warning of a lockfile that wasn't read, which
+    /// stands for each source it would pin.
+    unread: Option<&'a str>,
     /// The layers of the OS image to build with, lowest first.
     image: &'a [lock::Image],
     /// `None` when there is no place for the cache.
@@ -1087,21 +1103,25 @@ struct Cached<'a> {
 }
 
 /// Reads the lockfile at `path`, shown as it is, through its canonical path
-/// in `context`. A missing lockfile pins nothing.
-fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
+/// in `context`, or `None` when `reach` doesn't read it. A missing lockfile
+/// pins nothing.
+fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<Option<Lock>, String> {
     let shown = path.display();
     let name = path.file_name().unwrap_or_default();
     let host = match HostPath::resolve(&name.to_string_lossy(), context, Path::new("/")) {
         Ok(host) => host,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Lock::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(Lock::default())),
         Err(error) => return Err(format!("ap: {shown}: {error}")),
     };
+    if !reach.path(&host) {
+        return Ok(None);
+    }
     let mut bytes = Vec::new();
     host.open()
         .and_then(|mut file| file.read_to_end(&mut bytes))
         .map_err(|error| format!("ap: {shown}: {error}"))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Lock::read(&text).map_err(|error| {
+    Lock::read(&text).map(Some).map_err(|error| {
         let message = agentfile::printable(&error.message);
         format!("{shown}:{}: {message}", error.line)
     })
@@ -1320,16 +1340,16 @@ fn plan(
                 // approval, and plans again.
                 let Some(locked) = cached.lock.source(repository, reference) else {
                     left_out.get_or_insert(skill.line);
-                    let source = match &remote.reference {
-                        Some(reference) => format!("{repository}@{reference}"),
-                        None => repository.clone(),
-                    };
-                    resolved.unread(
-                        skill.line,
-                        format!(
-                            "not checked: Agentfile.lock doesn't pin {source}. Run `ap build` to fetch it"
+                    let message = match (cached.unread, &remote.reference) {
+                        (Some(unread), _) => unread.to_string(),
+                        (None, Some(reference)) => format!(
+                            "not checked: Agentfile.lock doesn't pin {repository}@{reference}. Run `ap build` to fetch it"
                         ),
-                    );
+                        (None, None) => format!(
+                            "not checked: Agentfile.lock doesn't pin {repository}. Run `ap build` to fetch it"
+                        ),
+                    };
+                    resolved.unread(skill.line, message);
                     continue;
                 };
                 if locked.credentials && !resolved.reach.credentials(repository) {
@@ -2450,9 +2470,41 @@ mod tests {
         assert_eq!(covered, [not_checked(2, &uncached)]);
     }
 
+    /// A lockfile that links outside the build context gives one warning,
+    /// on the `AGENT` line, for itself and for each source it pins, until
+    /// your approval covers where it leads. Then it is read.
+    #[test]
+    fn a_lockfile_that_links_outside_the_context_is_not_checked_once() {
+        let root = scratch("linked-lock");
+        let agentfile = "AGENT claude\n\
+                         SKILL skillful/skills/alpha@main\n\
+                         SKILL skillful/skills/beta@v1\n";
+        let pins = root.join("pins.lock");
+        let lockfile = format!(
+            "SOURCE https://github.com/skillful/skills main refs/heads/main {COMMIT}\n\
+             SOURCE https://github.com/skillful/skills v1 refs/tags/v1 {COMMIT}\n"
+        );
+        fs::write(&pins, lockfile).unwrap();
+        fs::create_dir(root.join("agent")).unwrap();
+        std::os::unix::fs::symlink(&pins, root.join("agent/Agentfile.lock")).unwrap();
+        let unapproved = found(&root, agentfile, None, Reach::Approved(None));
+        let listed = format!("PATH {}\nNETWORK +\nPOLICY +\n", pins.display());
+        let covered = found(&root, agentfile, None, approved(&listed));
+        fs::remove_dir_all(&root).unwrap();
+
+        let why = "Agentfile.lock links outside the build context, so nothing it pins was read";
+        assert_eq!(unapproved, [not_checked(1, why)]);
+        let uncached = format!(
+            "the download cache doesn't hold https://github.com/skillful/skills at {COMMIT}. \
+             Run `ap build` to fetch it"
+        );
+        assert_eq!(covered, [not_checked(2, &uncached)]);
+    }
+
     /// A directory beside the agent's, which holds a file that `SYSTEM` and
-    /// `PROMPT` both name, a directory that `ADD` and `SHARE` both name, and
-    /// the sources of a `SKILL`, an `MCP`, and a `PLUGIN`. It returns the
+    /// `PROMPT` both name, a directory that `ADD` and `SHARE` both name, the
+    /// sources of a `SKILL`, an `MCP`, and a `PLUGIN`, and a lockfile that
+    /// pins nothing. It returns the
     /// directory, and an Agentfile that names each of them by its absolute
     /// path.
     fn outside(root: &Path) -> (PathBuf, String) {
@@ -2468,6 +2520,7 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
         }
         fs::write(outside.join("notes.md"), "Be brief.\n").unwrap();
+        fs::write(outside.join("pins.lock"), "# It pins nothing.\n").unwrap();
         fs::write(outside.join("added/data.txt"), "data\n").unwrap();
         let skill_md = "---\nname: review\ndescription: Reviews a change.\n---\nReview it.\n";
         fs::write(skill.join("SKILL.md"), skill_md).unwrap();
@@ -2519,7 +2572,9 @@ mod tests {
     }
 
     /// What inotify reports opened or read in a directory and each directory
-    /// below it, as they were when it began to watch them.
+    /// below it, as they were when it began to watch them. It leaves out
+    /// directories, which other programs list, such as one that cleans
+    /// `/tmp`, so that it reports only what reading a file opened.
     #[cfg(target_os = "linux")]
     struct Watch {
         events: fs::File,
@@ -2556,14 +2611,11 @@ mod tests {
                 }
                 dirs.insert(watch, dir);
             }
-            let mut watch = Watch { events, dirs };
-            // Walking the directories opened them.
-            watch.opened();
-            watch
+            Watch { events, dirs }
         }
 
-        /// Each path that was opened or read since the last call, once,
-        /// in order.
+        /// Each file that was opened or read since the last call, once, in
+        /// order.
         fn opened(&mut self) -> Vec<PathBuf> {
             let mut opened: Vec<PathBuf> = Vec::new();
             let mut buffer = vec![0u8; 64 << 10];
@@ -2579,11 +2631,11 @@ mod tests {
                 while event.len() >= 16 {
                     let field =
                         |at: usize| u32::from_ne_bytes(event[at..at + 4].try_into().unwrap());
-                    let (watch, len) = (field(0) as i32, field(12) as usize);
+                    let (watch, mask, len) = (field(0) as i32, field(4), field(12) as usize);
                     let name = &event[16..16 + len];
                     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(len)];
                     let path = self.dirs[&watch].join(String::from_utf8_lossy(name).as_ref());
-                    if !opened.contains(&path) {
+                    if mask & libc::IN_ISDIR == 0 && !opened.contains(&path) {
                         opened.push(path);
                     }
                     event = &event[16 + len..];
@@ -2594,29 +2646,41 @@ mod tests {
     }
 
     /// Reading opens nothing outside the build context that no approval
-    /// covers. Once an approval covers each path, reading opens each of
-    /// them, which shows that the watch would have seen it.
+    /// covers, through a line or the lockfile. Once an approval covers each
+    /// path, reading opens a file in each of them, which shows that the
+    /// watch would have seen it.
     #[cfg(target_os = "linux")]
     #[test]
     fn nothing_outside_the_context_is_read_without_its_approval() {
         let root = scratch("unread");
         let (outside, agentfile) = outside(&root);
+        fs::create_dir(root.join("agent")).unwrap();
+        let lockfile = root.join("agent/Agentfile.lock");
+        std::os::unix::fs::symlink(outside.join("pins.lock"), lockfile).unwrap();
         let mut watch = Watch::new(&outside);
         let unapproved = found(&root, &agentfile, None, Reach::Approved(None));
         let opened_unapproved = watch.opened();
         let o = outside.display();
         let every = approved(&format!(
             "PATH {o}/notes.md\nPATH {o}/added\nPATH {o}/skills\nPATH {o}/mcp\n\
-             PATH {o}/plugins\nNETWORK +\nPOLICY +\n"
+             PATH {o}/plugins\nPATH {o}/pins.lock\nNETWORK +\nPOLICY +\n"
         ));
         let covered = found(&root, &agentfile, None, every);
         let opened_covered = watch.opened();
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(opened_unapproved, Vec::<PathBuf>::new());
-        assert_eq!(unapproved.len(), 5, "{unapproved:?}");
+        assert_eq!(unapproved.len(), 6, "{unapproved:?}");
         assert_eq!(covered, [], "{covered:?}");
-        for name in ["notes.md", "added", "skills", "mcp", "plugins"] {
+        let read = [
+            "notes.md",
+            "added/data.txt",
+            "skills/review/SKILL.md",
+            "mcp/.mcp.json",
+            "plugins/.claude-plugin/plugin.json",
+            "pins.lock",
+        ];
+        for name in read {
             let path = outside.join(name);
             assert!(
                 opened_covered.contains(&path),

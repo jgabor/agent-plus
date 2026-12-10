@@ -310,7 +310,6 @@ fn any_path_passes_without_asking_github() {
         "SPEC.md",
         "AGENTS.md",
         "HARNESS.md",
-        "harness/waived.txt",
         "harness/journey.toml",
         "harness/budgets.toml",
         "harness/tasks/nightly.md",

@@ -11,8 +11,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub const WAIVERS: &str = "harness/waived.txt";
-
 /// A SPEC.md heading, and a unit's text under it.
 pub type Sentence = (String, String);
 
@@ -119,15 +117,6 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
     // T2 check proves would leave the score whenever T2 doesn't run.
     let mut in_t2: HashMap<Sentence, (String, usize)> = HashMap::new();
     let mut elsewhere = HashSet::new();
-    for (line, sentence) in read_waivers(root)? {
-        if !units.contains(&sentence) {
-            findings.push(format!(
-                "{WAIVERS}:{line}: no such sentence under `{}` in SPEC.md: {}. Match the waiver to SPEC.md, or remove it",
-                sentence.0, sentence.1
-            ));
-        }
-        promises.remove(&sentence);
-    }
     for package in workspace::packages(root)? {
         if package.name == "xtask" {
             continue;
@@ -294,39 +283,6 @@ fn command_findings(root: &Path, spec: &str) -> Result<Vec<String>, Problem> {
         }
     }
     Ok(findings)
-}
-
-/// Each waived sentence, with its line number. A missing file waives nothing.
-fn read_waivers(root: &Path) -> Result<Vec<(usize, Sentence)>, Problem> {
-    match fs::read_to_string(root.join(WAIVERS)) {
-        Ok(text) => waivers_in(&text).map_err(Problem),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(Problem(format!("couldn't read {WAIVERS}: {e}"))),
-    }
-}
-
-/// Each sentence that `text`, as `harness/waived.txt`, waives, with its line
-/// number.
-pub fn waivers_in(text: &str) -> Result<Vec<(usize, Sentence)>, String> {
-    let mut waivers = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.splitn(3, '\t');
-        match (fields.next(), fields.next(), fields.next()) {
-            (Some(heading), Some(unit), Some(reason)) if !reason.trim().is_empty() => {
-                waivers.push((index + 1, (heading.to_string(), unit.to_string())));
-            }
-            _ => {
-                return Err(format!(
-                    "{WAIVERS}:{}: expected `<heading><TAB><unit><TAB><reason>`, got `{line}`",
-                    index + 1
-                ));
-            }
-        }
-    }
-    Ok(waivers)
 }
 
 /// Each sentence quoted by a check in this source, once per check.

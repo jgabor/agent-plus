@@ -95,7 +95,7 @@ nightly job: main -> slow tiers -> report, or a revert PR
 | Work queue, claims, and progress | GitHub issues, labels, and status comments |
 | Work in flight | Pushed branches |
 | Scores and budgets over time | `harness/ledger/` |
-| Waived sentences | `harness/waived.txt` |
+| Waived sentences | A comment beside each in `SPEC.md` |
 | Journey and milestone definitions | `harness/journey.toml` |
 | Budget targets and bands | `harness/budgets.toml` |
 | Audited build scripts | `harness/build-scripts.txt` |
@@ -156,13 +156,11 @@ fn missing_src_fails() { /* ... */ }
   a T1 guest is allowed, because it isn't linked into the test.
 - Check function names are unique within a package, which is how a test result
   maps back to its check.
-- A sentence that claims no behavior is waived, by a waiver beside it, whose
-  kind says why, or by a line of `harness/waived.txt`, with a reason. Either
-  one waives it. The gate fails a waiver that isn't directly before a
-  sentence or that cuts one in two, a second waiver beside one sentence, a
-  kind that isn't on the list, and a waiver at the start of a line with text
-  after it, which GitHub shows as raw HTML. It fails a line of
-  `harness/waived.txt` that matches no unit, and a check that quotes a waived
+- A sentence that claims no behavior has a waiver beside it, whose kind says
+  why. The gate fails a waiver that isn't directly before a sentence or that
+  cuts one in two, a second waiver beside one sentence, a kind that isn't on
+  the list, and a waiver at the start of a line with text after it, which
+  GitHub shows as raw HTML. It also fails a check that quotes a waived
   sentence.
 - A PR shows each new check failing before the change that makes it pass. This
   is evidence for the reviewer, not something a program can check.
@@ -420,15 +418,16 @@ A link with a scheme, such as `https:`, leaves the repository, so it isn't
 checked. It prints each finding on stderr, then `pass docs` or `fail docs`.
 
 **Spec findings first.** Before the tests, the gate checks what in its
-`spec` check needs no test result: a quote or a waiver that matches no
-sentence, a check of a waived sentence, a spec comment that isn't above a
-test, a check's name used twice in its package, and the commands that
-SPEC.md, the milestones, and the README must agree on. On such a finding it
-prints `fail spec` and stops, and starts no test, so `merge` and `prepare`
-stop there too. The nightly job then fails `t2`, which didn't run, and
-writes no roadmap. Otherwise the `spec` check runs after the tests, for a
-promise that a `t2` check quotes and no passing check in another tier
-proves. `cargo xtask spec` reports the same findings in seconds.
+`spec` check needs no test result: a quote that matches no sentence, a
+waiver out of place or of a kind not on the list, a check of a waived
+sentence, a spec comment that isn't above a test, a check's name used twice
+in its package, and the commands that SPEC.md, the milestones, and the
+README must agree on. On such a finding it prints `fail spec` and stops,
+and starts no test, so `merge` and `prepare` stop there too. The nightly
+job then fails `t2`, which didn't run, and writes no roadmap. Otherwise
+the `spec` check runs after the tests, for a promise that a `t2` check
+quotes and no passing check in another tier proves. `cargo xtask spec`
+reports the same findings in seconds.
 
 **Pins first.** The tests start with the check that a published layer's pin
 holds what the tree builds: that the compositor's layer, which
@@ -663,9 +662,8 @@ Files outside any single lane follow these rules:
 
 | File | Rule |
 |---|---|
-| `SPEC.md` | A new sentence merges with its check. A rewrite waits for the owner |
+| `SPEC.md` | A new sentence merges with its check. A rewrite or a new waiver waits for the owner |
 | `harness/ledger/` | One new file per merge |
-| `harness/waived.txt` | A new waiver waits for the owner. Union merge through `.gitattributes` |
 | `harness/journey/` | Step scripts, which any PR may change |
 | `Cargo.lock` | Regenerated on rebase. A new dependency gets its own PR, and that PR's ledger record is its cost |
 
@@ -682,10 +680,9 @@ security boundary. A PR waits when it:
   to reach them.
 - changes or removes a SPEC.md unit that `main` has. A unit ignores
   whitespace, so a reflowed paragraph doesn't wait.
-- waives a SPEC.md unit that `main` has as a promise, or doesn't have, by a
-  waiver beside it or a line of `harness/waived.txt`. A waiver leaves its
-  sentence's text as it was, so this is a reason of its own, and `merge`
-  names the sentence, and the waiver's kind or `harness/waived.txt`.
+- waives a SPEC.md unit that `main` has as a promise, or doesn't have. A
+  waiver leaves its sentence's text as it was, so this is a reason of its
+  own, and `merge` names the sentence and its kind.
 - raises a target or a band in `harness/budgets.toml`, or removes a budget.
 - adds a line to `harness/build-scripts.txt`.
 - lowers the number of `#[test]` functions under `xtask/`. They are counted,
@@ -798,10 +795,9 @@ The kind is one of these:
 | `vendor` | Describes another product, not `ap` |
 | `why` | Gives a reason, or records where `ap` departs from a standard |
 
-`harness/waived.txt` waives a sentence too, with one waiver per line,
-`<heading><TAB><unit><TAB><reason>`. `harness/build-scripts.txt` holds one
-audited package per line, `<name> <version> <reason>`. Lines starting with `#`
-are comments. A missing file lists nothing.
+`harness/build-scripts.txt` holds one audited package per line,
+`<name> <version> <reason>`. Lines starting with `#` are comments. A missing
+file lists nothing.
 
 ### Ledger record
 

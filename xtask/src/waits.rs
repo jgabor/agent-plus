@@ -8,8 +8,8 @@
 
 use crate::accepts::{self, Budget};
 use crate::forge::OpenIssue;
-use crate::score::{Sentence, WAIVERS};
-use crate::{Problem, base, score, spec};
+use crate::score::Sentence;
+use crate::{Problem, base, spec};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -85,7 +85,7 @@ pub fn reasons(
     let changed: Vec<&str> = listing.split('\0').filter(|p| !p.is_empty()).collect();
     let touched = |path: &str| changed.contains(&path);
     let mut reasons = actions.to_vec();
-    if touched(SPEC) || touched(WAIVERS) {
+    if touched(SPEC) {
         reasons.extend(spec_changes(root, commit, head)?);
     }
     if touched(BUDGETS) {
@@ -195,7 +195,7 @@ fn spec_changes(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Pr
     let (before, after) = (waived_units(root, commit)?, waived_units(root, head)?);
     let kept: HashSet<&Sentence> = after.iter().map(|(unit, _)| unit).collect();
     let waived: HashSet<&Sentence> = (before.iter())
-        .filter(|(_, how)| how.is_some())
+        .filter(|(_, kind)| kind.is_some())
         .map(|(unit, _)| unit)
         .collect();
     let mut reasons: Vec<String> = (before.iter())
@@ -204,38 +204,25 @@ fn spec_changes(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Pr
             format!("it changes or removes this sentence of SPEC.md under `{heading}`: {text}")
         })
         .collect();
-    for (unit, how) in &after {
-        if let Some(how) = how
+    for (unit, kind) in &after {
+        if let Some(kind) = kind
             && !waived.contains(unit)
         {
             let (heading, text) = unit;
             reasons.push(format!(
-                "it waives this sentence of SPEC.md under `{heading}` {how}: {text}"
+                "it waives this sentence of SPEC.md under `{heading}` as `{kind}`: {text}"
             ));
         }
     }
     Ok(reasons)
 }
 
-/// Each unit of SPEC.md at `at`, and how it is waived, if it is: as the kind
-/// of the waiver beside it, or in `harness/waived.txt`.
-fn waived_units(root: &Path, at: &str) -> Result<Vec<(Sentence, Option<String>)>, Problem> {
+/// Each unit of SPEC.md at `at`, and the kind of the waiver beside it, if it
+/// has one.
+fn waived_units(root: &Path, at: &str) -> Result<Vec<(Sentence, Option<&'static str>)>, Problem> {
     let text = file_at(root, at, SPEC)?.unwrap_or_default();
     let extracted = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md at {at}: {e}")))?;
-    let listed = file_at(root, at, WAIVERS)?.unwrap_or_default();
-    let listed: HashSet<Sentence> = (score::waivers_in(&listed))
-        .map_err(|e| Problem(format!("at {at}, {e}")))?
-        .into_iter()
-        .map(|(_, unit)| unit)
-        .collect();
-    let units = extracted.units.into_iter().map(|unit| {
-        let sentence = (unit.heading, unit.text);
-        let how = match unit.waived {
-            Some(kind) => Some(format!("as `{kind}`")),
-            None => listed.contains(&sentence).then(|| format!("in {WAIVERS}")),
-        };
-        (sentence, how)
-    });
+    let units = (extracted.units.into_iter()).map(|unit| ((unit.heading, unit.text), unit.waived));
     Ok(units.collect())
 }
 

@@ -187,6 +187,87 @@ fn ap_ps_shows_the_ports_an_active_run_forwards() {
     );
 }
 
+// spec(ap ps): A run that another agent called shows the name of the run that called it, in a column `CALLER` before `PORTS`, which appears only when a run it lists was called.
+// spec(ap ps): A run that no agent called shows `-` there.
+// spec(ap ps): The status shows in a column `STATUS` before `CALLER`.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_ps_shows_the_run_that_called_each_run_another_agent_called() {
+    let scratch = Scratch::new("caller");
+    let runs = Runs::new(&scratch.store);
+    let ps = |args: &[&str]| {
+        let output = scratch.ap(args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let (first, _first_record, _first_socket) = scratch.run("notes", 1_794_567_729 * SECOND);
+    // A finished run that the first run called keeps its caller, but `ap ps`
+    // doesn't list it.
+    let finished = runs.create("web", 1_794_567_810 * SECOND).unwrap().name;
+    let chain = std::slice::from_ref(&first);
+    store::record_chain(&runs.appending(&finished).unwrap(), chain).unwrap();
+    runs.create_log(&finished).unwrap();
+    store::record_exit(&runs.hold(&finished).unwrap(), 0).unwrap();
+    assert_eq!(
+        ps(&["ps"]),
+        format!(
+            "NAME      AGENT  STARTED\n\
+             {first}  notes  2026-11-13T11:02:09Z\n"
+        )
+    );
+
+    // The first run called the second, and the second called the third.
+    let (second, _second_record, _second_socket) =
+        scratch.run("review-bot", 1_794_567_790 * SECOND);
+    store::record_chain(&runs.appending(&second).unwrap(), chain).unwrap();
+    let (third, _third_record, _third_socket) = scratch.run("web", 1_794_567_800 * SECOND);
+    let chain = [first.clone(), second.clone()];
+    store::record_chain(&runs.appending(&third).unwrap(), &chain).unwrap();
+    assert_eq!(
+        ps(&["ps"]),
+        format!(
+            "NAME      AGENT       STARTED               CALLER\n\
+             {third}  web         2026-11-13T11:03:20Z  {second}\n\
+             {second}  review-bot  2026-11-13T11:03:10Z  {first}\n\
+             {first}  notes       2026-11-13T11:02:09Z  -\n"
+        )
+    );
+    assert_eq!(
+        ps(&["ps", "-a"]),
+        format!(
+            "NAME      AGENT       STARTED               STATUS    CALLER\n\
+             {finished}  web         2026-11-13T11:03:30Z  exited 0  {first}\n\
+             {third}  web         2026-11-13T11:03:20Z  running   {second}\n\
+             {second}  review-bot  2026-11-13T11:03:10Z  running   {first}\n\
+             {first}  notes       2026-11-13T11:02:09Z  running   -\n"
+        )
+    );
+
+    let forward = |host, guest| store::Forward { host, guest };
+    store::record_ports(&runs.appending(&first).unwrap(), &[forward(5174, 5173)]).unwrap();
+    store::record_ports(&runs.appending(&third).unwrap(), &[forward(9000, 8080)]).unwrap();
+    assert_eq!(
+        ps(&["ps"]),
+        format!(
+            "NAME      AGENT       STARTED               CALLER    PORTS\n\
+             {third}  web         2026-11-13T11:03:20Z  {second}  127.0.0.1:9000->8080\n\
+             {second}  review-bot  2026-11-13T11:03:10Z  {first}\n\
+             {first}  notes       2026-11-13T11:02:09Z  -         127.0.0.1:5174->5173\n"
+        )
+    );
+    assert_eq!(
+        ps(&["ps", "-a"]),
+        format!(
+            "NAME      AGENT       STARTED               STATUS    CALLER    PORTS\n\
+             {finished}  web         2026-11-13T11:03:30Z  exited 0  {first}\n\
+             {third}  web         2026-11-13T11:03:20Z  running   {second}  127.0.0.1:9000->8080\n\
+             {second}  review-bot  2026-11-13T11:03:10Z  running   {first}\n\
+             {first}  notes       2026-11-13T11:02:09Z  running   -         127.0.0.1:5174->5173\n"
+        )
+    );
+}
+
 #[test]
 fn other_arguments_print_usage() {
     let scratch = Scratch::new("arguments");

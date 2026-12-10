@@ -6,19 +6,15 @@
 #![cfg(target_os = "linux")]
 
 use extensions::json::{self, Value};
-use std::process::Output;
 use std::time::Duration;
 use t1::os;
 use t1::scratch::{Run, Scratch};
+use t1::server::{answer, ask, post};
 
 /// How long `ap build`, `ap run`, or `ap exec` may take before `timeout`
 /// stops it, and the VM it holds with it. A guard against a hang, far past
 /// the seconds a run takes.
 const TIMEOUT: Duration = Duration::from_secs(180);
-
-/// What the guest runs to send its first argument to the server, and print
-/// the answer, which ends when the server closes the connection.
-const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 && cat <&3";
 
 const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
 
@@ -39,36 +35,6 @@ fn scratch(test: &str) -> Scratch {
 /// An agent with `policy`, whose fake harness reports, then sleeps.
 fn agentfile(policy: &str) -> String {
     format!("AGENT claude:0.0.0\nOS minimal\nNETWORK -\n{policy}ENV FAKE_HARNESS_SLEEP 300\n")
-}
-
-/// A request to the server with `body` and the header lines in `headers`,
-/// after which it closes the connection.
-fn post(headers: &str, body: &str) -> String {
-    format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\n{headers}Content-Type: application/json\r\n\
-         Accept: application/json, text/event-stream\r\nConnection: close\r\n\
-         Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-}
-
-/// Sends `request` to the server from inside the run `name`.
-fn ask(scratch: &Scratch, name: &str, request: &str) -> Output {
-    scratch.ap(&["exec", name, "bash", "-c", ASK, "bash", request])
-}
-
-/// An answer's status, and its body as JSON, or `Null` if it has none.
-fn answer(asked: &Output) -> (u16, Value) {
-    let text = String::from_utf8_lossy(&asked.stdout);
-    let stderr = String::from_utf8_lossy(&asked.stderr);
-    assert_eq!(asked.status.code(), Some(0), "{text}\n{stderr}");
-    let (head, body) = text.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    let body = match head.contains("application/json") {
-        true => json::parse(body).unwrap_or_else(|| panic!("{text}")),
-        false => Value::Null,
-    };
-    (status, body)
 }
 
 /// The arguments the harness started with, as its report gives them.
@@ -124,9 +90,9 @@ fn a_run_whose_policy_allows_an_agent_serves_the_tools_that_call_one() {
 }
 
 /// The harness finds the server in the file that the adapter writes, and
-/// `ap` refuses each call until it can make one.
+/// `ap` answers its call: `helper` isn't in the store, so it lists no agent.
 #[test]
-fn the_fake_harness_calls_list_agents_from_its_prompt_and_ap_refuses_it_for_now() {
+fn the_fake_harness_calls_list_agents_from_its_prompt_and_ap_answers_it() {
     let scratch = scratch("harness");
     scratch.build(
         "caller",
@@ -135,13 +101,10 @@ fn the_fake_harness_calls_list_agents_from_its_prompt_and_ap_refuses_it_for_now(
     let run = scratch.ap(&["run", "caller", "-p", "call ap list_agents {}"]);
     let stdout = String::from_utf8_lossy(&run.stdout);
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert_eq!(run.status.code(), Some(0), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains(
-            "fake-harness: the tool list_agents of the MCP server ap failed: \
-             ap can't call an agent yet"
-        ),
-        "{stderr}"
+        stdout.contains(r#"called ap list_agents {"content":[{"type":"text","text":"[]"}]}"#),
+        "{stdout}\n{stderr}"
     );
 }
 

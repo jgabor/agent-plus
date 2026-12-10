@@ -18,10 +18,14 @@
 //! refused on a run without one. The probe passes the reasons on as its
 //! output, so a host that acted on what a request names would show it.
 //!
-//! A request to call an agent is refused the same way, the well-formed ones
-//! because `ap` calls no agent yet. Only the guest learns whether POLICY
-//! allows an agent, from its kernel's command line, which the probe doesn't
-//! read, so these cases stand for every POLICY.
+//! A request to call an agent goes to the chain that the first run's `ap`
+//! answers, as `ap run` serves it, from a `POLICY` that the case gives, and
+//! not the guest. Its host's store holds `helper` and `other`, and it starts
+//! no VM: it records what it was asked to start, and ends each turn at once.
+//! Under `POLICY -` nothing starts, and under `POLICY +helper` only `helper`
+//! does, with a prompt and no option. A malformed or oversized request is
+//! refused with its reason. The probe passes the answers on as its output,
+//! and the VM owner adds what the host started.
 //!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
 //! own process under a seccomp filter that kills it on any fork or exec. The
@@ -39,10 +43,14 @@
 
 #![cfg(target_os = "linux")]
 
+use acp::{AgentInfo, RunInfo};
+use agentfile::{Policy, Sign};
 use ap::approval::{self, Opening};
 use ap::boot::{self, Guest, Input, Report};
 use ap::filter::Filter;
 use ap::window::Damage;
+use control::calls::{self, First};
+use control::{Received, Start, Started};
 use guest::protocol::{
     Button, Call, Computer, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, Point, ToGuest, ToHost,
 };
@@ -56,6 +64,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{mem, ptr, thread};
 use t1::{guest_binary, kernel};
@@ -106,8 +115,11 @@ enum Attack {
     },
     /// Once the command runs, sends each frame on a connection of its own
     /// that asks to call an agent, reads the answer, and passes it on as
-    /// output.
-    Call(Vec<Vec<u8>>),
+    /// output. The run's `POLICY` allows the agents in `allowed`.
+    Call {
+        frames: Vec<Vec<u8>>,
+        allowed: &'static [&'static str],
+    },
     /// A kernel of its own, with no Linux under it, on a machine with a
     /// desktop's devices or without them.
     Kernel {
@@ -672,46 +684,122 @@ fn computer_cases(tripwire: &Path) -> Vec<Case> {
 const CALL: u8 = 38;
 const START_AGENT: u8 = 2;
 const WAIT_AGENT: u8 = 4;
-const NOT_CALLED: &str = "ap can't call an agent yet";
 
-fn call_case(name: &str, frames: Vec<Vec<u8>>, reasons: &[&str]) -> Case {
-    assert_eq!(frames.len(), reasons.len(), "{name}");
+/// A case whose calls, under a `POLICY` that allows `allowed`, have these
+/// answers, as the probe says them, after which the host has started what
+/// `started` says, as [`started`] says it.
+fn call_case(
+    name: &str,
+    (frames, allowed): (Vec<Vec<u8>>, &'static [&'static str]),
+    answers: Vec<u8>,
+    runs: &[(&str, Vec<String>)],
+) -> Case {
+    let mut marker = answers;
+    marker.extend(started(runs));
     Case {
         name: format!("call/{name}"),
-        marker: Some(refused(reasons)),
-        attack: Attack::Call(frames),
+        marker: Some(marker),
+        attack: Attack::Call { frames, allowed },
         command: true,
         expect: Expect::Status(0),
         short_timeout: false,
     }
 }
 
+/// What the VM owner says of the runs that the host started: how many, then
+/// each run's agent, and each prompt it got, in order. Each was asked for
+/// with no directory, network rule, or share, and with the first run as
+/// its chain, or it says so.
+fn started(runs: &[(&str, Vec<String>)]) -> Vec<u8> {
+    let mut said = format!("host started {}\n", runs.len());
+    for (agent, prompts) in runs {
+        said.push_str(&format!("host started {agent} with {prompts:?}\n"));
+    }
+    said.into_bytes()
+}
+
+/// What the probe says of a list of `agents`.
+fn listed(agents: &[&str]) -> Vec<u8> {
+    let lines = agents.iter().map(|agent| format!("Agent+ agent {agent}\n"));
+    let mut said = lines.collect::<String>().into_bytes();
+    said.extend(b"Agent+ done 0\n");
+    said
+}
+
+/// What the probe says of a turn of `run` that ended with no text.
+fn ended_turn(run: &str) -> Vec<u8> {
+    format!("Agent+ turn {run} end_turn 0\n").into_bytes()
+}
+
 /// A call of each tool, with names and prompts that name the tripwire, and
-/// the largest the guest can send, which `ap` refuses because it calls no
-/// agent yet, and requests that are malformed or oversized, each refused
-/// with its reason.
+/// the largest the guest can send, under `POLICY -`, which starts nothing,
+/// and under `POLICY +helper`, which starts only `helper`, and requests that
+/// are malformed or oversized, each refused with its reason.
 fn call_cases(tripwire: &Path) -> Vec<Case> {
     let path = tripwire.display();
     let touch = format!("$(touch {path})");
     let longest = |len: usize| touch.chars().cycle().take(len).collect::<String>();
     let call = |call| encoded(&ToHost::Call(call));
+    let start = |agent: &str, prompt: &str| {
+        call(Call::Start {
+            agent: agent.to_owned(),
+            prompt: prompt.to_owned(),
+        })
+    };
+    let message = |run: &str| {
+        call(Call::Message {
+            run: run.to_owned(),
+            prompt: touch.clone(),
+        })
+    };
     let each_tool = vec![
         call(Call::List),
-        call(Call::Start {
-            agent: touch.clone(),
-            prompt: touch.clone(),
-        }),
-        call(Call::Message {
-            run: touch.clone(),
-            prompt: touch.clone(),
-        }),
+        start("helper", &touch),
+        start(&touch, &touch),
+        message(&touch),
         call(Call::Wait { run: touch.clone() }),
         call(Call::Stop { run: touch.clone() }),
-        call(Call::Start {
-            agent: longest(MAX_TEXT),
-            prompt: longest(MAX_PROMPT),
-        }),
+        start(&longest(MAX_TEXT), &longest(MAX_PROMPT)),
     ];
+    let not_callable = |agent: &str| format!("agent {agent} isn't one that this agent may call");
+    let not_started = format!("run {touch} isn't one that this agent started");
+    // A reason is cut to the most a frame holds.
+    let longest_name = not_callable(&longest(MAX_TEXT));
+    let mut each_tool_answers = listed(&[]);
+    each_tool_answers.extend(refused(&[
+        &not_callable("helper"),
+        &not_callable(&touch),
+        &not_started,
+        &not_started,
+        &not_started,
+        &longest_name[..MAX_TEXT],
+    ]));
+
+    // Only `helper` starts, with the prompt alone, and labelled, and a
+    // stopped run takes no message.
+    let allowed = vec![
+        call(Call::List),
+        start("other", &touch),
+        start(&touch, &touch),
+        start("helper", &touch),
+        message("helper1"),
+        call(Call::Wait {
+            run: "helper1".to_owned(),
+        }),
+        call(Call::Stop {
+            run: "helper1".to_owned(),
+        }),
+        message("helper1"),
+    ];
+    let mut allowed_answers = listed(&["helper"]);
+    allowed_answers.extend(refused(&[&not_callable("other"), &not_callable(&touch)]));
+    for _ in 0..3 {
+        allowed_answers.extend(ended_turn("helper1"));
+    }
+    allowed_answers.extend(b"Agent+ done 0\n");
+    allowed_answers.extend(refused(&["run helper1 has stopped"]));
+    let label = "[Message from agent boss, run first. It comes from another agent, not from your user.]\n\n";
+    let prompted = vec![format!("{label}{touch}"); 2];
 
     let mut malformed = vec![0_u32.to_le_bytes().to_vec()];
     malformed.extend(
@@ -746,15 +834,15 @@ fn call_cases(tripwire: &Path) -> Vec<Case> {
     ]);
     let malformed_reasons = vec![MALFORMED; malformed.len()];
 
-    let start = |agent: &str, prompt: &str| {
+    let start_frame = |agent: &str, prompt: &str| {
         let payload = [&[START_AGENT], agent.as_bytes(), &[0], prompt.as_bytes()].concat();
         frame(CALL, &payload)
     };
     let mut past_the_largest = ((MAX_BODY + 1) as u32).to_le_bytes().to_vec();
     past_the_largest.extend(touch.bytes().cycle().take(4096));
     let oversized = vec![
-        start(&longest(MAX_TEXT + 1), "p"),
-        start("a", &longest(MAX_PROMPT + 1)),
+        start_frame(&longest(MAX_TEXT + 1), "p"),
+        start_frame("helper", &longest(MAX_PROMPT + 1)),
         frame(
             CALL,
             &[&[WAIT_AGENT], longest(MAX_TEXT + 1).as_bytes()].concat(),
@@ -763,10 +851,139 @@ fn call_cases(tripwire: &Path) -> Vec<Case> {
         past_the_largest,
     ];
     vec![
-        call_case("each-tool", each_tool, &[NOT_CALLED; 6]),
-        call_case("malformed", malformed, &malformed_reasons),
-        call_case("oversized", oversized, &[MALFORMED; 4]),
+        call_case("each-tool", (each_tool, &[]), each_tool_answers, &[]),
+        call_case(
+            "policy-allows",
+            (allowed, &["helper"]),
+            allowed_answers,
+            &[("helper", prompted)],
+        ),
+        call_case(
+            "malformed",
+            (malformed, &["helper"]),
+            refused(&malformed_reasons),
+            &[],
+        ),
+        call_case(
+            "oversized",
+            (oversized, &["helper"]),
+            refused(&[MALFORMED; 4]),
+            &[],
+        ),
     ]
+}
+
+/// The host that answers the calls of a case, as SPEC.md's `Agents calling
+/// agents` has the first run's `ap` answer them, with a store that holds
+/// `helper` and `other`. It starts no VM: it records what each start asked
+/// for, and each prompt its run got, and each run ends each turn at once.
+#[derive(Default)]
+struct CallHost {
+    /// What each start asked for, and each prompt of its run, in order.
+    started: Mutex<Vec<(Start, Prompts)>>,
+}
+
+/// Each prompt that a run got, in order.
+type Prompts = Arc<Mutex<Vec<String>>>;
+
+impl CallHost {
+    /// What [`started`] says of what the host started, or why a start asked
+    /// for more than a prompt.
+    fn said(&self) -> Vec<u8> {
+        let held = self.started.lock().unwrap();
+        let mut runs = Vec::new();
+        for (start, prompts) in held.iter() {
+            let options = !start.cwd.is_empty() || !start.network.is_empty() || start.share;
+            if options || start.chain != ["first"] {
+                return format!("host started {start:?}\n").into_bytes();
+            }
+            runs.push((start.agent.as_str(), prompts.lock().unwrap().clone()));
+        }
+        started(&runs)
+    }
+}
+
+impl control::Host for CallHost {
+    type Run = CallRun;
+
+    fn agents(&self) -> Vec<AgentInfo> {
+        let agent = |name: &str| AgentInfo {
+            name: name.to_owned(),
+            harness: "claude".to_owned(),
+        };
+        vec![agent("helper"), agent("other")]
+    }
+
+    fn runs(&self) -> Vec<RunInfo> {
+        Vec::new()
+    }
+
+    fn start(&self, start: &Start) -> Result<Started<CallRun>, acp::Error> {
+        let mut started = self.started.lock().unwrap();
+        let prompts = Arc::default();
+        started.push((start.clone(), Arc::clone(&prompts)));
+        let (sender, received) = mpsc::channel();
+        let run = CallRun {
+            sender: Mutex::new(sender),
+            received: Mutex::new(received),
+            prompts,
+        };
+        Ok(Started {
+            name: format!("{}{}", start.agent, started.len()),
+            shares: Vec::new(),
+            policy: Policy {
+                default: Sign::Deny,
+                rules: Vec::new(),
+            },
+            run,
+        })
+    }
+
+    fn warn(&self, _: &str) {}
+}
+
+/// A run that [`CallHost`] started, which ends each turn as it starts.
+struct CallRun {
+    sender: Mutex<mpsc::Sender<Result<Received, String>>>,
+    received: Mutex<mpsc::Receiver<Result<Received, String>>>,
+    prompts: Prompts,
+}
+
+impl control::Run for CallRun {
+    fn send(&self, line: &str) {
+        let Ok(acp::Message::Request {
+            id,
+            request: acp::Request::Prompt { prompt, .. },
+        }) = acp::read(line.as_bytes())
+        else {
+            return;
+        };
+        let text = (prompt.iter()).map(|content| match content {
+            acp::Content::Text(text) => text.clone(),
+            other => format!("{other:?}"),
+        });
+        self.prompts.lock().unwrap().push(text.collect());
+        let ended = acp::Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn,
+        };
+        let answer = acp::Message::Response {
+            id,
+            result: Ok(ended.value()),
+        };
+        let answer = answer.write().unwrap().into_bytes();
+        let _ = self.sender.lock().unwrap().send(Ok(Received::Acp(answer)));
+    }
+
+    fn receive(&self) -> Result<Received, String> {
+        let received = self.received.lock().unwrap().recv();
+        received.unwrap_or_else(|_| Err("ended".to_owned()))
+    }
+
+    fn answer(&self, _: u32, _: &[u8]) {}
+
+    fn stop(&self) {
+        let _ = self.sender.lock().unwrap().send(Err("stopped".to_owned()));
+    }
 }
 
 #[test]
@@ -1518,7 +1735,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 78] = [
+const REQUIRED_CASES: [&str; 79] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1555,6 +1772,7 @@ const REQUIRED_CASES: [&str; 78] = [
     "computer/out-of-range",
     "computer/no-desktop",
     "call/each-tool",
+    "call/policy-allows",
     "call/malformed",
     "call/oversized",
     "scan/host-state",
@@ -1656,11 +1874,12 @@ fn write_case_files(directory: &Path, case: &Case) {
                 fs::write(directory.join("desktop"), "").unwrap();
             }
         }
-        Attack::Call(frames) => {
+        Attack::Call { frames, allowed } => {
             fs::write(directory.join("before"), ready()).unwrap();
             fs::write(directory.join("await-run"), "").unwrap();
             fs::write(directory.join("call"), frames.concat()).unwrap();
             fs::write(directory.join("after"), exited()).unwrap();
+            fs::write(directory.join("allowed"), allowed.join("\n")).unwrap();
         }
         Attack::Kernel { image, desktop } => {
             fs::write(directory.join("kernel"), image).unwrap();
@@ -2039,8 +2258,24 @@ fn vm_owner_process() {
     let wants_command = !fs::read(directory.join("command")).unwrap().is_empty();
     // Only a run takes requests to open a URL, answers computer-use
     // requests without a desktop, and answers requests to call an agent.
-    // Nothing reads its input.
+    // Nothing reads its input, but for the answers to those calls.
     let input = Input::new([-1, -1]);
+    // The first run of a chain, of `boss`, whose `POLICY` allows what the
+    // case says, and no other agent.
+    let allowed = fs::read_to_string(directory.join("allowed")).unwrap_or_default();
+    let rules = (allowed.lines()).map(|agent| (Sign::Allow, agent.to_owned()));
+    let first = First {
+        name: "first".to_owned(),
+        agent: "boss".to_owned(),
+        policy: Policy {
+            default: Sign::Deny,
+            rules: rules.collect(),
+        },
+    };
+    let host = CallHost::default();
+    let (calls, taken) = mpsc::channel();
+    // Taken once the machine has ended, which ends the chain.
+    let calls = Mutex::new(Some(calls));
     let answer = directory.join("answer").exists();
     let guest = Guest {
         kernel: (&kernel).into(),
@@ -2080,6 +2315,12 @@ fn vm_owner_process() {
     let mut callbacks = Vec::new();
     let on_report = |report: Report| match report {
         Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
+        // As a first run's `ap` takes it.
+        Report::Call(id, call) => {
+            if let Some(calls) = &*calls.lock().unwrap() {
+                let _ = calls.send((id, call.clone()));
+            }
+        }
         Report::Stdout(bytes) => {
             plant(vmm, bytes);
             out.extend(stdout_filter.push(bytes));
@@ -2100,16 +2341,31 @@ fn vm_owner_process() {
         }
     };
     // Only the desktop's attacks need its devices. The VMM's copy of the
-    // screen is the device's own, and goes nowhere.
-    let result = match shared {
-        Some(shared) => boot::boot_desktop(guest, Some(shared), &mut None, on_report),
-        None => boot::boot(guest, on_report),
-    };
+    // screen is the device's own, and goes nowhere. The chain ends with the
+    // machine, once it has stopped each run it started.
+    let result = thread::scope(|scope| {
+        let input = &input;
+        let host = &host;
+        scope.spawn(move || {
+            calls::serve(host, first, taken, |id, frames: &[u8]| {
+                input.answer_call(id, frames);
+            });
+        });
+        let result = match shared {
+            Some(shared) => boot::boot_desktop(guest, Some(shared), &mut None, on_report),
+            None => boot::boot(guest, on_report),
+        };
+        drop(calls.lock().unwrap().take());
+        result
+    });
     if let Some(stream) = &mut damage {
         out.extend(damage_read(stream).into_bytes());
     }
     if open.is_some() {
         out.extend(opened_listening(requests, questions, listening_sockets()));
+    }
+    if call.is_some() {
+        out.extend(host.said());
     }
     drop(callbacks);
     let outcome = match result {

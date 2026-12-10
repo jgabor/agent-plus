@@ -132,7 +132,7 @@ fn main() -> ExitCode {
         None => {}
     }
     let terminal = io::stdin().is_terminal();
-    println!("{}", report(&arguments));
+    println!("{}", report(&arguments, None));
     if terminal {
         answer();
     }
@@ -194,8 +194,9 @@ fn structured(arguments: &[String]) -> Option<Structured> {
 }
 
 /// What the harness can see, as one line of JSON: its `arguments`, working
-/// directory, environment, files, network, sessions, terminal, and user.
-fn report(arguments: &[String]) -> String {
+/// directory, environment, files, network, the `prompt` of its turn, or
+/// `null` outside a turn, sessions, terminal, and user.
+fn report(arguments: &[String], prompt: Option<&str>) -> String {
     let environment: BTreeMap<String, String> = env::vars_os()
         .map(|(k, v)| {
             (
@@ -231,8 +232,9 @@ fn report(arguments: &[String]) -> String {
     } else {
         "null".to_string()
     };
+    let prompt = prompt.map_or_else(|| "null".to_string(), quote);
     format!(
-        "{{\"arguments\":{},\"directory\":{},\"environment\":{{{}}},\"files\":{},\"network\":{{\"interfaces\":{},\"resolvers\":{}}},\"sessions\":{{{}}},\"terminal\":{size},\"user\":{}}}",
+        "{{\"arguments\":{},\"directory\":{},\"environment\":{{{}}},\"files\":{},\"network\":{{\"interfaces\":{},\"resolvers\":{}}},\"prompt\":{prompt},\"sessions\":{{{}}},\"terminal\":{size},\"user\":{}}}",
         array(arguments),
         quote(&directory),
         environment.join(","),

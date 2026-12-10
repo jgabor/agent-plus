@@ -4,6 +4,7 @@
 mod fake;
 
 use acp::{AgentInfo, RunInfo};
+use agentfile::{Policy, Sign};
 use control::{Connection, Effect, NOT_FOUND, Share, Started};
 use fake::{Client, Fake, MISSING, error_code, result, said, update};
 use serde_json::{Value as Json, json};
@@ -780,6 +781,10 @@ fn a_prompt_after_session_close_ends_as_cancelled_and_never_reaches_the_run() {
     let run = Started {
         name: "coder1".into(),
         shares: Vec::new(),
+        policy: Policy {
+            default: Sign::Deny,
+            rules: Vec::new(),
+        },
         run: (),
     };
     connection.started(id, start, Ok(run));

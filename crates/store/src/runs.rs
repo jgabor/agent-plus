@@ -88,6 +88,10 @@ pub struct Run {
     pub exited: Option<u8>,
     /// The ports the run forwards, in the order it recorded them.
     pub ports: Vec<Forward>,
+    /// For a run that another agent called, the chain that started it: the
+    /// chain's first run, then each run below it, down to the run that
+    /// called it. A run that you started has none.
+    pub chain: Vec<String>,
 }
 
 /// A port that a run forwards from the guest to your host.
@@ -138,6 +142,19 @@ pub fn record_ports(mut record: &File, ports: &[Forward]) -> io::Result<()> {
         .map(|port| format!("PORT {} {}\n", port.guest, port.host))
         .collect();
     record.write_all(lines.as_bytes())
+}
+
+/// Adds the chain that started the run to its record, which
+/// [`Runs::appending`] opened, in one write, as [`record_exit`] does. Each
+/// name is a run's.
+pub fn record_chain(mut record: &File, chain: &[String]) -> io::Result<()> {
+    if !chain.iter().all(|name| valid_run_name(name)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{chain:?} isn't a chain of runs"),
+        ));
+    }
+    record.write_all(format!("CHAIN {}\n", chain.join(" ")).as_bytes())
 }
 
 /// A lock that [`Runs::hold`] or [`Runs::hold_pending`] takes, held until
@@ -228,6 +245,7 @@ impl Runs {
             started,
             exited: None,
             ports: Vec::new(),
+            chain: Vec::new(),
         };
         Ok(run)
     }
@@ -514,6 +532,7 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
     let mut started = None;
     let mut exited = None;
     let mut ports = Vec::new();
+    let mut chain = None;
     for line in text.lines() {
         match line.split_once(' ') {
             Some(("AGENT", value)) if agent.is_none() && valid_name(value) => {
@@ -531,6 +550,9 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
                     .map(|(guest, host)| Forward { host, guest });
                 ports.push(port.ok_or_else(|| format!("bad line {line:?}"))?);
             }
+            Some(("CHAIN", names)) if chain.is_none() && names.split(' ').all(valid_run_name) => {
+                chain = Some(names.split(' ').map(str::to_owned).collect());
+            }
             _ => return Err(format!("bad line {line:?}")),
         }
     }
@@ -540,6 +562,7 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
         started: started.ok_or("no STARTED line")?,
         exited,
         ports,
+        chain: chain.unwrap_or_default(),
     })
 }
 
@@ -624,6 +647,10 @@ mod tests {
         let run = read_record("k3x9q2mf", text).unwrap();
         let forward = |host, guest| Forward { host, guest };
         assert_eq!(run.ports, [forward(5174, 5173), forward(9000, 8080)]);
+        assert_eq!(run.chain, Vec::<String>::new());
+        let text = "AGENT notes\nSTARTED 12\nCHAIN k3x9q2mf a1b2c3d4\nEXITED 143\n";
+        let run = read_record("e5f6g7h8", text).unwrap();
+        assert_eq!(run.chain, ["k3x9q2mf", "a1b2c3d4"]);
         for bad in [
             "",
             "AGENT notes\n",
@@ -637,6 +664,10 @@ mod tests {
             "AGENT notes\nSTARTED 12\nPORT 80 80 80\n",
             "AGENT notes\nSTARTED 12\nEXITED 256\n",
             "AGENT notes\nSTARTED 12\nEXITED 1\nEXITED 2\n",
+            "AGENT notes\nSTARTED 12\nCHAIN \n",
+            "AGENT notes\nSTARTED 12\nCHAIN k3x9q2mf  a1b2c3d4\n",
+            "AGENT notes\nSTARTED 12\nCHAIN K3x9q2mf\n",
+            "AGENT notes\nSTARTED 12\nCHAIN a\nCHAIN b\n",
         ] {
             assert!(read_record("k3x9q2mf", bad).is_err(), "{bad:?}");
         }

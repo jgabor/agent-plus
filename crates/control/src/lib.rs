@@ -21,14 +21,21 @@
 //! is answered as cancelled, and an update is dropped. The connection has a
 //! thread that reads the client, and each session has one that reads its
 //! run.
+//!
+//! [`calls`] answers a guest's calls to other agents on the same traits: a
+//! called run is a session's run, which `ap` talks to as the server does.
 
 #![forbid(unsafe_code)]
+
+pub mod calls;
 
 use acp::{
     AgentCapabilities, AgentInfo, Answer, Content, Error, Id, Location, Message, Method,
     NewSession, Notification, Outcome, Refusal, Request, RequestPermission, RunInfo, SessionInfo,
     SessionUpdate, StopReason, ToolCallUpdate, ToolContent, Value,
 };
+use agentfile::Policy;
+use guest::protocol::Call;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::mem;
@@ -84,26 +91,47 @@ pub trait Run: Send + Sync {
     /// the guest to read it, and a run that ended drops it.
     fn send(&self, line: &str);
 
-    /// The bytes of the next message that the run's guest sends, or that
-    /// `ap` asks itself, or why the run ended, in your host's words. It waits
-    /// for one or the other.
-    fn receive(&self) -> Result<Vec<u8>, String>;
+    /// The next message that the run's guest sends, or that `ap` asks
+    /// itself, or why the run ended, in your host's words. It waits for one
+    /// or the other.
+    fn receive(&self) -> Result<Received, String>;
+
+    /// Answers the call with this ID that the run's guest made, with the
+    /// frames of `guest::protocol::ToGuest` messages in `frames`, as
+    /// [`calls`] makes them. A run that ended drops it.
+    fn answer(&self, id: u32, frames: &[u8]);
 
     /// Ends the run, after which [`Run::receive`] says why it ended.
     fn stop(&self);
 }
 
-/// The run that a `session/new` asks for.
+/// What a session's run sends.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Received {
+    /// The bytes of one ACP message, from the run's guest, or from `ap`.
+    Acp(Vec<u8>),
+    /// A call to another agent that the run's guest made, with the ID that
+    /// its answer goes back with. Only a run that another agent called
+    /// passes one on, for its chain's first run to answer.
+    Call(u32, Call),
+}
+
+/// The run that a `session/new` asks for, or that an agent calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     /// The agent that `ap/agent` names, or the one that `ap acp` runs.
     pub agent: String,
-    /// The client's working directory, as it sent it.
+    /// The client's working directory, as it sent it, or nothing for a
+    /// called run, which shares none.
     pub cwd: String,
     /// `ap/network`: rules, each as `ap run --network` takes one.
     pub network: Vec<String>,
     /// `ap/share`: whether `cwd` is shared.
     pub share: bool,
+    /// For a run that an agent calls, the names of the runs of the chain
+    /// that calls it, from the first run down to the caller. Empty for a
+    /// session that a client starts.
+    pub chain: Vec<String>,
 }
 
 /// A session's run, as the host started it.
@@ -112,6 +140,9 @@ pub struct Started<R> {
     pub name: String,
     /// The run's shares, which say a file's host path.
     pub shares: Vec<Share>,
+    /// The `POLICY` that you approved for the image the run started from,
+    /// which decides each call that its guest makes.
+    pub policy: Policy,
     pub run: R,
 }
 
@@ -208,11 +239,16 @@ impl<H: Host, W: Write + Send> Server<'_, H, W> {
         }
     }
 
-    /// Passes on what a session's run sends, until it ends.
+    /// Passes on what a session's run sends, until it ends. A session's run
+    /// is the first of its chain, so it answers its guest's calls itself,
+    /// and passes on none.
     fn relay<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, session: &str, run: &H::Run) {
         loop {
             let (effects, ended) = match run.receive() {
-                Ok(bytes) => (lock(&self.connection).from_run(session, &bytes), false),
+                Ok(Received::Acp(bytes)) => {
+                    (lock(&self.connection).from_run(session, &bytes), false)
+                }
+                Ok(Received::Call(..)) => (Vec::new(), false),
                 Err(why) => (lock(&self.connection).ended(session, &why), true),
             };
             self.perform(scope, effects);
@@ -417,6 +453,7 @@ impl<'a, R> Connection<'a, R> {
             cwd: new.cwd,
             network: new.network,
             share: new.share,
+            chain: Vec::new(),
         };
         effects.push(Effect::Start(id, start));
         effects
@@ -716,13 +753,17 @@ fn not_found<R>(id: Id, session_id: &str) -> Effect<R> {
 /// the chosen outcome makes it too long to write. None if the run's own ID
 /// is too long for any answer.
 fn outcome<R>(run: &Arc<R>, asked: Id, chosen: Outcome) -> Option<Effect<R>> {
+    Some(Effect::Send(run.clone(), outcome_line(asked, chosen)?))
+}
+
+/// The line of [`outcome`]'s answer.
+fn outcome_line(asked: Id, chosen: Outcome) -> Option<String> {
     let answer = |chosen| {
         let result = Ok(Answer::RequestPermission(chosen).value());
         let id = asked.clone();
         Message::Response { id, result }.write().ok()
     };
-    let line = answer(chosen).or_else(|| answer(Outcome::Cancelled))?;
-    Some(Effect::Send(run.clone(), line))
+    answer(chosen).or_else(|| answer(Outcome::Cancelled))
 }
 
 /// Why `acp::read` refused a message from the client, as its error says.

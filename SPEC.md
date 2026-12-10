@@ -3721,6 +3721,8 @@ the guest's browser can't use it.
   fields are `run`, the called run's name, `stop`, ACP's stop reason for the
   turn, or `null` while the turn goes on, and `text`, what the agent wrote in
   the turn so far.
+- `text` holds the last 64 KiB of what the agent wrote, cut where a
+  character starts.
 - The adapter raises the harness's time limit for this server's tools. Where
   the harness still ends a tool call at a time limit, `start_agent`,
   `message_agent`, and `wait_agent` return before it, with `stop` set to

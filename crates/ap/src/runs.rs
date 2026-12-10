@@ -66,6 +66,13 @@
 //! to a `PORT` that `ap run` bound takes it too, through
 //! [`Execs::forward_all`].
 //!
+//! A program in the guest that calls an agent, as SPEC.md's `Agents calling
+//! agents` says, reaches the VMM, which reports the call with an id of its
+//! own. The run process sends it to `ap run`, and passes the answer that
+//! comes back with that id on to the guest. A chain's first run answers it
+//! with [`control::calls`], and a called run, which is a session's, sends
+//! it on to its client, so that the first run of its chain answers it too.
+//!
 //! `ap stop` connects to the run's socket too, and sends a stop. `ap run`
 //! passes it on to the run process, which asks the guest to send the harness
 //! `SIGTERM`. If the run hasn't ended [`GRACE`] later, the run process exits
@@ -116,7 +123,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost,
+    Call, Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost,
 };
 
 use vmm::gpu::Shared;
@@ -186,6 +193,12 @@ pub(crate) const ACP: u8 = 24;
 pub(crate) const STARTED: u8 = 25;
 /// `ap run` would refuse the session, for the reason in the body.
 pub(crate) const REFUSED: u8 = 26;
+/// A program in the guest calls an agent: the call's id, as a
+/// little-endian `u32`, then the guest's frame of the call.
+const CALL: u8 = 27;
+/// The answer to a call of an agent: the call's id, as [`CALL`] has it,
+/// then the frames that answer it.
+pub(crate) const ANSWER: u8 = 28;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -264,6 +277,10 @@ pub enum FromRun {
     Attached(bool),
     /// One of the harness's ACP messages, which only a session's run sends.
     Acp(Vec<u8>),
+    /// A program in the guest calls an agent, as the call with this id,
+    /// whose answer [`send_answer`] sends. The guest chose every byte of
+    /// the call.
+    Call(u32, Call),
 }
 
 /// What a run's log holds.
@@ -444,6 +461,25 @@ pub fn send_acp(stream: &mut impl Write, message: &[u8]) -> io::Result<()> {
     let mut frame = Vec::new();
     push_frame(&mut frame, ACP, message);
     stream.write_all(&frame)
+}
+
+/// Sends the answer to the call of an agent that has this id, the frames
+/// that the guest gets: to the run process, or to a session's process from
+/// its client.
+pub fn send_answer(stream: &mut impl Write, id: u32, frames: &[u8]) -> io::Result<()> {
+    let mut frame = Vec::new();
+    push_frame(
+        &mut frame,
+        ANSWER,
+        &[&id.to_le_bytes()[..], frames].concat(),
+    );
+    stream.write_all(&frame)
+}
+
+/// The id and the frames of an [`ANSWER`]'s body.
+pub(crate) fn read_answer(body: &[u8]) -> Option<(u32, &[u8])> {
+    let (id, frames) = body.split_first_chunk::<4>()?;
+    Some((u32::from_le_bytes(*id), frames))
 }
 
 /// Sends `ap run` a request to attach to the run, and with `gui`, for the
@@ -660,9 +696,20 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
             push_frame(&mut frame, ATTACHED, &[(*interactive).into()])
         }
         FromRun::Acp(message) => push_frame(&mut frame, ACP, message),
+        FromRun::Call(id, call) => push_call_frame(&mut frame, *id, call)?,
         FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
+}
+
+/// A [`CALL`] frame of the call with this id.
+fn push_call_frame(message: &mut Vec<u8>, id: u32, call: &Call) -> io::Result<()> {
+    let mut body = id.to_le_bytes().to_vec();
+    ToHost::Call(call.clone())
+        .write(&mut body)
+        .map_err(|_| bad_message())?;
+    push_frame(message, CALL, &body);
+    Ok(())
 }
 
 /// Reads what the run process sends next. The end of the stream before the
@@ -690,6 +737,15 @@ pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         (OPEN, _) => FromRun::Open(body),
         (ATTACHED, [interactive @ (0 | 1)]) => FromRun::Attached(*interactive == 1),
         (ACP, _) => FromRun::Acp(body),
+        (CALL, [a, b, c, d, call @ ..]) => {
+            let mut rest = call;
+            match ToHost::read(&mut rest) {
+                Ok(Some(ToHost::Call(read))) if rest.is_empty() => {
+                    FromRun::Call(u32::from_le_bytes([*a, *b, *c, *d]), read)
+                }
+                _ => return Err(bad_message()),
+            }
+        }
         _ => return Err(bad_message()),
     })
 }
@@ -1670,6 +1726,12 @@ fn serve(
             Report::ExecTook(id) => push_exec_frame(&mut message, id, TOOK, &[]),
             // Passed on as it came. `ap run` checks it.
             Report::Open(url) => push_frame(&mut message, OPEN, url),
+            // Each one was read from a frame, so it makes one.
+            Report::Call(id, call) => {
+                if push_call_frame(&mut message, id, call).is_err() {
+                    return;
+                }
+            }
         }
         output.send(&message);
     };
@@ -1993,11 +2055,12 @@ fn stop(input: &Input, output: &ToRun) {
 }
 
 /// Passes what `ap run` sends from `source` on to the guest, until it sends
-/// something else or is gone: what each `ap exec` sends, a stop, and what
-/// the window sends the desktop. Nothing here waits for the guest. A stop
-/// goes to a thread of its own, started now, while this process may still
-/// start one, so the rest goes on passing while the harness ends. `ap run`
-/// exits when the run ends, so these threads end with this process.
+/// something else or is gone: what each `ap exec` sends, a stop, what the
+/// window sends the desktop, and the answer to each call of an agent.
+/// Nothing here waits for the guest. A stop goes to a thread of its own,
+/// started now, while this process may still start one, so the rest goes
+/// on passing while the harness ends. `ap run` exits when the run ends, so
+/// these threads end with this process.
 fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
     let (stops, stopped) = mpsc::channel();
     let stopping = Arc::clone(&input);
@@ -2018,6 +2081,13 @@ fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
                     pass_to_exec(&input, u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest)
                 }
                 (DISPLAY, []) => input.open_display(),
+                (ANSWER, body) => match read_answer(body) {
+                    Some((id, frames)) => {
+                        input.answer_call(id, frames);
+                        Ok(())
+                    }
+                    None => return,
+                },
                 (KEYMAP, keymap) => input.keymap(keymap),
                 (LAYOUT, [a, b, c, d]) => input.select_layout(u32::from_le_bytes([*a, *b, *c, *d])),
                 (EVENTS, body) => match read_events(body) {

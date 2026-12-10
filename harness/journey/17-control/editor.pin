@@ -1,0 +1,6 @@
+# The editor that step 17 runs in a guest, and its ACP plugin. Each line is
+# a name, the URL that the host's `curl` fetches, and the file's SHA-256.
+# Neovim is its release's x86_64 tarball, and agentic.nvim is GitHub's
+# archive of one commit.
+neovim https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-linux-x86_64.tar.gz bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12
+agentic.nvim https://github.com/carlos-algms/agentic.nvim/archive/4750d6ce4298b3018dd67f975a1457afbeeaa09f.tar.gz bb94f16a239c073dadbf88699e9a156f1e80df8843ca4361975bc48765f23086

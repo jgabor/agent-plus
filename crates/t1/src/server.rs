@@ -1,0 +1,67 @@
+//! The guest's built-in MCP server, which a check reaches from inside a run
+//! with `ap exec`, as any code in the agent can: a shell in the guest sends
+//! one HTTP request to the server, and prints the answer.
+
+use std::process::Output;
+
+use extensions::json::{self, Value};
+
+use crate::scratch::Scratch;
+
+/// What the guest runs to send its first argument to the server, and print
+/// the answer, which ends when the server closes the connection.
+const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 && cat <&3";
+
+/// A request to the server with `body` and the header lines in `headers`,
+/// after which it closes the connection.
+pub fn post(headers: &str, body: &str) -> String {
+    format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\n{headers}Content-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Sends `request` to the server from inside the run `name`.
+pub fn ask(scratch: &Scratch, name: &str, request: &str) -> Output {
+    scratch.ap(&["exec", name, "bash", "-c", ASK, "bash", request])
+}
+
+/// An answer's status, and its body as JSON, or `Null` if it has none.
+pub fn answer(asked: &Output) -> (u16, Value) {
+    let text = String::from_utf8_lossy(&asked.stdout);
+    let stderr = String::from_utf8_lossy(&asked.stderr);
+    assert_eq!(asked.status.code(), Some(0), "{text}\n{stderr}");
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let body = match head.contains("application/json") {
+        true => json::parse(body).unwrap_or_else(|| panic!("{text}")),
+        false => Value::Null,
+    };
+    (status, body)
+}
+
+/// Calls the server's tool `tool` with `arguments`, a JSON object, from
+/// inside the run `name`, and returns the text of its result, and whether
+/// the result is an error.
+pub fn call(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> (String, bool) {
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":{},"arguments":{arguments}}}}}"#,
+        json::string(tool)
+    );
+    let (status, answered) = answer(&ask(scratch, name, &post("", &body)));
+    assert_eq!(status, 200, "{answered:?}");
+    result(answered.get("result").unwrap_or_else(|| panic!("{answered:?}")))
+}
+
+/// The text of a tool's `result`, and whether it is an error.
+pub fn result(result: &Value) -> (String, bool) {
+    let text = (result.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|content| content.first()?.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{result:?}"));
+    let failed = result.get("isError") == Some(&Value::Bool(true));
+    (text.to_owned(), failed)
+}

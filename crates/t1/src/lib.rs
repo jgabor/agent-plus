@@ -20,6 +20,8 @@ pub mod os;
 pub mod report;
 #[cfg(not(target_env = "musl"))]
 pub mod scratch;
+#[cfg(not(target_env = "musl"))]
+pub mod server;
 pub mod started;
 pub mod upstream;
 

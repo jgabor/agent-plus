@@ -1,0 +1,420 @@
+//! Agents calling agents, from SPEC.md's `Agents calling agents` and
+//! `POLICY`, on the fake harness, with the static `ap` in a scratch home.
+//! The fake client, in place of an editor, starts `ap acp boss`, and each
+//! session it opens is the first run of a chain. A turn of that run calls
+//! the built-in server's tools from its prompt, as a model would. The check
+//! also calls them from inside a run with `ap exec`, as any code in the
+//! agent can, which is how a called run calls, and how two calls go on at
+//! once.
+
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use extensions::json::{self, Value};
+use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
+use t1::os;
+use t1::report::{array, seen, string};
+use t1::scratch::Scratch;
+use t1::server;
+
+/// How long each `ap` that the check runs may take, `ap acp` too, which
+/// runs for the whole check: a guard against a hang, far past the slowest
+/// run seen.
+const TIMEOUT: Duration = Duration::from_secs(600);
+/// The values of `$GREETING` and `$TOKEN` in the environment of `ap acp`,
+/// and so of the `ap` process of each first run that it starts.
+const GREETING: &str = "hello from the first run's ap";
+const TOKEN: &str = "a token from the first run's ap";
+
+fn scratch(test: &str) -> Scratch {
+    let name = format!("call-{test}");
+    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, os::put, TIMEOUT)
+}
+
+/// An agent of the fake harness that reaches nothing, with `more` after.
+fn agentfile(more: &str) -> String {
+    format!("AGENT claude:0.0.0\nOS minimal\nNETWORK -\n{more}")
+}
+
+/// The fake client, as an editor that started `ap acp boss`, whose
+/// environment holds `$GREETING` and `$TOKEN`.
+fn editor_of_boss(scratch: &Scratch) -> Client {
+    let mut acp = scratch.command(&["acp", "boss"]);
+    acp.env("GREETING", GREETING).env("TOKEN", TOKEN);
+    Client::start(&mut editor(&acp))
+}
+
+/// Opens a session of `boss`, the first run of a chain, and returns its ID,
+/// which is the run's name.
+fn first_run(scratch: &Scratch, client: &mut Client) -> String {
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    client.new_session("boss", &project)
+}
+
+/// What each tool call of a turn's `updates` said, as the fake harness
+/// says it, `called ap <tool> <result>`: the tool, and the text of its
+/// result. A result that is an error fails the turn instead.
+fn called(updates: &[Value]) -> Vec<(String, String)> {
+    let mut said = Vec::new();
+    for update in updates {
+        let update = update.get("params").and_then(|params| params.get("update"));
+        let Some(update) = update else { continue };
+        if at(update, &["sessionUpdate"]).as_deref() != Some("tool_call_update") {
+            continue;
+        }
+        let contents = update.get("content").and_then(Value::as_array);
+        for content in contents.unwrap_or_default() {
+            let Some(text) = at(content, &["content", "text"]) else {
+                continue;
+            };
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix("called ap ") else {
+                    continue;
+                };
+                let (tool, result) = rest.split_once(' ').unwrap();
+                let result = json::parse(result).unwrap_or_else(|| panic!("{line}"));
+                let (text, failed) = server::result(&result);
+                assert!(!failed, "{line}");
+                said.push((tool.to_owned(), text));
+            }
+        }
+    }
+    said
+}
+
+/// A turn's result, as `start_agent`, `message_agent`, and `wait_agent`
+/// give it: the run, the stop reason, and the text.
+fn turn(result: &str) -> (String, Option<String>, String) {
+    let turn = json::parse(result).unwrap_or_else(|| panic!("{result}"));
+    let field = |name: &str| turn.get(name).unwrap_or_else(|| panic!("{result}"));
+    let text = |value: &Value| value.as_str().unwrap_or_else(|| panic!("{result}")).to_owned();
+    let stop = match field("stop") {
+        Value::Null => None,
+        stop => Some(text(stop)),
+    };
+    (text(field("run")), stop, text(field("text")))
+}
+
+/// Calls `tool` with `arguments` from inside the run `run`, and returns the
+/// text of a result that isn't an error.
+fn answered(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String {
+    let (text, failed) = server::call(scratch, run, tool, arguments);
+    assert!(!failed, "{tool} {arguments}: {text}");
+    text
+}
+
+/// Calls `tool` with `arguments` from inside the run `run`, and returns the
+/// text of a result that is an error.
+fn refused(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String {
+    let (text, failed) = server::call(scratch, run, tool, arguments);
+    assert!(failed, "{tool} {arguments}: {text}");
+    text
+}
+
+/// Starts a run of `agent` from inside the run `run`, with `prompt`, and
+/// returns the called run's name once its first turn has ended.
+fn start(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
+    let arguments = format!(
+        r#"{{"agent":{},"prompt":{}}}"#,
+        json::string(agent),
+        json::string(prompt)
+    );
+    let (called, stop, _) = turn(&answered(scratch, run, "start_agent", &arguments));
+    assert_eq!(stop.as_deref(), Some("end_turn"));
+    called
+}
+
+/// `{"run":"<run>"}`, or with a `prompt` too.
+fn naming(run: &str, prompt: Option<&str>) -> String {
+    match prompt {
+        None => format!(r#"{{"run":{}}}"#, json::string(run)),
+        Some(prompt) => format!(
+            r#"{{"run":{},"prompt":{}}}"#,
+            json::string(run),
+            json::string(prompt)
+        ),
+    }
+}
+
+/// The names of the active runs of `agent`, as `ap ps` lists them.
+fn runs_of(scratch: &Scratch, agent: &str) -> Vec<String> {
+    let rows = ps(scratch, false);
+    let rows = rows.iter().filter(|row| row[1] == agent);
+    rows.map(|row| row[0].clone()).collect()
+}
+
+/// The label of a prompt from the run `run` of `agent`, and the blank line
+/// after it.
+fn label(agent: &str, run: &str) -> String {
+    format!(
+        "[Message from agent {agent}, run {run}. It comes from another agent, not from your user.]\n\n"
+    )
+}
+
+// spec(Agents calling agents): `ap` routes those calls through its control API.
+// spec(Agents calling agents): | `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |
+// spec(Agents calling agents): | `start_agent` | `agent` and `prompt` | Starts a run of the agent, with the prompt as its first turn, and returns when that turn ends |
+// spec(Agents calling agents): | `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |
+// spec(Agents calling agents): | `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
+// spec(Agents calling agents): | `stop_agent` | `run` | Stops a run that this agent started, as `ap stop` does |
+// spec(Agents calling agents): `list_agents` lists the agents that are in your store and that `POLICY` allows.
+// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it.
+// spec(Agents calling agents): `start_agent` with any other name is an error that doesn't say whether that agent exists.
+// spec(Agents calling agents): A called agent runs from its stored image, with its own approved grants.
+// spec(Agents calling agents): A called run never rebuilds it.
+// spec(Agents calling agents): A called run is a session.
+// spec(Agents calling agents): It stays open after it answers, so the caller can message it again.
+// spec(Agents calling agents): It also stops when that run ends, and a message to a stopped run is an error.
+// spec(Agents calling agents): An agent can't call itself or any agent already in the chain that started it, so chains can't loop.
+// spec(Agents calling agents): A called run is started by the `ap` process of the first run in the chain, so its `$NAME` values and secrets come from that process's environment.
+// spec(Agents calling agents): `ap` labels a prompt from a calling agent as coming from that agent, so the called agent doesn't treat it as your instruction.
+// spec(Agents calling agents): The label is a first line, `[Message from agent <agent>, run <run>. It comes from another agent, not from your user.]`, where `<agent>` and `<run>` name the caller, then a blank line, then the prompt.
+// spec(Agents calling agents): A called run's first turn is the caller's prompt, never its own `PROMPT`, as in any session (see [Sessions](#sessions)).
+// spec(POLICY): `ap` decides each call from the `POLICY` you approved for the calling agent's image, never from anything the guest sends.
+// spec(Variables): They expand at run time, from the host environment of the `ap` process that starts the run (see [Agents calling agents](#agents-calling-agents)).
+#[test]
+fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
+    let scratch = scratch("talk");
+    // `ghost` is in no store, and `boss` names itself.
+    scratch.build(
+        "boss",
+        &agentfile("POLICY +helper\nPOLICY +boss\nPOLICY +ghost\n"),
+    );
+    let helper = agentfile(
+        "ENV GREETING $GREETING\nSECRET TOKEN visible\nPROMPT put from-its-prompt.txt never\n",
+    );
+    scratch.build("helper", &helper);
+    scratch.build("other", &agentfile(""));
+    // An Agentfile changed since its build is built again only when you
+    // build it, or run it by its path.
+    let changed = format!("{helper}ENV REBUILT yes\n");
+    fs::write(scratch.root.join("helper/Agentfile"), changed).unwrap();
+    let mut client = editor_of_boss(&scratch);
+    let boss = first_run(&scratch, &mut client);
+
+    // The turn lists the agents that `boss` may call, then starts one, and
+    // gets its first turn's text: the fake harness's report, which shows
+    // the prompt it took.
+    let updates = client.turn(concat!(
+        "call ap list_agents {}\n",
+        r#"call ap start_agent {"agent":"helper","prompt":"put from-boss.txt hello"}"#,
+    ));
+    let said = called(&updates);
+    assert_eq!(said[0], ("list_agents".to_owned(), r#"["helper"]"#.to_owned()));
+    assert_eq!(said[1].0, "start_agent");
+    let (run, stop, report) = turn(&said[1].1);
+    assert_eq!(stop.as_deref(), Some("end_turn"));
+    assert_eq!(runs_of(&scratch, "helper"), [run.clone()]);
+    assert_eq!(
+        string(&report, &["prompt"]),
+        format!("{}put from-boss.txt hello", label("boss", &boss))
+    );
+    // From the `ap` process of `boss`'s run, with `helper`'s own grants,
+    // and from the image that `helper` was built to.
+    assert_eq!(seen(&report, "GREETING"), GREETING);
+    assert_eq!(seen(&report, "TOKEN"), TOKEN);
+    assert!(!report.contains("REBUILT"), "{report}");
+
+    // The run stayed open: its file is still there for the next turn.
+    let prompt = naming(&run, Some("put again.txt twice"));
+    let updates = client.turn(&format!("call ap message_agent {prompt}"));
+    let said = called(&updates);
+    let (again, stop, report) = turn(&said[0].1);
+    assert_eq!((again.as_str(), stop.as_deref()), (run.as_str(), Some("end_turn")));
+    assert_eq!(
+        string(&report, &["prompt"]),
+        format!("{}put again.txt twice", label("boss", &boss))
+    );
+    let files = array(&report, &["files"]);
+    assert!(files.iter().any(|file| file == "from-boss.txt"), "{files:?}");
+    assert!(!files.iter().any(|file| file == "from-its-prompt.txt"), "{files:?}");
+
+    // A turn that has ended is waited for at once, and gives its text.
+    let updates = client.turn(&format!("call ap wait_agent {}", naming(&run, None)));
+    assert_eq!(turn(&called(&updates)[0].1), (run.clone(), stop, report));
+
+    // `_ap/runs` names the run that called each run.
+    let (_, runs) = client.request("_ap/runs", "{}");
+    let runs = runs.get("result").and_then(|result| result.get("runs"));
+    let callers: Vec<(String, Option<String>)> = (runs.and_then(Value::as_array))
+        .unwrap_or_else(|| panic!("{runs:?}"))
+        .iter()
+        .map(|row| (at(row, &["run"]).unwrap(), at(row, &["caller"])))
+        .collect();
+    assert!(callers.contains(&(boss.clone(), None)), "{callers:?}");
+    assert!(callers.contains(&(run.clone(), Some(boss.clone()))), "{callers:?}");
+
+    // `boss`'s `POLICY` allows neither `other` nor `ghost`, which isn't in
+    // the store, and `boss` can't call itself: each is the same error, but
+    // for its name, and starts nothing.
+    let refusal = |agent: &str| {
+        let arguments = format!(r#"{{"agent":"{agent}","prompt":"put never.txt x"}}"#);
+        refused(&scratch, &boss, "start_agent", &arguments).replace(agent, "<agent>")
+    };
+    let other = refusal("other");
+    assert_eq!(other, "agent <agent> isn't one that this agent may call");
+    assert_eq!(refusal("ghost"), other);
+    assert_eq!(refusal("boss"), other);
+    assert_eq!(runs_of(&scratch, "other"), Vec::<String>::new());
+    assert_eq!(runs_of(&scratch, "boss"), [boss.clone()]);
+
+    // Stopped as `ap stop` stops a run, after which a message is an error,
+    // and a stop does nothing.
+    let updates = client.turn(&format!("call ap stop_agent {}", naming(&run, None)));
+    let stopped = ("stop_agent".to_owned(), "The run stopped.".to_owned());
+    assert_eq!(called(&updates), [stopped.clone()]);
+    assert_eq!(runs_of(&scratch, "helper"), Vec::<String>::new());
+    assert_eq!(ended(&scratch, &run), ["exited", "143"]);
+    let message = naming(&run, Some("put late.txt x"));
+    let why = refused(&scratch, &boss, "message_agent", &message);
+    assert_eq!(why, format!("run {run} has stopped"));
+    let updates = client.turn(&format!("call ap stop_agent {}", naming(&run, None)));
+    assert_eq!(called(&updates), [stopped]);
+
+    client.hang_up();
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+}
+
+// spec(Agents calling agents): Only the run that started it can message or stop it.
+// spec(Agents calling agents): It also stops when that run ends, and a message to a stopped run is an error.
+// spec(Agents calling agents): `message_agent` to a run whose turn goes on is an error.
+// spec(Agents calling agents): An agent can't call itself or any agent already in the chain that started it, so chains can't loop.
+// spec(Agents calling agents): It leaves out the caller, and every agent in the chain that started it.
+// spec(Agents calling agents): A called run is at most 3 calls below the first run of its chain, and a chain holds at most 8 called runs open at once.
+// spec(Agents calling agents): A call past either limit is an error that names the limit.
+// spec(POLICY): A called agent can call the agents its own `POLICY` allows, so a chain can reach further than this agent's own list.
+#[test]
+fn a_chain_reaches_as_far_as_each_policy_allows_and_no_further() {
+    let scratch = scratch("chain");
+    scratch.build("boss", &agentfile("POLICY +helper\n"));
+    scratch.build(
+        "helper",
+        &agentfile("POLICY +boss\nPOLICY +helper\nPOLICY +deep\n"),
+    );
+    scratch.build("deep", &agentfile("POLICY +helper\nPOLICY +last\n"));
+    scratch.build("last", &agentfile("POLICY +extra\n"));
+    scratch.build("extra", &agentfile(""));
+    let mut client = editor_of_boss(&scratch);
+    let boss = first_run(&scratch, &mut client);
+    let neighbour = first_run(&scratch, &mut client);
+
+    // Each run lists what its own `POLICY` allows, but for the agents in
+    // its chain, and starts a run of one that `boss` couldn't.
+    let helper = start(&scratch, &boss, "helper", "put a.txt b");
+    let listed = answered(&scratch, &helper, "list_agents", "{}");
+    assert_eq!(listed, r#"["deep"]"#);
+    let looped = r#"{"agent":"boss","prompt":"put never.txt x"}"#;
+    let why = refused(&scratch, &helper, "start_agent", looped);
+    assert_eq!(why, "agent boss isn't one that this agent may call");
+    let deep = start(&scratch, &helper, "deep", "put a.txt b");
+    assert_eq!(answered(&scratch, &deep, "list_agents", "{}"), r#"["last"]"#);
+    let last = start(&scratch, &deep, "last", "put a.txt b");
+    assert_eq!(answered(&scratch, &last, "list_agents", "{}"), r#"["extra"]"#);
+    let deeper = r#"{"agent":"extra","prompt":"put never.txt x"}"#;
+    assert_eq!(
+        refused(&scratch, &last, "start_agent", deeper),
+        "can't start agent extra: a called run is at most 3 calls below the first run of its chain"
+    );
+    assert_eq!(runs_of(&scratch, "extra"), Vec::<String>::new());
+
+    // Only the run that started a run can message or stop it.
+    for (from, run) in [(&boss, &deep), (&neighbour, &helper)] {
+        let why = format!("run {run} isn't one that this agent started");
+        let message = naming(run, Some("put never.txt x"));
+        assert_eq!(refused(&scratch, from, "message_agent", &message), why);
+        assert_eq!(refused(&scratch, from, "wait_agent", &naming(run, None)), why);
+        assert_eq!(refused(&scratch, from, "stop_agent", &naming(run, None)), why);
+    }
+
+    // While a turn goes on, the run takes no other prompt.
+    let waiting = thread::spawn({
+        let root = scratch.root.clone();
+        let boss = boss.clone();
+        move || {
+            let scratch = Scratch::open(&root, TIMEOUT);
+            let started = r#"{"agent":"helper","prompt":"await /tmp/go"}"#;
+            answered(&scratch, &boss, "start_agent", started)
+        }
+    });
+    let busy = await_another_run(&scratch, "helper", &[helper.clone()]);
+    let why = await_known(&scratch, &boss, &busy);
+    assert_eq!(why, format!("the turn of run {busy} goes on"));
+    let touched = scratch.ap(&["exec", &busy, "touch", "/tmp/go"]);
+    assert_eq!(touched.status.code(), Some(0), "{touched:?}");
+    let (run, stop, _) = turn(&waiting.join().unwrap());
+    assert_eq!((run.as_str(), stop.as_deref()), (busy.as_str(), Some("end_turn")));
+
+    // `helper`, `deep`, `last`, and this one are 4 of the chain's 8.
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        open.push(start(&scratch, &boss, "helper", "put a.txt b"));
+    }
+    let ninth = r#"{"agent":"helper","prompt":"put never.txt x"}"#;
+    assert_eq!(
+        refused(&scratch, &boss, "start_agent", ninth),
+        "can't start agent helper: a chain holds at most 8 called runs open at once"
+    );
+    // Another chain holds none of them.
+    let other = start(&scratch, &neighbour, "helper", "put a.txt b");
+
+    // Once the first run ends, each run below it stops, down the chain.
+    let (_, closed) = client.request(
+        "session/close",
+        &format!(r#"{{"sessionId":{}}}"#, json::string(&boss)),
+    );
+    assert!(closed.get("result").is_some(), "{closed:?}");
+    let mut left: Vec<String> = ps(&scratch, false).into_iter().map(|row| row[0].clone()).collect();
+    left.sort();
+    let mut expected = [neighbour.clone(), other];
+    expected.sort();
+    assert_eq!(left, expected);
+    for run in [&helper, &deep, &last, &busy].into_iter().chain(&open) {
+        assert_eq!(ended(&scratch, run), ["exited", "143"], "{run}");
+    }
+
+    client.hang_up();
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+}
+
+/// Why `message_agent` from the run `from` to the run `run` is an error,
+/// once `run` is one that `from` started. `ap ps` lists a run from just
+/// before its start returns.
+fn await_known(scratch: &Scratch, from: &str, run: &str) -> String {
+    let unknown = format!("run {run} isn't one that this agent started");
+    let message = naming(run, Some("put never.txt x"));
+    let deadline = Instant::now() + LINE_WAIT;
+    loop {
+        let why = refused(scratch, from, "message_agent", &message);
+        if why != unknown {
+            return why;
+        }
+        assert!(Instant::now() < deadline, "{why}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The name of the active run of `agent` that isn't one of `known`, once
+/// `ap ps` lists it.
+fn await_another_run(scratch: &Scratch, agent: &str, known: &[String]) -> String {
+    let deadline = Instant::now() + LINE_WAIT;
+    loop {
+        let runs = runs_of(scratch, agent);
+        if let Some(run) = runs.into_iter().find(|run| !known.contains(run)) {
+            return run;
+        }
+        assert!(Instant::now() < deadline, "no new run of {agent}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(100));
+    }
+}

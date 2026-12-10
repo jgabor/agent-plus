@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 acp = { path = "../acp" }
+agentfile = { path = "../agentfile" }
+guest = { path = "../guest" }
 
 # The ACP project's own client drives the server in a test, on a few lines of
 # executor that the test holds, because `ap` has no async runtime.

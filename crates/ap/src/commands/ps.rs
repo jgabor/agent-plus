@@ -213,6 +213,7 @@ mod tests {
                 started,
                 exited: None,
                 ports: Vec::new(),
+                chain: Vec::new(),
             },
             status: None,
         }

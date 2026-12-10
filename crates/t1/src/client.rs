@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use extensions::json::{self, Value};
 
+use crate::guest_binary;
 use crate::report::string;
 use crate::scratch::Scratch;
 use crate::started::Started;
@@ -153,6 +154,23 @@ impl Client {
         let status = self.end();
         assert_eq!(status.code(), Some(0), "{status:?}");
     }
+}
+
+/// The fake client, as an editor that starts `acp`, an `ap acp` that
+/// [`Scratch::command`] made, as its agent, under its timeout and with its
+/// environment.
+pub fn editor(acp: &Command) -> Command {
+    let mut editor = Command::new(guest_binary::fake_client());
+    editor
+        .arg("--")
+        .arg(acp.get_program())
+        .args(acp.get_args())
+        .env_clear()
+        .envs(
+            acp.get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        );
+    editor
 }
 
 /// `line`, which must be one JSON-RPC message.

@@ -780,6 +780,7 @@ fn a_prompt_after_session_close_ends_as_cancelled_and_never_reaches_the_run() {
     let run = Started {
         name: "coder1".into(),
         shares: Vec::new(),
+        policy: Default::default(),
         run: (),
     };
     connection.started(id, start, Ok(run));

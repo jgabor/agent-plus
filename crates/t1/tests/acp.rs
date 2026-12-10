@@ -14,10 +14,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use extensions::json;
-use t1::client::{Client, LINE_WAIT, at, ended, ps};
+use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
 use t1::scratch::Scratch;
 use t1::started::{children, still_stopped, stopped};
-use t1::{guest_binary, os};
+use t1::os;
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest
@@ -43,19 +43,9 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     fs::create_dir(&project).unwrap();
     // The client starts `ap acp`, under its timeout, as an editor starts its
     // agent, and `ap acp` writes to the client's standard error.
-    let acp = scratch.command(&["acp", "sessions"]);
     let errors = scratch.root.join("acp-errors");
-    let mut editor = Command::new(guest_binary::fake_client());
-    editor
-        .arg("--")
-        .arg(acp.get_program())
-        .args(acp.get_args())
-        .env_clear()
-        .envs(
-            acp.get_envs()
-                .filter_map(|(key, value)| Some((key, value?))),
-        )
-        .stderr(File::create(&errors).unwrap());
+    let mut editor = editor(&scratch.command(&["acp", "sessions"]));
+    editor.stderr(File::create(&errors).unwrap());
     // Each line the client got is one JSON-RPC message, or it fails.
     let mut client = Client::start(&mut editor);
 

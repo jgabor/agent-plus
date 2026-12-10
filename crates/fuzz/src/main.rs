@@ -3177,6 +3177,7 @@ impl control::Host for ControlHost {
         Ok(control::Started {
             name: format!("run{}", self.0.fetch_add(1, Ordering::Relaxed) + 1),
             shares: vec![share],
+            policy: agentfile::Policy::default(),
             run: ControlRun,
         })
     }
@@ -3191,9 +3192,11 @@ struct ControlRun;
 impl control::Run for ControlRun {
     fn send(&self, _: &str) {}
 
-    fn receive(&self) -> Result<Vec<u8>, String> {
+    fn receive(&self) -> Result<control::Received, String> {
         Err("the target ends each run itself".into())
     }
+
+    fn answer(&self, _: u32, _: &[u8]) {}
 
     fn stop(&self) {}
 }

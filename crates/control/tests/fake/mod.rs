@@ -5,8 +5,11 @@
 #![allow(dead_code, reason = "each test file uses its own part of the fake")]
 
 use acp::{AgentInfo, Error, RunInfo};
-use control::{Host, Run, Share, Start, Started};
+use agentfile::Policy;
+use control::{Host, Received, Run, Share, Start, Started};
+use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -65,6 +68,9 @@ pub struct Fake {
     pub runs: Vec<RunInfo>,
     /// The shares of each run that it starts.
     pub shares: Vec<Share>,
+    /// The `POLICY` of each agent's image. An agent that has none here
+    /// may call no agent.
+    pub policies: BTreeMap<String, Policy>,
     pub(crate) started: Watched<Vec<(Start, FakeRun)>>,
     pub(crate) warnings: Mutex<Vec<String>>,
 }
@@ -77,6 +83,7 @@ impl Fake {
             agents: Vec::new(),
             runs: Vec::new(),
             shares: Vec::new(),
+            policies: BTreeMap::new(),
             started: Watched::new(Vec::new()),
             warnings: Mutex::new(Vec::new()),
         }
@@ -129,9 +136,11 @@ impl Host for Fake {
             run = Some(started_run);
         });
         let run = run.unwrap();
+        let policy = self.policies.get(&start.agent).cloned().unwrap_or_default();
         Ok(Started {
             name: run.0.name.clone(),
             shares: self.shares.clone(),
+            policy,
             run,
         })
     }
@@ -147,9 +156,10 @@ pub struct FakeRun(Arc<Inner>);
 
 struct Inner {
     name: String,
-    guest: Sender<Result<Vec<u8>, String>>,
-    from_guest: Mutex<Receiver<Result<Vec<u8>, String>>>,
+    guest: Sender<Result<Received, String>>,
+    from_guest: Mutex<Receiver<Result<Received, String>>>,
     sent: Watched<Vec<String>>,
+    answered: Watched<BTreeMap<u32, Vec<u8>>>,
     stopped: Watched<bool>,
 }
 
@@ -161,6 +171,7 @@ impl FakeRun {
             guest,
             from_guest: Mutex::new(from_guest),
             sent: Watched::new(Vec::new()),
+            answered: Watched::new(BTreeMap::new()),
             stopped: Watched::new(false),
         }))
     }
@@ -176,7 +187,24 @@ impl FakeRun {
 
     /// The guest sends `line`, which can be anything.
     pub fn guest_line(&self, line: &str) {
-        self.0.guest.send(Ok(line.as_bytes().to_vec())).unwrap();
+        let line = Received::Acp(line.as_bytes().to_vec());
+        self.0.guest.send(Ok(line)).unwrap();
+    }
+
+    /// The guest makes `call`, whose answer has this ID.
+    pub fn call(&self, id: u32, call: Call) {
+        self.0.guest.send(Ok(Received::Call(id, call))).unwrap();
+    }
+
+    /// The answer to the guest's call with this ID, once it has one.
+    pub fn answer(&self, id: u32) -> Vec<ToGuest> {
+        let frames = self.0.answered.wait(|answered| answered.get(&id).cloned());
+        read_frames(&frames)
+    }
+
+    /// Whether the guest's call with this ID has its answer.
+    pub fn answered(&self, id: u32) -> bool {
+        self.0.answered.lock().contains_key(&id)
     }
 
     /// The run ends by itself, for this reason.
@@ -211,9 +239,16 @@ impl Run for FakeRun {
         self.0.sent.change(|sent| sent.push(line.to_string()));
     }
 
-    fn receive(&self) -> Result<Vec<u8>, String> {
+    fn receive(&self) -> Result<Received, String> {
         let from_guest = self.0.from_guest.lock().unwrap();
         from_guest.recv().unwrap_or_else(|_| Err("ended".into()))
+    }
+
+    fn answer(&self, id: u32, frames: &[u8]) {
+        self.0.answered.change(|answered| {
+            let first = answered.insert(id, frames.to_vec());
+            assert!(first.is_none(), "call {id} has two answers");
+        });
     }
 
     fn stop(&self) {
@@ -321,6 +356,15 @@ impl Client {
         self.to_server.shutdown(Shutdown::Write).unwrap();
         self.served.recv_timeout(PATIENCE).unwrap();
     }
+}
+
+/// The messages in `frames`, each of which reads.
+pub fn read_frames(mut frames: &[u8]) -> Vec<ToGuest> {
+    let mut messages = Vec::new();
+    while let Some(message) = ToGuest::read(&mut frames).unwrap() {
+        messages.push(message);
+    }
+    messages
 }
 
 /// A JSON-RPC answer with this ID and result.

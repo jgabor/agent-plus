@@ -60,6 +60,23 @@ pub fn stopped(pid: u32) -> bool {
     })
 }
 
+/// The processes that process `pid` started, from each of its threads, and
+/// that are still unreaped.
+pub fn children(pid: u32) -> Vec<u32> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten();
+    (tasks.flatten())
+        .flat_map(|task| {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            let children = children
+                .split_whitespace()
+                .map(|child| child.parse().unwrap());
+            children.collect::<Vec<u32>>()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

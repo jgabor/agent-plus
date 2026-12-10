@@ -16,8 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use extensions::json;
-use t1::client::{Client, LINE_WAIT, at, ps, report, result};
-use t1::report::string;
+use t1::client::{Client, LINE_WAIT, ended, ps, report, result};
 use t1::scratch::Scratch;
 use t1::started::Started;
 use t1::{guest_binary, os};
@@ -120,20 +119,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
         )
     );
 
-    for text in ["put made.txt by the session", "put again.txt and again"] {
-        let updates = client.turn(text);
-        let kinds: Vec<String> = (updates.iter())
-            .map(|update| at(update, &["params", "update", "sessionUpdate"]).unwrap())
-            .collect();
-        assert_eq!(
-            kinds,
-            ["agent_message_chunk", "tool_call", "tool_call_update"]
-        );
-        assert_eq!(
-            string(&report(&updates), &["directory"]),
-            "/home/agent/project"
-        );
-    }
+    client.put_two_files();
     let close = format!(r#"{{"sessionId":{}}}"#, json::string(&session));
     let (_, closed) = client.request("session/close", &close);
     assert_eq!(result(&closed), "{}");
@@ -164,9 +150,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     // The session stopped its run, as `ap stop` would, and recorded how it
     // ended: the harness's status after `SIGTERM`. A session that died with
     // `ap api` would leave no status, and `?` in its place.
-    let ended = ps(&scratch, true);
-    let row = (ended.iter().find(|row| row[0] == last)).unwrap_or_else(|| panic!("{ended:?}"));
-    assert_eq!(row[3..], ["exited", "143"], "{ended:?}");
+    assert_eq!(ended(&scratch, &last), ["exited", "143"]);
     assert!(!Path::new(&socket).exists());
     client.hang_up();
 }

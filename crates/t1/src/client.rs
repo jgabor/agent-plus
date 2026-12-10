@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use extensions::json::{self, Value};
 
+use crate::report::string;
 use crate::scratch::Scratch;
 use crate::started::Started;
 
@@ -105,6 +106,27 @@ impl Client {
         updates
     }
 
+    /// Takes two turns of the last session that the client started, in
+    /// which the fake harness puts a file in its working directory, the
+    /// project at `/home/agent/project`. Each reports the agent's text, and
+    /// the tool call and its end.
+    pub fn put_two_files(&mut self) {
+        for text in ["put made.txt by the session", "put again.txt and again"] {
+            let updates = self.turn(text);
+            let kinds: Vec<String> = (updates.iter())
+                .map(|update| at(update, &["params", "update", "sessionUpdate"]).unwrap())
+                .collect();
+            assert_eq!(
+                kinds,
+                ["agent_message_chunk", "tool_call", "tool_call_update"]
+            );
+            assert_eq!(
+                string(&report(&updates), &["directory"]),
+                "/home/agent/project"
+            );
+        }
+    }
+
     /// The client's process ID.
     pub fn id(&self) -> u32 {
         self.process.0.id()
@@ -168,4 +190,12 @@ pub fn ps(scratch: &Scratch, all: bool) -> Vec<Vec<String>> {
     (stdout.lines().skip(1))
         .map(|row| row.split_whitespace().map(str::to_owned).collect())
         .collect()
+}
+
+/// How the run named `run` ended, as `ap ps -a` lists it: `exited`, and its
+/// exit status, or `?` if none was recorded.
+pub fn ended(scratch: &Scratch, run: &str) -> Vec<String> {
+    let rows = ps(scratch, true);
+    let row = rows.iter().find(|row| row[0] == run);
+    row.unwrap_or_else(|| panic!("{rows:?}"))[3..].to_vec()
 }

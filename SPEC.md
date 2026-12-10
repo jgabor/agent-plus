@@ -1293,9 +1293,9 @@ ACP agent.
 - When its standard input closes, `ap acp` ends, and every run it started
   ends with it.
 - After its standard input closes, `ap acp` exits 0.
-- When a signal ends `ap acp`, each run it started ends as `ap stop` would
-  end it, even if the signal reached each process of its job, as a Ctrl-C
-  at your terminal does.
+- A signal ends `ap acp` at once, as that signal would. Each run it started
+  then ends as `ap stop` would end it, even if the signal reached each
+  process of its job, as a Ctrl-C at your terminal does.
 - If the store has no such agent, `ap acp` says so on standard error and
   exits with status 125, before it reads a message.
 - When `ap acp` can't serve for any other reason, it says why on standard

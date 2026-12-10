@@ -35,7 +35,7 @@ sessions, turns, and questions holds here too. The differences:
   another agent is an error.
 - When its standard input closes, `ap acp` ends, and every run it started
   ends with it. So an editor that quits leaves no VM running.
-- When a signal ends `ap acp`, each run it started ends as
+- A signal ends `ap acp` at once. Each run it started then ends as
   [`ap stop`](stop.md) would end it. That holds for a Ctrl-C at your
   terminal too, which reaches each process of the job.
 

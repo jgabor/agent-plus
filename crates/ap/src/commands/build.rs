@@ -359,7 +359,8 @@ pub struct Reading {
     /// it asks you to approve the grants, fetches, or writes, and a `not
     /// checked` warning for each thing it didn't read. Once it finds an
     /// error, it gives none of `ap build`'s warnings, as `ap build` prints
-    /// none, but it still gives each `not checked` warning.
+    /// none, but it still gives the `not checked` warnings for what it got
+    /// as far as reading.
     pub findings: Vec<Finding>,
     /// What `ap build` goes on to build from, or `None` when a finding is an
     /// error.
@@ -2471,8 +2472,9 @@ mod tests {
     }
 
     /// A lockfile that links outside the build context gives one warning,
-    /// on the `AGENT` line, for itself and for each source it pins, until
-    /// your approval covers where it leads. Then it is read.
+    /// on the `AGENT` line, for itself and for each source it pins. It is
+    /// read only when the approval passed in covers where it leads, which
+    /// an approval from the Agentfile's own lines rarely does.
     #[test]
     fn a_lockfile_that_links_outside_the_context_is_not_checked_once() {
         let root = scratch("linked-lock");
@@ -2504,9 +2506,8 @@ mod tests {
     /// A directory beside the agent's, which holds a file that `SYSTEM` and
     /// `PROMPT` both name, a directory that `ADD` and `SHARE` both name, the
     /// sources of a `SKILL`, an `MCP`, and a `PLUGIN`, and a lockfile that
-    /// pins nothing. It returns the
-    /// directory, and an Agentfile that names each of them by its absolute
-    /// path.
+    /// pins nothing. It returns the directory, and an Agentfile that names
+    /// each of them by its absolute path.
     fn outside(root: &Path) -> (PathBuf, String) {
         let outside = root.join("outside");
         let skill = outside.join("skills/review");

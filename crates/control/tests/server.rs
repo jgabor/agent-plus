@@ -359,7 +359,6 @@ fn the_mcp_servers_a_client_sends_are_named_in_a_warning_and_start_nothing() {
 
 // spec(Messages): | `session/prompt` | the client | Sends a prompt, and is answered when the turn ends |
 // spec(Turns): A turn ends with the answer to `session/prompt`, which holds ACP's stop reason.
-// spec(Agents calling agents): A prompt from you, through the control API or an editor, has no label.
 #[test]
 fn a_prompt_reaches_the_run_and_is_answered_when_its_turn_ends() {
     let fake = Fake::shared();
@@ -394,15 +393,6 @@ fn a_prompt_reaches_the_run_and_is_answered_when_its_turn_ends() {
         run.guest(turn_ends(&sent["id"], stop_reason));
         assert_eq!(client.read(), result(n, json!({"stopReason": stop_reason})));
     }
-
-    // An editor's prompt, through `ap acp`, reaches its run as it is too.
-    let mut editor = Client::acp(&fake, "coder");
-    editor.initialize();
-    let session_id = editor.new_session(1, "coder", "/work");
-    let (_, run) = fake.run(1);
-    let params = json!({"sessionId": session_id, "prompt": blocks});
-    editor.send(json!({"jsonrpc": "2.0", "id": "p", "method": "session/prompt", "params": params}));
-    assert_eq!(run.sent(0)["params"], params);
 }
 
 // spec(Messages): | `session/update` | `ap` | Reports a turn as it happens |

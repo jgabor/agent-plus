@@ -8,7 +8,7 @@ use acp::{AgentInfo, OptionKind, Outcome, PermissionOption};
 use agentfile::{Policy, Sign};
 use control::Start;
 use control::calls::{self, First, Question};
-use fake::{Fake, FakeRun, PATIENCE, result, said, update};
+use fake::{Client, Fake, FakeRun, PATIENCE, result, said, update};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -349,6 +349,24 @@ fn a_called_run_starts_with_only_a_labelled_prompt_and_each_turn_answers_when_it
     end_turn(&deep, prompt, "end_turn");
     assert_eq!(helper.answer(7), turn("deep2", "end_turn", ""));
     chain.end();
+}
+
+// spec(Agents calling agents): A prompt from you, through the control API or an editor, has no label.
+#[test]
+fn a_prompt_from_you_through_the_control_api_or_an_editor_reaches_its_run_as_it_is() {
+    let fake = Fake::shared();
+    let mut api = Client::initialized(&fake);
+    let mut editor = Client::acp(&fake, "coder");
+    editor.initialize();
+    let blocks = json!([{"type": "text", "text": "Review it."}]);
+    for (n, client) in [&mut api, &mut editor].into_iter().enumerate() {
+        let session_id = client.new_session(1, "coder", "/work");
+        let (_, run) = fake.run(n);
+        let params = json!({"sessionId": session_id, "prompt": blocks});
+        client
+            .send(json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": params}));
+        assert_eq!(run.sent(0)["params"], params);
+    }
 }
 
 // spec(Agents calling agents): Only the run that started it can message or stop it.

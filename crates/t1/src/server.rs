@@ -75,6 +75,25 @@ pub fn refused(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> St
     text
 }
 
+/// `start_agent` from inside the run `name`, of `agent` with `prompt`, which
+/// returns the text of its result once the called run's first turn ends.
+pub fn start_agent(scratch: &Scratch, name: &str, agent: &str, prompt: &str) -> String {
+    let arguments = format!(
+        r#"{{"agent":{},"prompt":{}}}"#,
+        json::string(agent),
+        json::string(prompt)
+    );
+    answered(scratch, name, "start_agent", &arguments)
+}
+
+/// Starts a run of `agent` from inside the run `name`, with `prompt`, and
+/// returns the called run's name once its first turn has ended.
+pub fn start(scratch: &Scratch, name: &str, agent: &str, prompt: &str) -> String {
+    let (called, stop, _) = turn(&start_agent(scratch, name, agent, prompt));
+    assert_eq!(stop.as_deref(), Some("end_turn"));
+    called
+}
+
 /// The text of a tool's `result`, and whether it is an error.
 pub fn result(result: &Value) -> (String, bool) {
     let text = (result.get("content"))

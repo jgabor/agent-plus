@@ -20,7 +20,7 @@ use t1::client::{Client, LINE_WAIT, at, editor, ended, ps, runs_of};
 use t1::os;
 use t1::report::{array, seen, string};
 use t1::scratch::Scratch;
-use t1::server::{self, answered, refused, turn};
+use t1::server::{self, answered, refused, start, start_agent, turn};
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest
@@ -86,25 +86,6 @@ fn called(updates: &[Value]) -> Vec<(String, String)> {
         }
     }
     said
-}
-
-/// `start_agent` from inside the run `run`, of `agent` with `prompt`, which
-/// returns the text of its result once the called run's first turn ends.
-fn start_agent(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
-    let arguments = format!(
-        r#"{{"agent":{},"prompt":{}}}"#,
-        json::string(agent),
-        json::string(prompt)
-    );
-    answered(scratch, run, "start_agent", &arguments)
-}
-
-/// Starts a run of `agent` from inside the run `run`, with `prompt`, and
-/// returns the called run's name once its first turn has ended.
-fn start(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
-    let (called, stop, _) = turn(&start_agent(scratch, run, agent, prompt));
-    assert_eq!(stop.as_deref(), Some("end_turn"));
-    called
 }
 
 /// `{"run":"<run>"}`, or with a `prompt` too.

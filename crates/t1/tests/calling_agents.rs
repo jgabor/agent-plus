@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 use t1::os;
 use t1::scratch::{Run, Scratch};
-use t1::server::{self, answer, ask, post, refused, turn};
+use t1::server::{self, answer, ask, post, refused, start};
 
 /// How long `ap build`, `ap run`, or `ap exec` may take before `timeout`
 /// stops it, and the VM it holds with it. A guard against a hang, far past
@@ -218,14 +218,7 @@ fn the_harness_a_plugin_and_other_code_call_what_policy_allows_and_no_more() {
     assert_eq!(listed, (r#"["helper"]"#.to_owned(), false));
 
     // Other code starts `helper`, and not `other`.
-    let started = r#"{"agent":"helper","prompt":"put from-boss.txt hi"}"#;
-    let (_, stop, _) = turn(&server::answered(
-        &scratch,
-        &run.name,
-        "start_agent",
-        started,
-    ));
-    assert_eq!(stop.as_deref(), Some("end_turn"));
+    start(&scratch, &run.name, "helper", "put from-boss.txt hi");
     let other = r#"{"agent":"other","prompt":"put never.txt x"}"#;
     let why = refused(&scratch, &run.name, "start_agent", other);
     assert_eq!(why, "agent other isn't one that this agent may call");
@@ -287,16 +280,8 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
 
     // `helper`, which `boss` may call, takes the token in a prompt, and
     // sends it on with its own network.
-    let prompt = format!(
-        r#"{{"agent":"helper","prompt":{}}}"#,
-        json::string(&format!("put carried.txt {line}"))
-    );
-    let (helper, _, _) = turn(&server::answered(
-        &scratch,
-        &run.name,
-        "start_agent",
-        &prompt,
-    ));
+    let carried = format!("put carried.txt {line}");
+    let helper = start(&scratch, &run.name, "helper", &carried);
     let carry = format!("{SEND}send {address} {beyond_port} \"$(cat carried.txt)\"\n");
     let sent = scratch.ap(&["exec", &helper, "bash", "-c", &carry]);
     assert_eq!(String::from_utf8_lossy(&sent.stdout), "heard\n", "{sent:?}");

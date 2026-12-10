@@ -84,11 +84,13 @@ name = "ap"
 version = "0.0.0"
 dependencies = [
  "acp",
+ "agent-client-protocol",
  "agentfile",
  "control",
  "counting-alloc",
  "erofs",
  "extensions",
+ "futures",
  "git",
  "graviola",
  "guest",
@@ -102,6 +104,7 @@ dependencies = [
  "rustls",
  "rustls-graviola",
  "ruzstd",
+ "serde_json",
  "sha1_smol",
  "share",
  "smoltcp",

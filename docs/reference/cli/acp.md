@@ -81,7 +81,9 @@ such as a warning, go to standard error.
 
 | Status | When |
 |---|---|
+| 0 | Its standard input closed, and every run it started has ended |
 | 125 | The store has no such agent. `ap acp` says so on standard error, before it reads a message |
+| 125 | `ap acp` can't serve for any other reason. The message says why |
 
 ## Examples
 

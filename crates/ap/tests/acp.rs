@@ -110,6 +110,25 @@ fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
     }
 }
 
+// spec(ap acp): When `ap acp` can't serve for any other reason, it says why on standard error and exits with status 125.
+#[test]
+fn an_ap_acp_that_can_t_serve_says_why_and_fails_with_status_125() {
+    let scratch = Scratch::new("no-store");
+    // A relative `HOME` gives the store no place.
+    let failed = scratch
+        .command(&["acp", "coder"])
+        .env("HOME", "home")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(125), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert_eq!(
+        String::from_utf8(failed.stderr).unwrap(),
+        "ap: HOME isn't an absolute path, so there's no place for the store\n"
+    );
+}
+
 /// The ACP project's line transport on `ap acp`'s standard input and
 /// output, and the thread that reads the output, which returns each line
 /// that `ap acp` wrote, once its output ends.
@@ -144,6 +163,7 @@ fn lines(
 // spec(ap acp): It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's transport on standard input and output says, and writes nothing else to standard output.
 // spec(ap acp): It writes its own messages, such as a warning, to standard error.
 // spec(ap acp): A `session/new` whose `_meta` names another agent is an error.
+// spec(ap acp): After its standard input closes, `ap acp` exits 0.
 #[test]
 fn the_acp_project_s_client_drives_ap_acp() {
     let scratch = Scratch::new("sdk");

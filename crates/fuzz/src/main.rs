@@ -1844,6 +1844,8 @@ const TARGETS: [Target; 40] = [
             "file://server/a",
             "file:a",
             "file:///home/me/a b/é.md",
+            "file:///app/[id].tsx",
+            "file:///a#b#c",
         ],
         words: &[
             "file:",
@@ -1869,6 +1871,8 @@ const TARGETS: [Target; 40] = [
             "#",
             "@",
             ":80",
+            "[",
+            "]",
             " ",
             "é",
         ],
@@ -2789,18 +2793,25 @@ fn callback_input(input: &str) -> bool {
 /// Whether `ours`, the host path that `ap` reads from `uri`, a link that a
 /// client sent, is the one iri-string reads: the path of a `file:` URI with
 /// no host but `localhost`, which starts with `/`, with each escape decoded.
-/// A path that decodes to bytes that aren't UTF-8 is none. Text that no URI
-/// holds, such as a space, reads as its escape would. Where iri-string
+/// A path that decodes to bytes that aren't UTF-8 is none. Text that a URI
+/// can't hold where it is, such as a space, a `[` in a path, or a second
+/// `#`, reads as its escape would. Where iri-string
 /// refuses `uri` even so, `ap` never reads past a broken escape in the path.
 fn same_file_path(uri: &str, ours: Option<&str>) {
     use iri_string::percent_encode::decode::decode_whatwg_bytes;
     use iri_string::types::UriReferenceStr;
-    // RFC 3986 allows these in a URI, and `%` starts an escape.
-    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b);
+    // RFC 3986 allows these in a path, a query, and a fragment, and `%`
+    // starts an escape. Only the first `#` starts the fragment.
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+,;=%".contains(&b);
+    let mut fragment = false;
     let escaped: String = (uri.bytes())
-        .map(|b| match allowed(b) {
-            true => char::from(b).to_string(),
-            false => format!("%{b:02X}"),
+        .map(|b| {
+            let kept = allowed(b) && !(fragment && b == b'#');
+            fragment |= b == b'#';
+            match kept {
+                true => char::from(b).to_string(),
+                false => format!("%{b:02X}"),
+            }
         })
         .collect();
     let Ok(parsed) = UriReferenceStr::new(&escaped) else {
@@ -7232,6 +7243,8 @@ mod tests {
                 None,
                 None,
                 path("/home/me/a b/é.md"),
+                path("/app/[id].tsx"),
+                path("/a"),
             ]
         );
     }
@@ -7258,6 +7271,18 @@ mod tests {
     #[should_panic(expected = "iri-string")]
     fn a_file_path_read_from_another_host_is_found() {
         same_file_path("file://server/a", Some("/a"));
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_misread_around_a_bracket_is_found() {
+        same_file_path("file:///app/[id].tsx", Some("/app/id.tsx"));
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_read_past_the_fragment_is_found() {
+        same_file_path("file:///a#b#c", Some("/a#b"));
     }
 
     #[test]

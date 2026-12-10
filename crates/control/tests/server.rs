@@ -1093,6 +1093,7 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "/home/agent/my project/a.rs",
         ),
         ("file:///home/me/my%20project", "/home/agent/my project"),
+        ("file:///home/me/my%20project/", "/home/agent/my project/"),
         (
             "file:///home/me/my%20project/src/",
             "/home/agent/my project/src/",
@@ -1125,6 +1126,7 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
             "file:///home/me/my%20projectile/a.rs",
         ),
         ("file:///etc/passwd", "file:///etc/passwd"),
+        ("file:///", "file:///"),
         (
             "file://server/home/me/my%20project/a.rs",
             "file://server/home/me/my%20project/a.rs",
@@ -1136,6 +1138,10 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
         (
             "file:///home/me/my%20project//a.rs",
             "file:///home/me/my%20project//a.rs",
+        ),
+        (
+            "file:///home/me/my%20project//",
+            "file:///home/me/my%20project//",
         ),
         (
             "file:///home/me/my%20project/a%00.rs",

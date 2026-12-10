@@ -42,7 +42,7 @@ use acp::{
     PermissionOption, Request, RequestPermission, Resource, SessionUpdate, ToolCallUpdate,
     ToolStatus,
 };
-use agentfile::{Policy, Sign};
+use agentfile::{Grants, Network, Policy, Sign};
 use control::{Received, Run, Share, Start, Started};
 
 use crate::filter::Filter;
@@ -174,42 +174,30 @@ fn started(name: &str, policy: &Policy, shares: &[Share]) -> Vec<u8> {
     body
 }
 
-/// `policy` as text: `+` or `-`, as it allows or denies an agent it doesn't
-/// name, then a space and a rule's sign and agent for each rule, in order.
-/// No agent's name holds a space.
+/// `policy` as the text of grants that hold no other, as
+/// [`agentfile::Grants`] writes them.
 fn policy_text(policy: &Policy) -> String {
-    let sign = |sign| match sign {
-        Sign::Allow => '+',
-        Sign::Deny => '-',
+    let grants = Grants {
+        harness: None,
+        paths: Vec::new(),
+        variables: Vec::new(),
+        secrets: Vec::new(),
+        seals: Vec::new(),
+        auth: None,
+        credentials: Vec::new(),
+        network: Network {
+            default: Sign::Deny,
+            rules: Vec::new(),
+        },
+        policy: policy.clone(),
     };
-    let mut text = sign(policy.default).to_string();
-    for (rule, agent) in &policy.rules {
-        text.push(' ');
-        text.push(sign(*rule));
-        text.push_str(agent);
-    }
-    text
+    grants.to_string()
 }
 
-/// The `POLICY` in `text`, as [`policy_text`] writes it.
+/// The `POLICY` of the grants in `text`, as [`policy_text`] writes them.
 fn read_policy(text: &[u8]) -> Option<Policy> {
-    let sign = |sign| match sign {
-        '+' => Some(Sign::Allow),
-        '-' => Some(Sign::Deny),
-        _ => None,
-    };
-    let mut words = std::str::from_utf8(text).ok()?.split(' ');
-    let mut default = words.next()?.chars();
-    let default = sign(default.next()?).filter(|_| default.next().is_none())?;
-    let rules = words
-        .map(|word| {
-            let mut chars = word.chars();
-            let rule = sign(chars.next()?)?;
-            let agent = chars.as_str();
-            (!agent.is_empty()).then(|| (rule, agent.to_owned()))
-        })
-        .collect::<Option<_>>()?;
-    Some(Policy { default, rules })
+    let grants: Grants = std::str::from_utf8(text).ok()?.parse().ok()?;
+    Some(grants.policy)
 }
 
 /// What the session process first sends to [`start`]. Then it sends each
@@ -785,11 +773,13 @@ mod tests {
             rules: Vec::new(),
         };
         let (_, read_policy, read) = read_started(&started("agent-1", &none, &[])).unwrap();
-        assert_eq!((read_policy, read), (none, Vec::new()));
-        assert!(read_started(b"agent-1\0-\0/home/agent\0").is_err());
-        assert!(read_started(b"agent-1\0-\0/home/agent\0\0").is_err());
+        let with = |rest: &[u8]| [&started("agent-1", &none, &[])[..], rest].concat();
+        assert_eq!((read_policy, read), (none.clone(), Vec::new()));
+        assert!(read_started(&with(b"/home/agent\0")).is_err());
+        assert!(read_started(&with(b"/home/agent\0\0")).is_err());
         assert!(read_started(b"agent-1\0/home/agent\0/home/agent\0").is_err());
-        assert!(read_started(b"agent-1\0- +\0").is_err());
+        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\nPOLICY +helper\n\0").is_ok());
+        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\nPOLICY +Helper\n\0").is_err());
         assert!(read_started(b"agent-1\0").is_err());
         assert!(read_started(b"agent-1").is_err());
     }

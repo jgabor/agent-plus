@@ -2056,10 +2056,11 @@ fn stop(input: &Input, output: &ToRun) {
 
 /// Passes what `ap run` sends from `source` on to the guest, until it sends
 /// something else or is gone: what each `ap exec` sends, a stop, what the
-/// window sends the desktop, and the answer to each call of an agent. Nothing here waits for the guest. A stop
-/// goes to a thread of its own, started now, while this process may still
-/// start one, so the rest goes on passing while the harness ends. `ap run`
-/// exits when the run ends, so these threads end with this process.
+/// window sends the desktop, and the answer to each call of an agent.
+/// Nothing here waits for the guest. A stop goes to a thread of its own,
+/// started now, while this process may still start one, so the rest goes
+/// on passing while the harness ends. `ap run` exits when the run ends, so
+/// these threads end with this process.
 fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
     let (stops, stopped) = mpsc::channel();
     let stopping = Arc::clone(&input);

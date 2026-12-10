@@ -420,7 +420,6 @@ fn a_called_run_stops_when_the_run_that_started_it_ends_and_so_on_down_the_chain
     helper.end("the harness exited with status 1");
     deep.wait_stopped();
     last.wait_stopped();
-    assert!(!deep.answered(1));
     chain.call(2, message("helper1", "more"));
     assert_eq!(chain.answer(2), refused("run helper1 has stopped"));
 
@@ -428,6 +427,8 @@ fn a_called_run_stops_when_the_run_that_started_it_ends_and_so_on_down_the_chain
     let other = started(&mut chain, &fake, 3, "helper", 3);
     chain.end();
     assert!(other.stopped());
+    // The chain has ended, so nothing can answer `deep2`'s call now.
+    assert!(!deep.answered(1));
 }
 
 // spec(Agents calling agents): `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose fields are `run`, the called run's name, `stop`, ACP's stop reason for the turn, or `null` while the turn goes on, and `text`, what the agent wrote in the turn so far.
@@ -460,6 +461,16 @@ fn a_turn_that_fails_or_whose_run_ends_is_an_error_that_names_the_run() {
         fake::MISSING
     );
     assert_eq!(chain.answer(5), refused(&why));
+
+    // A run whose first prompt can't be sent has no turn, so it stops.
+    chain.call(6, start("helper", &"x".repeat(acp::MAX_MESSAGE)));
+    let (_, long) = fake.run(1);
+    let why = format!(
+        "the prompt is longer than {} bytes once ap passes it on",
+        acp::MAX_MESSAGE
+    );
+    assert_eq!(chain.answer(6), refused(&why));
+    long.wait_stopped();
     chain.end();
 }
 

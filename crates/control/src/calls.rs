@@ -15,7 +15,7 @@
 //! carries out with no lock held. The chain has a thread that takes the
 //! first run's calls, and each called run has one that reads it.
 
-use crate::{Host, Received, Run, Start, Started, next, outcome_line};
+use crate::{Host, Received, Run, Start, Started, lock, next, outcome_line};
 use acp::{Answer, Content, Error, Id, Message, Method, Notification, Outcome, Request};
 use acp::{SessionUpdate, StopReason};
 use agentfile::Policy;
@@ -23,7 +23,7 @@ use guest::protocol::{Call, MAX_OUTPUT, MAX_TEXT, ToGuest};
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, Scope};
 
 /// How many calls below its chain's first run a called run can be.
@@ -70,7 +70,7 @@ pub enum Effect<R> {
     Answer(To<R>, u32, Vec<u8>),
     /// Asks the host to start a called run, and gives what the host did to
     /// [`Chain::started`], with this token.
-    Start(u64, Start),
+    Start(i64, Start),
     /// Sends a line, one ACP message, to a called run.
     Send(Arc<R>, String),
     /// Reads a new called run, which has this name, until it ends, and gives
@@ -89,9 +89,9 @@ pub struct Chain<R> {
     /// call can tell a stopped run from one that the caller never started.
     runs: BTreeMap<String, Called<R>>,
     /// The starts under way, by token.
-    starting: BTreeMap<u64, Starting>,
+    starting: BTreeMap<i64, Starting>,
     /// The last token given.
-    tokens: u64,
+    tokens: i64,
     /// The ID of the last prompt sent to a run.
     sent: i64,
     /// Whether the first run has ended, after which the chain stops each run
@@ -226,7 +226,7 @@ impl<R> Chain<R> {
             share: false,
             chain,
         };
-        let token = next_token(&mut self.tokens);
+        let token = next(&mut self.tokens);
         let starting = Starting {
             caller: from,
             id,
@@ -240,7 +240,7 @@ impl<R> Chain<R> {
     /// What the chain does once the host started the run that the start with
     /// this token asked for, or failed to: its first turn starts, with the
     /// caller's prompt.
-    pub fn started(&mut self, token: u64, started: Result<Started<R>, Error>) -> Vec<Effect<R>> {
+    pub fn started(&mut self, token: i64, started: Result<Started<R>, Error>) -> Vec<Effect<R>> {
         let Some(starting) = self.starting.remove(&token) else {
             return Vec::new();
         };
@@ -278,25 +278,16 @@ impl<R> Chain<R> {
             self.runs.insert(name, called);
             return effects;
         };
-        let (from_agent, from_name) = self.who(&caller);
-        let labelled = format!(
-            "[Message from agent {from_agent}, run {from_name}. It comes from another agent, not from your user.]\n\n{prompt}"
-        );
+        let labelled = self.labelled(&caller, &prompt);
         let (turn, sent) = match self.prompt(&name, labelled, id) {
-            Ok((turn, line)) => (turn, Some(Effect::Send(run.clone(), line))),
+            Ok((turn, line)) => (turn, Effect::Send(run.clone(), line)),
+            // A run with no first turn is of no use to its caller.
             Err(why) => {
                 effects.push(Effect::Answer(to, id, refusal(&why)));
-                let stop = Err(why);
-                (
-                    Turn::Ended {
-                        stop,
-                        text: String::new(),
-                    },
-                    None,
-                )
+                (Turn::Stopped, Effect::Stop(run.clone()))
             }
         };
-        effects.extend(sent);
+        effects.push(sent);
         let called = Called {
             run: Some(run),
             agent,
@@ -318,10 +309,7 @@ impl<R> Chain<R> {
         prompt: &str,
     ) -> Vec<Effect<R>> {
         let refuse = |why: String| vec![Effect::Answer(to, id, refusal(&why))];
-        let (from_agent, from_name) = self.who(from);
-        let labelled = format!(
-            "[Message from agent {from_agent}, run {from_name}. It comes from another agent, not from your user.]\n\n{prompt}"
-        );
+        let labelled = self.labelled(from, prompt);
         let run = match self.started_by(from, name) {
             Ok(run) => run,
             Err(why) => return refuse(why),
@@ -521,12 +509,15 @@ impl<R> Chain<R> {
         }
     }
 
-    /// `caller`'s agent, and its run's name.
-    fn who(&self, caller: &Caller) -> (String, String) {
-        match (caller, self.called(caller)) {
-            (Caller::Called(name), Some(run)) => (run.agent.clone(), name.clone()),
-            _ => (self.first.agent.clone(), self.first.name.clone()),
-        }
+    /// `prompt`, with the label that names `caller`'s agent and run.
+    fn labelled(&self, caller: &Caller, prompt: &str) -> String {
+        let (agent, run) = match (caller, self.called(caller)) {
+            (Caller::Called(name), Some(run)) => (&run.agent, name),
+            _ => (&self.first.agent, &self.first.name),
+        };
+        format!(
+            "[Message from agent {agent}, run {run}. It comes from another agent, not from your user.]\n\n{prompt}"
+        )
     }
 
     /// `caller`'s run, unless it is the first run.
@@ -564,12 +555,6 @@ impl<R> Chain<R> {
             .filter(|run| run.caller == *from)
             .ok_or_else(|| format!("run {name} isn't one that this agent started"))
     }
-}
-
-/// The token after `last`, which becomes the last.
-fn next_token(last: &mut u64) -> u64 {
-    *last += 1;
-    *last
 }
 
 /// The frames of `messages`, in order.
@@ -716,9 +701,4 @@ impl<H: Host, A: Fn(u32, &[u8]) + Sync> Driver<'_, H, A> {
             }
         }
     }
-}
-
-/// The lock, whether or not a thread that held it panicked.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

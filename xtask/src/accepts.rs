@@ -1851,7 +1851,11 @@ fn is_reset_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
             .filter(|tok| tok.clause == clause)
             .map(|tok| tok.text.as_str());
         if matches!(prep, Some("in" | "after" | "at" | "on" | "until" | "by")) {
+            let prep_sep = tokens[j].key_like;
             j += 1;
+            if prep_sep && tokens.get(j).is_some_and(|tok| tok.clause != clause) {
+                clause = tokens[j].clause;
+            }
             if prep == Some("in")
                 && tokens
                     .get(j)
@@ -3011,6 +3015,8 @@ mod tests {
             ("Resets tomorrow.", LEAK_RESET, 1),
             ("Reset time: 3pm.", LEAK_RESET, 1),
             ("Resets: 14:00.", LEAK_RESET, 1),
+            ("Resets in: 45m.", LEAK_RESET, 1),
+            ("Resets at: 14:00.", LEAK_RESET, 1),
             ("{\"reset_time\": \"14:00\"}", LEAK_RESET, 1),
             ("45m left until reset.", LEAK_RESET, 1),
             ("2 hours until quota reset.", LEAK_RESET, 1),

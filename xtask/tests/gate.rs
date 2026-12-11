@@ -198,7 +198,7 @@ fn a_tracked_shell_script_with_a_finding_fails_the_gate_and_passes_once_fixed() 
         .unwrap();
     assert!(added.status.success(), "{}", stderr(&added));
 
-    let output = xtask(&root, &["gate"]);
+    let output = xtask_with(&root, &["gate"], &[("SHELLCHECK_OPTS", "-e SC2086")]);
     let (out, err) = (stdout(&output), stderr(&output));
     assert_eq!(output.status.code(), Some(1), "{err}");
     assert!(out.contains("fail shell\n"), "{out:?}");
@@ -211,7 +211,7 @@ fn a_tracked_shell_script_with_a_finding_fails_the_gate_and_passes_once_fixed() 
     assert!(!err.contains("scripts/untracked.sh"), "{err}");
 
     common::write(&root, "scripts/check.sh", "#!/bin/sh\necho \"$1\"\n");
-    let output = xtask(&root, &["gate"]);
+    let output = xtask_with(&root, &["gate"], &[("SHELLCHECK_OPTS", "--bogus")]);
     let (out, err) = (stdout(&output), stderr(&output));
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(out.contains("pass shell\n"), "{out:?}");

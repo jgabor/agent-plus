@@ -381,6 +381,17 @@ pub fn compare_with(
     Ok(())
 }
 
+/// A `shellcheck` command in `root`, with `SHELLCHECK_OPTS` cleared so caller
+/// settings can't hide findings or break the version probe.
+fn shellcheck(root: &Path) -> Command {
+    let mut command = Command::new("shellcheck");
+    command
+        .current_dir(root)
+        .env_remove("SHELLCHECK_OPTS")
+        .stdin(Stdio::null());
+    command
+}
+
 /// Checks every tracked `.sh` script in the repository at `root` with
 /// `shellcheck --norc`, printing each finding to stderr. A workspace with no
 /// `.git` or no tracked `.sh` scripts passes without running `shellcheck`.
@@ -393,11 +404,9 @@ fn shell(root: &Path) -> Result<bool, Problem> {
     if scripts.is_empty() {
         return Ok(true);
     }
-    let status = Command::new("shellcheck")
+    let status = shellcheck(root)
         .args(["--norc", "--"])
         .args(&scripts)
-        .current_dir(root)
-        .stdin(Stdio::null())
         .stdout(Stdio::from(io::stderr()))
         .status()
         .map_err(|error| Problem(format!("couldn't run `shellcheck`: {error}")))?;
@@ -899,9 +908,8 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
 /// Fails when `shellcheck` is missing or can't run, which the `shell` check
 /// needs.
 fn require_shellcheck(root: &Path) -> Result<(), Problem> {
-    let output = Command::new("shellcheck")
+    let output = shellcheck(root)
         .arg("--version")
-        .current_dir(root)
         .output()
         .map_err(|error| {
             Problem(format!(

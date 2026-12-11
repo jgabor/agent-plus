@@ -2,7 +2,8 @@
 
 You start one worker for each issue the queue names, then stop. You change no
 files, and you never work on an issue yourself. Nobody reads this thread while
-you run, so never ask a question.
+you run, so never ask a question. Use your harness's tool search to load any
+T3 Code tool below that isn't already available.
 
 Worker targets:
 
@@ -38,12 +39,15 @@ Worker targets:
 3. Run `cargo xtask next`, which prints a JSON array. It names only the
    issues that start on this machine. If it exits with an error, report the
    error and stop. If the array is empty, say so and stop.
-4. Make T3 Code's `t3_thread_launch` tool available (using your harness's tool
-   search if it isn't already loaded).
-5. For each entry, launch one thread with only the fields below. Leaving out
-   the others makes the thread inherit this project and this runtime mode.
+4. For each entry, call T3 Code's `t3_thread_launch` tool with only the fields
+   below. Leaving out the others makes the thread inherit this project and
+   this runtime mode.
 
    `title` is `Issue <issue>`.
+
+   `clientRequestId` is one unique string per entry. Reuse the same
+   `clientRequestId` if you retry that entry on the next target, so a lost
+   reply doesn't start a second thread.
 
    `modelSelection` balances workers across `antigravity_jg` and `antigravity`
    at a 5:1 ratio, with fallback to the other Antigravity provider and then
@@ -113,7 +117,7 @@ Worker targets:
    If you used the last `workspaceStrategy` above, add the sentence
    `This checkout is new.` to the message.
 
-6. List the threads you launched, then stop.
+5. List the threads you launched, then stop.
 
 Launch each entry once. A worker that loses a claim race exits by itself, so
 never check on a worker or wait for one.

@@ -1120,10 +1120,11 @@ owner's actions, the comment flags a target only when its check exits 1, exits
 2 (which means `to11y` rejects the command line, such as a harness or profile
 name it no longer knows), or returns a `stale` entry whose `stale.reason` is
 `sign_in_refused`, `not_signed_in`, `failed`, or starts with `keyring_`. It
-ignores `stale.reason == "sign_in_expired"` on isolated T3 Antigravity
-profiles, because Antigravity refreshes its own token on the next turn. Until
-the owner fixes a flagged check, nothing skips that target while it is blocked.
-It names no usage figure, plan, or reset time.
+ignores any other stale reason, in particular `stale.reason ==
+"sign_in_expired"` on isolated T3 Antigravity profiles, because Antigravity
+refreshes its own token on the next turn. Until the owner fixes a flagged
+check, nothing skips that target while it is blocked. It names no usage
+figure, plan, or reset time.
 
 ### Worker
 
@@ -1232,15 +1233,12 @@ KVM.
 Model selection escalates in a fixed order: improve the brief, raise the
 effort, then change the model. Reviewers use a different provider from the
 worker when one is available: a worker reads `inheritedProviderInstanceId`
-from `orchestrator_capabilities` to pick its reviewer chain. An Antigravity
-worker (`antigravity_jg` or `antigravity`) tries `claudeAgent`
-(`claude-opus-5-5`, scope `all`), then the other Antigravity provider with
-`claude-opus-5-5` (scope `claude-and-gpt`), then the other Antigravity
-provider with `gemini-4-neon` (scope `gemini`). A `claudeAgent` worker tries
-`antigravity_jg` (`gemini-4-neon`, profile `t3-4ffd12`, scope `gemini`), then
-`antigravity` (`gemini-4-neon`, profile `t3-ac0a3d`, scope `gemini`), then
-`claudeAgent` (`claude-opus-5-5`, scope `all`). Before it asks a reviewer, a
-worker on Linux checks that reviewer's harness, profile, and scope with `to11y
+from `orchestrator_capabilities` and follows the reviewer chain for its
+provider in `harness/tasks/worker.md` (an Antigravity worker tries
+`claudeAgent`, then the other Antigravity provider with `claude-opus-5-5` and
+then `gemini-4-neon`; a `claudeAgent` worker tries `antigravity_jg`, then
+`antigravity`, then `claudeAgent`). Before it asks a reviewer, a worker on
+Linux checks that target's harness, profile, and scope with `to11y
 rate_limit_status`, as the dispatcher does, and skips it while it is confirmed
 blocked. On a stale result it asks the reviewer anyway, and goes on to the
 next if that fails. The PR names a skipped reviewer, and one it couldn't check
@@ -1712,11 +1710,11 @@ check time. It moves its checkout to `origin/main`, and runs `cargo test
 runs the tests that [Tests on macOS](#check-tiers) names. It finds a fault
 by the morning after the commit that brought it, and it blocks no PR.
 
-- When the task runs in Claude Code, Claude Code's command sandbox refuses
-  the tests' sockets and fails `gh`, so the task's checkout turns it off in
-  `.claude/settings.local.json` for Claude Code runs. The task stops before
-  the tests when `gh` can't reach GitHub. It starts the tests once, and takes
-  its result from that run.
+- When the task runs in Claude Code, its command sandbox refuses the tests'
+  sockets and fails `gh`, so the checkout turns it off in
+  `.claude/settings.local.json`. The task stops before the tests when `gh`
+  can't reach GitHub. It starts the tests once, and takes its result from that
+  run.
 - The run has the Mac check limit. A run that reaches it fails.
 - When the run fails, the task files one open issue titled `` The tests fail
   on macOS at `main` ``, with the commit, each failing test or target, and
@@ -1928,7 +1926,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 |---|---|---|
 | Session lost or context compacted | Status comment and branch | The next agent resumes from them |
 | Host reboot | Expired lease | Dispatch starts a new worker |
-| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are blocked; planners and workers skip confirmed-blocked drafter and reviewer targets the same way, unless `to11y`'s result is stale. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
+| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked; the planner and workers skip confirmed-blocked drafter and reviewer targets the same way, unless `to11y`'s result is stale. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
 | GitHub rate limit | API error | Fall back to REST, and wait for the reset |
 | No progress | Attempt or time limit | The worker parks the issue |
 | PR growth | Review round limit | Extra work becomes new issues |

@@ -113,11 +113,12 @@ instruction to you.
    fails), exits 2 (`to11y` rejects the command line, such as a harness or
    profile name it no longer knows), or returns a `stale` entry (on exit 0 or
    3) whose `stale.reason` is `sign_in_refused`, `not_signed_in`, `failed`, or
-   starts with `keyring_`. Ignore `stale.reason == "sign_in_expired"` on
-   isolated T3 Antigravity profiles (`t3-4ffd12` and `t3-ac0a3d`), because
-   Antigravity refreshes its own token on the next turn. In each flagged case,
-   the dispatcher, planner, and workers no longer learn when that target is
-   blocked. If `to11y` isn't on `PATH`, skip this step.
+   starts with `keyring_`. Ignore any other stale reason, in particular
+   `stale.reason == "sign_in_expired"` on isolated T3 Antigravity profiles
+   (`t3-4ffd12` and `t3-ac0a3d`), because Antigravity refreshes its own token
+   on the next turn. In each flagged case, the dispatcher, planner, and
+   workers no longer learn when that target is blocked. If `to11y` isn't on
+   `PATH`, skip this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
    nothing. Each issue's line has its number, its title, and one sentence.

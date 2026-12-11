@@ -142,7 +142,8 @@ Drafter targets, in order:
    timeout if it takes none):
 
    ```sh
-   cargo xtask gaps --json > target/gaps.json; echo "exit $?"
+   timeout --kill-after=30 7200 cargo xtask gaps --json > target/gaps.json
+   echo "exit $?"
    ```
 
    Call T3 Code's `t3_background_wait` tool with the background task's ID, and

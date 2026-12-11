@@ -1588,6 +1588,7 @@ const RESET_KEYS: &[&str] = &[
     "resetinseconds",
     "resetsinsecs",
     "resetinsecs",
+    "resettime",
     "blockeduntil",
     "quotaresetdelay",
     "quotaresettimestamp",
@@ -1603,7 +1604,6 @@ const USAGE_KEYS: &[&str] = &[
     "remainingpercent",
     "percentremaining",
     "remainingfraction",
-    "utilization",
     "utilizationpct",
     "usagepct",
     "usagepercent",
@@ -1619,9 +1619,11 @@ const USAGE_KEYS: &[&str] = &[
 
 const PLAN_KEYS: &[&str] = &[
     "subscriptionplan",
+    "subscriptiontier",
     "ratelimittier",
     "plantier",
     "planname",
+    "plantype",
     "billingtier",
     "accountplan",
     "accounttier",
@@ -1698,6 +1700,12 @@ fn leak_in_sentence(tokens: &[Token]) -> Option<(&'static str, usize)> {
             if USAGE_KEYS.contains(&key.as_str()) {
                 return Some((LEAK_USAGE, tok.line));
             }
+            if text == "utilization"
+                && !preceded_by_system_metric(tokens, i)
+                && (is_number(&val.text) || val.text.strip_suffix('%').is_some_and(is_number))
+            {
+                return Some((LEAK_USAGE, tok.line));
+            }
             if PLAN_KEYS.contains(&key.as_str()) {
                 return Some((LEAK_PLAN, tok.line));
             }
@@ -1760,7 +1768,8 @@ fn is_plan_name(tokens: &[Token], i: usize) -> bool {
 }
 
 fn has_quota_context(tokens: &[Token]) -> bool {
-    let (mut has_harness, mut has_state) = (false, false);
+    let (mut has_harness, mut has_reviewer_harness, mut has_state, mut has_review_state) =
+        (false, false, false, false);
     for (i, tok) in tokens.iter().enumerate() {
         let t = tok.text.as_str();
         let next = word(tokens, i + 1);
@@ -1777,23 +1786,19 @@ fn has_quota_context(tokens: &[Token]) -> bool {
                 )
                 | ("extra", Some("credits" | "usage"))
                 | ("credit", Some("balance"))
+                | ("standard" | "gemini", Some("scope"))
         ) {
             return true;
         }
         has_harness |= matches!(t, "droid" | "antigravity" | "claude" | "codex");
+        has_reviewer_harness |= matches!(t, "droid" | "antigravity");
         has_state |= matches!(
             t,
-            "blocked"
-                | "exhausted"
-                | "capacity"
-                | "throttled"
-                | "unavailable"
-                | "skipped"
-                | "scope"
-                | "failed"
+            "blocked" | "exhausted" | "capacity" | "throttled" | "unavailable"
         );
+        has_review_state |= matches!(t, "skipped" | "scope");
     }
-    has_harness && has_state
+    (has_harness && has_state) || (has_reviewer_harness && has_review_state)
 }
 
 fn word(tokens: &[Token], at: usize) -> Option<&str> {
@@ -1827,23 +1832,39 @@ fn is_reset_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
         "reset" | "resets" | "resetting" | "refreshes" | "renews" | "replenishes"
     ) {
         let mut j = i + 1;
-        if matches!(word(tokens, j), Some("time" | "window")) {
+        let mut clause = tokens[i].clause;
+        let mut allow_sep = tokens[i].key_like;
+        if same_clause(tokens, i, j).is_some_and(|w| matches!(w, "time" | "window")) {
+            allow_sep = tokens[j].key_like;
             j += 1;
         }
-        while matches!(word(tokens, j), Some("is" | "was" | "will" | "be")) {
+        if allow_sep && tokens.get(j).is_some_and(|tok| tok.clause != clause) {
+            clause = tokens[j].clause;
+        }
+        while tokens.get(j).is_some_and(|tok| {
+            tok.clause == clause && matches!(tok.text.as_str(), "is" | "was" | "will" | "be")
+        }) {
             j += 1;
         }
-        let prep = word(tokens, j);
+        let prep = tokens
+            .get(j)
+            .filter(|tok| tok.clause == clause)
+            .map(|tok| tok.text.as_str());
         if matches!(prep, Some("in" | "after" | "at" | "on" | "until" | "by")) {
             j += 1;
             if prep == Some("in")
-                && word(tokens, j) == Some("the")
-                && word(tokens, j + 1) == Some("next")
+                && tokens
+                    .get(j)
+                    .is_some_and(|tok| tok.clause == clause && tok.text == "the")
+                && tokens
+                    .get(j + 1)
+                    .is_some_and(|tok| tok.clause == clause && tok.text == "next")
             {
                 j += 2;
             }
         }
-        if is_time_expr(tokens, skip_qualifiers(tokens, j)) {
+        let k = skip_qualifiers(tokens, j);
+        if tokens.get(k).is_some_and(|tok| tok.clause == clause) && is_time_expr(tokens, k) {
             return true;
         }
     }
@@ -1911,6 +1932,12 @@ fn is_system_metric(w: &str) -> bool {
     )
 }
 
+fn preceded_by_system_metric(tokens: &[Token], pos: usize) -> bool {
+    pos > 0
+        && tokens[pos - 1].clause == tokens[pos].clause
+        && is_system_metric(&tokens[pos - 1].text)
+}
+
 fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
     let t = tokens[i].text.as_str();
     if t.strip_suffix('%').is_some_and(is_number) {
@@ -1933,7 +1960,36 @@ fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
         ) {
             return false;
         }
-        if quota_ctx
+        let mut back_usage = false;
+        for (pos, tok) in tokens[..i].iter().enumerate().rev() {
+            let prev = tok.text.as_str();
+            let metric_prefix = preceded_by_system_metric(tokens, pos);
+            match prev {
+                "quota" | "allowance" | "weekly" | "5-hour" | "5h" | "7-day" | "7d" => {
+                    back_usage = true;
+                    break;
+                }
+                "used" | "remaining" if tok.key_like => {
+                    back_usage = true;
+                    break;
+                }
+                "usage" | "utilization" | "capacity" | "consumed" => {
+                    if metric_prefix {
+                        return false;
+                    }
+                    back_usage = true;
+                    break;
+                }
+                w if is_qualifier(w)
+                    || matches!(
+                        w,
+                        "is" | "was" | "at" | "of" | "reached" | "hit" | "window" | "limit"
+                    ) => {}
+                _ => break,
+            }
+        }
+        if back_usage
+            || quota_ctx
             || matches!(
                 next,
                 Some(
@@ -1972,25 +2028,6 @@ fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
                 })
         {
             return true;
-        }
-        for (pos, tok) in tokens[..i].iter().enumerate().rev() {
-            let prev = tok.text.as_str();
-            let metric_prefix = pos > 0 && is_system_metric(&tokens[pos - 1].text);
-            match prev {
-                "quota" | "allowance" | "weekly" | "5-hour" | "5h" | "7-day" | "7d" => {
-                    return true;
-                }
-                "used" | "remaining" if tok.key_like => return true,
-                "usage" | "utilization" | "capacity" | "consumed" if !metric_prefix => {
-                    return true;
-                }
-                w if is_qualifier(w)
-                    || matches!(
-                        w,
-                        "is" | "was" | "at" | "of" | "reached" | "hit" | "window" | "limit"
-                    ) => {}
-                _ => break,
-            }
         }
     }
     if is_suffixed_number(t)
@@ -2114,7 +2151,11 @@ fn duration_end(tokens: &[Token], at: usize) -> Option<usize> {
     if duration_segments(t0).is_some() {
         return Some(at + 1);
     }
-    (is_number(t0) && word(tokens, at + 1).and_then(unit_rank).is_some()).then_some(at + 2)
+    (is_number(t0)
+        && same_clause(tokens, at, at + 1)
+            .and_then(unit_rank)
+            .is_some())
+    .then_some(at + 2)
 }
 
 fn is_clock_time(s: &str) -> bool {
@@ -2242,7 +2283,7 @@ fn is_time_expr(tokens: &[Token], at: usize) -> bool {
     {
         return true;
     }
-    let Some(s1) = word(tokens, at + 1) else {
+    let Some(s1) = same_clause(tokens, at, at + 1) else {
         return false;
     };
     ((s1 == "am" || s1 == "pm") && s0.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h)))
@@ -2935,6 +2976,8 @@ mod tests {
             ("Droid was skipped (to11y showed 100%).", LEAK_USAGE, 1),
             ("{\"used_pct\": 97}", LEAK_USAGE, 1),
             ("{\"usedPct\": 97}", LEAK_USAGE, 1),
+            ("{\"utilization\": 85.0}", LEAK_USAGE, 1),
+            ("utilization: 85%", LEAK_USAGE, 1),
             ("{\"remainingFraction\": 0.0}", LEAK_USAGE, 1),
             ("450k tokens used in this window.", LEAK_USAGE, 1),
             ("Credit balance: $5.00.", LEAK_USAGE, 1),
@@ -2948,6 +2991,8 @@ mod tests {
             ("ChatGPT Plus hit its limit.", LEAK_PLAN, 1),
             ("{\"subscription_plan\": \"max_20x\"}", LEAK_PLAN, 1),
             ("{\"subscriptionPlan\": \"pro\"}", LEAK_PLAN, 1),
+            ("{\"plan_type\": \"plus\"}", LEAK_PLAN, 1),
+            ("{\"subscription_tier\": \"pro\"}", LEAK_PLAN, 1),
             ("{\"plan\": \"pro\"}", LEAK_PLAN, 1),
             ("Claude\nMax", LEAK_PLAN, 1),
             // Reset times and durations
@@ -2965,6 +3010,8 @@ mod tests {
             ("Resets on Dec 15.", LEAK_RESET, 1),
             ("Resets tomorrow.", LEAK_RESET, 1),
             ("Reset time: 3pm.", LEAK_RESET, 1),
+            ("Resets: 14:00.", LEAK_RESET, 1),
+            ("{\"reset_time\": \"14:00\"}", LEAK_RESET, 1),
             ("45m left until reset.", LEAK_RESET, 1),
             ("2 hours until quota reset.", LEAK_RESET, 1),
             ("45m until next reset.", LEAK_RESET, 1),
@@ -3022,10 +3069,20 @@ mod tests {
             "The server was unavailable for 30s.",
             "Memory usage is at 5%.",
             "CPU utilization is 40%.",
+            "CPU utilization: 40%.",
+            "Memory utilization: unchanged.",
             "The old code used 5% as the band.",
             "Stays within 10% of the memory limit.",
             "Check `used_pct == 0` in the guard.",
             "Compute `(100) % 2` in the test.",
+            "Before the fix, `crates/t2/tests/codex.rs` failed in 1m15s.",
+            "Before the fix, `t2::claude::probe` failed (took 2m05s).",
+            "Codex probe failed on 50% of runs before the fix.",
+            "Claude T2 test failed; memory usage is at 5%.",
+            "Quota test: CPU utilization is 40%.",
+            "Run `ap reset` (5s timeout).",
+            "After `ap reset`, 2 seconds later the guest exits.",
+            "The connection reset; 5 seconds later it reconnected.",
         ];
         for body in allowed {
             assert_eq!(to11y_leak(body), None, "{body:?}");

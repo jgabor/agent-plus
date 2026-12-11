@@ -597,18 +597,21 @@ fn without_a_base_t2_runs() {
     assert_fails(&repo.gate(), "t2", "planted_in_t2");
 }
 
-/// Sentence `Three.` has a check only in `t2`.
+/// Sentence `Three.` has a passing check only in `t2`; `demo` quotes it in an
+/// ignored test so the pre-test `spec` check lets the tests run.
 const T2_CHECKS_THREE: &str = "// spec(B): Three.\n#[test]\nfn three() {}\n";
+const IGNORED_THREE: &str = "// spec(B): Three.\n#[test]\n#[ignore]\nfn ignored_three() {}\n";
 
 /// The count reaches the record's 2, so `hills` passes, and `spec` still
-/// fails, because no check in another tier proves `Three.`.
+/// fails, because no passing check in another tier proves `Three.`.
 #[test]
 fn a_t2_check_counts_toward_the_spec_score_when_t2_runs() {
     let t2 = common::manifest("t2");
     let record = record_with_proven(2);
+    let demo = format!("{CHECK_ONE}{IGNORED_THREE}");
     let repo = Repo::new(
         "t2-counts",
-        CHECK_ONE,
+        &demo,
         &[
             ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_CHECKS_THREE),
@@ -628,16 +631,17 @@ fn a_t2_check_counts_toward_the_spec_score_when_t2_runs() {
 fn a_t2_check_left_out_does_not_count() {
     let t2 = common::manifest("t2");
     let record = record_with_proven(2);
+    let demo = format!("{CHECK_ONE}{IGNORED_THREE}");
     let repo = Repo::new(
         "t2-left-out-count",
-        CHECK_ONE,
+        &demo,
         &[
             ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_CHECKS_THREE),
             ("harness/ledger/1.toml", record.as_str()),
         ],
     );
-    repo.write("crates/demo/src/lib.rs", &format!("{CHECK_ONE}{NO_CHECK}"));
+    repo.write("crates/demo/src/lib.rs", &format!("{demo}{NO_CHECK}"));
     repo.commit();
     let output = repo.gate();
     assert!(stdout(&output).contains("skip t2\n"), "{}", stdout(&output));

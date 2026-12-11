@@ -1428,34 +1428,45 @@ struct Token {
     text: String,
     line: usize,
     sentence: usize,
+    /// Breaks on punctuation delimiters `( ) [ ] { } , ; : |` so prose pairs
+    /// like `Claude (max 3 rounds)` don't look adjacent.
+    clause: usize,
     /// Followed on the same line (ignoring quotes, backticks, `*`, and spaces)
-    /// by `:` (not `::`) or `=`.
+    /// by `:` (not `::`) or `=` (not `==`).
     key_like: bool,
 }
 
 fn tokenize(body: &str) -> Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new();
     let mut sentence = 0usize;
+    let mut clause = 0usize;
     for (index, raw_line) in body.lines().enumerate() {
         let line = index + 1;
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             sentence += 1;
+            clause += 1;
             continue;
         }
-        if starts_block(trimmed) {
+        let own_block =
+            trimmed.starts_with('#') || trimmed.starts_with("```") || trimmed.starts_with('|');
+        if own_block || starts_block(trimmed) {
             sentence += 1;
+            clause += 1;
         }
         let chars: Vec<char> = raw_line.chars().collect();
         let mut i = 0;
+        let mut only_space_after_token = false;
         while i < chars.len() {
             let c = chars[i];
             if c == '%'
+                && only_space_after_token
                 && tokens
                     .last()
                     .is_some_and(|t| t.line == line && is_number(&t.text))
             {
                 tokens.last_mut().unwrap().text.push('%');
+                only_space_after_token = false;
                 i += 1;
                 continue;
             }
@@ -1474,14 +1485,26 @@ fn tokenize(body: &str) -> Vec<Token> {
                     text,
                     line,
                     sentence,
+                    clause,
                     key_like,
                 });
+                only_space_after_token = true;
                 continue;
             }
-            if matches!(c, '.' | '!' | '?') && ends_sentence(&chars, i) {
+            if !c.is_whitespace() {
+                only_space_after_token = false;
+            }
+            if c == '|' || (matches!(c, '.' | '!' | '?') && ends_sentence(&chars, i)) {
                 sentence += 1;
+                clause += 1;
+            } else if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':') {
+                clause += 1;
             }
             i += 1;
+        }
+        if own_block {
+            sentence += 1;
+            clause += 1;
         }
     }
     tokens
@@ -1490,12 +1513,10 @@ fn tokenize(body: &str) -> Vec<Token> {
 fn starts_block(trimmed: &str) -> bool {
     let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
     let numbered = rest.len() < trimmed.len() && (rest.starts_with(". ") || rest.starts_with(") "));
-    trimmed.starts_with('#')
-        || trimmed.starts_with("- ")
+    trimmed.starts_with("- ")
         || trimmed.starts_with("* ")
         || trimmed.starts_with("+ ")
         || trimmed.starts_with('>')
-        || trimmed.starts_with("```")
         || numbered
 }
 
@@ -1533,7 +1554,8 @@ fn followed_by_key_sep(chars: &[char], mut i: usize) -> bool {
         if c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '*') {
             i += 1;
         } else {
-            return c == '=' || (c == ':' && chars.get(i + 1) != Some(&':'));
+            return (c == '=' && chars.get(i + 1) != Some(&'='))
+                || (c == ':' && chars.get(i + 1) != Some(&':'));
         }
     }
     false
@@ -1555,55 +1577,54 @@ const LEAK_USAGE: &str = "a usage figure";
 const LEAK_PLAN: &str = "a subscription plan name";
 const LEAK_RESET: &str = "a quota reset time or duration";
 
+/// Canonical forms (with `_` and `-` removed) so snake_case, camelCase, and
+/// kebab-case fields all match.
 const RESET_KEYS: &[&str] = &[
-    "resets_at",
-    "reset_at",
-    "resets_in",
-    "reset_in",
-    "resets_in_seconds",
-    "reset_in_seconds",
-    "resets_in_secs",
-    "reset_in_secs",
-    "blocked_until",
-    "quota_reset_delay",
-    "quota_reset_timestamp",
+    "resetsat",
+    "resetat",
+    "resetsin",
+    "resetin",
+    "resetsinseconds",
+    "resetinseconds",
+    "resetsinsecs",
+    "resetinsecs",
+    "blockeduntil",
     "quotaresetdelay",
     "quotaresettimestamp",
-    "next_reset_at",
-    "next_reset_in",
+    "nextresetat",
+    "nextresetin",
 ];
 
 const USAGE_KEYS: &[&str] = &[
-    "used_pct",
-    "used_percent",
-    "percent_used",
-    "remaining_pct",
-    "remaining_percent",
-    "percent_remaining",
-    "remaining_fraction",
+    "usedpct",
+    "usedpercent",
+    "percentused",
+    "remainingpct",
+    "remainingpercent",
+    "percentremaining",
     "remainingfraction",
     "utilization",
-    "utilization_pct",
-    "usage_pct",
-    "usage_percent",
-    "elapsed_pct",
-    "remaining_quota",
-    "quota_remaining",
-    "safe_hourly_rate",
-    "extra_credits",
-    "credit_balance",
-    "overage_balance",
-    "tokens_used",
+    "utilizationpct",
+    "usagepct",
+    "usagepercent",
+    "elapsedpct",
+    "remainingquota",
+    "quotaremaining",
+    "safehourlyrate",
+    "extracredits",
+    "creditbalance",
+    "overagebalance",
+    "tokensused",
 ];
 
 const PLAN_KEYS: &[&str] = &[
-    "subscription_plan",
-    "rate_limit_tier",
-    "plan_tier",
-    "plan_name",
-    "billing_tier",
-    "account_plan",
-    "account_tier",
+    "subscriptionplan",
+    "ratelimittier",
+    "plantier",
+    "planname",
+    "billingtier",
+    "accountplan",
+    "accounttier",
 ];
 
 const PLAN_WORDS: &[&str] = &[
@@ -1623,54 +1644,76 @@ const PLAN_WORDS: &[&str] = &[
     "20x",
 ];
 
+/// Canonical forms (with `_` and `-` removed) of single-token plan slugs.
 const SINGLE_PLAN_TOKENS: &[&str] = &[
-    "max_5x",
-    "max_20x",
-    "max-5x",
-    "max-20x",
     "max5x",
     "max20x",
-    "claude_max",
-    "claude_pro",
-    "claude_max_5x",
-    "claude_max_20x",
-    "default_claude_max",
-    "default_claude_max_5x",
-    "default_claude_max_20x",
-    "default_claude_pro",
-    "chatgpt_plus",
-    "chatgpt_pro",
-    "google_ai_pro",
-    "google_ai_ultra",
-    "factory_pro",
-    "factory_max",
-    "droid_pro",
-    "droid_max",
+    "claudemax",
+    "claudepro",
+    "claudemax5x",
+    "claudemax20x",
+    "claudecodemax",
+    "claudecodepro",
+    "defaultclaudemax",
+    "defaultclaudemax5x",
+    "defaultclaudemax20x",
+    "defaultclaudepro",
+    "chatgptplus",
+    "chatgptpro",
+    "googleaipro",
+    "googleaiultra",
+    "factorypro",
+    "factorymax",
+    "droidpro",
+    "droidmax",
 ];
+
+fn stripped_key(s: &str) -> String {
+    s.chars().filter(|&c| c != '_' && c != '-').collect()
+}
+
+fn is_single_plan_token(s: &str) -> bool {
+    SINGLE_PLAN_TOKENS.contains(&stripped_key(s).as_str())
+}
+
+fn same_clause(tokens: &[Token], a: usize, b: usize) -> Option<&str> {
+    tokens
+        .get(b)
+        .filter(|tok| tok.clause == tokens[a].clause)
+        .map(|tok| tok.text.as_str())
+}
 
 fn leak_in_sentence(tokens: &[Token]) -> Option<(&'static str, usize)> {
     let quota_ctx = has_quota_context(tokens);
     for (i, tok) in tokens.iter().enumerate() {
         let text = tok.text.as_str();
-        let next = tokens.get(i + 1).map(|t| t.text.as_str());
-        let next2 = tokens.get(i + 2).map(|t| t.text.as_str());
+        let next = tokens.get(i + 1);
         if tok.key_like
             && let Some(val) = next
         {
-            if RESET_KEYS.contains(&text) {
+            let key = stripped_key(text);
+            if RESET_KEYS.contains(&key.as_str()) {
                 return Some((LEAK_RESET, tok.line));
             }
-            if USAGE_KEYS.contains(&text) {
+            if USAGE_KEYS.contains(&key.as_str()) {
                 return Some((LEAK_USAGE, tok.line));
             }
-            if PLAN_KEYS.contains(&text)
-                || (text == "plan"
-                    && (PLAN_WORDS.contains(&val) || SINGLE_PLAN_TOKENS.contains(&val)))
-            {
+            if PLAN_KEYS.contains(&key.as_str()) {
                 return Some((LEAK_PLAN, tok.line));
             }
+            if text == "plan" {
+                let solo = tokens
+                    .get(i + 2)
+                    .is_none_or(|after| after.clause != val.clause || after.line != val.line);
+                if is_single_plan_token(&val.text)
+                    || (PLAN_WORDS.contains(&val.text.as_str())
+                        && (solo || (quota_ctx && val.text != "go")))
+                {
+                    return Some((LEAK_PLAN, tok.line));
+                }
+            }
         }
-        if is_plan_name(text, next, next2) {
+        if is_plan_name(tokens, i) {
             return Some((LEAK_PLAN, tok.line));
         }
         if is_reset_leak(tokens, i, quota_ctx) {
@@ -1683,13 +1726,15 @@ fn leak_in_sentence(tokens: &[Token]) -> Option<(&'static str, usize)> {
     None
 }
 
-fn is_plan_name(t0: &str, t1: Option<&str>, t2: Option<&str>) -> bool {
-    if SINGLE_PLAN_TOKENS.contains(&t0) {
+fn is_plan_name(tokens: &[Token], i: usize) -> bool {
+    let t0 = tokens[i].text.as_str();
+    if is_single_plan_token(t0) {
         return true;
     }
-    let Some(t1) = t1 else {
+    let Some(t1) = same_clause(tokens, i, i + 1) else {
         return false;
     };
+    let t2 = same_clause(tokens, i, i + 2);
     matches!(
         (t0, t1),
         (
@@ -1703,14 +1748,22 @@ fn is_plan_name(t0: &str, t1: Option<&str>, t2: Option<&str>) -> bool {
             | ("ai", "pro" | "ultra")
             | ("max", "5x" | "20x")
     ) || (matches!(t1, "plan" | "subscription" | "tier") && PLAN_WORDS.contains(&t0) && t0 != "go")
-        || matches!((t0, t1, t2), ("google", "one", Some("ai")))
+        || matches!(
+            (t0, t1, t2),
+            ("google", "one", Some("ai"))
+                | (
+                    "claude",
+                    "code",
+                    Some("pro" | "max" | "team" | "enterprise")
+                )
+        )
 }
 
 fn has_quota_context(tokens: &[Token]) -> bool {
     let (mut has_harness, mut has_state) = (false, false);
     for (i, tok) in tokens.iter().enumerate() {
         let t = tok.text.as_str();
-        let next = tokens.get(i + 1).map(|n| n.text.as_str());
+        let next = word(tokens, i + 1);
         if matches!(
             t,
             "to11y" | "quota" | "rate-limit" | "rate-limited" | "overage"
@@ -1728,7 +1781,17 @@ fn has_quota_context(tokens: &[Token]) -> bool {
             return true;
         }
         has_harness |= matches!(t, "droid" | "antigravity" | "claude" | "codex");
-        has_state |= matches!(t, "blocked" | "exhausted" | "capacity" | "throttled");
+        has_state |= matches!(
+            t,
+            "blocked"
+                | "exhausted"
+                | "capacity"
+                | "throttled"
+                | "unavailable"
+                | "skipped"
+                | "scope"
+                | "failed"
+        );
     }
     has_harness && has_state
 }
@@ -1737,14 +1800,21 @@ fn word(tokens: &[Token], at: usize) -> Option<&str> {
     tokens.get(at).map(|t| t.text.as_str())
 }
 
+fn is_qualifier(w: &str) -> bool {
+    matches!(
+        w,
+        "about" | "around" | "approximately" | "roughly" | "over" | "under" | "nearly"
+    )
+}
+
 fn skip_qualifiers(tokens: &[Token], mut i: usize) -> usize {
     while let Some(w) = word(tokens, i) {
-        match w {
-            "about" | "around" | "approximately" | "roughly" | "over" | "under" | "nearly" => {
-                i += 1;
-            }
-            "less" | "more" if word(tokens, i + 1) == Some("than") => i += 2,
-            _ => break,
+        if is_qualifier(w) {
+            i += 1;
+        } else if matches!(w, "less" | "more") && word(tokens, i + 1) == Some("than") {
+            i += 2;
+        } else {
+            break;
         }
     }
     i
@@ -1785,19 +1855,22 @@ fn is_reset_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
             j += 1;
         }
         if matches!(word(tokens, j), Some("until" | "to" | "before")) {
-            j += 1 + usize::from(word(tokens, j + 1) == Some("the"));
+            j += 1;
+            while matches!(
+                word(tokens, j),
+                Some("the" | "next" | "quota" | "limit" | "window" | "usage")
+            ) {
+                j += 1;
+            }
             if matches!(word(tokens, j), Some("reset" | "resets")) {
                 return true;
             }
         }
     }
     let state_end = match (t, word(tokens, i + 1)) {
-        (
-            "blocked" | "rate-limited" | "throttled" | "exhausted" | "unavailable" | "capped"
-            | "limited",
-            _,
-        ) => Some(i + 1),
+        ("rate-limited" | "throttled" | "exhausted", _) => Some(i + 1),
         ("rate", Some("limited")) => Some(i + 2),
+        ("blocked" | "unavailable" | "capped" | "limited", _) if quota_ctx => Some(i + 1),
         _ => None,
     };
     if let Some(j) = state_end
@@ -1829,6 +1902,13 @@ fn is_reset_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
             || (t == "retry"
                 && matches!(word(tokens, i + 1), Some("in" | "after" | "at"))
                 && is_time_expr(tokens, skip_qualifiers(tokens, i + 2))))
+}
+
+fn is_system_metric(w: &str) -> bool {
+    matches!(
+        w,
+        "memory" | "cpu" | "disk" | "ram" | "heap" | "rss" | "pss" | "swap" | "cache" | "band"
+    )
 }
 
 fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
@@ -1863,11 +1943,8 @@ fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
                         | "consumed"
                         | "spent"
                         | "exhausted"
-                        | "utilization"
-                        | "usage"
                         | "quota"
                         | "allowance"
-                        | "capacity"
                 )
             )
         {
@@ -1881,8 +1958,6 @@ fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
                         matches!(
                             tok.text.as_str(),
                             "quota"
-                                | "limit"
-                                | "limits"
                                 | "window"
                                 | "weekly"
                                 | "daily"
@@ -1892,23 +1967,28 @@ fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
                                 | "7-day"
                                 | "7d"
                                 | "allowance"
-                                | "capacity"
-                                | "usage"
                         )
                     })
                 })
         {
             return true;
         }
-        for tok in tokens[..i].iter().rev() {
-            match tok.text.as_str() {
-                "used" | "remaining" | "utilization" | "usage" | "quota" | "allowance"
-                | "capacity" | "consumed" | "weekly" | "5-hour" | "5h" | "7-day" | "7d" => {
+        for (pos, tok) in tokens[..i].iter().enumerate().rev() {
+            let prev = tok.text.as_str();
+            let metric_prefix = pos > 0 && is_system_metric(&tokens[pos - 1].text);
+            match prev {
+                "quota" | "allowance" | "weekly" | "5-hour" | "5h" | "7-day" | "7d" => {
                     return true;
                 }
-                "is" | "was" | "at" | "of" | "reached" | "hit" | "about" | "around"
-                | "approximately" | "roughly" | "over" | "under" | "nearly" | "window"
-                | "limit" => {}
+                "used" | "remaining" if tok.key_like => return true,
+                "usage" | "utilization" | "capacity" | "consumed" if !metric_prefix => {
+                    return true;
+                }
+                w if is_qualifier(w)
+                    || matches!(
+                        w,
+                        "is" | "was" | "at" | "of" | "reached" | "hit" | "window" | "limit"
+                    ) => {}
                 _ => break,
             }
         }
@@ -2846,22 +2926,28 @@ mod tests {
         let leaked = [
             // Usage figures
             ("Droid was skipped (97% used).", LEAK_USAGE, 1),
+            ("Droid was skipped (97%).", LEAK_USAGE, 1),
+            ("Droid's standard scope is at 98%.", LEAK_USAGE, 1),
             ("Usage is at 85.5%.", LEAK_USAGE, 1),
             ("0% remaining on the weekly window.", LEAK_USAGE, 1),
             ("97% of the weekly window is consumed.", LEAK_USAGE, 1),
             ("5-hour window: 80%", LEAK_USAGE, 1),
             ("Droid was skipped (to11y showed 100%).", LEAK_USAGE, 1),
             ("{\"used_pct\": 97}", LEAK_USAGE, 1),
+            ("{\"usedPct\": 97}", LEAK_USAGE, 1),
             ("{\"remainingFraction\": 0.0}", LEAK_USAGE, 1),
             ("450k tokens used in this window.", LEAK_USAGE, 1),
             ("Credit balance: $5.00.", LEAK_USAGE, 1),
             // Plan names
             ("Account is on Claude Max.", LEAK_PLAN, 1),
+            ("Reviewed on Claude Code Max.", LEAK_PLAN, 1),
+            ("Using claude-pro for reviews.", LEAK_PLAN, 1),
             ("Reviewed on Max 20x.", LEAK_PLAN, 1),
             ("Using the Pro plan.", LEAK_PLAN, 1),
             ("Switched to Google AI Ultra.", LEAK_PLAN, 1),
             ("ChatGPT Plus hit its limit.", LEAK_PLAN, 1),
             ("{\"subscription_plan\": \"max_20x\"}", LEAK_PLAN, 1),
+            ("{\"subscriptionPlan\": \"pro\"}", LEAK_PLAN, 1),
             ("{\"plan\": \"pro\"}", LEAK_PLAN, 1),
             ("Claude\nMax", LEAK_PLAN, 1),
             // Reset times and durations
@@ -2880,11 +2966,20 @@ mod tests {
             ("Resets tomorrow.", LEAK_RESET, 1),
             ("Reset time: 3pm.", LEAK_RESET, 1),
             ("45m left until reset.", LEAK_RESET, 1),
+            ("2 hours until quota reset.", LEAK_RESET, 1),
+            ("45m until next reset.", LEAK_RESET, 1),
             ("Droid is blocked until Monday 12:10.", LEAK_RESET, 1),
+            ("Antigravity unavailable until 14:00.", LEAK_RESET, 1),
             ("Rate-limited for 3 hours.", LEAK_RESET, 1),
             ("Try again in 2 hours.", LEAK_RESET, 1),
             ("Quota exhausted; retry after 45m.", LEAK_RESET, 1),
             ("{\"resets_at\": \"2026-12-12T14:00:00Z\"}", LEAK_RESET, 1),
+            ("{\"resetsAt\": \"2026-12-12T14:00:00Z\"}", LEAK_RESET, 1),
+            (
+                "{\"blockedUntil\": \"2026-12-12T14:00:00Z\"}",
+                LEAK_RESET,
+                1,
+            ),
             ("quotaResetDelay: \"15h32m10s\"", LEAK_RESET, 1),
             ("Line 1\nLine 2\nResets in 30m.\n", LEAK_RESET, 3),
         ];
@@ -2914,6 +3009,23 @@ mod tests {
             "Gemini 2.5 Pro is a model name, not a subscription plan.",
             "The command timed out after 3m0s.",
             "It ended `gate: fail` after 16m31s.",
+            "## Quota handling\nKeep the band at 10% or 5 ms.",
+            "## Claude\nMax retries is 3.",
+            "| Claude | max 3 rounds |",
+            "| Memory | 10% |\n| Quota test | pass |",
+            "Reviewed by Claude (max 3 rounds).",
+            "Claude: max 3 rounds.",
+            "Plan: go with option A.",
+            "Plan: free the lock before returning.",
+            "Plan: max 4 PRs per batch.",
+            "The reader blocked for 5 seconds before timing out.",
+            "The server was unavailable for 30s.",
+            "Memory usage is at 5%.",
+            "CPU utilization is 40%.",
+            "The old code used 5% as the band.",
+            "Stays within 10% of the memory limit.",
+            "Check `used_pct == 0` in the guard.",
+            "Compute `(100) % 2` in the test.",
         ];
         for body in allowed {
             assert_eq!(to11y_leak(body), None, "{body:?}");

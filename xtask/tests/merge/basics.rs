@@ -411,11 +411,13 @@ fn a_record_commit_that_changes_more_is_not_merged() {
 
 /// Runs `args` while `merge.lock` is held, failing at once if the command
 /// reaches the wait for the merge slot instead of refusing first.
+#[track_caller]
 fn refused_before_the_slot(repo: &Repo, args: &[&str]) -> Output {
     let _held = repo.hold("merge.lock");
     let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
     command.args(args);
     let mut child = piped(&mut command);
+    let done = bounded(vec![child.id()]);
     let mut out_pipe = child.stdout.take().unwrap();
     let out_reader = thread::spawn(move || {
         let mut out = Vec::new();
@@ -429,6 +431,7 @@ fn refused_before_the_slot(repo: &Repo, args: &[&str]) -> Output {
         if line.contains("waits for the merge slot") {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = done.send(());
             let _ = out_reader.join();
             panic!("{args:?} waited for the merge slot instead of refusing first:\n{line}");
         }
@@ -436,6 +439,7 @@ fn refused_before_the_slot(repo: &Repo, args: &[&str]) -> Output {
         line.clear();
     }
     let status = child.wait().unwrap();
+    let _ = done.send(());
     let stdout = out_reader.join().unwrap();
     Output {
         status,

@@ -18,10 +18,6 @@ struct Check {
 
 const CHECKS: &[Check] = &[
     Check {
-        name: "format",
-        args: &["fmt", "--all", "--check"],
-    },
-    Check {
         name: "lint",
         args: &[
             "clippy",
@@ -89,6 +85,11 @@ const DOCUMENTS: [&str; 4] = ["SPEC.md", "README.md", "HARNESS.md", "AGENTS.md"]
 /// The directory of the task briefs, whose Markdown files the `docs` check
 /// reads too.
 const BRIEFS: &str = "harness/tasks";
+
+/// The directory of standalone Rust test fixtures, checked by `rustfmt`
+/// during `format`, except for those under `UNFORMATTED_FIXTURES`.
+const FIXTURES: &str = "xtask/tests/fixtures";
+const UNFORMATTED_FIXTURES: &str = "unformatted";
 
 /// The most columns that a line of prose in a document may take.
 const WIDTH: usize = 80;
@@ -189,6 +190,9 @@ pub fn check(
     record("macos-tests", findings.is_empty(), &mut failed);
     let passed = shell(root)?;
     record("shell", passed, &mut failed);
+    let workspace_formatted = cargo_passes(root, &["fmt", "--all", "--check"])?;
+    let fixtures_ok = fixtures_formatted(root)?;
+    record("format", workspace_formatted && fixtures_ok, &mut failed);
     for check in CHECKS {
         let passed = cargo_passes(root, check.args)?;
         record(check.name, passed, &mut failed);
@@ -2512,6 +2516,41 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
         }
     }
     Ok(findings)
+}
+
+/// Whether every standalone `.rs` fixture under `FIXTURES`, outside
+/// `UNFORMATTED_FIXTURES`, passes `rustfmt --edition 2024 --check`.
+fn fixtures_formatted(root: &Path) -> Result<bool, Problem> {
+    let files = fixture_files(root)?;
+    if files.is_empty() {
+        return Ok(true);
+    }
+    let rustfmt = env::var_os("RUSTFMT").unwrap_or_else(|| "rustfmt".into());
+    let name = rustfmt.to_string_lossy();
+    let status = Command::new(&rustfmt)
+        .args(["--edition", "2024", "--check", "--"])
+        .args(&files)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .map_err(|error| Problem(format!("couldn't run `{name}`: {error}")))?;
+    Ok(status.success())
+}
+
+/// The `.rs` files under `FIXTURES`, relative to `root`, leaving out any
+/// under `UNFORMATTED_FIXTURES`. A tree without `FIXTURES` has none.
+fn fixture_files(root: &Path) -> Result<Vec<PathBuf>, Problem> {
+    let base = root.join(FIXTURES);
+    if !base.exists() {
+        return Ok(Vec::new());
+    }
+    let opt_out = base.join(UNFORMATTED_FIXTURES);
+    Ok(score::rust_files(&base)?
+        .into_iter()
+        .filter(|path| !path.starts_with(&opt_out))
+        .map(|path| path.strip_prefix(root).unwrap_or(&path).to_path_buf())
+        .collect())
 }
 
 #[cfg(test)]

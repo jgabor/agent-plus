@@ -430,6 +430,13 @@ with no `.git` or no tracked `.sh` files passes the `shell` check without
 linting any file. It prints each finding on stderr, then `pass shell` or
 `fail shell`.
 
+**Rust test fixtures.** Standalone `.rs` fixtures under
+`xtask/tests/fixtures/`, loaded by `xtask`'s tests with `include_str!`, aren't
+targets that `cargo fmt` reaches. The gate's `format` check runs `rustfmt
+--edition 2024 --check` on every `.rs` file there, except those under
+`xtask/tests/fixtures/unformatted/`, which holds fixtures meant to stay
+unformatted.
+
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote that matches no sentence, a
 waiver out of place or of a kind not on the list, a check of a waived

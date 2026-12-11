@@ -1369,18 +1369,7 @@ fn a_gate_stopped_before_the_tests_fails_t2_and_writes_no_roadmap() {
 #[test]
 fn t2_runs_once() {
     let manifest = common::manifest("t2");
-    let counts = r#"#[test]
-fn counts() {
-    use std::io::Write;
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/t2-runs");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .unwrap();
-    file.write_all(b"ran\n").unwrap();
-}
-"#;
+    let counts = include_str!("fixtures/nightly/t2_counts.rs");
     let repo = Repo::with(
         "t2-once",
         "fn main() {}\n",
@@ -2306,39 +2295,7 @@ echo $? > "$d/tested"
 
 /// Starts a process that only sleeps, and then allocates 2 GiB, but only when
 /// `RUNAWAY` names a directory to say so in.
-const RUNAWAY_TEST: &str = r#"#![cfg(target_os = "linux")]
-
-use std::path::Path;
-use std::process::Command;
-
-// The child is meant to outlive this test, unless the job takes it too.
-#[allow(clippy::zombie_processes)]
-#[test]
-fn runaway() {
-    let Some(d) = std::env::var_os("RUNAWAY") else {
-        return;
-    };
-    Command::new("sh")
-        .arg("-c")
-        .arg(CHILD)
-        .arg("sh")
-        .arg(&d)
-        .spawn()
-        .unwrap();
-    while !Path::new(&d).join("child").exists() {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let mut blocks = Vec::new();
-    for _ in 0..2048 {
-        blocks.push(vec![1u8; 1 << 20]);
-    }
-    assert_eq!(blocks.len(), 2048);
-}
-
-const CHILD: &str = r"echo $$ $(cut -d')' -f2 /proc/$$/stat | cut -d' ' -f21) > $1/child.new
-mv $1/child.new $1/child
-exec sleep 3608";
-"#;
+const RUNAWAY_TEST: &str = include_str!("fixtures/nightly/runaway.rs");
 
 /// `cargo mutants` gives `cargo` the runner for each test binary.
 #[cfg(target_os = "linux")]

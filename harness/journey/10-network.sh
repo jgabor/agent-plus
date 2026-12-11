@@ -70,6 +70,8 @@ build() {
 # The guest's attempts. Each prints one line: its label and the line the
 # destination sent back, or its label and `failed`. `lookup` prints its
 # label and getent's status, which is 2 for a name that doesn't exist.
+# Runs inside the guest via `ap exec bash -c`, so its variables expand there.
+# shellcheck disable=SC2016
 try='
 tcp() {
   if out=$(timeout 20 bash -c '\''exec 3<>"/dev/tcp/$0/$1" && printf "ping\n" >&3 && read -r -t 10 reply <&3 && echo "$reply"'\'' "$2" "$3" 2>/dev/null); then
@@ -83,8 +85,8 @@ lookup() {
 }
 '
 
-# Runs the agent `$1` headless, with the network variables in `$2`, tries
-# the script `$3` in its guest, and stops it. The guest's lines go to
+# Runs the agent `$1` headless, with the network variable in `$2`, if any,
+# tries the script `$3` in its guest, and stops it. The guest's lines go to
 # `$1.tried`, the run's standard error to `$1.err`, and `ap logs` to
 # `$1.logs` and `$1.logs.err`. The harness ends on `ap stop`'s `SIGTERM`,
 # so `ap run` must exit with its status, 143. The timeout stops a run that
@@ -92,7 +94,7 @@ lookup() {
 # script has had its time.
 run() {
   mkfifo "$1.out"
-  env $2 timeout -k 10 240 ap run "$1" -p 'Try the network.' </dev/null \
+  env ${2:+"$2"} timeout -k 10 240 ap run "$1" -p 'Try the network.' </dev/null \
     >"$1.out" 2>"$1.err" &
   running=$!
   exec 4<"$1.out"

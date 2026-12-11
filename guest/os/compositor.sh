@@ -18,7 +18,7 @@ if [ ! -x "$toolchain/bin/cargo" ]; then
   echo "build.sh: the standard tier has no Rust toolchain at $toolchain" >&2
   exit 1
 fi
-export PATH=$toolchain/bin:$PATH CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
+export PATH="$toolchain/bin:$PATH" CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
 cd /src
 cargo build --quiet --locked --release --package compositor --bin compositor >&2
 

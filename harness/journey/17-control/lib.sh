@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # What step 17's scripts share. Each sources this file, and runs as a
 # process of its own.
 

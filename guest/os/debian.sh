@@ -73,6 +73,8 @@ if [ "$tier" = desktop ]; then
   include=$include,chromium,xwayland,libxkbcommon0,xkb-data
   include=$include,fonts-liberation,fonts-noto-cjk,fonts-noto-color-emoji
   include=$include,dbus-x11
+  # mmdebstrap evaluates each hook with the chroot directory as $1.
+  # shellcheck disable=SC2016
   set -- "$@" --customize-hook='rm -f "$1/var/log/fontconfig.log"' \
     --customize-hook='rm "$1/etc/chromium.d/dev-shm"' \
     --customize-hook='echo "export CHROMIUM_FLAGS=\"\$CHROMIUM_FLAGS \
@@ -86,6 +88,8 @@ fi
 # and translations are left out, except for each package's copyright file.
 # mmdebstrap copies the container's resolv.conf and hostname into the root,
 # so the last hook replaces them.
+# mmdebstrap evaluates each hook with the chroot directory as $1.
+# shellcheck disable=SC2016
 mmdebstrap --quiet --mode=root --variant=essential \
   --include="$include" \
   --aptopt='Acquire::Check-Valid-Until "false"' \

@@ -183,6 +183,8 @@ pub fn check(
         eprintln!("macos-tests: {finding}");
     }
     record("macos-tests", findings.is_empty(), &mut failed);
+    let passed = shell(root)?;
+    record("shell", passed, &mut failed);
     for check in CHECKS {
         let passed = cargo_passes(root, check.args)?;
         record(check.name, passed, &mut failed);
@@ -377,6 +379,29 @@ pub fn compare_with(
     }
     record("hills", score.proven >= floor || prepare, failed);
     Ok(())
+}
+
+/// Checks every tracked `.sh` script in the repository at `root` with
+/// `shellcheck --norc`, printing each finding to stderr. A workspace with no
+/// `.git` or no tracked `.sh` scripts passes without running `shellcheck`.
+fn shell(root: &Path) -> Result<bool, Problem> {
+    if !root.join(".git").exists() {
+        return Ok(true);
+    }
+    let listed = base::git_text(root, &["ls-files", "-z", "--", "*.sh"])?;
+    let scripts: Vec<&str> = listed.split('\0').filter(|path| !path.is_empty()).collect();
+    if scripts.is_empty() {
+        return Ok(true);
+    }
+    let status = Command::new("shellcheck")
+        .args(["--norc", "--"])
+        .args(&scripts)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .map_err(|error| Problem(format!("couldn't run `shellcheck`: {error}")))?;
+    Ok(status.success())
 }
 
 /// What breaks the rules that AGENTS.md sets for the documents, as HARNESS.md
@@ -867,7 +892,29 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
             "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
         )));
     }
+    require_shellcheck(root)?;
     require_git(root)
+}
+
+/// Fails when `shellcheck` is missing or can't run, which the `shell` check
+/// needs.
+fn require_shellcheck(root: &Path) -> Result<(), Problem> {
+    let output = Command::new("shellcheck")
+        .arg("--version")
+        .current_dir(root)
+        .output()
+        .map_err(|error| {
+            Problem(format!(
+                "couldn't run `shellcheck`, which the `shell` check needs: {error}. Install `shellcheck`"
+            ))
+        })?;
+    if !output.status.success() {
+        return Err(Problem(format!(
+            "`shellcheck` can't run: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 /// A line of a Rust file in the workspace that starts with this says which

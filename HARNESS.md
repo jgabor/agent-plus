@@ -351,7 +351,7 @@ journey step names the floor it needs with its `floor` field in
 
 | Tier | Runs | Trigger | Model spend |
 |---|---|---|---|
-| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, floors, and the documents' rules | Every gate | No |
+| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, floors, the documents' rules, and shell scripts | Every gate | No |
 | T1 | The real `ap` and a real microVM, with the fake harness | Every gate | No |
 | T2 | Real Claude Code and Codex in the guest, at their pins, with no credentials | Adapter changes, and nightly | No |
 | T3 | A real model turn, on the cheapest model | Nightly, and before a release | Yes |
@@ -421,6 +421,13 @@ to the root after a `/`. It also fails a link to an `#anchor` that no
 heading in its Markdown file makes, with anchors made as GitHub makes them.
 A link with a scheme, such as `https:`, leaves the repository, so it isn't
 checked. It prints each finding on stderr, then `pass docs` or `fail docs`.
+
+**Shell scripts.** The gate's `shell` check runs `shellcheck` on every tracked
+`.sh` file (`git ls-files '*.sh'`) in the repository, and fails on any finding.
+The gate requires `shellcheck` on `PATH` and stops before any check when it is
+missing or can't run. A workspace with no `.git` or no tracked `.sh` files
+passes without running `shellcheck`. It prints each finding on stderr, then
+`pass shell` or `fail shell`.
 
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote that matches no sentence, a

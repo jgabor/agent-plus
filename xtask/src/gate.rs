@@ -1469,26 +1469,18 @@ fn skip_item_or_stmt(tokens: &[Token], mut at: usize) -> usize {
         Some(TokenKind::Ident(word)) => Some(word.as_str()),
         _ => None,
     };
+    let is_fn_item = tokens
+        .get(skip_fn_qualifiers(tokens, after_vis))
+        .is_some_and(|t| t.is_ident("fn"));
     let is_const_item = first_word == Some("const")
-        && !tokens
-            .get(skip_fn_qualifiers(tokens, after_vis))
-            .is_some_and(|t| t.is_ident("fn"))
+        && !is_fn_item
         && !tokens.get(after_vis + 1).is_some_and(|t| t.is_punct('{'));
     let needs_semi = is_const_item || matches!(first_word, Some("let" | "static" | "use" | "type"));
     let is_item = after_vis > at
+        || is_fn_item
         || matches!(
             first_word,
-            Some(
-                "fn" | "struct"
-                    | "enum"
-                    | "trait"
-                    | "impl"
-                    | "mod"
-                    | "union"
-                    | "unsafe"
-                    | "async"
-                    | "extern"
-            )
+            Some("struct" | "enum" | "trait" | "impl" | "mod" | "union")
         );
     let mut depth = 0usize;
     while at < tokens.len() {
@@ -1613,7 +1605,10 @@ fn collect_external_mods(
                     let targets = if let Some(rel) = flags.path {
                         vec![file_dir.join(rel)]
                     } else {
-                        vec![child_dir.join(format!("{name}.rs")), child_dir.join(name)]
+                        vec![
+                            child_dir.join(format!("{name}.rs")),
+                            child_dir.join(name).join("mod.rs"),
+                        ]
                     };
                     for target in targets {
                         if item_linux {
@@ -1642,7 +1637,7 @@ fn collect_external_mods(
                 _ => {}
             }
         }
-        at = skip_item_or_stmt(tokens, item_start);
+        at = skip_item_or_stmt(tokens, item_start).max(at + 1);
     }
 }
 
@@ -1670,10 +1665,54 @@ fn module_child_dir(package_dir: &Path, file: &Path) -> PathBuf {
     }
 }
 
-fn path_matches_any(file: &Path, targets: &HashSet<PathBuf>) -> bool {
-    targets
-        .iter()
-        .any(|target| file == target || file.starts_with(target))
+/// Classifies a package's files into `(linux_files, test_files)` by iterating
+/// external `mod` edges to a fixed point. Rebuilds `ExternalMods` each round
+/// so modules discovered to be Linux-only don't leave stale cross-platform
+/// edges behind, and uses exact file paths so a cross-platform parent module
+/// doesn't shadow a nested `#[cfg(target_os = "linux")]` submodule.
+fn classify_files(
+    package_dir: &Path,
+    tokenized: &[(PathBuf, Vec<Token>)],
+) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+    let tests_dir = package_dir.join("tests");
+    let mut linux_files = HashSet::new();
+    let mut test_files = HashSet::new();
+    for (file, tokens) in tokenized {
+        if has_file_linux_cfg(tokens) {
+            linux_files.insert(file.clone());
+        }
+        if file.starts_with(&tests_dir) {
+            test_files.insert(file.clone());
+        }
+    }
+    loop {
+        let before = (linux_files.len(), test_files.len());
+        let mut mods = ExternalMods::default();
+        for (file, tokens) in tokenized {
+            let child_dir = module_child_dir(package_dir, file);
+            let file_dir = file.parent().unwrap_or(file);
+            collect_external_mods(
+                &child_dir,
+                file_dir,
+                tokens,
+                linux_files.contains(file),
+                test_files.contains(file),
+                &mut mods,
+            );
+        }
+        for (file, _) in tokenized {
+            if mods.linux.contains(file) && !mods.cross.contains(file) {
+                linux_files.insert(file.clone());
+            }
+            if mods.test.contains(file) {
+                test_files.insert(file.clone());
+            }
+        }
+        if (linux_files.len(), test_files.len()) == before {
+            break;
+        }
+    }
+    (linux_files, test_files)
 }
 
 /// Extracts ungated `#[test]` functions and test helpers from `tokens`.
@@ -1756,7 +1795,7 @@ fn parse_test_items(tokens: &[Token], in_test_code: bool, out: &mut ParsedFile) 
                 continue;
             }
         }
-        at = skip_item_or_stmt(tokens, item_start);
+        at = skip_item_or_stmt(tokens, item_start).max(at + 1);
     }
 }
 
@@ -1947,37 +1986,14 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
     }
 
     // Pass 1: identify Linux-only files/modules and external `#[cfg(test)]` modules.
-    let mut file_linux = HashSet::new();
-    for (file, tokens) in &tokenized {
-        if has_file_linux_cfg(tokens) {
-            file_linux.insert(file.clone());
-        }
-    }
-    let mut mods = ExternalMods::default();
-    let is_linux_file = |file: &Path, mods: &ExternalMods| {
-        file_linux.contains(file)
-            || (path_matches_any(file, &mods.linux) && !path_matches_any(file, &mods.cross))
-    };
+    let (linux_files, test_files) = classify_files(&package.directory, &tokenized);
     let tests_dir = package.directory.join("tests");
-    loop {
-        let before = (mods.linux.len(), mods.cross.len(), mods.test.len());
-        for (file, tokens) in &tokenized {
-            let in_linux = is_linux_file(file, &mods);
-            let in_test = file.starts_with(&tests_dir) || path_matches_any(file, &mods.test);
-            let child_dir = module_child_dir(&package.directory, file);
-            let file_dir = file.parent().unwrap_or(file);
-            collect_external_mods(&child_dir, file_dir, tokens, in_linux, in_test, &mut mods);
-        }
-        if (mods.linux.len(), mods.cross.len(), mods.test.len()) == before {
-            break;
-        }
-    }
 
     // Collect shared helpers from `<package>/tests/common/`.
     let common_dir = package.directory.join("tests/common");
     let mut common_helpers = Vec::new();
     for (file, tokens) in &tokenized {
-        if !file.starts_with(&common_dir) || is_linux_file(file, &mods) {
+        if !file.starts_with(&common_dir) || linux_files.contains(file) {
             continue;
         }
         let mut parsed = ParsedFile::default();
@@ -1991,11 +2007,11 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
     let merge_shared = merge_dir.join("shared.rs");
     let mut findings = Vec::new();
     for (file, tokens) in &tokenized {
-        if is_linux_file(file, &mods) {
+        if linux_files.contains(file) {
             continue;
         }
         let in_tests_dir = file.starts_with(&tests_dir);
-        let is_test_file = in_tests_dir || path_matches_any(file, &mods.test);
+        let is_test_file = test_files.contains(file);
         let check_merge =
             package.name == "xtask" && file.starts_with(&merge_dir) && *file != merge_shared;
         let mut parsed = ParsedFile::default();
@@ -2347,78 +2363,79 @@ CODE5 in a fence, [no](x4.md).
         let proc_path = ["/pr", "oc/self/stat"].concat();
         let systemd = ["systemd", "-run"].concat();
         let source = format!(
-            "#[cfg(target_os = \"linux\")]\nconst fn linux_only_const_fn() -> usize {{\n    1\n}}\n\n#[test]\nfn array_and_tail_expr() {{\n    let items = [\n        #[cfg(target_os = \"linux\")]\n        \"{proc_path}\",\n        \"ok\",\n    ];\n    if !items.is_empty() {{\n        #[cfg(target_os = \"linux\")]\n        check(\"{proc_path}\")\n    }}\n    let _ = \"{systemd}\";\n}}\n\nmod inline_linux {{\n    #![cfg(target_os = \"linux\")]\n    #[test]\n    fn skipped() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
+            "#[cfg(target_os = \"linux\")]\nconst fn linux_only_const_fn<A, B>() -> usize {{\n    let _ = \"{proc_path}\";\n    1\n}}\n\n#[test]\nfn array_and_tail_expr() {{\n    #[cfg(target_os = \"linux\")]\n    const fn inner_generic<A, B>() {{\n        let _ = \"{proc_path}\";\n    }}\n    let items = [\n        #[cfg(target_os = \"linux\")]\n        \"{proc_path}\",\n        \"ok\",\n    ];\n    if !items.is_empty() {{\n        #[cfg(target_os = \"linux\")]\n        check(\"{proc_path}\")\n    }}\n    let _ = \"{systemd}\";\n}}\n\nmod inline_linux {{\n    #![cfg(target_os = \"linux\")]\n    #[test]\n    fn skipped() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
         );
         let tokens = tokenize(&source);
         let mut parsed = ParsedFile::default();
         parse_test_items(&tokens, true, &mut parsed);
         assert_eq!(parsed.tests.len(), 1);
         assert_eq!(parsed.tests[0].name, "array_and_tail_expr");
-        // Both `/proc/` references are inside `#[cfg(target_os = "linux")]`
-        // (an array element and a tail expression before `}`), while `systemd-run`
-        // after `}` is still detected.
+        // All `/proc/` references are inside `#[cfg(target_os = "linux")]`
+        // (including a generic `const fn`, an array element, and a tail
+        // expression before `}`), while `systemd-run` after `}` is still seen.
         assert!(uses_proc(&parsed.tests[0].tokens).is_none());
         assert!(uses_systemd_run(&parsed.tests[0].tokens).is_some());
     }
 
     #[test]
-    fn linux_only_external_mod_resolves_nested_and_crate_root_paths() {
-        let pkg = Path::new("/pkg");
-        let lib = Path::new("/pkg/src/lib.rs");
-        let tokens = tokenize(
-            "pub const fn helper() -> usize { 1 }\n#[cfg(target_os = \"linux\")]\nmod server;\n#[cfg(target_os = \"linux\")]\nmod outer { mod inner; }\n#[cfg(test)]\nmod extra;\n",
-        );
+    fn stray_closing_delimiters_do_not_hang_the_scanner() {
+        let tokens = tokenize("} ) ] #[test] fn after() {}\n");
         let mut mods = ExternalMods::default();
-        let child_dir = module_child_dir(pkg, lib);
         collect_external_mods(
-            &child_dir,
-            lib.parent().unwrap(),
+            Path::new("/pkg/src"),
+            Path::new("/pkg/src"),
             &tokens,
             false,
             false,
             &mut mods,
         );
-        assert!(path_matches_any(
-            Path::new("/pkg/src/server/cow.rs"),
-            &mods.linux
-        ));
-        assert!(path_matches_any(
-            Path::new("/pkg/src/server.rs"),
-            &mods.linux
-        ));
-        assert!(path_matches_any(
-            Path::new("/pkg/src/outer/inner.rs"),
-            &mods.linux
-        ));
-        assert!(!path_matches_any(
-            Path::new("/pkg/src/inner.rs"),
-            &mods.linux
-        ));
-        assert!(path_matches_any(Path::new("/pkg/src/extra.rs"), &mods.test));
+        let mut parsed = ParsedFile::default();
+        parse_test_items(&tokens, true, &mut parsed);
+        assert_eq!(parsed.tests.len(), 1);
+        assert_eq!(parsed.tests[0].name, "after");
+    }
 
-        // Crate-root integration tests resolve `mod common;` under `tests/`,
-        // and a non-Linux test including `mod common;` keeps it cross-platform.
-        let linux_test = Path::new("/pkg/tests/api.rs");
-        let cross_test = Path::new("/pkg/tests/build.rs");
-        let common_mod = tokenize("mod common;\n");
-        collect_external_mods(
-            &module_child_dir(pkg, linux_test),
-            linux_test.parent().unwrap(),
-            &common_mod,
-            true,
-            true,
-            &mut mods,
-        );
-        collect_external_mods(
-            &module_child_dir(pkg, cross_test),
-            cross_test.parent().unwrap(),
-            &common_mod,
-            false,
-            true,
-            &mut mods,
-        );
-        let common = Path::new("/pkg/tests/common/mod.rs");
-        assert!(path_matches_any(common, &mods.linux));
-        assert!(path_matches_any(common, &mods.cross));
+    #[test]
+    fn classify_files_handles_sorted_linux_parents_nested_submodules_and_common() {
+        let pkg = Path::new("/pkg");
+        // Sorted order visits `a.rs` before `lib.rs` (parent of `a`), and
+        // `backend/linux.rs` under cross-platform `backend/mod.rs`.
+        let tokenized = vec![
+            (PathBuf::from("/pkg/src/a.rs"), tokenize("mod b;\n")),
+            (PathBuf::from("/pkg/src/a/b.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/src/backend/mod.rs"),
+                tokenize("#[cfg(target_os = \"linux\")]\nmod linux;\n"),
+            ),
+            (PathBuf::from("/pkg/src/backend/linux.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/extra.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/src/lib.rs"),
+                tokenize(
+                    "pub const fn helper() -> usize { 1 }\n#[cfg(target_os = \"linux\")]\nmod a;\nmod backend;\n#[cfg(target_os = \"linux\")]\nmod outer { mod inner; }\n#[cfg(test)]\nmod extra;\n",
+                ),
+            ),
+            (PathBuf::from("/pkg/src/inner.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/outer/inner.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/tests/api.rs"),
+                tokenize("#![cfg(target_os = \"linux\")]\nmod common;\n"),
+            ),
+            (
+                PathBuf::from("/pkg/tests/build.rs"),
+                tokenize("mod common;\n"),
+            ),
+            (PathBuf::from("/pkg/tests/common/mod.rs"), tokenize("")),
+        ];
+        let (linux_files, test_files) = classify_files(pkg, &tokenized);
+        assert!(linux_files.contains(Path::new("/pkg/src/a.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/a/b.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/backend/mod.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/backend/linux.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/outer/inner.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/inner.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/tests/api.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/tests/common/mod.rs")));
+        assert!(test_files.contains(Path::new("/pkg/src/extra.rs")));
     }
 }

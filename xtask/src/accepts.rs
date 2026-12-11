@@ -73,6 +73,11 @@ pub fn decide(gh: &Gh, number: u64, mode: Mode, thread: Option<&str>) -> Result<
             "a review of PR {number} requested changes. Address it, or dismiss it on GitHub"
         ));
     }
+    if let Some((kind, line)) = to11y_leak(&pr.body) {
+        return refused(format!(
+            "the body of PR {number} appears to leak {kind} on line {line}, which `harness/tasks/worker.md` forbids. Remove any usage figure, plan name, or reset time from the PR body, and run again"
+        ));
+    }
     if mode != Mode::Land
         && let Some(why) = work::refusal(
             &gh.issue(issue)?,
@@ -1400,11 +1405,902 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
         && !(mode != Mode::Merge && base::is_exact_revert(tree, main)?))
 }
 
+/// What a PR body may not leak from `to11y` or a harness's quota error, as
+/// `harness/tasks/worker.md` states: the kind of leak and its 1-based line.
+fn to11y_leak(body: &str) -> Option<(&'static str, usize)> {
+    let tokens = tokenize(body);
+    let mut start = 0;
+    while start < tokens.len() {
+        let sentence = tokens[start].sentence;
+        let mut end = start + 1;
+        while end < tokens.len() && tokens[end].sentence == sentence {
+            end += 1;
+        }
+        if let Some(leak) = leak_in_sentence(&tokens[start..end]) {
+            return Some(leak);
+        }
+        start = end;
+    }
+    None
+}
+
+struct Token {
+    text: String,
+    line: usize,
+    sentence: usize,
+    /// Breaks on punctuation delimiters `( ) [ ] { } , ; : |` so prose pairs
+    /// like `Claude (max 3 rounds)` don't look adjacent.
+    clause: usize,
+    /// Followed on the same line (ignoring quotes, backticks, `*`, and spaces)
+    /// by `:` (not `::`) or `=` (not `==`).
+    key_like: bool,
+}
+
+fn tokenize(body: &str) -> Vec<Token> {
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut sentence = 0usize;
+    let mut clause = 0usize;
+    for (index, raw_line) in body.lines().enumerate() {
+        let line = index + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            sentence += 1;
+            clause += 1;
+            continue;
+        }
+        let own_block =
+            trimmed.starts_with('#') || trimmed.starts_with("```") || trimmed.starts_with('|');
+        if own_block || starts_block(trimmed) {
+            sentence += 1;
+            clause += 1;
+        }
+        let chars: Vec<char> = raw_line.chars().collect();
+        let mut i = 0;
+        let mut only_space_after_token = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '%'
+                && only_space_after_token
+                && tokens
+                    .last()
+                    .is_some_and(|t| t.line == line && is_number(&t.text))
+            {
+                tokens.last_mut().unwrap().text.push('%');
+                only_space_after_token = false;
+                i += 1;
+                continue;
+            }
+            if starts_token(&chars, i) {
+                let start = i;
+                i += 1;
+                while i < chars.len() && continues_token(&chars, i) {
+                    i += 1;
+                }
+                let text: String = chars[start..i]
+                    .iter()
+                    .map(char::to_ascii_lowercase)
+                    .collect();
+                let key_like = followed_by_key_sep(&chars, i);
+                tokens.push(Token {
+                    text,
+                    line,
+                    sentence,
+                    clause,
+                    key_like,
+                });
+                only_space_after_token = true;
+                continue;
+            }
+            if !c.is_whitespace() {
+                only_space_after_token = false;
+            }
+            if c == '|' || (matches!(c, '.' | '!' | '?') && ends_sentence(&chars, i)) {
+                sentence += 1;
+                clause += 1;
+            } else if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':') {
+                clause += 1;
+            }
+            i += 1;
+        }
+        if own_block {
+            sentence += 1;
+            clause += 1;
+        }
+    }
+    tokens
+}
+
+fn starts_block(trimmed: &str) -> bool {
+    let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+    let numbered = rest.len() < trimmed.len() && (rest.starts_with(". ") || rest.starts_with(") "));
+    trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || trimmed.starts_with('>')
+        || numbered
+}
+
+fn starts_token(chars: &[char], i: usize) -> bool {
+    let c = chars[i];
+    c.is_ascii_alphanumeric()
+        || c == '_'
+        || (c == '$' && chars.get(i + 1).is_some_and(char::is_ascii_digit))
+}
+
+fn continues_token(chars: &[char], i: usize) -> bool {
+    let c = chars[i];
+    if c.is_ascii_alphanumeric() || c == '_' {
+        return true;
+    }
+    let prev = chars[i - 1];
+    let next = chars.get(i + 1).copied();
+    match c {
+        '-' => prev.is_ascii_alphanumeric() && next.is_some_and(|n| n.is_ascii_alphanumeric()),
+        '+' | '.' | ':' | '/' => prev.is_ascii_digit() && next.is_some_and(|n| n.is_ascii_digit()),
+        ',' => {
+            prev.is_ascii_digit()
+                && chars
+                    .get(i + 1..i + 4)
+                    .is_some_and(|s| s.iter().all(char::is_ascii_digit))
+                && !chars.get(i + 4).is_some_and(char::is_ascii_digit)
+        }
+        '%' => prev.is_ascii_digit(),
+        _ => false,
+    }
+}
+
+fn followed_by_key_sep(chars: &[char], mut i: usize) -> bool {
+    while let Some(&c) = chars.get(i) {
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '*') {
+            i += 1;
+        } else {
+            return (c == '=' && chars.get(i + 1) != Some(&'='))
+                || (c == ':' && chars.get(i + 1) != Some(&':'));
+        }
+    }
+    false
+}
+
+fn ends_sentence(chars: &[char], i: usize) -> bool {
+    let mut j = i + 1;
+    while let Some(&c) = chars.get(j) {
+        if matches!(c, '"' | '\'' | ')' | ']' | '`' | '*') {
+            j += 1;
+        } else {
+            return c.is_whitespace();
+        }
+    }
+    true
+}
+
+const LEAK_USAGE: &str = "a usage figure";
+const LEAK_PLAN: &str = "a subscription plan name";
+const LEAK_RESET: &str = "a quota reset time or duration";
+
+/// Canonical forms (with `_` and `-` removed) so snake_case, camelCase, and
+/// kebab-case fields all match.
+const RESET_KEYS: &[&str] = &[
+    "resetsat",
+    "resetat",
+    "resetsin",
+    "resetin",
+    "resetsinseconds",
+    "resetinseconds",
+    "resetsinsecs",
+    "resetinsecs",
+    "resettime",
+    "blockeduntil",
+    "quotaresetdelay",
+    "quotaresettimestamp",
+    "nextresetat",
+    "nextresetin",
+];
+
+const USAGE_KEYS: &[&str] = &[
+    "usedpct",
+    "usedpercent",
+    "percentused",
+    "remainingpct",
+    "remainingpercent",
+    "percentremaining",
+    "remainingfraction",
+    "utilizationpct",
+    "usagepct",
+    "usagepercent",
+    "elapsedpct",
+    "remainingquota",
+    "quotaremaining",
+    "safehourlyrate",
+    "extracredits",
+    "creditbalance",
+    "overagebalance",
+    "tokensused",
+];
+
+const PLAN_KEYS: &[&str] = &[
+    "subscriptionplan",
+    "subscriptiontier",
+    "ratelimittier",
+    "plantier",
+    "planname",
+    "plantype",
+    "billingtier",
+    "accountplan",
+    "accounttier",
+];
+
+const PLAN_WORDS: &[&str] = &[
+    "pro",
+    "max",
+    "ultra",
+    "plus",
+    "team",
+    "enterprise",
+    "free",
+    "go",
+    "hobby",
+    "starter",
+    "business",
+    "paid",
+    "5x",
+    "20x",
+];
+
+/// Canonical forms (with `_` and `-` removed) of single-token plan slugs.
+const SINGLE_PLAN_TOKENS: &[&str] = &[
+    "max5x",
+    "max20x",
+    "claudemax",
+    "claudepro",
+    "claudemax5x",
+    "claudemax20x",
+    "claudecodemax",
+    "claudecodepro",
+    "defaultclaudemax",
+    "defaultclaudemax5x",
+    "defaultclaudemax20x",
+    "defaultclaudepro",
+    "chatgptplus",
+    "chatgptpro",
+    "googleaipro",
+    "googleaiultra",
+    "factorypro",
+    "factorymax",
+    "droidpro",
+    "droidmax",
+];
+
+fn stripped_key(s: &str) -> String {
+    s.chars().filter(|&c| c != '_' && c != '-').collect()
+}
+
+fn is_single_plan_token(s: &str) -> bool {
+    SINGLE_PLAN_TOKENS.contains(&stripped_key(s).as_str())
+}
+
+fn same_clause(tokens: &[Token], a: usize, b: usize) -> Option<&str> {
+    tokens
+        .get(b)
+        .filter(|tok| tok.clause == tokens[a].clause)
+        .map(|tok| tok.text.as_str())
+}
+
+fn leak_in_sentence(tokens: &[Token]) -> Option<(&'static str, usize)> {
+    let quota_ctx = has_quota_context(tokens);
+    for (i, tok) in tokens.iter().enumerate() {
+        let text = tok.text.as_str();
+        let next = tokens.get(i + 1);
+        if tok.key_like
+            && let Some(val) = next
+        {
+            let key = stripped_key(text);
+            if RESET_KEYS.contains(&key.as_str()) {
+                return Some((LEAK_RESET, tok.line));
+            }
+            if USAGE_KEYS.contains(&key.as_str()) {
+                return Some((LEAK_USAGE, tok.line));
+            }
+            if text == "utilization"
+                && !preceded_by_system_metric(tokens, i)
+                && (is_number(&val.text) || val.text.strip_suffix('%').is_some_and(is_number))
+            {
+                return Some((LEAK_USAGE, tok.line));
+            }
+            if PLAN_KEYS.contains(&key.as_str()) {
+                return Some((LEAK_PLAN, tok.line));
+            }
+            if text == "plan" {
+                let solo = tokens
+                    .get(i + 2)
+                    .is_none_or(|after| after.clause != val.clause || after.line != val.line);
+                if is_single_plan_token(&val.text)
+                    || (PLAN_WORDS.contains(&val.text.as_str())
+                        && (solo || (quota_ctx && val.text != "go")))
+                {
+                    return Some((LEAK_PLAN, tok.line));
+                }
+            }
+        }
+        if is_plan_name(tokens, i) {
+            return Some((LEAK_PLAN, tok.line));
+        }
+        if is_reset_leak(tokens, i, quota_ctx) {
+            return Some((LEAK_RESET, tok.line));
+        }
+        if is_usage_leak(tokens, i, quota_ctx) {
+            return Some((LEAK_USAGE, tok.line));
+        }
+    }
+    None
+}
+
+fn is_plan_name(tokens: &[Token], i: usize) -> bool {
+    let t0 = tokens[i].text.as_str();
+    if is_single_plan_token(t0) {
+        return true;
+    }
+    let Some(t1) = same_clause(tokens, i, i + 1) else {
+        return false;
+    };
+    let t2 = same_clause(tokens, i, i + 2);
+    matches!(
+        (t0, t1),
+        (
+            "claude" | "anthropic" | "factory" | "droid",
+            "pro" | "max" | "team" | "enterprise"
+        ) | (
+            "chatgpt",
+            "plus" | "pro" | "team" | "enterprise" | "go" | "free"
+        ) | ("codex" | "openai", "plus" | "pro" | "team" | "enterprise")
+            | ("gemini", "advanced")
+            | ("ai", "pro" | "ultra")
+            | ("max", "5x" | "20x")
+    ) || (matches!(t1, "plan" | "subscription" | "tier") && PLAN_WORDS.contains(&t0) && t0 != "go")
+        || matches!(
+            (t0, t1, t2),
+            ("google", "one", Some("ai"))
+                | (
+                    "claude",
+                    "code",
+                    Some("pro" | "max" | "team" | "enterprise")
+                )
+        )
+}
+
+fn has_quota_context(tokens: &[Token]) -> bool {
+    let (mut has_harness, mut has_reviewer_harness, mut has_state, mut has_review_state) =
+        (false, false, false, false);
+    for (i, tok) in tokens.iter().enumerate() {
+        let t = tok.text.as_str();
+        let next = word(tokens, i + 1);
+        if matches!(
+            t,
+            "to11y" | "quota" | "rate-limit" | "rate-limited" | "overage"
+        ) || matches!(
+            (t, next),
+            ("rate", Some("limit" | "limits" | "limited"))
+                | ("usage", Some("limit" | "limits" | "window" | "quota"))
+                | (
+                    "weekly" | "5-hour" | "5h" | "7-day" | "7d" | "monthly",
+                    Some("window" | "limit" | "quota")
+                )
+                | ("extra", Some("credits" | "usage"))
+                | ("credit", Some("balance"))
+                | ("standard" | "gemini", Some("scope"))
+        ) {
+            return true;
+        }
+        has_harness |= matches!(t, "droid" | "antigravity" | "claude" | "codex");
+        has_reviewer_harness |= matches!(t, "droid" | "antigravity");
+        has_state |= matches!(
+            t,
+            "blocked" | "exhausted" | "capacity" | "throttled" | "unavailable"
+        );
+        has_review_state |= matches!(t, "skipped" | "scope");
+    }
+    (has_harness && has_state) || (has_reviewer_harness && has_review_state)
+}
+
+fn word(tokens: &[Token], at: usize) -> Option<&str> {
+    tokens.get(at).map(|t| t.text.as_str())
+}
+
+fn is_qualifier(w: &str) -> bool {
+    matches!(
+        w,
+        "about" | "around" | "approximately" | "roughly" | "over" | "under" | "nearly"
+    )
+}
+
+fn skip_qualifiers(tokens: &[Token], mut i: usize) -> usize {
+    while let Some(w) = word(tokens, i) {
+        if is_qualifier(w) {
+            i += 1;
+        } else if matches!(w, "less" | "more") && word(tokens, i + 1) == Some("than") {
+            i += 2;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn is_reset_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
+    let t = tokens[i].text.as_str();
+    if matches!(
+        t,
+        "reset" | "resets" | "resetting" | "refreshes" | "renews" | "replenishes"
+    ) {
+        let mut j = i + 1;
+        let mut clause = tokens[i].clause;
+        let mut allow_sep = tokens[i].key_like;
+        if same_clause(tokens, i, j).is_some_and(|w| matches!(w, "time" | "window")) {
+            allow_sep = tokens[j].key_like;
+            j += 1;
+        }
+        if allow_sep && tokens.get(j).is_some_and(|tok| tok.clause != clause) {
+            clause = tokens[j].clause;
+        }
+        while tokens.get(j).is_some_and(|tok| {
+            tok.clause == clause && matches!(tok.text.as_str(), "is" | "was" | "will" | "be")
+        }) {
+            j += 1;
+        }
+        let prep = tokens
+            .get(j)
+            .filter(|tok| tok.clause == clause)
+            .map(|tok| tok.text.as_str());
+        if matches!(prep, Some("in" | "after" | "at" | "on" | "until" | "by")) {
+            let prep_sep = tokens[j].key_like;
+            j += 1;
+            if prep_sep && tokens.get(j).is_some_and(|tok| tok.clause != clause) {
+                clause = tokens[j].clause;
+            }
+            if prep == Some("in")
+                && tokens
+                    .get(j)
+                    .is_some_and(|tok| tok.clause == clause && tok.text == "the")
+                && tokens
+                    .get(j + 1)
+                    .is_some_and(|tok| tok.clause == clause && tok.text == "next")
+            {
+                j += 2;
+            }
+        }
+        let k = skip_qualifiers(tokens, j);
+        if tokens.get(k).is_some_and(|tok| tok.clause == clause) && is_time_expr(tokens, k) {
+            return true;
+        }
+    }
+    if let Some(mut j) = duration_end(tokens, i) {
+        if let Some(after) = duration_end(tokens, j) {
+            j = after;
+        }
+        if matches!(word(tokens, j), Some("left" | "remaining")) {
+            j += 1;
+        }
+        if matches!(word(tokens, j), Some("until" | "to" | "before")) {
+            j += 1;
+            while matches!(
+                word(tokens, j),
+                Some("the" | "next" | "quota" | "limit" | "window" | "usage")
+            ) {
+                j += 1;
+            }
+            if matches!(word(tokens, j), Some("reset" | "resets")) {
+                return true;
+            }
+        }
+    }
+    let state_end = match (t, word(tokens, i + 1)) {
+        ("rate-limited" | "throttled" | "exhausted", _) => Some(i + 1),
+        ("rate", Some("limited")) => Some(i + 2),
+        ("blocked" | "unavailable" | "capped" | "limited", _) if quota_ctx => Some(i + 1),
+        _ => None,
+    };
+    if let Some(j) = state_end
+        && matches!(word(tokens, j), Some("until" | "for"))
+        && is_time_expr(tokens, skip_qualifiers(tokens, j + 1))
+    {
+        return true;
+    }
+    if t == "cooldown" {
+        let j = i + 1 + usize::from(matches!(word(tokens, i + 1), Some("of" | "is" | "for")));
+        if is_time_expr(tokens, skip_qualifiers(tokens, j)) {
+            return true;
+        }
+    }
+    if matches!(t, "try" | "available")
+        && word(tokens, i + 1) == Some("again")
+        && matches!(
+            word(tokens, i + 2),
+            Some("in" | "after" | "at" | "on" | "until")
+        )
+        && is_time_expr(tokens, skip_qualifiers(tokens, i + 3))
+    {
+        return true;
+    }
+    quota_ctx
+        && (duration_segments(t).is_some_and(|n| n >= 2)
+            || is_iso_timestamp(t)
+            || (t == "until" && is_time_expr(tokens, skip_qualifiers(tokens, i + 1)))
+            || (t == "retry"
+                && matches!(word(tokens, i + 1), Some("in" | "after" | "at"))
+                && is_time_expr(tokens, skip_qualifiers(tokens, i + 2))))
+}
+
+fn is_system_metric(w: &str) -> bool {
+    matches!(
+        w,
+        "memory" | "cpu" | "disk" | "ram" | "heap" | "rss" | "pss" | "swap" | "cache" | "band"
+    )
+}
+
+fn preceded_by_system_metric(tokens: &[Token], pos: usize) -> bool {
+    pos > 0
+        && tokens[pos - 1].clause == tokens[pos].clause
+        && is_system_metric(&tokens[pos - 1].text)
+}
+
+fn is_usage_leak(tokens: &[Token], i: usize, quota_ctx: bool) -> bool {
+    let t = tokens[i].text.as_str();
+    if t.strip_suffix('%').is_some_and(is_number) {
+        let next = word(tokens, i + 1);
+        if matches!(
+            next,
+            Some(
+                "less"
+                    | "more"
+                    | "fewer"
+                    | "faster"
+                    | "slower"
+                    | "smaller"
+                    | "larger"
+                    | "higher"
+                    | "lower"
+                    | "better"
+                    | "worse"
+            )
+        ) {
+            return false;
+        }
+        let mut back_usage = false;
+        for (pos, tok) in tokens[..i].iter().enumerate().rev() {
+            let prev = tok.text.as_str();
+            let metric_prefix = preceded_by_system_metric(tokens, pos);
+            match prev {
+                "quota" | "allowance" | "weekly" | "5-hour" | "5h" | "7-day" | "7d" => {
+                    back_usage = true;
+                    break;
+                }
+                "used" | "remaining" if tok.key_like => {
+                    back_usage = true;
+                    break;
+                }
+                "usage" | "utilization" | "capacity" | "consumed" => {
+                    if metric_prefix {
+                        return false;
+                    }
+                    back_usage = true;
+                    break;
+                }
+                w if is_qualifier(w)
+                    || matches!(
+                        w,
+                        "is" | "was" | "at" | "of" | "reached" | "hit" | "window" | "limit"
+                    ) => {}
+                _ => break,
+            }
+        }
+        if back_usage
+            || quota_ctx
+            || matches!(
+                next,
+                Some(
+                    "used"
+                        | "remaining"
+                        | "left"
+                        | "consumed"
+                        | "spent"
+                        | "exhausted"
+                        | "quota"
+                        | "allowance"
+                )
+            )
+        {
+            return true;
+        }
+        if next == Some("of")
+            && tokens
+                .get(i + 2..(i + 6).min(tokens.len()))
+                .is_some_and(|slice| {
+                    slice.iter().any(|tok| {
+                        matches!(
+                            tok.text.as_str(),
+                            "quota"
+                                | "window"
+                                | "weekly"
+                                | "daily"
+                                | "monthly"
+                                | "5-hour"
+                                | "5h"
+                                | "7-day"
+                                | "7d"
+                                | "allowance"
+                        )
+                    })
+                })
+        {
+            return true;
+        }
+    }
+    if is_suffixed_number(t)
+        && matches!(
+            word(tokens, i + 1),
+            Some("tokens" | "credits" | "requests" | "messages" | "prompts")
+        )
+        && matches!(
+            word(tokens, i + 2),
+            Some("used" | "remaining" | "left" | "consumed" | "spent")
+        )
+    {
+        return true;
+    }
+    if matches!(t, "credit" | "credits" | "tokens" | "requests")
+        && matches!(
+            word(tokens, i + 1),
+            Some("used" | "remaining" | "left" | "balance")
+        )
+        && word(tokens, i + 2).is_some_and(|v| is_suffixed_number(v) || is_dollar_amount(v))
+    {
+        return true;
+    }
+    if is_dollar_amount(t) {
+        let near_money = tokens
+            .get(i.saturating_sub(2)..(i + 3).min(tokens.len()))
+            .is_some_and(|slice| {
+                slice.iter().any(|tok| {
+                    matches!(
+                        tok.text.as_str(),
+                        "credit"
+                            | "credits"
+                            | "overage"
+                            | "balance"
+                            | "spent"
+                            | "remaining"
+                            | "left"
+                            | "extra"
+                    )
+                })
+            });
+        let sentence_money = quota_ctx
+            || tokens.iter().any(|tok| {
+                matches!(
+                    tok.text.as_str(),
+                    "credit" | "credits" | "overage" | "balance" | "spent" | "spend"
+                )
+            });
+        if near_money || (t.contains('.') && sentence_money) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_number(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let (mut saw_digit, mut saw_dot) = (false, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'0'..=b'9' => saw_digit = true,
+            b'.' if !saw_dot && i > 0 && i + 1 < bytes.len() => saw_dot = true,
+            b',' if i > 0 && i + 1 < bytes.len() => {}
+            _ => return false,
+        }
+    }
+    saw_digit
+}
+
+fn is_suffixed_number(s: &str) -> bool {
+    is_number(s)
+        || s.strip_suffix(['k', 'm', 'b']).is_some_and(is_number)
+        || s.split_once('/')
+            .is_some_and(|(a, b)| is_number(a) && is_number(b))
+}
+
+fn is_dollar_amount(s: &str) -> bool {
+    s.strip_prefix('$').is_some_and(is_number)
+}
+
+fn unit_rank(unit: &str) -> Option<u8> {
+    match unit {
+        "w" | "wk" | "wks" | "week" | "weeks" => Some(5),
+        "d" | "day" | "days" => Some(4),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(3),
+        "m" | "min" | "mins" | "minute" | "minutes" => Some(2),
+        "s" | "sec" | "secs" | "second" | "seconds" => Some(1),
+        _ => None,
+    }
+}
+
+/// Parses one or more glued `<number><unit>` segments with strictly descending
+/// time units (e.g. `45m` -> 1, `12h34m56s` -> 3). Rejects `ms`.
+fn duration_segments(s: &str) -> Option<usize> {
+    let (mut rest, mut count, mut last_rank) = (s, 0usize, u8::MAX);
+    while !rest.is_empty() {
+        let num_end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        if num_end == 0 || !is_number(&rest[..num_end]) {
+            return None;
+        }
+        let after = &rest[num_end..];
+        let unit_end = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        let rank = unit_rank(&after[..unit_end])?;
+        if rank >= last_rank {
+            return None;
+        }
+        last_rank = rank;
+        count += 1;
+        rest = &after[unit_end..];
+    }
+    (count > 0).then_some(count)
+}
+
+/// Index past a duration expression starting at `at`, if one starts there.
+fn duration_end(tokens: &[Token], at: usize) -> Option<usize> {
+    let t0 = word(tokens, at)?;
+    if duration_segments(t0).is_some() {
+        return Some(at + 1);
+    }
+    (is_number(t0)
+        && same_clause(tokens, at, at + 1)
+            .and_then(unit_rank)
+            .is_some())
+    .then_some(at + 2)
+}
+
+fn is_clock_time(s: &str) -> bool {
+    if let Some(hour) = s.strip_suffix("am").or_else(|| s.strip_suffix("pm"))
+        && !hour.contains(':')
+    {
+        return hour.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h));
+    }
+    let body = s
+        .strip_suffix("am")
+        .or_else(|| s.strip_suffix("pm"))
+        .or_else(|| s.strip_suffix('z'))
+        .unwrap_or(s);
+    let mut parts = body.split(':');
+    let (Some(h), Some(m)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let s_part = parts.next();
+    parts.next().is_none()
+        && (1..=2).contains(&h.len())
+        && h.parse::<u8>().is_ok_and(|v| v <= 23)
+        && m.len() == 2
+        && m.parse::<u8>().is_ok_and(|v| v <= 59)
+        && s_part.is_none_or(|sec| sec.len() == 2 && sec.parse::<u8>().is_ok_and(|v| v <= 59))
+}
+
+fn is_iso_date_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10
+        && matches!(b[4], b'-' | b'/')
+        && b[7] == b[4]
+        && b[0] == b'2'
+        && b[1] == b'0'
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+        && s[5..7].parse::<u8>().is_ok_and(|m| (1..=12).contains(&m))
+        && s[8..10].parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
+}
+
+fn is_iso_timestamp(s: &str) -> bool {
+    is_iso_date_prefix(s)
+        && s.len() >= 16
+        && s.as_bytes()[10] == b't'
+        && s.as_bytes()[13] == b':'
+        && s[11..13].parse::<u8>().is_ok_and(|h| h <= 23)
+        && s[14..16].parse::<u8>().is_ok_and(|m| m <= 59)
+}
+
+fn is_weekday_or_relative_day(s: &str) -> bool {
+    matches!(
+        s,
+        "monday"
+            | "mon"
+            | "tuesday"
+            | "tue"
+            | "tues"
+            | "wednesday"
+            | "wed"
+            | "thursday"
+            | "thu"
+            | "thurs"
+            | "friday"
+            | "fri"
+            | "saturday"
+            | "sat"
+            | "sunday"
+            | "sun"
+            | "tomorrow"
+            | "tonight"
+            | "today"
+            | "noon"
+            | "midnight"
+    )
+}
+
+fn is_month(s: &str) -> bool {
+    matches!(
+        s,
+        "jan"
+            | "january"
+            | "feb"
+            | "february"
+            | "mar"
+            | "march"
+            | "apr"
+            | "april"
+            | "may"
+            | "jun"
+            | "june"
+            | "jul"
+            | "july"
+            | "aug"
+            | "august"
+            | "sep"
+            | "sept"
+            | "september"
+            | "oct"
+            | "october"
+            | "nov"
+            | "november"
+            | "dec"
+            | "december"
+    )
+}
+
+fn is_day_of_month(s: &str) -> bool {
+    let digits = s
+        .strip_suffix("st")
+        .or_else(|| s.strip_suffix("nd"))
+        .or_else(|| s.strip_suffix("rd"))
+        .or_else(|| s.strip_suffix("th"))
+        .unwrap_or(s);
+    (1..=2).contains(&digits.len()) && digits.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
+}
+
+fn is_time_expr(tokens: &[Token], at: usize) -> bool {
+    let Some(s0) = word(tokens, at) else {
+        return false;
+    };
+    if duration_end(tokens, at).is_some()
+        || is_clock_time(s0)
+        || (s0.len() == 10 && is_iso_date_prefix(s0))
+        || is_iso_timestamp(s0)
+        || is_weekday_or_relative_day(s0)
+    {
+        return true;
+    }
+    let Some(s1) = same_clause(tokens, at, at + 1) else {
+        return false;
+    };
+    ((s1 == "am" || s1 == "pm") && s0.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h)))
+        || (is_month(s0) && is_day_of_month(s1))
+        || (is_day_of_month(s0) && is_month(s1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, UNTESTED, acceptance,
-        acceptances, affects_a_budget, approved, covers, joins, over_band, prove, unapproved,
+        BENCHED, Band, LEAK_PLAN, LEAK_RESET, LEAK_USAGE, Listed, Mode, NOT_BENCHED, Posted,
+        Scoring, Stack, UNTESTED, acceptance, acceptances, affects_a_budget, approved, covers,
+        joins, over_band, prove, to11y_leak, unapproved,
     };
     use crate::Problem;
     use crate::forge::PullRequest;
@@ -2068,5 +2964,134 @@ mod tests {
             joins(&tree, &stack).unwrap().as_deref(),
             Some("it closes issue 21, as a PR before it does")
         );
+    }
+
+    #[test]
+    fn to11y_leak_catches_usage_figures_plans_and_reset_times() {
+        let leaked = [
+            // Usage figures
+            ("Droid was skipped (97% used).", LEAK_USAGE, 1),
+            ("Droid was skipped (97%).", LEAK_USAGE, 1),
+            ("Droid's standard scope is at 98%.", LEAK_USAGE, 1),
+            ("Usage is at 85.5%.", LEAK_USAGE, 1),
+            ("0% remaining on the weekly window.", LEAK_USAGE, 1),
+            ("97% of the weekly window is consumed.", LEAK_USAGE, 1),
+            ("5-hour window: 80%", LEAK_USAGE, 1),
+            ("Droid was skipped (to11y showed 100%).", LEAK_USAGE, 1),
+            ("{\"used_pct\": 97}", LEAK_USAGE, 1),
+            ("{\"usedPct\": 97}", LEAK_USAGE, 1),
+            ("{\"utilization\": 85.0}", LEAK_USAGE, 1),
+            ("utilization: 85%", LEAK_USAGE, 1),
+            ("{\"remainingFraction\": 0.0}", LEAK_USAGE, 1),
+            ("450k tokens used in this window.", LEAK_USAGE, 1),
+            ("Credit balance: $5.00.", LEAK_USAGE, 1),
+            // Plan names
+            ("Account is on Claude Max.", LEAK_PLAN, 1),
+            ("Reviewed on Claude Code Max.", LEAK_PLAN, 1),
+            ("Using claude-pro for reviews.", LEAK_PLAN, 1),
+            ("Reviewed on Max 20x.", LEAK_PLAN, 1),
+            ("Using the Pro plan.", LEAK_PLAN, 1),
+            ("Switched to Google AI Ultra.", LEAK_PLAN, 1),
+            ("ChatGPT Plus hit its limit.", LEAK_PLAN, 1),
+            ("{\"subscription_plan\": \"max_20x\"}", LEAK_PLAN, 1),
+            ("{\"subscriptionPlan\": \"pro\"}", LEAK_PLAN, 1),
+            ("{\"plan_type\": \"plus\"}", LEAK_PLAN, 1),
+            ("{\"subscription_tier\": \"pro\"}", LEAK_PLAN, 1),
+            ("{\"plan\": \"pro\"}", LEAK_PLAN, 1),
+            ("Claude\nMax", LEAK_PLAN, 1),
+            // Reset times and durations
+            (
+                "Antigravity failed: Your quota will reset after 12h34m56s.",
+                LEAK_RESET,
+                1,
+            ),
+            ("Your quota will reset\nafter 4h20m.", LEAK_RESET, 1),
+            ("Resets in 4h 20m.", LEAK_RESET, 1),
+            ("Resets in 2 hours.", LEAK_RESET, 1),
+            ("Resets at 14:00 UTC.", LEAK_RESET, 1),
+            ("Resets at 2026-12-12T14:00:00Z.", LEAK_RESET, 1),
+            ("Resets on Monday.", LEAK_RESET, 1),
+            ("Resets on Dec 15.", LEAK_RESET, 1),
+            ("Resets tomorrow.", LEAK_RESET, 1),
+            ("Reset time: 3pm.", LEAK_RESET, 1),
+            ("Resets: 14:00.", LEAK_RESET, 1),
+            ("Resets in: 45m.", LEAK_RESET, 1),
+            ("Resets at: 14:00.", LEAK_RESET, 1),
+            ("{\"reset_time\": \"14:00\"}", LEAK_RESET, 1),
+            ("45m left until reset.", LEAK_RESET, 1),
+            ("2 hours until quota reset.", LEAK_RESET, 1),
+            ("45m until next reset.", LEAK_RESET, 1),
+            ("Droid is blocked until Monday 12:10.", LEAK_RESET, 1),
+            ("Antigravity unavailable until 14:00.", LEAK_RESET, 1),
+            ("Rate-limited for 3 hours.", LEAK_RESET, 1),
+            ("Try again in 2 hours.", LEAK_RESET, 1),
+            ("Quota exhausted; retry after 45m.", LEAK_RESET, 1),
+            ("{\"resets_at\": \"2026-12-12T14:00:00Z\"}", LEAK_RESET, 1),
+            ("{\"resetsAt\": \"2026-12-12T14:00:00Z\"}", LEAK_RESET, 1),
+            (
+                "{\"blockedUntil\": \"2026-12-12T14:00:00Z\"}",
+                LEAK_RESET,
+                1,
+            ),
+            ("quotaResetDelay: \"15h32m10s\"", LEAK_RESET, 1),
+            ("Line 1\nLine 2\nResets in 30m.\n", LEAK_RESET, 3),
+        ];
+        for (body, kind, line) in leaked {
+            assert_eq!(to11y_leak(body), Some((kind, line)), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn to11y_leak_allows_normal_review_notes_and_pr_prose() {
+        let allowed = [
+            "Droid was skipped as blocked.",
+            "Droid was skipped, because `to11y` showed its standard scope blocked.",
+            "Antigravity's reading was stale, so it was asked, and the call failed because its quota was reached.",
+            "Antigravity failed with \"Individual quota reached. Please upgrade your subscription to increase your limits.\"",
+            "Droid and Antigravity were out of quota, so Claude Code (`claude-opus-5-5`, effort high) reviewed.",
+            "Refuse PR bodies that leak `to11y` usage figures, subscription plan names, or quota reset times.",
+            "Keep the band at 10% or 5 ms, and ensure a stuck request is reset at the guest's next exit.",
+            "Fix `ap reset` and Claude Code's plan mode on the desktop tier.",
+            "`boot::tests::a_computer_use_request_that_never_finishes_arriving_is_reset_at_the_limit`",
+            "The new parser used 10% less memory and took 100ms.",
+            "Step marked `spend` runs `sh \"$(dirname \"$0\")/step.sh\"`.",
+            "ACP sends `\"plan\": []` when there is no plan.",
+            "Lease until: 2026-11-09T14:00Z.",
+            "XWayland's keymap compiler blocked for good; retry after 2 seconds.",
+            "Dispatch retries after the reset.",
+            "Gemini 2.5 Pro is a model name, not a subscription plan.",
+            "The command timed out after 3m0s.",
+            "It ended `gate: fail` after 16m31s.",
+            "## Quota handling\nKeep the band at 10% or 5 ms.",
+            "## Claude\nMax retries is 3.",
+            "| Claude | max 3 rounds |",
+            "| Memory | 10% |\n| Quota test | pass |",
+            "Reviewed by Claude (max 3 rounds).",
+            "Claude: max 3 rounds.",
+            "Plan: go with option A.",
+            "Plan: free the lock before returning.",
+            "Plan: max 4 PRs per batch.",
+            "The reader blocked for 5 seconds before timing out.",
+            "The server was unavailable for 30s.",
+            "Memory usage is at 5%.",
+            "CPU utilization is 40%.",
+            "CPU utilization: 40%.",
+            "Memory utilization: unchanged.",
+            "The old code used 5% as the band.",
+            "Stays within 10% of the memory limit.",
+            "Check `used_pct == 0` in the guard.",
+            "Compute `(100) % 2` in the test.",
+            "Before the fix, `crates/t2/tests/codex.rs` failed in 1m15s.",
+            "Before the fix, `t2::claude::probe` failed (took 2m05s).",
+            "Codex probe failed on 50% of runs before the fix.",
+            "Claude T2 test failed; memory usage is at 5%.",
+            "Quota test: CPU utilization is 40%.",
+            "Run `ap reset` (5s timeout).",
+            "After `ap reset`, 2 seconds later the guest exits.",
+            "The connection reset; 5 seconds later it reconnected.",
+        ];
+        for body in allowed {
+            assert_eq!(to11y_leak(body), None, "{body:?}");
+        }
     }
 }

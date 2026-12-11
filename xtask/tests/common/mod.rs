@@ -370,3 +370,30 @@ fn meet(name: &str, write: bool) {
     assert!(done.recv_timeout(limit).is_ok(), "nothing came");
 }
 "#;
+
+/// The frame of `boat exec` in which the command ended with `code`, as `boat`
+/// 1.0.129 printed it.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn exited(code: u8) -> String {
+    format!(
+        "{{\"exitCode\":{code},\"signal\":null,\"status\":\"exited\",\"stderrOffset\":19,\"stdoutOffset\":22,\"type\":\"exit\"}}\n"
+    )
+}
+
+/// Asserts that each call a fake `boat` recorded turned off its automatic
+/// update, and that the calls, without it, start as `expected` says.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+#[track_caller]
+pub fn assert_boat_calls(calls: Vec<String>, expected: &[&str]) {
+    for call in &calls {
+        assert!(
+            call.starts_with("1 "),
+            "a call to `boat` had its automatic update on: {call}"
+        );
+    }
+    let calls: Vec<&str> = calls.iter().map(|call| &call[2..]).collect();
+    assert_eq!(calls.len(), expected.len(), "{calls:#?}");
+    for (call, expected) in calls.iter().zip(expected) {
+        assert!(call.starts_with(expected), "{call} isn't {expected}");
+    }
+}

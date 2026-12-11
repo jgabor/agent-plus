@@ -47,7 +47,7 @@ const MEMORY: &str = "8G";
 /// Replaces `MEMORY`, so that a test needn't allocate that much.
 const MEMORY_OVERRIDE: &str = "XTASK_MEMORY_MAX";
 /// What a job gets to wind down, once the time limit has asked it to stop.
-const STOP_SECONDS: u64 = 30;
+pub const STOP_SECONDS: u64 = 30;
 
 /// When the steps of a run must end, so that what comes after them keeps its
 /// share of the run's limit.

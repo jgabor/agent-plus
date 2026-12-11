@@ -1703,11 +1703,21 @@ Runs at the nightly time. The scheduled task runs `cargo xtask nightly`, which
 does the following on `main`:
 
 1. Run the bench first, because the remaining tiers are long.
-2. Run the gate with T2, the ignored t1 tests that download from a real
+2. Start building the warm sandbox again, as [Worker](#worker) says. The
+   build runs on boat.dev while the steps below run here, and takes no
+   place, lock, or target directory here. It is the `sandbox` check, which
+   fails when the build does, and the job's log says why. In the log, each
+   line that a command in the sandbox printed starts with `sandbox: `, so
+   that no line reads as one of the job's own. When the build fails, or is
+   killed, before its sandbox becomes the warm one, the warm sandbox from
+   before stays. A build that fails then deletes the sandbox it made. One
+   that is killed leaves it, named `agent-plus-build`, and the next build
+   that passes deletes it. A tree without the setup script skips the check.
+3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the check of each harness's channel, T3, the journey, fuzzing,
    and mutation testing. T2 and journey step 8 test the harnesses at their
    pins, and the channel check tests the newest release of each.
-3. Post the report to one pinned issue. It leads with what needs the owner:
+4. Post the report to one pinned issue. It leads with what needs the owner:
    a verdict that names each failed check, the three scores, what regressed
    and why, commits not in the ledger, what waits on the owner, and the
    version each harness's channel gave, and whether it is ahead of the pin,
@@ -1726,8 +1736,8 @@ does the following on `main`:
    checks in each state, which names each check that didn't pass. A section
    with nothing in it is left out. A PR or an issue is named as a link whose
    text is its title, at most once under a heading.
-4. Post status `xtask/nightly` on the tested commit.
-5. If a floor failed, file an issue, bisect from the newest commit with a
+5. Post status `xtask/nightly` on the tested commit.
+6. If a floor failed, file an issue, bisect from the newest commit with a
    passing `xtask/nightly` to this one, and open a revert PR for the first bad
    commit. The revert is an exact inverse, apart from keeping the reverted
    ledger record, and is exempt from the removed-check floor under `prepare`.
@@ -1735,13 +1745,17 @@ does the following on `main`:
    fails, comments how to run it. A later night leaves an issue that says how
    it ended alone.
 
-6. Write the [roadmap](#roadmap) and its details, with this run of the
+7. Write the [roadmap](#roadmap) and its details, with this run of the
    journey, to the open issues titled `Roadmap` and `Roadmap details`.
 
 The command has one limit for the whole run, and keeps the report's share of
 it. A step with a limit of its own stops at that limit, or at the time the run
 has left before the report's share, whichever comes first. It ends as it does at
-its own limit, and a step with no time left fails.
+its own limit, and a step with no time left fails. The build of the warm
+sandbox has no limit of its own, so it stops at the report's share, and its
+sandbox lives for the whole run's limit. When a call to `boat` holds the build
+past that, the job waits for it 30 seconds more, the time a step gets to wind
+down, and then fails the check and goes on, as if the build were killed.
 
 The command's result is final. If it fails, the agent files an issue describing
 the failure, with no `auto:*` label. The body stays at 60,000 bytes or fewer,
@@ -1951,6 +1965,10 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
   `~/.config/agent-plus/paid-checks/openai-api-key`, and
   `~/.config/agent-plus/paid-checks/google-api-key` on the machine that runs
   the nightly job, readable only by you. Never commit or paste them.
+- Keep `boat`, boat.dev's CLI, signed in on the Linux machine, with `boat
+  login`, to the account whose sandboxes workers fork. `boat status --check`
+  exits 0 when it is. Until it is, the nightly `sandbox` check fails, and
+  workers wait for places, as they do without `--sandbox`.
 - Answer `answer-needed` issues. The owner can set or clear `land-needed` and
   `answer-needed` on the issue or on the open PR that closes it. A workflow
   runs `cargo xtask mirror` to copy the change to the other side, and only the

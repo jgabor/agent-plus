@@ -25,8 +25,73 @@ const REPORT_ISSUE: &str =
     "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true}]";
 const WAITING: &str = "[{\"number\":30,\"title\":\"Promises that end in a colon\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":31,\"title\":\"Something else\",\"labels\":[{\"name\":\"auto:pr\"}],\"isPinned\":false}]";
 const WAITING_FOR_EITHER: &str = "[{\"number\":30,\"title\":\"Ready\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":32,\"title\":\"Stuck\",\"labels\":[{\"name\":\"answer-needed\"}],\"isPinned\":false}]";
-const CHECKS_PASSED: &str =
-    "\nChecks: 3 passed, 6 skipped (`t2`, `release`, `harnesses`, `t3`, `fuzz`, `mutation`)\n";
+const CHECKS_PASSED: &str = "\nChecks: 3 passed, 7 skipped (`t2`, `release`, `harnesses`, `t3`, `fuzz`, `mutation`, `sandbox`)\n";
+
+/// The fake `boat`, first on `PATH` in every test, so that no test reaches
+/// boat.dev. It records each call in `boat-calls`, with its `BOAT_NO_UPDATE`,
+/// and keeps the account's sandboxes in `sandboxes`, a line for each with its
+/// id, name, state, and when it was made. `boat new` makes `bx_new`, and
+/// waits at the FIFO `hold-new`, if there is one, before it is ready, with
+/// its stderr closed, so that it doesn't hold the night's. Call `n` of `exec`
+/// prints `exec-<n>`, or `exec` when there is none, and then waits at the
+/// FIFO `hold-<n>` if there is one. Look `n` at a stop gives
+/// `stop-status-<n>`, or `stop-status`, and once that says `completed`, the
+/// sandbox is stopped.
+const BOAT: &str = r#"#!/bin/sh
+d="$(dirname "$0")"
+echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/boat-calls"
+answer() {
+  n=$(($(cat "$d/$1.count" 2>/dev/null || echo 0) + 1))
+  echo "$n" > "$d/$1.count"
+  if [ -f "$d/$1-$n" ]; then cat "$d/$1-$n"; else cat "$d/$1"; fi
+}
+now() { sed -i "s/^$1 \([^ ]*\) [^ ]* /$1 \1 $2 /" "$d/sandboxes"; }
+case "$1" in
+  status) exit "$(cat "$d/boat-status")" ;;
+  new)
+    while [ $# -gt 1 ] && [ "$1" != --name ]; do shift; done
+    echo "bx_new $2 running 2026-12-09T03:00:00.000Z" >> "$d/sandboxes"
+    echo '{"event":"created","id":"bx_new"}'
+    if [ -p "$d/hold-new" ]; then exec 2>&-; read _ < "$d/hold-new"; fi
+    echo '{"event":"ready","id":"bx_new","state":"ready"}' ;;
+  exec)
+    answer exec
+    if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi ;;
+  stop)
+    if [ "$3" = --status ]; then
+      s="$(answer stop-status)"
+      [ "$s" != completed ] || now "$2" stopped
+      echo "{\"id\":\"$2\",\"stop\":{\"id\":\"$4\",\"status\":\"$s\"}}"
+    else
+      now "$2" stopping
+      echo "{\"id\":\"$2\",\"operation\":{\"id\":\"stop_1\",\"status\":\"pending\"},\"status\":\"stopping\"}"
+    fi ;;
+  rename) sed -i "s/^$2 [^ ]* /$2 $3 /" "$d/sandboxes" ;;
+  list)
+    printf '{"sandboxes":['
+    sep=
+    while read -r id name state made; do
+      [ "$2" = --all ] || [ "$state" = stopped ] || continue
+      printf '%s{"id":"%s","name":"%s","state":"%s","createdAt":"%s"}' "$sep" "$id" "$name" "$state" "$made"
+      sep=,
+    done < "$d/sandboxes"
+    echo ']}' ;;
+  delete) sed -i "/^$2 /d" "$d/sandboxes" ;;
+  fork)
+    echo '{"event":"created","id":"bx_fork"}'
+    echo '{"event":"ready","id":"bx_fork","state":"ready"}' ;;
+  *) echo "unexpected boat call: $*" >&2; exit 3 ;;
+esac
+"#;
+
+/// The account's sandboxes before a night. Two stopped ones have the warm
+/// sandbox's name, and the newer is warm. An earlier build left one, and the
+/// last is someone else's.
+const SANDBOXES: &str = "bx_old agent-plus-warm stopped 2026-12-07T03:00:00.000Z
+bx_warm agent-plus-warm stopped 2026-12-08T03:00:00.000Z
+bx_left agent-plus-build stopped 2026-12-06T03:00:00.000Z
+bx_other something-else stopped 2026-12-08T10:00:00.000Z
+";
 
 const GH: &str = r#"printf '%s\n' "$*" >> "$(dirname "$0")/calls"
 case "$1 $2" in
@@ -69,7 +134,7 @@ fn check_state(comment: &str, name: &str) -> &'static str {
         .filter(|w| ["passed", "failed", "skipped"].contains(&w[1].trim_end_matches(',')))
         .filter_map(|w| w[0].parse::<usize>().ok())
         .sum();
-    assert_eq!(counted, 9, "{comment}");
+    assert_eq!(counted, 10, "{comment}");
     let name = format!("`{name}`");
     for (word, state) in [("failed", "fail"), ("skipped", "skip")] {
         let names = line
@@ -203,6 +268,7 @@ impl Repo {
         common::write_tool(&gh, &format!("#!/bin/sh\n{GH}"));
         let systemd = repo.bin.join("systemd-run");
         common::write_tool(&systemd, SYSTEMD_RUN);
+        common::write_tool(&repo.bin.join("boat"), BOAT);
         repo.set_issues(NO_ISSUES);
         repo.set_report_comments(&[]);
         // The nightly asks for `cargo mutants` before any step, so a test
@@ -235,6 +301,7 @@ impl Repo {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .env_remove("CARGO_TARGET_DIR")
+            .env_remove("BOAT_NO_UPDATE")
             .env_remove("XTASK_ACTIVITY_HELD")
             .env_remove("XTASK_FUZZ_SECONDS")
             .env_remove("XTASK_MUTATION_SECONDS")
@@ -378,6 +445,24 @@ impl Repo {
         self.set_mutants("cat \"$d/missed.txt\" > target/mutants/mutants.out/missed.txt\nexit 2\n");
     }
 
+    /// Sets the fake `boat`'s file `name`.
+    fn set_boat(&self, name: &str, content: &str) {
+        fs::write(self.bin.join(name), content).unwrap();
+    }
+
+    /// Each call to the fake `boat`, as `BOAT_NO_UPDATE` and the arguments.
+    fn boat_calls(&self) -> Vec<String> {
+        self.lines("boat-calls")
+    }
+
+    /// The lines of the file `name`, or none when it isn't there.
+    fn lines(&self, name: &str) -> Vec<String> {
+        match fs::read_to_string(self.bin.join(name)) {
+            Ok(text) => text.lines().map(str::to_string).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     fn read_bin(&self, name: &str) -> String {
         fs::read_to_string(self.bin.join(name))
             .unwrap()
@@ -423,10 +508,7 @@ impl Repo {
     }
 
     fn calls(&self) -> Vec<String> {
-        match fs::read_to_string(self.bin.join("calls")) {
-            Ok(text) => text.lines().map(str::to_string).collect(),
-            Err(_) => Vec::new(),
-        }
+        self.lines("calls")
     }
 
     fn comment(&self) -> String {
@@ -736,6 +818,8 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
         "{}",
         stdout(&output)
     );
+    // Without the script that sets one up, no sandbox is built.
+    assert_eq!(repo.boat_calls(), Vec::<String>::new());
 }
 
 #[cfg(target_os = "linux")]
@@ -1485,6 +1569,302 @@ fn a_channel_check_that_locks_nothing_fails() {
         comment.contains("\n- `codex:latest` gave no version\n"),
         "{comment}"
     );
+}
+
+/// A frame of `boat exec` in which the command printed `data` on `stream`.
+fn printed(stream: &str, data: &str) -> String {
+    format!("{{\"type\":\"{stream}\",\"data\":{data:?}}}\n")
+}
+
+/// What the gate prints in the sandbox, with a line split across frames, and
+/// how it ends. Its result lines read as the night's own, unless the log
+/// marks them.
+fn gate_there(code: u8) -> String {
+    let word = if code == 0 { "pass" } else { "fail" };
+    [
+        printed("stdout", "pass flo"),
+        printed("stdout", "ors\n"),
+        printed("stderr", "t2: it said \"no\"\n"),
+        printed("stdout", &format!("{word} t2\ngate: {word}\n")),
+        common::exited(code),
+    ]
+    .concat()
+}
+
+/// A repository with the script that sets up a sandbox, and the fake `boat`
+/// signed in to an account with [`SANDBOXES`]. The setup and the gate in a new
+/// sandbox pass, and its stop is pending at the first look, then completed.
+fn sandbox_repo(name: &str) -> Repo {
+    let setup = ("harness/sandbox/setup.sh", "#!/bin/sh\n");
+    let repo = Repo::with(name, "fn main() {}\n", &[setup]);
+    repo.set_boat("boat-status", "0\n");
+    repo.set_boat("sandboxes", SANDBOXES);
+    let set_up = printed("stdout", "set up\n") + &common::exited(0);
+    repo.set_boat("exec-1", &set_up);
+    repo.set_boat("exec-3", &gate_there(0));
+    repo.set_boat("exec", &common::exited(0));
+    repo.set_boat("stop-status-1", "pending\n");
+    repo.set_boat("stop-status", "completed\n");
+    repo
+}
+
+/// The calls that build a sandbox and run the gate there, at `head`, up to
+/// the end of the gate.
+fn build_calls(repo: &Repo) -> Vec<String> {
+    let script = repo.root.join("harness/sandbox/setup.sh");
+    let exec = "exec bx_new --timeout 0 --stream --json --";
+    vec![
+        "status --check".to_string(),
+        format!(
+            "new --no-env --name agent-plus-build --ttl 6600 --file /tmp/setup.sh={} --json",
+            script.display()
+        ),
+        format!("{exec} sh /tmp/setup.sh"),
+        format!("{exec} sh -c "),
+        format!("{exec} sh -c "),
+    ]
+}
+
+/// Asserts that the build checked out `HEAD` in its sandbox, with `main` at
+/// it, and ran the gate there, in calls 4 and 5.
+#[track_caller]
+fn assert_gated_at_head(repo: &Repo) {
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let calls = repo.boat_calls();
+    let checkout = format!(" sh {head} {head}");
+    assert!(calls[3].ends_with(&checkout), "{}", calls[3]);
+    assert!(calls[4].ends_with(" sh gate"), "{}", calls[4]);
+}
+
+/// Asserts that the night's log has each of `marked` as a line marked as the
+/// sandbox's, and no line that is `unmarked`, which would read as the night's
+/// own.
+#[track_caller]
+fn assert_marked(output: &Output, marked: &[&str], unmarked: &str) {
+    let printed = stdout(output) + &stderr(output);
+    for line in marked {
+        let line = format!("sandbox: {line}");
+        assert!(printed.lines().any(|each| each == line), "{printed}");
+    }
+    assert!(!printed.lines().any(|each| each == unmarked), "{printed}");
+}
+
+/// Asserts that a fork, after the night, forks `warm`. The fork's gate
+/// fetches `HEAD` from GitHub, so `origin` gets it first.
+#[track_caller]
+fn assert_forks(repo: &Repo, warm: &str) {
+    let origin = repo.root.parent().unwrap().join("origin.git");
+    let origin = origin.to_str().unwrap();
+    repo.git(&["init", "-q", "--bare", "-b", "main", origin]);
+    repo.git(&["remote", "add", "origin", origin]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    let calls = repo.boat_calls().len();
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .args(["gate", "--sandbox"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let forked = format!("1 fork {warm} ");
+    let after = &repo.boat_calls()[calls..];
+    assert!(
+        after.iter().any(|call| call.starts_with(&forked)),
+        "{after:#?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_nightly_makes_the_warm_sandbox_again_once_its_gate_passes_on_main() {
+    let repo = sandbox_repo("sandbox");
+    let output = repo.xtask(&["nightly"]);
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "pass", "{comment}");
+    let mut expected = build_calls(&repo);
+    expected.extend(
+        [
+            "stop bx_new --json",
+            "stop bx_new --status stop_1 --json",
+            "stop bx_new --status stop_1 --json",
+            "rename bx_new agent-plus-warm --json",
+            "list --all --json",
+            "delete bx_old --yes --json",
+            "delete bx_warm --yes --json",
+            "delete bx_left --yes --json",
+        ]
+        .map(str::to_string),
+    );
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    common::assert_boat_calls(repo.boat_calls(), &expected);
+    assert_gated_at_head(&repo);
+    assert_eq!(
+        repo.read_bin("sandboxes"),
+        "bx_other something-else stopped 2026-12-08T10:00:00.000Z\n\
+         bx_new agent-plus-warm stopped 2026-12-09T03:00:00.000Z"
+    );
+    // What the sandbox printed is in the log, each line marked.
+    let marked = ["set up", "pass floors", "t2: it said \"no\"", "pass t2"];
+    assert_marked(&output, &marked, "pass t2");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gate_that_fails_in_the_new_sandbox_keeps_the_warm_sandbox_from_before() {
+    let repo = sandbox_repo("sandbox-gate-fails");
+    repo.set_boat("exec-3", &gate_there(1));
+    let output = repo.xtask(&["nightly"]);
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    assert!(comment.contains("**Failed: sandbox.** "), "{comment}");
+    let mut expected = build_calls(&repo);
+    expected.push("delete bx_new --yes --json".to_string());
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    common::assert_boat_calls(repo.boat_calls(), &expected);
+    assert_gated_at_head(&repo);
+    assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
+    // The log says why, and the gate's result lines there don't read as the
+    // night's own, which the nightly task looks for.
+    assert_marked(&output, &["fail t2", "gate: fail"], "fail t2");
+    assert!(said.contains("the gate on main failed in bx_new"), "{said}");
+    assert_forks(&repo, "bx_warm");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_killed_before_its_snapshot_is_done_keeps_the_warm_sandbox_from_before() {
+    let repo = sandbox_repo("sandbox-killed");
+    // The stop never finishes while the build looks.
+    repo.set_boat("stop-status-1", "pending\n");
+    repo.set_boat("stop-status", "pending\n");
+    let xtask = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut xtask = common::Ends(xtask);
+    common::wait_until("the build never looked at its stop", || {
+        let calls = repo.boat_calls();
+        calls.iter().any(|call| call.contains(" --status "))
+    });
+    xtask.0.kill().unwrap();
+    xtask.0.wait().unwrap();
+    // Its stop finishes after all, and nothing renames it.
+    let sandboxes = repo.read_bin("sandboxes").replace(
+        "bx_new agent-plus-build stopping",
+        "bx_new agent-plus-build stopped",
+    );
+    assert_eq!(
+        sandboxes,
+        format!("{SANDBOXES}bx_new agent-plus-build stopped 2026-12-09T03:00:00.000Z")
+    );
+    repo.set_boat("sandboxes", &format!("{sandboxes}\n"));
+    let calls = repo.boat_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.contains("rename") || call.contains("delete")),
+        "{calls:#?}"
+    );
+    assert_forks(&repo, "bx_warm");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
+    let repo = sandbox_repo("sandbox-limit");
+    // The gate in the sandbox runs on.
+    common::fifo(&repo.bin.join("hold-3"));
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_NIGHTLY_SECONDS", "615")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    let why = "nightly: the warm sandbox stays as it was, because ";
+    let stopped = said
+        .lines()
+        .any(|line| line.starts_with(why) && line.ends_with("the night's limit"));
+    assert!(stopped, "{said}");
+    // A busy machine can leave the build no time to make a sandbox at all.
+    assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
+    let calls = repo.boat_calls();
+    if calls.len() > 1 {
+        let made = "1 new --no-env --name agent-plus-build --ttl 615 ";
+        assert!(calls[1].starts_with(made), "{calls:#?}");
+        assert_eq!(calls.last().unwrap(), "1 delete bx_new --yes --json");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_to_boat_that_hangs_leaves_the_build_behind_at_the_night_s_limit() {
+    let repo = sandbox_repo("sandbox-hangs");
+    // boat.dev makes the sandbox, and never readies it.
+    let hold = repo.bin.join("hold-new");
+    common::fifo(&hold);
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_NIGHTLY_SECONDS", "615")
+        .output()
+        .unwrap();
+    let calls = repo.boat_calls();
+    // A busy machine can leave the build no time to make a sandbox at all.
+    // Otherwise the fake `boat new` that the night left behind still waits.
+    let made = calls.len() > 1;
+    if made {
+        common::meet(&hold, true);
+    }
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    let why = if made {
+        "nightly: the warm sandbox's build ran into the night's limit"
+    } else {
+        "nightly: the warm sandbox stays as it was, because no time is left before the night's limit"
+    };
+    assert!(said.lines().any(|line| line == why), "{said}");
+    // The night left the build behind, as a kill does.
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.contains("rename") || call.contains("delete")),
+        "{calls:#?}"
+    );
+    let left = if made {
+        "bx_new agent-plus-build running 2026-12-09T03:00:00.000Z"
+    } else {
+        ""
+    };
+    let sandboxes = format!("{SANDBOXES}{left}");
+    assert_eq!(repo.read_bin("sandboxes"), sandboxes.trim_end());
+    assert_forks(&repo, "bx_warm");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sandbox_check_fails_and_says_why_when_boat_isnt_signed_in() {
+    let repo = sandbox_repo("sandbox-signed-out");
+    repo.set_boat("boat-status", "1\n");
+    let output = repo.xtask(&["nightly"]);
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    assert!(said.contains("boat isn't signed in"), "{said}");
+    common::assert_boat_calls(repo.boat_calls(), &["status --check"]);
+    assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
 }
 
 #[test]

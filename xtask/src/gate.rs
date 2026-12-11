@@ -543,8 +543,10 @@ fn inspect_package_changes(
             &[
                 "diff",
                 "-U0",
+                "--no-color",
                 "--no-renames",
                 "--no-ext-diff",
+                "--no-textconv",
                 commit,
                 "--",
                 path,
@@ -2003,6 +2005,7 @@ fn collect_external_mods(
     mods: &mut ExternalMods,
 ) {
     let in_linux_only = in_linux_only || has_file_linux_cfg(tokens);
+    let in_test = in_test || has_file_test_cfg(tokens);
     let mut at = 0;
     while at < tokens.len() {
         if let Some((true, _, next)) = parse_attr(tokens, at) {
@@ -2097,7 +2100,7 @@ fn classify_files(
         if has_file_linux_cfg(tokens) {
             linux_files.insert(file.clone());
         }
-        if file.starts_with(&tests_dir) {
+        if file.starts_with(&tests_dir) || has_file_test_cfg(tokens) {
             test_files.insert(file.clone());
         }
     }
@@ -2826,6 +2829,11 @@ CODE5 in a fence, [no](x4.md).
             (PathBuf::from("/pkg/src/backend/linux.rs"), tokenize("")),
             (PathBuf::from("/pkg/src/extra.rs"), tokenize("")),
             (
+                PathBuf::from("/pkg/src/file_test.rs"),
+                tokenize("#![cfg(test)]\nmod helper;\n"),
+            ),
+            (PathBuf::from("/pkg/src/file_test/helper.rs"), tokenize("")),
+            (
                 PathBuf::from("/pkg/src/lib.rs"),
                 tokenize(
                     "pub const fn helper() -> usize { 1 }\n#[cfg(target_os = \"linux\")]\nmod a;\nmod backend;\n#[cfg(target_os = \"linux\")]\nmod outer { mod inner; }\n#[cfg(test)]\nmod extra;\n",
@@ -2853,6 +2861,8 @@ CODE5 in a fence, [no](x4.md).
         assert!(linux_files.contains(Path::new("/pkg/tests/api.rs")));
         assert!(!linux_files.contains(Path::new("/pkg/tests/common/mod.rs")));
         assert!(test_files.contains(Path::new("/pkg/src/extra.rs")));
+        assert!(test_files.contains(Path::new("/pkg/src/file_test.rs")));
+        assert!(test_files.contains(Path::new("/pkg/src/file_test/helper.rs")));
     }
 
     #[test]

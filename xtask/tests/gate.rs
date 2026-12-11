@@ -1345,10 +1345,33 @@ fn warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests() {
     let edited_lib = format!("{GOOD}\npub fn extra() -> u32 {{\n    7\n}}\n");
     let test_file = "#[test]\nfn checks_extra() {\n    assert_eq!(7, 7);\n}\n";
 
-    // Product crate src/ edit paired only with a t1 test edit warns and passes.
+    // Product crate src/ edit paired only with a t1 test edit warns and passes,
+    // even when committed and when git forces colored diff output.
     common::write(&root, "crates/demo/src/lib.rs", &edited_lib);
     common::write(&root, "crates/t1/tests/demo.rs", test_file);
-    let output = xtask(&root, &["gate"]);
+    git_isolated(&root, &["add", "-A"]);
+    git_isolated(
+        &root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "t1 only",
+        ],
+    );
+    let output = xtask_with(
+        &root,
+        &["gate"],
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "color.diff"),
+            ("GIT_CONFIG_VALUE_0", "always"),
+        ],
+    );
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(
@@ -1364,7 +1387,8 @@ fn warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests() {
     );
 
     // Product crate src/ edit paired only with a t2 test edit also warns and passes.
-    fs::remove_file(root.join("crates/t1/tests/demo.rs")).unwrap();
+    git_isolated(&root, &["reset", "-q", "--hard", "main"]);
+    common::write(&root, "crates/demo/src/lib.rs", &edited_lib);
     common::write(&root, "crates/t2/tests/demo.rs", test_file);
     let output = xtask(&root, &["gate"]);
     let err = stderr(&output);

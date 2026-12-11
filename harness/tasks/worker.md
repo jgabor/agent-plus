@@ -5,18 +5,19 @@ which says how we work, and the Worker section of HARNESS.md. This brief adds
 only what an unattended run needs.
 
 Nobody reads this thread while you run, so never use a question tool. When you
-can't continue alone, park the issue as AGENTS.md says.
+can't continue alone, park the issue as AGENTS.md says. Use your harness's tool
+search to load any T3 Code tool below that isn't already available.
 
-1. Load `mcp__t3-code__t3_thread_configure` with ToolSearch, and call it with
-   no arguments to learn this thread's id.
+1. Call T3 Code's `t3_thread_configure` tool with no arguments to learn this
+   thread's id.
 2. Run `cargo xtask claim <issue> --thread <id>`. It prints the id of your
    status comment, and `replaced`, the thread that held the issue before, if
    there was one. Go on only if it exits 0. Otherwise stop and start no work.
    Before you stop, if your first message says this checkout is new, remove it
    as in the last step. Never remove a checkout it doesn't call new.
-   If `replaced` isn't null, load `mcp__t3-code__t3_thread_organize` with
-   ToolSearch, and call it with `action` set to `settle` and `threadId` set to
-   that thread. If that fails, go on.
+   If `replaced` isn't null, call T3 Code's `t3_thread_organize` tool with
+   `action` set to `settle` and `threadId` set to that thread. If that fails,
+   go on.
 3. If the branch or worktree holds earlier work, treat it as context, not
    proof, except for proof from a Mac, as Proof in AGENTS.md says. Follow the
    loop in AGENTS.md from there.
@@ -37,69 +38,102 @@ can't continue alone, park the issue as AGENTS.md says.
    <issue> --thread <id>`. Keep its format. It sets `Thread` and `Lease until`
    itself. If it exits 1, this thread no longer holds the issue, so stop and
    change nothing more.
-5. For the independent review, load `mcp__t3-code__delegate_task` and call it
-   with `role` set to `review`, `mode` set to `wait`, and `timeoutMs` set to
-   600000. Ask it to confirm that no decision a user could observe is left
-   only in the PR body, and that the PR moves no deciding code out of the
-   files that HARNESS.md's "What waits for the owner" lists, and adds none to
-   the rest of `xtask/src/`. Give it a `target`, using the first of these that
-   isn't blocked and works, and say in the PR which one ran. Each names the
-   `to11y` harness and the scope its model draws on:
+5. For the independent review, call T3 Code's `orchestrator_capabilities` tool
+   first to read `inheritedProviderInstanceId`, which names this worker's own
+   provider. Then call T3 Code's `delegate_task` tool with `role` set to
+   `review`, `mode` set to `wait`, and `timeoutMs` set to 600000. Ask it to
+   confirm that no decision a user could observe is left only in the PR body,
+   and that the PR moves no deciding code out of the files that HARNESS.md's
+   "What waits for the owner" lists, and adds none to the rest of `xtask/src/`.
 
-   Droid, harness `droid`, scope `standard`:
+   Pick the first `target` from the list for your own provider that isn't
+   blocked and works, and say in the PR which one ran. `antigravity_jg` uses
+   `to11y` profile `t3-4ffd12`, and `antigravity` uses `t3-ac0a3d`.
 
-   ```json
-   {"providerInstanceId": "acpRegistry_factory_droid", "model": "gemini-4-neon",
-    "options": {"reasoning_effort": "high"}}
-   ```
+   If `inheritedProviderInstanceId` is `antigravity_jg` or `antigravity`, let
+   `<other_provider>` be the other of those two providers and `<other_profile>`
+   be its `to11y` profile:
 
-   Antigravity, harness `antigravity`, scope `gemini`:
+   1. Claude Code, `to11y --harness claude-code`, scope `all`:
 
-   ```json
-   {"providerInstanceId": "antigravity", "model": "gemini-4-neon",
-    "options": {"thought_level": "high"}}
-   ```
+      ```json
+      {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
+       "options": {"effort": "high"}}
+      ```
 
-   Claude Code, harness `claude-code`, scope `all`:
+   2. The other Antigravity provider, `to11y --harness antigravity --profile
+      <other_profile>`, scope `claude-and-gpt`:
 
-   ```json
-   {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
-    "options": {"effort": "high"}}
-   ```
+      ```json
+      {"providerInstanceId": "<other_provider>", "model": "claude-opus-5-5",
+       "options": {"thought_level": "high"}}
+      ```
+
+   3. The other Antigravity provider, `to11y --harness antigravity --profile
+      <other_profile>`, scope `gemini`:
+
+      ```json
+      {"providerInstanceId": "<other_provider>", "model": "gemini-4-neon",
+       "options": {"thought_level": "high"}}
+      ```
+
+   Otherwise (for a `claudeAgent` worker):
+
+   1. Antigravity (JG), `to11y --harness antigravity --profile t3-4ffd12`,
+      scope `gemini`:
+
+      ```json
+      {"providerInstanceId": "antigravity_jg", "model": "gemini-4-neon",
+       "options": {"thought_level": "high"}}
+      ```
+
+   2. Antigravity, `to11y --harness antigravity --profile t3-ac0a3d`, scope
+      `gemini`:
+
+      ```json
+      {"providerInstanceId": "antigravity", "model": "gemini-4-neon",
+       "options": {"thought_level": "high"}}
+      ```
+
+   3. Claude Code, `to11y --harness claude-code`, scope `all`:
+
+      ```json
+      {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
+       "options": {"effort": "high"}}
+      ```
 
    On Linux, before you ask a target, run `to11y rate_limit_status --harness
-   <harness>`. If it exits 0, its result has no `stale` entry, and the entry
-   in `scopes` whose `scope` is the target's has `"blocked": true`, skip that
-   target and go on to the next. If `to11y` isn't on `PATH`, exits with any
-   other status, or gives a result with a `stale` entry, ask the target as
-   you would without it, and go on to the next if it fails. A stale result
-   is an old reading that `to11y` couldn't renew, so its `blocked` may have
-   ended. On a Mac, don't run it. If no target is left, because each was
-   blocked or failed, update your status comment and stop, as for a usage
-   limit. Say in the PR which targets you skipped as blocked, and which you
-   couldn't check because the result was stale, and nothing else from
-   `to11y`'s output. When a target's result was stale, never say in the PR
-   that it was blocked, even when it then fails. No usage figure, plan, or
-   reset time goes into an issue, a PR, or a status comment, and that holds
-   for a harness's error too.
+   <harness>`, adding `--profile <profile>` when the target names one. If it
+   exits 0, its result has no `stale` entry, and the entry in `scopes` whose
+   `scope` is the target's has `"blocked": true`, skip that target and go on to
+   the next. If `to11y` isn't on `PATH`, exits with any other status, or gives
+   a result with a `stale` entry, ask the target as you would without it, and
+   go on to the next if it fails. A stale result is an old reading that `to11y`
+   couldn't renew, so its `blocked` may have ended. On a Mac, don't run it. If
+   no target is left, because each was blocked or failed, update your status
+   comment and stop, as for a usage limit. Say in the PR which targets you
+   skipped as blocked, and which you couldn't check because the result was
+   stale, and nothing else from `to11y`'s output. When a target's result was
+   stale, never say in the PR that it was blocked, even when it then fails. No
+   usage figure, plan, or reset time goes into an issue, a PR, or a status
+   comment, and that holds for a harness's error too.
 
-   If T3 Code rejects a target's options, load
-   `mcp__t3-code__orchestrator_capabilities`, and call it with `search` set to
-   that target's model. Try the same target once more, and keep only the
-   options it lists for that provider and model, or pass `{}` if none are
-   left. If that fails too, go on to the next target. Say in the PR what each
-   rejected or failed call returned, leaving out any usage figure, plan, or
-   reset time.
+   If T3 Code rejects a target's options, call `orchestrator_capabilities` with
+   `search` set to that target's model. Try the same target once more, and keep
+   only the options it lists for that provider and model, or pass `{}` if none
+   are left. If that fails too, go on to the next target. Say in the PR what
+   each rejected or failed call returned, leaving out any usage figure, plan,
+   or reset time.
 
    When the PR adds a crate, or writes code a crate could do, ask the
    reviewer to confirm that the measurement was taken and that the oracle is
    in the tests, as Crates and our own code in AGENTS.md says.
 
-6. Open the PR and link it with `mcp__t3-code__link_pull_request`. `xtask/gate`
-   is the only check, and no bot reviews this repository, so don't wait for
-   either. If `cargo xtask gate` said that the spec count is level, and
-   neither the journey nor a budget rises, add a `Hill: none, <reason>` line
-   to the PR body before you run `merge` or `prepare`.
+6. Open the PR and link it with T3 Code's `link_pull_request` tool.
+   `xtask/gate` is the only check, and no bot reviews this repository, so don't
+   wait for either. If `cargo xtask gate` said that the spec count is level,
+   and neither the journey nor a budget rises, add a `Hill: none, <reason>`
+   line to the PR body before you run `merge` or `prepare`.
 
    If the change needs an action that only the owner may take, file its
    `action-needed` issue now, and follow Owner actions in AGENTS.md for the
@@ -113,12 +147,12 @@ can't continue alone, park the issue as AGENTS.md says.
    the issue and say that the PR is ready to merge. Never squash it yourself.
 
    Start `merge` and `prepare` as a background command, with the longest
-   limit the harness gives one, which in Claude Code is 7200000
-   milliseconds. A wait for the merge slot can take an hour before the proof
-   begins.
+   timeout the harness allows (or no timeout if it takes none). A wait for the
+   merge slot can take an hour before the proof begins.
 
-   Load `mcp__t3-code__t3_background_wait` with ToolSearch, pass it the
-   task's ID, and end your turn. Never use `sleep` or a polling loop.
+   Call T3 Code's `t3_background_wait` tool with the background task's ID, and
+   end your turn. You are woken when the command ends. Never use `sleep` or a
+   polling loop.
 
    If the harness stops the command all the same, start it again, even if
    the harness says not to. A merge that held the merge slot goes on without
@@ -176,8 +210,8 @@ your issue, so settle this one, unless the last paragraph says not to.
 When you stop for good and this thread has no open PR, as after a lost claim,
 a lost lease, or parking before a PR, settle it, before you remove any
 worktree. Settle it too when you parked behind another issue, even with an
-open PR, unless you filed an `action-needed` issue. Load
-`mcp__t3-code__t3_thread_organize` with ToolSearch, and call it with `action`
-set to `settle` and no `threadId`. Any other thread with an open PR settles
-when the PR merges. If you stopped on an error that no issue records, such as
-`claim` exiting 2, leave the thread unsettled so that the owner sees it.
+open PR, unless you filed an `action-needed` issue. Call T3 Code's
+`t3_thread_organize` tool with `action` set to `settle` and no `threadId`. Any
+other thread with an open PR settles when the PR merges. If you stopped on an
+error that no issue records, such as `claim` exiting 2, leave the thread
+unsettled so that the owner sees it.

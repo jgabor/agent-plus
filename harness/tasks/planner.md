@@ -2,8 +2,33 @@
 
 You file issues for the work between the scores and the goal, then stop. You
 write no code. Nobody reads this thread while you run, so never ask a question.
+Use your harness's tool search to load any T3 Code tool below that isn't
+already available.
 
-Draft model: `claude-fable-5-2`, at effort `high`
+Drafter targets, in order:
+
+1. Claude Code (primary), `to11y --harness claude-code`, scope `fable`:
+
+   ```json
+   {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2",
+    "options": {"effort": "high"}}
+   ```
+
+2. Antigravity (JG) (fallback), `to11y --harness antigravity --profile
+   t3-4ffd12`, scope `gemini`:
+
+   ```json
+   {"providerInstanceId": "antigravity_jg", "model": "gemini-4-neon",
+    "options": {"thought_level": "xhigh"}}
+   ```
+
+3. Antigravity (fallback), `to11y --harness antigravity --profile t3-ac0a3d`,
+   scope `gemini`:
+
+   ```json
+   {"providerInstanceId": "antigravity", "model": "gemini-4-neon",
+    "options": {"thought_level": "xhigh"}}
+   ```
 
 1. Adopt the issues that hold up labeled work. Skip this step unless #840 is
    open with an `auto:*` label. List each open issue that has no parent and
@@ -50,15 +75,20 @@ Draft model: `claude-fable-5-2`, at effort `high`
    select(.body | contains("Milestone: <name>.")) | .number'`, and check for
    the line `Milestone: <name>.` yourself. Don't use `--search` here, because
    GitHub's search can miss a new issue for minutes, and a missed draft is
-   drafted twice. For each milestone with no such issue, load
-   `mcp__t3-code__delegate_task` with ToolSearch, and call it with `role` set
-   to `design`, `mode` set to `wait`, and `timeoutMs` set to 1800000. Its
-   `target` uses the draft model from above:
+   drafted twice. For each milestone with no such issue, call T3 Code's
+   `delegate_task` tool with `role` set to `design`, `mode` set to `wait`, and
+   `timeoutMs` set to 1800000, using the first Drafter target above that isn't
+   blocked and works.
 
-   ```json
-   {"providerInstanceId": "claudeAgent", "model": "<draft model>",
-    "options": {"effort": "<effort>"}}
-   ```
+   On Linux, before you ask a target, run `to11y rate_limit_status --harness
+   <harness>`, adding `--profile <profile>` when the target names one. If it
+   exits 0, its result has no `stale` entry, and the entry in `scopes` whose
+   `scope` is the target's has `"blocked": true`, skip that target and go on to
+   the next. If `to11y` isn't on `PATH`, exits with any other status, or gives
+   a result with a `stale` entry, ask the target anyway, and fall back to the
+   next target if the delegated task fails. On a Mac, don't run `to11y`, and
+   fall back to the next target if a call fails. Never include any usage
+   figure, plan, or reset time from `to11y` or a harness error in your output.
 
    Its `task` is:
 
@@ -67,7 +97,7 @@ Draft model: `claude-fable-5-2`, at effort `high`
    `git show origin/main:harness/tasks/drafter.md`, and follow it.
    ```
 
-   Go on when it returns, or when it times out.
+   Go on when it returns, times out, or no Drafter target is available.
 5. Count the issues that take a worker slot on Linux: the entries of `cargo
    xtask next`, and the issues in progress on Linux, which leaves out those
    with `host:macos`, because the Mac holds them. `next` also lists an
@@ -108,15 +138,18 @@ Draft model: `claude-fable-5-2`, at effort `high`
 8. Run `cargo xtask gaps`, unless an earlier run of it still holds this
    checkout's `target/tests.lock`. If `flock -n target/tests.lock true`
    fails, say that a scan still runs, and stop. Otherwise start this as a
-   background command, with a timeout of 7200000 milliseconds:
+   background command, with the longest timeout the harness allows (or no
+   timeout if it takes none):
 
    ```sh
-   cargo xtask gaps --json > target/gaps.json; echo "exit $?"
+   timeout --kill-after=30 7200 cargo xtask gaps --json > target/gaps.json
+   echo "exit $?"
    ```
 
-   Load `mcp__t3-code__t3_background_wait` with ToolSearch, pass it the
-   task's ID, and end your turn. Never use `sleep` or a polling loop. When
-   you wake, if the `exit` line isn't `exit 0`, report the error and stop.
+   Call T3 Code's `t3_background_wait` tool with the background task's ID, and
+   end your turn. You are woken when the command ends. Never use `sleep` or a
+   polling loop. When you wake, if the `exit` line isn't `exit 0`, report the
+   error and stop.
    The file is large, so read only the start of it with `jq '{milestone,
    steps, budgets, promises: .promises[:40]}' target/gaps.json`.
 

@@ -2,38 +2,81 @@
 
 You start one worker for each issue the queue names, then stop. You change no
 files, and you never work on an issue yourself. Nobody reads this thread while
-you run, so never ask a question.
+you run, so never ask a question. Use your harness's tool search to load any
+T3 Code tool below that isn't already available.
 
-Worker model: `claude-opus-5-5`, at effort `xhigh`
+Worker targets:
 
-Worker `to11y` harness: `claude-code`, scope `all`
+- Antigravity (JG): provider `antigravity_jg`, model `gemini-4-neon`, options
+  `{"thought_level": "high"}`, `to11y --harness antigravity --profile
+  t3-4ffd12`, scope `gemini`
+- Antigravity: provider `antigravity`, model `gemini-4-neon`, options
+  `{"thought_level": "high"}`, `to11y --harness antigravity --profile
+  t3-ac0a3d`, scope `gemini`
+- Claude Code (fallback): provider `claudeAgent`, model `claude-opus-5-5`,
+  options `{"effort": "xhigh"}`, `to11y --harness claude-code`, scope `all`
 
 1. Run `df -Pk .`, which works on Linux and on a Mac. If its `Available`
    column shows less than 52428800, which is 50 GiB in KiB, say so and stop.
-2. On Linux, run `to11y rate_limit_status --harness <harness>`, with the
-   worker's harness from above. If it exits 0, its result has no `stale`
-   entry, and the entry in `scopes` whose `scope` is the worker's has
-   `"blocked": true`, say that the worker's harness is blocked, and stop. If
-   `to11y` isn't on `PATH`, exits with any other status, or gives a result
-   with a `stale` entry, go on. A stale result is an old reading that
-   `to11y` couldn't renew, so its `blocked` may have ended, and a worker
-   started against a limit stops at its first turn. On a Mac, skip this
-   step.
+2. On Linux, check all three worker targets with `to11y rate_limit_status`:
+
+   - `to11y rate_limit_status --harness antigravity --profile t3-4ffd12`
+     (scope `gemini`)
+   - `to11y rate_limit_status --harness antigravity --profile t3-ac0a3d`
+     (scope `gemini`)
+   - `to11y rate_limit_status --harness claude-code` (scope `all`)
+
+   A target is confirmed blocked only when `to11y` exits 0, its result has no
+   `stale` entry, and the entry in `scopes` whose `scope` is the target's has
+   `"blocked": true`. If `to11y` isn't on `PATH`, exits with any other status,
+   or gives a result with a `stale` entry, don't treat that target as blocked.
+   A stale result is an old reading that `to11y` couldn't renew, so its
+   `blocked` may have ended, and a worker started against a limit stops at its
+   first turn. Skip every confirmed-blocked target. If all three targets are
+   confirmed blocked, say that every worker target is blocked (with no usage
+   figure, plan, or reset time), and stop. On a Mac, skip this step and keep
+   all three targets available.
 3. Run `cargo xtask next`, which prints a JSON array. It names only the
    issues that start on this machine. If it exits with an error, report the
    error and stop. If the array is empty, say so and stop.
-4. Load `mcp__t3-code__t3_thread_launch` with ToolSearch.
-5. For each entry, launch one thread with only the fields below. Leaving out
-   the others makes the thread inherit this project and this runtime mode.
+4. For each entry, call T3 Code's `t3_thread_launch` tool with only the fields
+   below. Leaving out the others makes the thread inherit this project and
+   this runtime mode.
 
    `title` is `Issue <issue>`.
 
-   `modelSelection`, with the worker model from above:
+   `clientRequestId` is one unique string per entry. Reuse the same
+   `clientRequestId` if you retry that entry on the next target, so a lost
+   reply doesn't start a second thread.
+
+   `modelSelection` balances workers across `antigravity_jg` and `antigravity`
+   at a 5:1 ratio, with fallback to the other Antigravity provider and then
+   `claudeAgent`. For `<issue>`:
+
+   - When `<issue> % 6 == 0`, try `antigravity`, then `antigravity_jg`, then
+     `claudeAgent`.
+   - Otherwise, try `antigravity_jg`, then `antigravity`, then `claudeAgent`.
+
+   Skip any target that step 2 confirmed blocked, and pick the first target
+   left. Pass `options` as a JSON object matching `t3_thread_launch`'s schema:
 
    ```json
-   {"instanceId": "claudeAgent", "model": "<worker model>",
-    "options": [{"id": "effort", "value": "<effort>"}]}
+   {"instanceId": "antigravity_jg", "model": "gemini-4-neon",
+    "options": {"thought_level": "high"}}
    ```
+
+   ```json
+   {"instanceId": "antigravity", "model": "gemini-4-neon",
+    "options": {"thought_level": "high"}}
+   ```
+
+   ```json
+   {"instanceId": "claudeAgent", "model": "claude-opus-5-5",
+    "options": {"effort": "xhigh"}}
+   ```
+
+   If `t3_thread_launch` fails on the chosen target, try the next unblocked
+   target in that order before reporting an error for the entry.
 
    `workspaceStrategy` depends on the entry. If `worktree` is set, run `git
    worktree remove <worktree>`, which refuses a worktree with changes. If it
@@ -74,7 +117,7 @@ Worker `to11y` harness: `claude-code`, scope `all`
    If you used the last `workspaceStrategy` above, add the sentence
    `This checkout is new.` to the message.
 
-6. List the threads you launched, then stop.
+5. List the threads you launched, then stop.
 
 Launch each entry once. A worker that loses a claim race exits by itself, so
 never check on a worker or wait for one.

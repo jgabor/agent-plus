@@ -5,7 +5,7 @@ use crate::workspace::{self, Package, no_cargo};
 use crate::{
     Problem, Verdict, accepts, base, bench, floors, ledger, lock, nightly, score, spec, testrun,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::{env, fs, io};
@@ -89,6 +89,29 @@ const BRIEFS: &str = "harness/tasks";
 /// The most columns that a line of prose in a document may take.
 const WIDTH: usize = 80;
 
+/// Workspace packages whose tests run only on Linux, so `macos-tests` skips
+/// them.
+const LINUX_ONLY_PACKAGES: [&str; 4] = ["t1", "t2", "compositor", "guest"];
+
+/// Helpers in `xtask/tests/merge/` that run a full proof, which builds `ap`
+/// for musl unless the test uses `standing_in` or `STAND_IN_PROOF`.
+const MERGE_FULL_PROOF_HELPERS: [&str; 11] = [
+    "assert_merged",
+    "assert_prepared",
+    "assert_left_prepared",
+    "assert_merged_after",
+    "merge_running",
+    "land_running",
+    "merge_killed",
+    "prepare_held",
+    "merge_ten_during",
+    "during",
+    "during_with",
+];
+
+/// Musl target triples whose builds or artifacts only work on Linux hosts.
+const MUSL_TRIPLES: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
+
 /// What a merge already knows, which changes how the tests run. A merge
 /// compares each level of its stack with the level below it itself, so the
 /// gate leaves that, and saying how it ended, to the merge.
@@ -155,6 +178,11 @@ pub fn check(
         eprintln!("docs: {finding}");
     }
     record("docs", findings.is_empty(), &mut failed);
+    let findings = macos_tests(root)?;
+    for finding in &findings {
+        eprintln!("macos-tests: {finding}");
+    }
+    record("macos-tests", findings.is_empty(), &mut failed);
     for check in CHECKS {
         let passed = cargo_passes(root, check.args)?;
         record(check.name, passed, &mut failed);
@@ -919,6 +947,1154 @@ pub fn cargo_passes(root: &Path, args: &[&str]) -> Result<bool, Problem> {
     Ok(status.success())
 }
 
+/// Checks tests in cross-platform packages (all workspace packages except
+/// `LINUX_ONLY_PACKAGES`) for runtime Linux-only patterns without
+/// `#[cfg(target_os = "linux")]`.
+fn macos_tests(root: &Path) -> Result<Vec<String>, Problem> {
+    let mut findings = Vec::new();
+    for package in workspace::packages(root)? {
+        if LINUX_ONLY_PACKAGES.contains(&package.name.as_str()) {
+            continue;
+        }
+        findings.extend(macos_tests_in_package(root, &package)?);
+    }
+    Ok(findings)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TokenKind {
+    Ident(String),
+    String(String),
+    Punct(char),
+}
+
+#[derive(Clone, Debug)]
+struct Token {
+    kind: TokenKind,
+    line: usize,
+}
+
+impl Token {
+    fn is_ident(&self, word: &str) -> bool {
+        matches!(&self.kind, TokenKind::Ident(s) if s == word)
+    }
+
+    fn is_punct(&self, ch: char) -> bool {
+        self.kind == TokenKind::Punct(ch)
+    }
+}
+
+/// Tokenizes Rust source enough to skip comments, char literals, and raw/plain
+/// string delimiters while tracking line numbers and braces accurately.
+fn tokenize(source: &str) -> Vec<Token> {
+    let bytes = source.as_bytes();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    let mut line = 1usize;
+    while at < bytes.len() {
+        let b = bytes[at];
+        if b.is_ascii_whitespace() {
+            if b == b'\n' {
+                line += 1;
+            }
+            at += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(at + 1) == Some(&b'/') {
+            at += 2;
+            while at < bytes.len() && bytes[at] != b'\n' {
+                at += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(at + 1) == Some(&b'*') {
+            at += 2;
+            let mut depth = 1usize;
+            while at < bytes.len() && depth > 0 {
+                if bytes[at] == b'\n' {
+                    line += 1;
+                    at += 1;
+                } else if bytes[at] == b'/' && bytes.get(at + 1) == Some(&b'*') {
+                    depth += 1;
+                    at += 2;
+                } else if bytes[at] == b'*' && bytes.get(at + 1) == Some(&b'/') {
+                    depth -= 1;
+                    at += 2;
+                } else {
+                    at += 1;
+                }
+            }
+            continue;
+        }
+        // Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#.
+        if let Some((start, hashes)) = raw_string_prefix(bytes, at) {
+            let start_line = line;
+            at = start;
+            let content_start = at;
+            while at < bytes.len() {
+                if bytes[at] == b'\n' {
+                    line += 1;
+                    at += 1;
+                    continue;
+                }
+                if bytes[at] == b'"'
+                    && at + 1 + hashes <= bytes.len()
+                    && bytes[at + 1..at + 1 + hashes].iter().all(|&c| c == b'#')
+                {
+                    let text = source[content_start..at].to_string();
+                    tokens.push(Token {
+                        kind: TokenKind::String(text),
+                        line: start_line,
+                    });
+                    at += 1 + hashes;
+                    break;
+                }
+                at += 1;
+            }
+            continue;
+        }
+        // Plain, byte, and C strings: "...", b"...", c"...".
+        let plain_string_start = if b == b'"' {
+            Some(at + 1)
+        } else if matches!(b, b'b' | b'c') && bytes.get(at + 1) == Some(&b'"') {
+            Some(at + 2)
+        } else {
+            None
+        };
+        if let Some(start) = plain_string_start {
+            let start_line = line;
+            at = start;
+            let mut text = String::new();
+            while at < bytes.len() {
+                let c = bytes[at];
+                if c == b'\\' {
+                    if let Some(next) = source[at + 1..].chars().next() {
+                        if next == '\n' {
+                            line += 1;
+                        } else {
+                            text.push(next);
+                        }
+                        at += 1 + next.len_utf8();
+                        continue;
+                    }
+                    at += 1;
+                    break;
+                }
+                if c == b'"' {
+                    at += 1;
+                    break;
+                }
+                if c == b'\n' {
+                    line += 1;
+                }
+                let ch = source[at..].chars().next().unwrap();
+                text.push(ch);
+                at += ch.len_utf8();
+            }
+            tokens.push(Token {
+                kind: TokenKind::String(text),
+                line: start_line,
+            });
+            continue;
+        }
+        // Byte char literal: b'...'
+        if b == b'b' && bytes.get(at + 1) == Some(&b'\'') {
+            at = skip_char_literal(source, at + 1, &mut line);
+            continue;
+        }
+        // Char literal vs lifetime.
+        if b == b'\'' {
+            if is_char_literal(source, at) {
+                at = skip_char_literal(source, at, &mut line);
+            } else {
+                at += 1;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+            }
+            continue;
+        }
+        // Raw identifier: r#ident.
+        if b == b'r'
+            && bytes.get(at + 1) == Some(&b'#')
+            && bytes
+                .get(at + 2)
+                .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_')
+        {
+            let start = at + 2;
+            at = start;
+            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Ident(source[start..at].to_string()),
+                line,
+            });
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = at;
+            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::Ident(source[start..at].to_string()),
+                line,
+            });
+            continue;
+        }
+        if b.is_ascii_digit() {
+            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            continue;
+        }
+        let ch = source[at..].chars().next().unwrap();
+        if ch.is_ascii_punctuation() {
+            tokens.push(Token {
+                kind: TokenKind::Punct(ch),
+                line,
+            });
+        }
+        at += ch.len_utf8();
+    }
+    tokens
+}
+
+fn raw_string_prefix(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let mut pos = at;
+    if matches!(bytes[pos], b'b' | b'c') && bytes.get(pos + 1) == Some(&b'r') {
+        pos += 2;
+    } else if bytes[pos] == b'r' {
+        pos += 1;
+    } else {
+        return None;
+    }
+    let hash_start = pos;
+    while bytes.get(pos) == Some(&b'#') {
+        pos += 1;
+    }
+    (bytes.get(pos) == Some(&b'"')).then_some((pos + 1, pos - hash_start))
+}
+
+fn is_char_literal(source: &str, at: usize) -> bool {
+    let rest = &source[at + 1..];
+    if rest.starts_with('\\') {
+        return true;
+    }
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first != '\n' && chars.next() == Some('\'')
+}
+
+fn skip_char_literal(source: &str, at: usize, line: &mut usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut pos = at + 1;
+    while pos < bytes.len() {
+        if bytes[pos] == b'\\' {
+            pos = (pos + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[pos] == b'\n' {
+            *line += 1;
+        }
+        if bytes[pos] == b'\'' {
+            return pos + 1;
+        }
+        pos += 1;
+    }
+    pos
+}
+
+/// Finds the index of the closing delimiter matching the opening delimiter at
+/// `open`, or `tokens.len()` if unbalanced.
+fn matching_delim(tokens: &[Token], open: usize, left: char, right: char) -> usize {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        if token.kind == TokenKind::Punct(left) {
+            depth += 1;
+        } else if token.kind == TokenKind::Punct(right) {
+            depth -= 1;
+            if depth == 0 {
+                return index;
+            }
+        }
+    }
+    tokens.len()
+}
+
+/// Parses an inner (`#![...]`) or outer (`#[...]`) attribute starting at `at`.
+/// Returns `(is_inner, inside_slice, next_index)`.
+fn parse_attr(tokens: &[Token], at: usize) -> Option<(bool, &[Token], usize)> {
+    if !tokens.get(at)?.is_punct('#') {
+        return None;
+    }
+    let (is_inner, bracket) = if tokens.get(at + 1).is_some_and(|t| t.is_punct('!')) {
+        (true, at + 2)
+    } else {
+        (false, at + 1)
+    };
+    if !tokens.get(bracket)?.is_punct('[') {
+        return None;
+    }
+    let close = matching_delim(tokens, bracket, '[', ']');
+    if close >= tokens.len() {
+        return None;
+    }
+    Some((is_inner, &tokens[bracket + 1..close], close + 1))
+}
+
+#[derive(Default)]
+struct AttrFlags {
+    is_test: bool,
+    is_test_cfg: bool,
+    is_linux_only: bool,
+    path: Option<String>,
+}
+
+fn collect_outer_attrs(tokens: &[Token], mut at: usize) -> (AttrFlags, usize) {
+    let mut flags = AttrFlags::default();
+    while let Some((is_inner, inside, next)) = parse_attr(tokens, at) {
+        if is_inner {
+            break;
+        }
+        if is_test_attr(inside) {
+            flags.is_test = true;
+        }
+        if let Some(expr) = cfg_args(inside) {
+            flags.is_linux_only |= is_linux_only_cfg(expr);
+            flags.is_test_cfg |= is_test_cfg(expr);
+        }
+        if let Some(path) = path_attr(inside) {
+            flags.path = Some(path.to_string());
+        }
+        at = next;
+    }
+    (flags, at)
+}
+
+fn has_file_linux_cfg(tokens: &[Token]) -> bool {
+    let mut at = 0;
+    while let Some((is_inner, inside, next)) = parse_attr(tokens, at) {
+        if !is_inner {
+            break;
+        }
+        if cfg_args(inside).is_some_and(is_linux_only_cfg) {
+            return true;
+        }
+        at = next;
+    }
+    false
+}
+
+fn is_test_attr(inside: &[Token]) -> bool {
+    let Some(last) = inside.last() else {
+        return false;
+    };
+    if !last.is_ident("test") {
+        return false;
+    }
+    inside.len() == 1
+        || inside[..inside.len() - 1]
+            .iter()
+            .all(|t| matches!(t.kind, TokenKind::Ident(_) | TokenKind::Punct(':')))
+}
+
+fn cfg_args(inside: &[Token]) -> Option<&[Token]> {
+    if !inside.first()?.is_ident("cfg") || !inside.get(1)?.is_punct('(') {
+        return None;
+    }
+    let close = matching_delim(inside, 1, '(', ')');
+    (close + 1 == inside.len()).then_some(&inside[2..close])
+}
+
+fn path_attr(inside: &[Token]) -> Option<&str> {
+    if inside.len() != 3 || !inside[0].is_ident("path") || !inside[1].is_punct('=') {
+        return None;
+    }
+    match &inside[2].kind {
+        TokenKind::String(path) => Some(path.as_str()),
+        _ => None,
+    }
+}
+
+fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::Punct('(' | '[' | '{') => depth += 1,
+            TokenKind::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            TokenKind::Punct(',') if depth == 0 => {
+                if start < index {
+                    parts.push(&tokens[start..index]);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        parts.push(&tokens[start..]);
+    }
+    parts
+}
+
+/// Whether a `cfg(...)` predicate compiles only when `target_os = "linux"`.
+fn is_linux_only_cfg(expr: &[Token]) -> bool {
+    match expr {
+        [
+            Token {
+                kind: TokenKind::Ident(key),
+                ..
+            },
+            Token {
+                kind: TokenKind::Punct('='),
+                ..
+            },
+            Token {
+                kind: TokenKind::String(value),
+                ..
+            },
+        ] => key == "target_os" && value == "linux",
+        [
+            Token {
+                kind: TokenKind::Ident(op),
+                ..
+            },
+            Token {
+                kind: TokenKind::Punct('('),
+                ..
+            },
+            ..,
+        ] => {
+            let close = matching_delim(expr, 1, '(', ')');
+            if close + 1 != expr.len() {
+                return false;
+            }
+            let items = split_top_level_commas(&expr[2..close]);
+            match op.as_str() {
+                "all" => items.iter().any(|item| is_linux_only_cfg(item)),
+                "any" => !items.is_empty() && items.iter().all(|item| is_linux_only_cfg(item)),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether a `cfg(...)` predicate requires `test` (such as `#[cfg(test)]` or
+/// `#[cfg(all(test, ...))]`).
+fn is_test_cfg(expr: &[Token]) -> bool {
+    match expr {
+        [
+            Token {
+                kind: TokenKind::Ident(name),
+                ..
+            },
+        ] => name == "test",
+        [
+            Token {
+                kind: TokenKind::Ident(op),
+                ..
+            },
+            Token {
+                kind: TokenKind::Punct('('),
+                ..
+            },
+            ..,
+        ] if op == "all" => {
+            let close = matching_delim(expr, 1, '(', ')');
+            close + 1 == expr.len()
+                && split_top_level_commas(&expr[2..close])
+                    .iter()
+                    .any(|item| is_test_cfg(item))
+        }
+        _ => false,
+    }
+}
+
+/// Skips optional visibility (`pub`, `pub(...)`).
+fn skip_visibility(tokens: &[Token], mut at: usize) -> usize {
+    if tokens.get(at).is_some_and(|t| t.is_ident("pub")) {
+        at += 1;
+        if tokens.get(at).is_some_and(|t| t.is_punct('(')) {
+            let close = matching_delim(tokens, at, '(', ')');
+            if close < tokens.len() {
+                at = close + 1;
+            }
+        }
+    }
+    at
+}
+
+/// Skips optional function qualifiers (`default`, `const`, `async`, `unsafe`,
+/// `extern "..."`).
+fn skip_fn_qualifiers(tokens: &[Token], mut at: usize) -> usize {
+    loop {
+        match tokens.get(at).map(|t| &t.kind) {
+            Some(TokenKind::Ident(word))
+                if matches!(word.as_str(), "default" | "const" | "async" | "unsafe") =>
+            {
+                at += 1;
+            }
+            Some(TokenKind::Ident(word)) if word == "extern" => {
+                at += 1;
+                if matches!(tokens.get(at).map(|t| &t.kind), Some(TokenKind::String(_))) {
+                    at += 1;
+                }
+            }
+            _ => return at,
+        }
+    }
+}
+
+/// Advances past one statement, expression element, or item starting at `at`,
+/// used to skip `#[cfg(target_os = "linux")]`-gated code.
+fn skip_item_or_stmt(tokens: &[Token], mut at: usize) -> usize {
+    let (_, next) = collect_outer_attrs(tokens, at);
+    at = next;
+    if at >= tokens.len() {
+        return at;
+    }
+    if tokens[at].is_punct('{') {
+        let close = matching_delim(tokens, at, '{', '}');
+        return (close + 1).min(tokens.len());
+    }
+    let after_vis = skip_visibility(tokens, at);
+    let first_word = match tokens.get(after_vis).map(|t| &t.kind) {
+        Some(TokenKind::Ident(word)) => Some(word.as_str()),
+        _ => None,
+    };
+    let is_fn_item = tokens
+        .get(skip_fn_qualifiers(tokens, after_vis))
+        .is_some_and(|t| t.is_ident("fn"));
+    let is_const_item = first_word == Some("const")
+        && !is_fn_item
+        && !tokens.get(after_vis + 1).is_some_and(|t| t.is_punct('{'));
+    let needs_semi = is_const_item || matches!(first_word, Some("let" | "static" | "use" | "type"));
+    let is_item = after_vis > at
+        || is_fn_item
+        || matches!(
+            first_word,
+            Some("struct" | "enum" | "trait" | "impl" | "mod" | "union")
+        );
+    let mut depth = 0usize;
+    while at < tokens.len() {
+        match tokens[at].kind {
+            TokenKind::Punct('(' | '[') => {
+                depth += 1;
+                at += 1;
+            }
+            TokenKind::Punct(')' | ']') => {
+                if depth == 0 {
+                    return at;
+                }
+                depth -= 1;
+                at += 1;
+            }
+            TokenKind::Punct('}') if depth == 0 => {
+                return at;
+            }
+            TokenKind::Punct('{') => {
+                let close = matching_delim(tokens, at, '{', '}');
+                at = (close + 1).min(tokens.len());
+                if depth == 0 && !needs_semi {
+                    if tokens.get(at).is_some_and(|t| t.is_ident("else")) {
+                        at += 1;
+                        continue;
+                    }
+                    return at;
+                }
+            }
+            TokenKind::Punct(';') if depth == 0 => {
+                return at + 1;
+            }
+            TokenKind::Punct(',') if depth == 0 && !needs_semi && !is_item => {
+                return at + 1;
+            }
+            _ => at += 1,
+        }
+    }
+    at
+}
+
+/// Collects the ungated tokens of a block or expression slice, skipping any
+/// statement, block, or item guarded by `#[cfg(target_os = "linux")]`.
+fn ungated_tokens(tokens: &[Token]) -> Vec<Token> {
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at].kind == TokenKind::Punct('#') {
+            let (flags, next) = collect_outer_attrs(tokens, at);
+            if next > at {
+                if flags.is_linux_only {
+                    at = skip_item_or_stmt(tokens, next);
+                    continue;
+                }
+                at = next;
+                continue;
+            }
+        }
+        kept.push(tokens[at].clone());
+        at += 1;
+    }
+    kept
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HelperKind {
+    Fn,
+    Const,
+}
+
+struct Helper {
+    name: String,
+    kind: HelperKind,
+    tokens: Vec<Token>,
+}
+
+struct UngatedTest {
+    name: String,
+    line: usize,
+    tokens: Vec<Token>,
+}
+
+#[derive(Default)]
+struct ParsedFile {
+    tests: Vec<UngatedTest>,
+    helpers: Vec<Helper>,
+}
+
+#[derive(Default)]
+struct ExternalMods {
+    linux: HashSet<PathBuf>,
+    cross: HashSet<PathBuf>,
+    test: HashSet<PathBuf>,
+}
+
+/// Finds external `mod <name>;` declarations in `tokens` and records any paths
+/// they point to as Linux-only, cross-platform, or `#[cfg(test)]`.
+fn collect_external_mods(
+    child_dir: &Path,
+    file_dir: &Path,
+    tokens: &[Token],
+    in_linux_only: bool,
+    in_test: bool,
+    mods: &mut ExternalMods,
+) {
+    let in_linux_only = in_linux_only || has_file_linux_cfg(tokens);
+    let mut at = 0;
+    while at < tokens.len() {
+        if let Some((true, _, next)) = parse_attr(tokens, at) {
+            at = next;
+            continue;
+        }
+        let (flags, item_start) = collect_outer_attrs(tokens, at);
+        let item_linux = in_linux_only || flags.is_linux_only;
+        let item_test = in_test || flags.is_test_cfg;
+        let after_vis = skip_visibility(tokens, item_start);
+        if tokens.get(after_vis).is_some_and(|t| t.is_ident("mod"))
+            && let Some(TokenKind::Ident(name)) = tokens.get(after_vis + 1).map(|t| &t.kind)
+        {
+            match tokens.get(after_vis + 2).map(|t| &t.kind) {
+                Some(TokenKind::Punct(';')) => {
+                    let targets = if let Some(rel) = flags.path {
+                        vec![file_dir.join(rel)]
+                    } else {
+                        vec![
+                            child_dir.join(format!("{name}.rs")),
+                            child_dir.join(name).join("mod.rs"),
+                        ]
+                    };
+                    for target in targets {
+                        if item_linux {
+                            mods.linux.insert(target.clone());
+                        } else {
+                            mods.cross.insert(target.clone());
+                        }
+                        if item_test {
+                            mods.test.insert(target);
+                        }
+                    }
+                    at = after_vis + 3;
+                    continue;
+                }
+                Some(TokenKind::Punct('{')) => {
+                    let close = matching_delim(tokens, after_vis + 2, '{', '}');
+                    let body = &tokens[after_vis + 3..close.min(tokens.len())];
+                    let nested_dir = match flags.path {
+                        Some(rel) => file_dir.join(rel),
+                        None => child_dir.join(name),
+                    };
+                    collect_external_mods(&nested_dir, file_dir, body, item_linux, item_test, mods);
+                    at = (close + 1).min(tokens.len());
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        at = skip_item_or_stmt(tokens, item_start).max(at + 1);
+    }
+}
+
+fn module_child_dir(package_dir: &Path, file: &Path) -> PathBuf {
+    let dir = file.parent().unwrap_or(file);
+    let is_crate_root_dir = file
+        .strip_prefix(package_dir)
+        .ok()
+        .and_then(|rel| rel.parent())
+        .is_some_and(|parent| {
+            matches!(
+                parent.to_str(),
+                Some("tests" | "src/bin" | "examples" | "benches")
+            )
+        });
+    if is_crate_root_dir {
+        return dir.to_path_buf();
+    }
+    match file.file_name().and_then(|n| n.to_str()) {
+        Some("lib.rs" | "main.rs" | "mod.rs") => dir.to_path_buf(),
+        _ => match file.file_stem() {
+            Some(stem) => dir.join(stem),
+            None => dir.to_path_buf(),
+        },
+    }
+}
+
+/// Classifies a package's files into `(linux_files, test_files)` by iterating
+/// external `mod` edges to a fixed point. Rebuilds `ExternalMods` each round
+/// so modules discovered to be Linux-only don't leave stale cross-platform
+/// edges behind, and uses exact file paths so a cross-platform parent module
+/// doesn't shadow a nested `#[cfg(target_os = "linux")]` submodule.
+fn classify_files(
+    package_dir: &Path,
+    tokenized: &[(PathBuf, Vec<Token>)],
+) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+    let tests_dir = package_dir.join("tests");
+    let mut linux_files = HashSet::new();
+    let mut test_files = HashSet::new();
+    for (file, tokens) in tokenized {
+        if has_file_linux_cfg(tokens) {
+            linux_files.insert(file.clone());
+        }
+        if file.starts_with(&tests_dir) {
+            test_files.insert(file.clone());
+        }
+    }
+    loop {
+        let before = (linux_files.len(), test_files.len());
+        let mut mods = ExternalMods::default();
+        for (file, tokens) in tokenized {
+            let child_dir = module_child_dir(package_dir, file);
+            let file_dir = file.parent().unwrap_or(file);
+            collect_external_mods(
+                &child_dir,
+                file_dir,
+                tokens,
+                linux_files.contains(file),
+                test_files.contains(file),
+                &mut mods,
+            );
+        }
+        for (file, _) in tokenized {
+            if mods.linux.contains(file) && !mods.cross.contains(file) {
+                linux_files.insert(file.clone());
+            }
+            if mods.test.contains(file) {
+                test_files.insert(file.clone());
+            }
+        }
+        if (linux_files.len(), test_files.len()) == before {
+            break;
+        }
+    }
+    (linux_files, test_files)
+}
+
+/// Extracts ungated `#[test]` functions and test helpers from `tokens`.
+fn parse_test_items(tokens: &[Token], in_test_code: bool, out: &mut ParsedFile) {
+    if has_file_linux_cfg(tokens) {
+        return;
+    }
+    let mut at = 0;
+    while at < tokens.len() {
+        if let Some((true, _, next)) = parse_attr(tokens, at) {
+            at = next;
+            continue;
+        }
+        let (flags, item_start) = collect_outer_attrs(tokens, at);
+        if flags.is_linux_only {
+            at = skip_item_or_stmt(tokens, item_start);
+            continue;
+        }
+        let item_in_test = in_test_code || flags.is_test_cfg;
+        let after_vis = skip_visibility(tokens, item_start);
+        // Inline module: recurse.
+        if tokens.get(after_vis).is_some_and(|t| t.is_ident("mod"))
+            && matches!(
+                tokens.get(after_vis + 1).map(|t| &t.kind),
+                Some(TokenKind::Ident(_))
+            )
+            && tokens.get(after_vis + 2).is_some_and(|t| t.is_punct('{'))
+        {
+            let close = matching_delim(tokens, after_vis + 2, '{', '}');
+            let body = &tokens[after_vis + 3..close.min(tokens.len())];
+            parse_test_items(body, item_in_test, out);
+            at = (close + 1).min(tokens.len());
+            continue;
+        }
+        // Function item.
+        let fn_pos = skip_fn_qualifiers(tokens, after_vis);
+        if tokens.get(fn_pos).is_some_and(|t| t.is_ident("fn"))
+            && let Some(Token {
+                kind: TokenKind::Ident(name),
+                line,
+            }) = tokens.get(fn_pos + 1)
+            && let Some((open, close)) = find_item_body(tokens, fn_pos + 2)
+        {
+            if flags.is_test {
+                out.tests.push(UngatedTest {
+                    name: name.clone(),
+                    line: *line,
+                    tokens: ungated_tokens(&tokens[open + 1..close]),
+                });
+            } else if item_in_test {
+                out.helpers.push(Helper {
+                    name: name.clone(),
+                    kind: HelperKind::Fn,
+                    tokens: ungated_tokens(&tokens[open + 1..close]),
+                });
+            }
+            at = (close + 1).min(tokens.len());
+            continue;
+        }
+        // Const or static item inside test code.
+        if item_in_test
+            && tokens
+                .get(after_vis)
+                .is_some_and(|t| t.is_ident("const") || t.is_ident("static"))
+        {
+            let mut name_pos = after_vis + 1;
+            if tokens.get(name_pos).is_some_and(|t| t.is_ident("mut")) {
+                name_pos += 1;
+            }
+            if let Some(TokenKind::Ident(name)) = tokens.get(name_pos).map(|t| &t.kind) {
+                let end = skip_item_or_stmt(tokens, item_start);
+                if name != "_" {
+                    out.helpers.push(Helper {
+                        name: name.clone(),
+                        kind: HelperKind::Const,
+                        tokens: ungated_tokens(&tokens[name_pos + 1..end]),
+                    });
+                }
+                at = end;
+                continue;
+            }
+        }
+        at = skip_item_or_stmt(tokens, item_start).max(at + 1);
+    }
+}
+
+/// Finds the `{ ... }` body of a function starting from after its name,
+/// skipping generic parameters, parameter list, return type, and `where`
+/// clause. Returns `None` if the function ends with `;`.
+fn find_item_body(tokens: &[Token], mut at: usize) -> Option<(usize, usize)> {
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    while at < tokens.len() {
+        match tokens[at].kind {
+            TokenKind::Punct('(') => paren += 1,
+            TokenKind::Punct(')') => paren = paren.saturating_sub(1),
+            TokenKind::Punct('[') => bracket += 1,
+            TokenKind::Punct(']') => bracket = bracket.saturating_sub(1),
+            TokenKind::Punct(';') if paren == 0 && bracket == 0 => return None,
+            TokenKind::Punct('{') if paren == 0 && bracket == 0 => {
+                let close = matching_delim(tokens, at, '{', '}');
+                return (close < tokens.len()).then_some((at, close));
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct HelperTraits {
+    kind: Option<HelperKind>,
+    proc: bool,
+    systemd: bool,
+    musl: bool,
+    merge_proof: bool,
+    stand_in: bool,
+}
+
+impl HelperTraits {
+    fn merge(&mut self, other: &Self) -> bool {
+        let before = self.clone();
+        self.proc |= other.proc;
+        self.systemd |= other.systemd;
+        self.musl |= other.musl;
+        self.merge_proof |= other.merge_proof;
+        self.stand_in |= other.stand_in;
+        *self != before
+    }
+}
+
+fn references_helper(tokens: &[Token], name: &str, kind: HelperKind) -> bool {
+    tokens.iter().enumerate().any(|(index, token)| {
+        if !token.is_ident(name) {
+            return false;
+        }
+        if index > 0 && tokens[index - 1].is_punct('.') {
+            return false;
+        }
+        match kind {
+            HelperKind::Const => true,
+            HelperKind::Fn => {
+                tokens.get(index + 1).is_some_and(|next| next.is_punct('('))
+                    || (tokens.get(index + 1).is_some_and(|t| t.is_punct(':'))
+                        && tokens.get(index + 2).is_some_and(|t| t.is_punct(':'))
+                        && tokens.get(index + 3).is_some_and(|t| t.is_punct('<')))
+            }
+        }
+    })
+}
+
+fn uses_proc(tokens: &[Token]) -> Option<usize> {
+    tokens.iter().find_map(|token| match &token.kind {
+        TokenKind::String(text) if text == "/proc" || text.contains("/proc/") => Some(token.line),
+        _ => None,
+    })
+}
+
+fn uses_systemd_run(tokens: &[Token]) -> Option<usize> {
+    tokens.iter().find_map(|token| match &token.kind {
+        TokenKind::String(text) if text.contains("systemd-run") => Some(token.line),
+        _ => None,
+    })
+}
+
+fn uses_musl_triple(tokens: &[Token]) -> Option<usize> {
+    tokens.iter().find_map(|token| {
+        let TokenKind::String(text) = &token.kind else {
+            return None;
+        };
+        MUSL_TRIPLES
+            .iter()
+            .any(|triple| {
+                text == triple
+                    || text.contains(&format!("--target={triple}"))
+                    || text.contains(&format!("--target {triple}"))
+                    || text.starts_with(&format!("target/{triple}/"))
+                    || text.contains(&format!("/{triple}/release/"))
+            })
+            .then_some(token.line)
+    })
+}
+
+fn calls_merge_full_proof(tokens: &[Token]) -> Option<(usize, &'static str)> {
+    tokens.iter().enumerate().find_map(|(index, token)| {
+        let TokenKind::Ident(name) = &token.kind else {
+            return None;
+        };
+        let helper = MERGE_FULL_PROOF_HELPERS
+            .iter()
+            .copied()
+            .find(|&h| h == name)?;
+        tokens
+            .get(index + 1)
+            .is_some_and(|next| next.kind == TokenKind::Punct('('))
+            .then_some((token.line, helper))
+    })
+}
+
+fn uses_stand_in_proof(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| match &token.kind {
+        TokenKind::Ident(name) => name == "standing_in",
+        TokenKind::String(text) => text == "STAND_IN_PROOF",
+        _ => false,
+    })
+}
+
+fn propagate_helpers(
+    helpers: &[Helper],
+    check_merge: bool,
+    shared: &BTreeMap<String, HelperTraits>,
+) -> BTreeMap<String, HelperTraits> {
+    let mut map: BTreeMap<String, HelperTraits> = shared.clone();
+    let mut local_names = HashSet::new();
+    for helper in helpers {
+        let traits = HelperTraits {
+            kind: Some(helper.kind),
+            proc: uses_proc(&helper.tokens).is_some(),
+            systemd: uses_systemd_run(&helper.tokens).is_some(),
+            musl: uses_musl_triple(&helper.tokens).is_some(),
+            merge_proof: check_merge && calls_merge_full_proof(&helper.tokens).is_some(),
+            stand_in: check_merge && uses_stand_in_proof(&helper.tokens),
+        };
+        if local_names.insert(helper.name.clone()) {
+            map.insert(helper.name.clone(), traits);
+        } else if let Some(existing) = map.get_mut(&helper.name) {
+            existing.merge(&traits);
+        }
+    }
+    loop {
+        let mut changed = false;
+        let snapshot = map.clone();
+        for helper in helpers {
+            let Some(current) = map.get_mut(&helper.name) else {
+                continue;
+            };
+            for (other, traits) in &snapshot {
+                if other == &helper.name {
+                    continue;
+                }
+                let Some(kind) = traits.kind else {
+                    continue;
+                };
+                if references_helper(&helper.tokens, other, kind) && current.merge(traits) {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    map
+}
+
+fn declares_mod(tokens: &[Token], name: &str) -> bool {
+    tokens.windows(3).any(|window| {
+        window[0].is_ident("mod") && window[1].is_ident(name) && window[2].is_punct(';')
+    })
+}
+
+fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>, Problem> {
+    let files = score::rust_files(&package.directory)?;
+    let mut tokenized = Vec::with_capacity(files.len());
+    for file in files {
+        let source = fs::read_to_string(&file)
+            .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
+        let tokens = tokenize(&source);
+        tokenized.push((file, tokens));
+    }
+
+    // Pass 1: identify Linux-only files/modules and external `#[cfg(test)]` modules.
+    let (linux_files, test_files) = classify_files(&package.directory, &tokenized);
+    let tests_dir = package.directory.join("tests");
+
+    // Collect shared helpers from `<package>/tests/common/`.
+    let common_dir = package.directory.join("tests/common");
+    let mut common_helpers = Vec::new();
+    for (file, tokens) in &tokenized {
+        if !file.starts_with(&common_dir) || linux_files.contains(file) {
+            continue;
+        }
+        let mut parsed = ParsedFile::default();
+        parse_test_items(tokens, true, &mut parsed);
+        common_helpers.extend(parsed.helpers);
+    }
+    let common_traits = propagate_helpers(&common_helpers, false, &BTreeMap::new());
+
+    // Pass 2: check every ungated `#[test]` in non-Linux-only files.
+    let merge_dir = package.directory.join("tests/merge");
+    let merge_shared = merge_dir.join("shared.rs");
+    let mut findings = Vec::new();
+    for (file, tokens) in &tokenized {
+        if linux_files.contains(file) {
+            continue;
+        }
+        let in_tests_dir = file.starts_with(&tests_dir);
+        let is_test_file = test_files.contains(file);
+        let check_merge =
+            package.name == "xtask" && file.starts_with(&merge_dir) && *file != merge_shared;
+        let mut parsed = ParsedFile::default();
+        parse_test_items(tokens, is_test_file, &mut parsed);
+        if parsed.tests.is_empty() {
+            continue;
+        }
+        let empty = BTreeMap::new();
+        let shared = if in_tests_dir && declares_mod(tokens, "common") {
+            &common_traits
+        } else {
+            &empty
+        };
+        let helpers = propagate_helpers(&parsed.helpers, check_merge, shared);
+        let shown = file
+            .strip_prefix(root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        for test in &parsed.tests {
+            let helper_with = |pred: fn(&HelperTraits) -> bool| -> Option<&str> {
+                helpers.iter().find_map(|(name, traits)| {
+                    (pred(traits)
+                        && traits
+                            .kind
+                            .is_some_and(|kind| references_helper(&test.tokens, name, kind)))
+                    .then_some(name.as_str())
+                })
+            };
+            let stand_in = check_merge
+                && (uses_stand_in_proof(&test.tokens) || helper_with(|t| t.stand_in).is_some());
+
+            if let Some(line) = uses_proc(&test.tokens) {
+                findings.push(format!(
+                    "{shown}:{line}: test `{}` uses `/proc/` without `#[cfg(target_os = \"linux\")]`",
+                    test.name
+                ));
+            } else if let Some(helper) = helper_with(|t| t.proc) {
+                findings.push(format!(
+                    "{shown}:{}: test `{}` uses `{helper}` (which reads `/proc/`) without `#[cfg(target_os = \"linux\")]`",
+                    test.line, test.name
+                ));
+            }
+            if let Some(line) = uses_systemd_run(&test.tokens) {
+                findings.push(format!(
+                    "{shown}:{line}: test `{}` uses `systemd-run` without `#[cfg(target_os = \"linux\")]`",
+                    test.name
+                ));
+            } else if let Some(helper) = helper_with(|t| t.systemd) {
+                findings.push(format!(
+                    "{shown}:{}: test `{}` uses `{helper}` (which invokes `systemd-run`) without `#[cfg(target_os = \"linux\")]`",
+                    test.line, test.name
+                ));
+            }
+            if let Some(line) = uses_musl_triple(&test.tokens) {
+                findings.push(format!(
+                    "{shown}:{line}: test `{}` uses a musl target triple without `#[cfg(target_os = \"linux\")]`",
+                    test.name
+                ));
+            } else if let Some(helper) = helper_with(|t| t.musl) {
+                findings.push(format!(
+                    "{shown}:{}: test `{}` uses `{helper}` (which references a musl target triple) without `#[cfg(target_os = \"linux\")]`",
+                    test.line, test.name
+                ));
+            }
+            if check_merge && !stand_in {
+                if let Some((line, helper)) = calls_merge_full_proof(&test.tokens) {
+                    findings.push(format!(
+                        "{shown}:{line}: test `{}` calls `{helper}` without a stand-in proof or `#[cfg(target_os = \"linux\")]`",
+                        test.name
+                    ));
+                } else if let Some(helper) = helper_with(|t| t.merge_proof) {
+                    findings.push(format!(
+                        "{shown}:{}: test `{}` calls `{helper}` (a full-proof merge helper) without a stand-in proof or `#[cfg(target_os = \"linux\")]`",
+                        test.line, test.name
+                    ));
+                }
+            }
+        }
+    }
+    Ok(findings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,5 +2280,162 @@ CODE5 in a fence, [no](x4.md).
         assert!(new_enough("git version 2.53.0.windows.1\n", needs));
         assert!(!new_enough("git version 2.51.3\n", needs));
         assert!(!new_enough("", needs));
+    }
+
+    #[test]
+    fn linux_only_cfg_predicates_are_distinguished_from_cross_platform_ones() {
+        let linux = |expr: &str| is_linux_only_cfg(&tokenize(expr));
+        assert!(linux("target_os = \"linux\""));
+        assert!(linux("all(test, target_os = \"linux\")"));
+        assert!(linux(
+            "all(target_os = \"linux\", target_arch = \"x86_64\")"
+        ));
+        assert!(linux(
+            "any(target_os = \"linux\", all(test, target_os = \"linux\"))"
+        ));
+        assert!(!linux("target_os = \"macos\""));
+        assert!(!linux("any(target_os = \"linux\", target_os = \"macos\")"));
+        assert!(!linux("not(target_os = \"linux\")"));
+        assert!(!linux("not(target_os = \"macos\")"));
+        assert!(!linux("test"));
+    }
+
+    #[test]
+    fn comments_char_literals_and_raw_strings_do_not_confuse_test_scanning() {
+        let proc_path = ["/pr", "oc/self/stat"].concat();
+        let source = format!(
+            "// {proc_path}\n/* /* {proc_path} */ */\n#[test]\nfn ignores_comments_and_braces() {{\n    let open = '{{';\n    let close = '}}';\n    let _ = (open, close, r#\"plain\"#);\n}}\n\n#[cfg(all(test, target_os = \"linux\"))]\nmod linux_only {{\n    #[test]\n    fn allowed() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
+        );
+        let tokens = tokenize(&source);
+        let mut parsed = ParsedFile::default();
+        parse_test_items(&tokens, true, &mut parsed);
+        assert_eq!(parsed.tests.len(), 1);
+        assert_eq!(parsed.tests[0].name, "ignores_comments_and_braces");
+        assert!(uses_proc(&parsed.tests[0].tokens).is_none());
+    }
+
+    #[test]
+    fn musl_triple_detection_flags_targets_and_skips_asset_names() {
+        let triple = ["x86_64-unknown-", "linux-musl"].concat();
+        let flag = |code: &str| uses_musl_triple(&tokenize(code)).is_some();
+        assert!(flag(&format!("let _ = \"{triple}\";")));
+        assert!(flag(&format!("let _ = \"--target={triple}\";")));
+        assert!(flag(&format!("let _ = \"--target {triple}\";")));
+        assert!(flag(&format!("let _ = \"target/{triple}/release/ap\";")));
+        assert!(!flag(&format!("let _ = \"codex-{triple}.zst\";")));
+        assert!(!flag(&format!("let _ = \"target/{triple}\";")));
+        assert!(!flag(&format!(
+            "let _ = \"t1-guest/{triple}/debug/.cargo-lock\";"
+        )));
+    }
+
+    #[test]
+    fn helper_propagation_catches_ungated_test_calling_linux_helper() {
+        let proc_path = ["/pr", "oc/locks"].concat();
+        let source = format!(
+            "const _: &str = \"{proc_path}\";\nfn read_locks() -> &'static str {{\n    \"{proc_path}\"\n}}\n\n#[test]\nfn uses_helper() {{\n    let _ = read_locks();\n}}\n\n#[test]\nfn field_and_annotation_do_not_match_fn_helper() {{\n    let read_locks: u32 = 1;\n    let _ = (read_locks, read_locks::<u32>());\n}}\n"
+        );
+        let tokens = tokenize(&source);
+        let mut parsed = ParsedFile::default();
+        parse_test_items(&tokens, true, &mut parsed);
+        let helpers = propagate_helpers(&parsed.helpers, false, &BTreeMap::new());
+        assert!(!helpers.contains_key("_"));
+        assert!(helpers.get("read_locks").is_some_and(|h| h.proc));
+        assert!(references_helper(
+            &parsed.tests[0].tokens,
+            "read_locks",
+            HelperKind::Fn
+        ));
+        assert!(!references_helper(
+            &tokenize("let read_locks: u32 = 1; S { read_locks: 2 }"),
+            "read_locks",
+            HelperKind::Fn
+        ));
+        assert!(references_helper(
+            &tokenize("read_locks::<u32>()"),
+            "read_locks",
+            HelperKind::Fn
+        ));
+    }
+
+    #[test]
+    fn inner_cfg_tail_expr_and_const_fn_skip_only_linux_code() {
+        let proc_path = ["/pr", "oc/self/stat"].concat();
+        let systemd = ["systemd", "-run"].concat();
+        let source = format!(
+            "#[cfg(target_os = \"linux\")]\nconst fn linux_only_const_fn<A, B>() -> usize {{\n    let _ = \"{proc_path}\";\n    1\n}}\n\n#[test]\nfn array_and_tail_expr() {{\n    #[cfg(target_os = \"linux\")]\n    const fn inner_generic<A, B>() {{\n        let _ = \"{proc_path}\";\n    }}\n    let items = [\n        #[cfg(target_os = \"linux\")]\n        \"{proc_path}\",\n        \"ok\",\n    ];\n    if !items.is_empty() {{\n        #[cfg(target_os = \"linux\")]\n        check(\"{proc_path}\")\n    }}\n    let _ = \"{systemd}\";\n}}\n\nmod inline_linux {{\n    #![cfg(target_os = \"linux\")]\n    #[test]\n    fn skipped() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
+        );
+        let tokens = tokenize(&source);
+        let mut parsed = ParsedFile::default();
+        parse_test_items(&tokens, true, &mut parsed);
+        assert_eq!(parsed.tests.len(), 1);
+        assert_eq!(parsed.tests[0].name, "array_and_tail_expr");
+        // All `/proc/` references are inside `#[cfg(target_os = "linux")]`
+        // (including a generic `const fn`, an array element, and a tail
+        // expression before `}`), while `systemd-run` after `}` is still seen.
+        assert!(uses_proc(&parsed.tests[0].tokens).is_none());
+        assert!(uses_systemd_run(&parsed.tests[0].tokens).is_some());
+    }
+
+    #[test]
+    fn stray_closing_delimiters_do_not_hang_the_scanner() {
+        let tokens = tokenize("} ) ] #[test] fn after() {}\n");
+        let mut mods = ExternalMods::default();
+        collect_external_mods(
+            Path::new("/pkg/src"),
+            Path::new("/pkg/src"),
+            &tokens,
+            false,
+            false,
+            &mut mods,
+        );
+        let mut parsed = ParsedFile::default();
+        parse_test_items(&tokens, true, &mut parsed);
+        assert_eq!(parsed.tests.len(), 1);
+        assert_eq!(parsed.tests[0].name, "after");
+    }
+
+    #[test]
+    fn classify_files_handles_sorted_linux_parents_nested_submodules_and_common() {
+        let pkg = Path::new("/pkg");
+        // Sorted order visits `a.rs` before `lib.rs` (parent of `a`), and
+        // `backend/linux.rs` under cross-platform `backend/mod.rs`.
+        let tokenized = vec![
+            (PathBuf::from("/pkg/src/a.rs"), tokenize("mod b;\n")),
+            (PathBuf::from("/pkg/src/a/b.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/src/backend/mod.rs"),
+                tokenize("#[cfg(target_os = \"linux\")]\nmod linux;\n"),
+            ),
+            (PathBuf::from("/pkg/src/backend/linux.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/extra.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/src/lib.rs"),
+                tokenize(
+                    "pub const fn helper() -> usize { 1 }\n#[cfg(target_os = \"linux\")]\nmod a;\nmod backend;\n#[cfg(target_os = \"linux\")]\nmod outer { mod inner; }\n#[cfg(test)]\nmod extra;\n",
+                ),
+            ),
+            (PathBuf::from("/pkg/src/inner.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/outer/inner.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/tests/api.rs"),
+                tokenize("#![cfg(target_os = \"linux\")]\nmod common;\n"),
+            ),
+            (
+                PathBuf::from("/pkg/tests/build.rs"),
+                tokenize("mod common;\n"),
+            ),
+            (PathBuf::from("/pkg/tests/common/mod.rs"), tokenize("")),
+        ];
+        let (linux_files, test_files) = classify_files(pkg, &tokenized);
+        assert!(linux_files.contains(Path::new("/pkg/src/a.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/a/b.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/backend/mod.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/backend/linux.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/outer/inner.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/inner.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/tests/api.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/tests/common/mod.rs")));
+        assert!(test_files.contains(Path::new("/pkg/src/extra.rs")));
     }
 }

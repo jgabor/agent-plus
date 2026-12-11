@@ -2306,7 +2306,9 @@ echo $? > "$d/tested"
 
 /// Starts a process that only sleeps, and then allocates 2 GiB, but only when
 /// `RUNAWAY` names a directory to say so in.
-const RUNAWAY_TEST: &str = r#"use std::path::Path;
+const RUNAWAY_TEST: &str = r#"#![cfg(target_os = "linux")]
+
+use std::path::Path;
 use std::process::Command;
 
 // The child is meant to outlive this test, unless the job takes it too.

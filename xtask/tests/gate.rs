@@ -67,6 +67,7 @@ fn clean_workspace_passes() {
     let out = stdout(&output);
     for line in [
         "pass docs",
+        "pass macos-tests",
         "pass format",
         "pass lint",
         "pass lint-macos",
@@ -407,7 +408,8 @@ fn the_tests_run_with_a_scratch_home() {
 /// seconds, so that the xtask reads a's line late, as a busy machine can. It
 /// waits until the xtask has stopped, so that the xtask can't read the line
 /// first.
-const TIMED: &str = r#"#[test]
+const TIMED: &str = r#"#[cfg(target_os = "linux")]
+#[test]
 fn a() {
     let mut pid = std::process::id().to_string();
     while std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap() != "xtask\n" {
@@ -1096,4 +1098,120 @@ fn only_a_pinned_harness_moves_between_the_store_and_a_tree() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(stdout(&output).contains("pass t2"), "{}", stdout(&output));
     assert_eq!(fs::read_to_string(harness_store(&root)).unwrap(), "wrong\n");
+}
+
+/// Unguarded `/proc/`, `systemd-run`, and musl target triple references in
+/// tests of cross-platform packages fail `macos-tests`, while Linux-only
+/// packages and tests gated with `#[cfg(target_os = "linux")]` pass.
+#[test]
+fn unguarded_linux_only_primitives_in_tests_fail_and_linux_cfg_passes() {
+    let proc_path = ["/pr", "oc/self/stat"].concat();
+    let systemd = ["systemd", "-run"].concat();
+    let musl = ["x86_64-unknown-", "linux-musl"].concat();
+    let demo_lib = format!(
+        "{GOOD}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn runs_systemd() {{\n        let _ = \"{systemd}\";\n    }}\n\n    #[test]\n    fn inner_linux_block_is_allowed() {{\n        #[cfg(target_os = \"linux\")]\n        {{\n            let _ = \"{proc_path}\";\n        }}\n    }}\n}}\n"
+    );
+    let t1_lib = format!("#[test]\nfn t1_reads_proc() {{\n    let _ = \"{proc_path}\";\n}}\n");
+    let root = packages("macos-tests", &[("demo", &demo_lib), ("t1", &t1_lib)]);
+    let proc_test = format!("#[test]\nfn reads_proc() {{\n    let _ = \"{proc_path}\";\n}}\n");
+    let gated_file = format!(
+        "#![cfg(target_os = \"linux\")]\n\n#[test]\nfn file_gated() {{\n    let _ = \"{proc_path}\";\n}}\n"
+    );
+    let musl_test = format!("#[test]\nfn builds_musl() {{\n    let _ = \"{musl}\";\n}}\n");
+    common::write(&root, "demo/tests/proc.rs", &proc_test);
+    common::write(&root, "demo/tests/gated.rs", &gated_file);
+    common::write(&root, "demo/tests/musl.rs", &musl_test);
+    formatted_repository(&root);
+
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("fail macos-tests\n"), "{out:?}");
+    let findings: Vec<&str> = err
+        .lines()
+        .filter_map(|line| line.strip_prefix("macos-tests: "))
+        .collect();
+    assert_eq!(findings.len(), 3, "{err}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("demo/src/lib.rs:") && f.contains("runs_systemd")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("demo/tests/proc.rs:") && f.contains("reads_proc")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("demo/tests/musl.rs:") && f.contains("builds_musl")),
+        "{findings:?}"
+    );
+
+    // Gating each Linux-only test with `#[cfg(target_os = "linux")]` makes it pass.
+    let gated_lib = demo_lib.replace(
+        "    #[test]\n    fn runs_systemd()",
+        "    #[cfg(target_os = \"linux\")]\n    #[test]\n    fn runs_systemd()",
+    );
+    common::write(&root, "demo/src/lib.rs", &gated_lib);
+    common::write(
+        &root,
+        "demo/tests/proc.rs",
+        &format!("#[cfg(target_os = \"linux\")]\n{proc_test}"),
+    );
+    common::write(
+        &root,
+        "demo/tests/musl.rs",
+        &format!("#[cfg(target_os = \"linux\")]\n{musl_test}"),
+    );
+    formatted_repository(&root);
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(out.contains("pass macos-tests\n"), "{out:?}");
+}
+
+/// An unguarded test under `xtask/tests/merge/` calling a full-proof helper
+/// without a stand-in proof fails `macos-tests`, while a stand-in test and a
+/// `#[cfg(target_os = "linux")]` test pass.
+#[test]
+fn unguarded_merge_full_proof_helper_fails_and_linux_cfg_passes() {
+    let root = packages("macos-merge-helpers", &[("xtask", GOOD)]);
+    let helper = ["assert_", "merged"].concat();
+    let stand_in = ["standing_", "in"].concat();
+    let sample = format!(
+        "fn {helper}() {{}}\nfn {stand_in}() {{}}\n\n#[test]\nfn full_proof() {{\n    {helper}();\n}}\n\n#[test]\nfn stand_in_proof() {{\n    {stand_in}();\n    {helper}();\n}}\n\n#[cfg(target_os = \"linux\")]\n#[test]\nfn gated_proof() {{\n    {helper}();\n}}\n"
+    );
+    let harness = "#[path = \"merge/sample.rs\"]\nmod sample;\n";
+    common::write(&root, "xtask/tests/merge/sample.rs", &sample);
+    common::write(&root, "xtask/tests/merge_sample.rs", harness);
+    formatted_repository(&root);
+
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("fail macos-tests\n"), "{out:?}");
+    let findings: Vec<&str> = err
+        .lines()
+        .filter_map(|line| line.strip_prefix("macos-tests: "))
+        .collect();
+    assert_eq!(findings.len(), 1, "{err}");
+    assert!(
+        findings[0].contains("xtask/tests/merge/sample.rs:") && findings[0].contains("full_proof"),
+        "{findings:?}"
+    );
+
+    let gated = sample.replace(
+        "#[test]\nfn full_proof()",
+        "#[cfg(target_os = \"linux\")]\n#[test]\nfn full_proof()",
+    );
+    common::write(&root, "xtask/tests/merge/sample.rs", &gated);
+    formatted_repository(&root);
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(out.contains("pass macos-tests\n"), "{out:?}");
 }

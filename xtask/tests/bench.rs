@@ -671,6 +671,7 @@ fn a_base_with_no_run_command_is_not_asked_to_build() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_candidate_with_no_run_command_is_a_problem() {
     let repo = run_repo("run-lost", RUNS);

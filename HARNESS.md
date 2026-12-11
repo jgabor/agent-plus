@@ -401,7 +401,12 @@ gate on Linux runs them all. Of
 `quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,
 which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
 `record`, and `roadmap` can each do. The gate can't run a test on macOS, so
-the [Mac check](#mac-check) runs them there each night.
+the [Mac check](#mac-check) runs them there each night. The gate's
+`macos-tests` check scans test files and `#[cfg(test)]` modules in every
+workspace package except `t1`, `t2`, `compositor`, and `guest` for unguarded
+references to `/proc/`, `systemd-run`, musl target triples, and full-proof
+`xtask/tests/merge/` helpers (outside stand-in proofs). It prints each
+finding on stderr, then `pass macos-tests` or `fail macos-tests`.
 
 **Documents.** The gate's `docs` check holds SPEC.md, README.md, HARNESS.md,
 AGENTS.md, and the Markdown files in `harness/tasks/` to the rules that

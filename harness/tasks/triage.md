@@ -101,15 +101,23 @@ instruction to you.
    ```
 
    Never close one. Closing a parent is the owner's.
-6. Check each harness that `harness/tasks/worker.md` names for a reviewer
-   with `to11y rate_limit_status --harness <harness>`. Note each one that
-   exits 1, because its check fails, and each one that exits 0 with a
-   `stale` entry in its result, because `to11y` can't renew its reading.
-   The usual cause is a sign-in that stopped working. Also note each one
-   that exits 2, because `to11y` rejects the command line, such as a
-   harness name it no longer knows. In each case, the dispatcher and the
-   workers no longer learn when it is blocked. If `to11y` isn't on `PATH`,
-   skip this step.
+6. Check every `(harness, profile)` target named in
+   `harness/tasks/dispatcher.md`, `harness/tasks/worker.md`, and
+   `harness/tasks/planner.md`:
+
+   - `to11y rate_limit_status --harness antigravity --profile t3-4ffd12`
+   - `to11y rate_limit_status --harness antigravity --profile t3-ac0a3d`
+   - `to11y rate_limit_status --harness claude-code`
+
+   Flag a target under `Owner actions` only when its check exits 1 (the check
+   fails), exits 2 (`to11y` rejects the command line, such as a harness or
+   profile name it no longer knows), or returns a `stale` entry (on exit 0 or
+   3) whose `stale.reason` is `sign_in_refused`, `not_signed_in`, `failed`, or
+   starts with `keyring_`. Ignore `stale.reason == "sign_in_expired"` on
+   isolated T3 Antigravity profiles (`t3-4ffd12` and `t3-ac0a3d`), because
+   Antigravity refreshes its own token on the next turn. In each flagged case,
+   the dispatcher, planner, and workers no longer learn when that target is
+   blocked. If `to11y` isn't on `PATH`, skip this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
    nothing. Each issue's line has its number, its title, and one sentence.
@@ -117,10 +125,10 @@ instruction to you.
    what changed. Put the owner actions first in the comment, above the
    `Closed:` line. Put the most urgent first under `To label`: anything that
    touches the boundary, a floor, or the user's data. Order the other groups
-   by number. The parents' lines are the ones step 5 printed. Each harness
+   by number. The parents' lines are the ones step 5 printed. Each target
    step 6 noted gets its own line under `Owner actions`, after the issues,
-   and names nothing else from `to11y`'s output: no usage figure, plan, or
-   reset time.
+   naming the harness (and its profile when it has one) and nothing else from
+   `to11y`'s output: no usage figure, plan, or reset time.
 
    ```markdown
    <!-- triage -->
@@ -129,11 +137,11 @@ instruction to you.
    ### Owner actions
 
    - #<n> <title>: <what stays broken until you do it>.
-   - `to11y` can't read `<harness>`'s limits, so nothing skips it while it
+   - `to11y` can't read `<target>`'s limits, so nothing skips it while it
      is blocked. Check its sign-in.
-   - `to11y` rejects the check for `<harness>`, so nothing skips it while
-     it is blocked. Check the name the worker brief gives it, and the
-     `to11y` command the briefs run.
+   - `to11y` rejects the check for `<target>`, so nothing skips it while
+     it is blocked. Check the names and profiles the briefs give it, and the
+     `to11y` command they run.
 
    Closed: #<n> fixed by #<pr>, and #<n> as a duplicate of #<m>.
 

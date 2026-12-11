@@ -81,14 +81,14 @@ nightly job: main -> slow tiers -> report, or a revert PR
 | Component | Kind | Model | Responsibility |
 |---|---|---|---|
 | `xtask` | Program | None | Scoring, gating, measuring, selection, and merging |
-| Dispatcher | T3 Code scheduled task | Sonnet | Starts workers for claimable issues |
-| Planner | T3 Code scheduled task | Opus | Files issues from score gaps |
-| Triage | T3 Code scheduled task | Opus | Says what each unlabeled issue needs, and closes the fixed and the covered |
-| Drafter | Delegated agent, from the planner | Fable | Drafts the parent of a milestone that has none |
-| Worker | T3 Code thread, one per issue | Opus | Takes one issue from claim to merge |
+| Dispatcher | T3 Code scheduled task | `gemini-4-carbon` | Starts workers for claimable issues |
+| Planner | T3 Code scheduled task | `gemini-4-neon` | Files issues from score gaps |
+| Triage | T3 Code scheduled task | `gemini-4-neon` | Says what each unlabeled issue needs, and closes the fixed and the covered |
+| Drafter | Delegated agent, from the planner | `claude-fable-5-2` (fallback `gemini-4-neon`) | Drafts the parent of a milestone that has none |
+| Worker | T3 Code thread, one per issue | `gemini-4-neon` (fallback `claude-opus-5-5`) | Takes one issue from claim to merge |
 | Reviewer | Delegated agent, one per round | Another provider | Reviews a diff, and changes nothing |
-| Nightly job | T3 Code scheduled task | Sonnet | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
-| Mac check | T3 Code scheduled task, on the Mac | Sonnet | Runs the tests on macOS at `main`, and files an issue on failure |
+| Nightly job | T3 Code scheduled task | `gemini-4-carbon` | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
+| Mac check | T3 Code scheduled task, on the Mac | `gemini-4-carbon` | Runs the tests on macOS at `main`, and files an issue on failure |
 
 | State | Stored in |
 |---|---|
@@ -1002,25 +1002,35 @@ follows its brief in `harness/tasks/`.
 Runs every dispatch period.
 
 1. Stop if free disk is below the minimum.
-2. Stop if the worker's harness is blocked by a usage limit.
+2. Stop if every worker target is confirmed blocked by a usage limit.
 3. Run `cargo xtask next`.
 4. For each entry, start one worker with a brief naming the issue: in a new
    worktree on its `branch`, or from `origin/main` if it has none. A clean
-   `worktree` is removed first. One with changes is reused as it is.
+   `worktree` is removed first. One with changes is reused as it is. Workers
+   run `gemini-4-neon` at `high`, balanced across `antigravity_jg` and
+   `antigravity` at a 5:1 ratio (`issue % 6 == 0` uses `antigravity`, and all
+   others use `antigravity_jg`), falling back to the other Antigravity
+   provider and then `claudeAgent` (`claude-opus-5-5` at `xhigh`).
 
 Dispatch is idempotent, because all state is on GitHub. A worker that loses a
 claim race exits.
 
-The dispatcher learns whether a harness is blocked from `to11y
-rate_limit_status`, which reads its limits from the sign-in it already has. A
-harness is blocked when the scope its model draws on is. A command needs no
-MCP setup in the session that runs it, and it shows in the transcript. `to11y`
-runs only on Linux. When it is missing or fails, and on a Mac, the dispatcher
-goes on, and a worker started against a limit stops at its first turn, as
-before. A result with a `stale` entry counts as a failure. `to11y` gives one
-when it can't renew a reading, and its `blocked` is the old reading's, which
-may have ended. Triage tells the owner which harness's check fails or is
-stale.
+The dispatcher learns whether each worker target is blocked from `to11y
+rate_limit_status`, which reads limits from the sign-in it already has. On
+Linux, it checks all three targets: `--harness antigravity --profile
+t3-4ffd12` (scope `gemini`) for `antigravity_jg`, `--harness antigravity
+--profile t3-ac0a3d` (scope `gemini`) for `antigravity`, and `--harness
+claude-code` (scope `all`) for `claudeAgent`. A target is confirmed blocked
+only when `to11y` exits 0 with no `stale` entry and its scope has `"blocked":
+true`. The dispatcher skips any confirmed-blocked target and stops only when
+all three are confirmed blocked. A command needs no MCP setup in the session
+that runs it, and it shows in the transcript. `to11y` runs only on Linux. When
+it is missing, exits non-zero, or gives a result with a `stale` entry, and on
+a Mac, that target isn't treated as blocked, and a worker started against a
+limit stops at its first turn, as before. `to11y` gives a `stale` entry when
+it can't renew a reading, and its `blocked` is the old reading's, which may
+have ended. Triage tells the owner which target's check fails or needs
+attention.
 
 A Mac runs a dispatcher of its own, with the same brief. `next` there names
 only issues with `host:macos`, against the Mac's own worker slots, and `next`
@@ -1064,14 +1074,18 @@ it open holds nothing up.
 A milestone never waits for its parent to be written. When that milestone, or
 the one after it, has no issue that names it in a `Milestone:` line, open or
 closed, the planner has a drafter write one, before it checks the worker slots.
-The drafter runs on the stronger model that the planner's brief names, because
-every sub-issue builds on the parent. A draft has `answer-needed` and no
-`auto:*` label, so nothing claims it or plans under it, and the roadmap lists
-it under what waits on the owner. Its decisions separate what it chose from
-what needs the owner's answer. Once the owner labels it and removes
-`answer-needed`, the planner files sub-issues under it. Until then, the planner
-says which milestone waits on the owner, and stops. No program closes a parent,
-because closing it is the owner's acceptance of the milestone.
+The drafter runs on `claude-fable-5-2` through `claudeAgent` as its primary,
+because every sub-issue builds on the parent. On Linux, the planner checks
+`to11y rate_limit_status` first (`--harness claude-code`, scope `fable`) and
+falls back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile
+`t3-4ffd12`, scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`,
+scope `gemini`) when a target is confirmed blocked or fails. A draft has
+`answer-needed` and no `auto:*` label, so nothing claims it or plans under it,
+and the roadmap lists it under what waits on the owner. Its decisions separate
+what it chose from what needs the owner's answer. Once the owner labels it and
+removes `answer-needed`, the planner files sub-issues under it. Until then, the
+planner says which milestone waits on the owner, and stops. No program closes a
+parent, because closing it is the owner's acceptance of the milestone.
 
 The order of the milestones in `harness/journey.toml` is the order of the work.
 
@@ -1099,13 +1113,17 @@ come first, above all of these. The comment also lists the open parents whose
 sub-issues are all closed, labeled or not, because closing a parent is the
 owner's.
 
-Triage also runs `to11y rate_limit_status` for each harness the worker brief
-names. Under the owner's actions, the comment names each harness whose check
-exits 1, or whose result is stale, because nothing skips that harness while it
-is blocked until the owner fixes the check, which is usually its sign-in. It
-also names each harness whose check exits 2, which means `to11y` rejects the
-command line, such as a harness name it no longer knows. It names no usage
-figure, plan, or reset time.
+Triage also runs `to11y rate_limit_status` for every `(harness, profile)`
+target that `dispatcher.md`, `worker.md`, and `planner.md` name (`antigravity`
+with `t3-4ffd12`, `antigravity` with `t3-ac0a3d`, and `claude-code`). Under the
+owner's actions, the comment flags a target only when its check exits 1, exits
+2 (which means `to11y` rejects the command line, such as a harness or profile
+name it no longer knows), or returns a `stale` entry whose `stale.reason` is
+`sign_in_refused`, `not_signed_in`, `failed`, or starts with `keyring_`. It
+ignores `stale.reason == "sign_in_expired"` on isolated T3 Antigravity
+profiles, because Antigravity refreshes its own token on the next turn. Until
+the owner fixes a flagged check, nothing skips that target while it is blocked.
+It names no usage figure, plan, or reset time.
 
 ### Worker
 
@@ -1213,14 +1231,22 @@ KVM.
 
 Model selection escalates in a fixed order: improve the brief, raise the
 effort, then change the model. Reviewers use a different provider from the
-worker when one is available. Before it asks a reviewer, a worker on Linux
-checks that reviewer's scope with `to11y rate_limit_status`, as the
-dispatcher does, and skips it while it is blocked. On a stale result it asks
-the reviewer anyway, and goes on to the next if that fails. The PR names a
-skipped reviewer, and one it couldn't check because the result was stale,
-and nothing else from `to11y`, so no usage figure, plan, or reset time
-reaches GitHub. It never says a reviewer was blocked when its result was
-stale.
+worker when one is available: a worker reads `inheritedProviderInstanceId`
+from `orchestrator_capabilities` to pick its reviewer chain. An Antigravity
+worker (`antigravity_jg` or `antigravity`) tries `claudeAgent`
+(`claude-opus-5-5`, scope `all`), then the other Antigravity provider with
+`claude-opus-5-5` (scope `claude-and-gpt`), then the other Antigravity
+provider with `gemini-4-neon` (scope `gemini`). A `claudeAgent` worker tries
+`antigravity_jg` (`gemini-4-neon`, profile `t3-4ffd12`, scope `gemini`), then
+`antigravity` (`gemini-4-neon`, profile `t3-ac0a3d`, scope `gemini`), then
+`claudeAgent` (`claude-opus-5-5`, scope `all`). Before it asks a reviewer, a
+worker on Linux checks that reviewer's harness, profile, and scope with `to11y
+rate_limit_status`, as the dispatcher does, and skips it while it is confirmed
+blocked. On a stale result it asks the reviewer anyway, and goes on to the
+next if that fails. The PR names a skipped reviewer, and one it couldn't check
+because the result was stale, and nothing else from `to11y`, so no usage
+figure, plan, or reset time reaches GitHub. It never says a reviewer was
+blocked when its result was stale.
 
 ### Merge sequence
 
@@ -1686,10 +1712,11 @@ check time. It moves its checkout to `origin/main`, and runs `cargo test
 runs the tests that [Tests on macOS](#check-tiers) names. It finds a fault
 by the morning after the commit that brought it, and it blocks no PR.
 
-- Claude Code's command sandbox refuses the tests' sockets and fails `gh`,
-  so the task's checkout turns it off in `.claude/settings.local.json`. The
-  task stops before the tests when `gh` can't reach GitHub. It starts the
-  tests once, and takes its result from that run.
+- When the task runs in Claude Code, Claude Code's command sandbox refuses
+  the tests' sockets and fails `gh`, so the task's checkout turns it off in
+  `.claude/settings.local.json` for Claude Code runs. The task stops before
+  the tests when `gh` can't reach GitHub. It starts the tests once, and takes
+  its result from that run.
 - The run has the Mac check limit. A run that reaches it fails.
 - When the run fails, the task files one open issue titled `` The tests fail
   on macOS at `main` ``, with the commit, each failing test or target, and
@@ -1901,7 +1928,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 |---|---|---|
 | Session lost or context compacted | Status comment and branch | The next agent resumes from them |
 | Host reboot | Expired lease | Dispatch starts a new worker |
-| Usage limit | `to11y`, or a harness error | Dispatch starts no worker while the worker's harness is blocked, and a worker skips a blocked reviewer, unless `to11y`'s result is stale. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
+| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are blocked; planners and workers skip confirmed-blocked drafter and reviewer targets the same way, unless `to11y`'s result is stale. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
 | GitHub rate limit | API error | Fall back to REST, and wait for the reset |
 | No progress | Attempt or time limit | The worker parks the issue |
 | PR growth | Review round limit | Extra work becomes new issues |

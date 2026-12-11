@@ -394,7 +394,7 @@ fn shellcheck(root: &Path) -> Command {
 
 /// Checks every tracked `.sh` script in the repository at `root` with
 /// `shellcheck --norc`, printing each finding to stderr. A workspace with no
-/// `.git` or no tracked `.sh` scripts passes without running `shellcheck`.
+/// `.git` or no tracked `.sh` scripts passes without linting any file.
 fn shell(root: &Path) -> Result<bool, Problem> {
     if !root.join(".git").exists() {
         return Ok(true);

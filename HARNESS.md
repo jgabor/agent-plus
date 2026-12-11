@@ -426,8 +426,9 @@ checked. It prints each finding on stderr, then `pass docs` or `fail docs`.
 `SHELLCHECK_OPTS` cleared on every tracked `.sh` file (`git ls-files '*.sh'`)
 in the repository, and fails on any finding. The gate requires `shellcheck` on
 `PATH` and stops before any check when it is missing or can't run. A workspace
-with no `.git` or no tracked `.sh` files passes without running `shellcheck`.
-It prints each finding on stderr, then `pass shell` or `fail shell`.
+with no `.git` or no tracked `.sh` files passes the `shell` check without
+linting any file. It prints each finding on stderr, then `pass shell` or
+`fail shell`.
 
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote that matches no sentence, a

@@ -189,6 +189,7 @@ fn the_gate_fails_each_break_of_the_documents_rules() {
 fn a_tracked_shell_script_with_a_finding_fails_the_gate_and_passes_once_fixed() {
     let root = workspace("shell", GOOD);
     formatted_repository(&root);
+    common::write(&root, ".shellcheckrc", "disable=SC2086\n");
     common::write(&root, "scripts/check.sh", "#!/bin/sh\necho $1\n");
     common::write(&root, "scripts/untracked.sh", "#!/bin/sh\necho $1\n");
     let added = Command::new("git")
@@ -804,6 +805,7 @@ fn missing_shellcheck_is_an_environment_error() {
         .current_dir(&root)
         .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::toolchain())
+        .env_remove("RUSTC")
         .env_remove("CARGO_TARGET_DIR")
         .output()
         .unwrap();

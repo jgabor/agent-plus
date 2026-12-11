@@ -232,6 +232,8 @@ fn bad_formatting_fails() {
 #[test]
 fn unformatted_rust_fixture_fails_format_unless_opted_out() {
     let root = workspace("fixture-format", GOOD);
+    // Uses a Rust 2024 `let`-chain so `format` must pass `--edition 2024`.
+    let edition_2024 = "pub fn answer(x: Option<u32>) -> u32 {\n    if let Some(n) = x\n        && n > 0\n    {\n        n\n    } else {\n        42\n    }\n}\n";
     common::write(
         &root,
         "xtask/tests/fixtures/unformatted/bad.rs",
@@ -243,7 +245,7 @@ fn unformatted_rust_fixture_fails_format_unless_opted_out() {
         "pub fn  also_bad( ) -> u32 { 2 }\n",
     );
     common::write(&root, "xtask/tests/fixtures/note.txt", "not rust\n");
-    common::write(&root, "xtask/tests/fixtures/gate/good.rs", GOOD);
+    common::write(&root, "xtask/tests/fixtures/gate/good.rs", edition_2024);
     let output = xtask(&root, &["gate"]);
     let (out, err) = (stdout(&output), stderr(&output));
     assert_eq!(output.status.code(), Some(0), "{err}");

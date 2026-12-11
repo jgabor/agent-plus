@@ -1469,10 +1469,12 @@ fn skip_item_or_stmt(tokens: &[Token], mut at: usize) -> usize {
         Some(TokenKind::Ident(word)) => Some(word.as_str()),
         _ => None,
     };
-    let needs_semi = matches!(
-        first_word,
-        Some("let" | "const" | "static" | "use" | "type")
-    );
+    let is_const_item = first_word == Some("const")
+        && !tokens
+            .get(skip_fn_qualifiers(tokens, after_vis))
+            .is_some_and(|t| t.is_ident("fn"))
+        && !tokens.get(after_vis + 1).is_some_and(|t| t.is_punct('{'));
+    let needs_semi = is_const_item || matches!(first_word, Some("let" | "static" | "use" | "type"));
     let is_item = after_vis > at
         || matches!(
             first_word,
@@ -1501,6 +1503,9 @@ fn skip_item_or_stmt(tokens: &[Token], mut at: usize) -> usize {
                 }
                 depth -= 1;
                 at += 1;
+            }
+            TokenKind::Punct('}') if depth == 0 => {
+                return at;
             }
             TokenKind::Punct('{') => {
                 let close = matching_delim(tokens, at, '{', '}');
@@ -1566,24 +1571,30 @@ struct UngatedTest {
     tokens: Vec<Token>,
 }
 
+#[derive(Default)]
 struct ParsedFile {
     tests: Vec<UngatedTest>,
     helpers: Vec<Helper>,
 }
 
+#[derive(Default)]
+struct ExternalMods {
+    linux: HashSet<PathBuf>,
+    cross: HashSet<PathBuf>,
+    test: HashSet<PathBuf>,
+}
+
 /// Finds external `mod <name>;` declarations in `tokens` and records any paths
-/// they point to as Linux-only or `#[cfg(test)]`.
+/// they point to as Linux-only, cross-platform, or `#[cfg(test)]`.
 fn collect_external_mods(
-    file: &Path,
+    child_dir: &Path,
+    file_dir: &Path,
     tokens: &[Token],
     in_linux_only: bool,
     in_test: bool,
-    linux_paths: &mut HashSet<PathBuf>,
-    test_paths: &mut HashSet<PathBuf>,
+    mods: &mut ExternalMods,
 ) {
     let in_linux_only = in_linux_only || has_file_linux_cfg(tokens);
-    let child_dir = module_child_dir(file);
-    let file_dir = file.parent().unwrap_or(file);
     let mut at = 0;
     while at < tokens.len() {
         if let Some((true, _, next)) = parse_attr(tokens, at) {
@@ -1606,10 +1617,12 @@ fn collect_external_mods(
                     };
                     for target in targets {
                         if item_linux {
-                            linux_paths.insert(target.clone());
+                            mods.linux.insert(target.clone());
+                        } else {
+                            mods.cross.insert(target.clone());
                         }
                         if item_test {
-                            test_paths.insert(target);
+                            mods.test.insert(target);
                         }
                     }
                     at = after_vis + 3;
@@ -1618,14 +1631,11 @@ fn collect_external_mods(
                 Some(TokenKind::Punct('{')) => {
                     let close = matching_delim(tokens, after_vis + 2, '{', '}');
                     let body = &tokens[after_vis + 3..close.min(tokens.len())];
-                    collect_external_mods(
-                        file,
-                        body,
-                        item_linux,
-                        item_test,
-                        linux_paths,
-                        test_paths,
-                    );
+                    let nested_dir = match flags.path {
+                        Some(rel) => file_dir.join(rel),
+                        None => child_dir.join(name),
+                    };
+                    collect_external_mods(&nested_dir, file_dir, body, item_linux, item_test, mods);
                     at = (close + 1).min(tokens.len());
                     continue;
                 }
@@ -1636,8 +1646,21 @@ fn collect_external_mods(
     }
 }
 
-fn module_child_dir(file: &Path) -> PathBuf {
+fn module_child_dir(package_dir: &Path, file: &Path) -> PathBuf {
     let dir = file.parent().unwrap_or(file);
+    let is_crate_root_dir = file
+        .strip_prefix(package_dir)
+        .ok()
+        .and_then(|rel| rel.parent())
+        .is_some_and(|parent| {
+            matches!(
+                parent.to_str(),
+                Some("tests" | "src/bin" | "examples" | "benches")
+            )
+        });
+    if is_crate_root_dir {
+        return dir.to_path_buf();
+    }
     match file.file_name().and_then(|n| n.to_str()) {
         Some("lib.rs" | "main.rs" | "mod.rs") => dir.to_path_buf(),
         _ => match file.file_stem() {
@@ -1722,11 +1745,13 @@ fn parse_test_items(tokens: &[Token], in_test_code: bool, out: &mut ParsedFile) 
             }
             if let Some(TokenKind::Ident(name)) = tokens.get(name_pos).map(|t| &t.kind) {
                 let end = skip_item_or_stmt(tokens, item_start);
-                out.helpers.push(Helper {
-                    name: name.clone(),
-                    kind: HelperKind::Const,
-                    tokens: ungated_tokens(&tokens[name_pos + 1..end]),
-                });
+                if name != "_" {
+                    out.helpers.push(Helper {
+                        name: name.clone(),
+                        kind: HelperKind::Const,
+                        tokens: ungated_tokens(&tokens[name_pos + 1..end]),
+                    });
+                }
                 at = end;
                 continue;
             }
@@ -1759,7 +1784,7 @@ fn find_item_body(tokens: &[Token], mut at: usize) -> Option<(usize, usize)> {
     None
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct HelperTraits {
     kind: Option<HelperKind>,
     proc: bool,
@@ -1767,6 +1792,18 @@ struct HelperTraits {
     musl: bool,
     merge_proof: bool,
     stand_in: bool,
+}
+
+impl HelperTraits {
+    fn merge(&mut self, other: &Self) -> bool {
+        let before = self.clone();
+        self.proc |= other.proc;
+        self.systemd |= other.systemd;
+        self.musl |= other.musl;
+        self.merge_proof |= other.merge_proof;
+        self.stand_in |= other.stand_in;
+        *self != before
+    }
 }
 
 fn references_helper(tokens: &[Token], name: &str, kind: HelperKind) -> bool {
@@ -1779,9 +1816,12 @@ fn references_helper(tokens: &[Token], name: &str, kind: HelperKind) -> bool {
         }
         match kind {
             HelperKind::Const => true,
-            HelperKind::Fn => tokens
-                .get(index + 1)
-                .is_some_and(|next| next.is_punct('(') || next.is_punct(':')),
+            HelperKind::Fn => {
+                tokens.get(index + 1).is_some_and(|next| next.is_punct('('))
+                    || (tokens.get(index + 1).is_some_and(|t| t.is_punct(':'))
+                        && tokens.get(index + 2).is_some_and(|t| t.is_punct(':'))
+                        && tokens.get(index + 3).is_some_and(|t| t.is_punct('<')))
+            }
         }
     })
 }
@@ -1793,26 +1833,11 @@ fn uses_proc(tokens: &[Token]) -> Option<usize> {
     })
 }
 
-fn uses_systemd_run(tokens: &[Token], allow_join: bool) -> Option<usize> {
-    tokens.iter().enumerate().find_map(|(index, token)| {
-        let TokenKind::String(text) = &token.kind else {
-            return None;
-        };
-        if !text.contains("systemd-run") {
-            return None;
-        }
-        if allow_join && is_join_arg(tokens, index) {
-            return None;
-        }
-        Some(token.line)
+fn uses_systemd_run(tokens: &[Token]) -> Option<usize> {
+    tokens.iter().find_map(|token| match &token.kind {
+        TokenKind::String(text) if text.contains("systemd-run") => Some(token.line),
+        _ => None,
     })
-}
-
-fn is_join_arg(tokens: &[Token], index: usize) -> bool {
-    index >= 3
-        && tokens[index - 1].is_punct('(')
-        && tokens[index - 2].is_ident("join")
-        && tokens[index - 3].is_punct('.')
 }
 
 fn uses_musl_triple(tokens: &[Token]) -> Option<usize> {
@@ -1863,14 +1888,21 @@ fn propagate_helpers(
     shared: &BTreeMap<String, HelperTraits>,
 ) -> BTreeMap<String, HelperTraits> {
     let mut map: BTreeMap<String, HelperTraits> = shared.clone();
+    let mut local_names = HashSet::new();
     for helper in helpers {
-        let entry = map.entry(helper.name.clone()).or_default();
-        entry.kind = Some(helper.kind);
-        entry.proc |= uses_proc(&helper.tokens).is_some();
-        entry.systemd |= uses_systemd_run(&helper.tokens, true).is_some();
-        entry.musl |= uses_musl_triple(&helper.tokens).is_some();
-        entry.merge_proof |= check_merge && calls_merge_full_proof(&helper.tokens).is_some();
-        entry.stand_in |= check_merge && uses_stand_in_proof(&helper.tokens);
+        let traits = HelperTraits {
+            kind: Some(helper.kind),
+            proc: uses_proc(&helper.tokens).is_some(),
+            systemd: uses_systemd_run(&helper.tokens).is_some(),
+            musl: uses_musl_triple(&helper.tokens).is_some(),
+            merge_proof: check_merge && calls_merge_full_proof(&helper.tokens).is_some(),
+            stand_in: check_merge && uses_stand_in_proof(&helper.tokens),
+        };
+        if local_names.insert(helper.name.clone()) {
+            map.insert(helper.name.clone(), traits);
+        } else if let Some(existing) = map.get_mut(&helper.name) {
+            existing.merge(&traits);
+        }
     }
     loop {
         let mut changed = false;
@@ -1886,29 +1918,7 @@ fn propagate_helpers(
                 let Some(kind) = traits.kind else {
                     continue;
                 };
-                if !references_helper(&helper.tokens, other, kind) {
-                    continue;
-                }
-                let before = (
-                    current.proc,
-                    current.systemd,
-                    current.musl,
-                    current.merge_proof,
-                    current.stand_in,
-                );
-                current.proc |= traits.proc;
-                current.systemd |= traits.systemd;
-                current.musl |= traits.musl;
-                current.merge_proof |= traits.merge_proof;
-                current.stand_in |= traits.stand_in;
-                let after = (
-                    current.proc,
-                    current.systemd,
-                    current.musl,
-                    current.merge_proof,
-                    current.stand_in,
-                );
-                if after != before {
+                if references_helper(&helper.tokens, other, kind) && current.merge(traits) {
                     changed = true;
                 }
             }
@@ -1918,6 +1928,12 @@ fn propagate_helpers(
         }
     }
     map
+}
+
+fn declares_mod(tokens: &[Token], name: &str) -> bool {
+    tokens.windows(3).any(|window| {
+        window[0].is_ident("mod") && window[1].is_ident(name) && window[2].is_punct(';')
+    })
 }
 
 fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>, Problem> {
@@ -1931,29 +1947,28 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
     }
 
     // Pass 1: identify Linux-only files/modules and external `#[cfg(test)]` modules.
-    let mut linux_paths = HashSet::new();
-    let mut test_paths = HashSet::new();
+    let mut file_linux = HashSet::new();
     for (file, tokens) in &tokenized {
         if has_file_linux_cfg(tokens) {
-            linux_paths.insert(file.clone());
+            file_linux.insert(file.clone());
         }
     }
+    let mut mods = ExternalMods::default();
+    let is_linux_file = |file: &Path, mods: &ExternalMods| {
+        file_linux.contains(file)
+            || (path_matches_any(file, &mods.linux) && !path_matches_any(file, &mods.cross))
+    };
+    let tests_dir = package.directory.join("tests");
     loop {
-        let before = (linux_paths.len(), test_paths.len());
+        let before = (mods.linux.len(), mods.cross.len(), mods.test.len());
         for (file, tokens) in &tokenized {
-            let in_linux = path_matches_any(file, &linux_paths);
-            let in_test = file.starts_with(package.directory.join("tests"))
-                || path_matches_any(file, &test_paths);
-            collect_external_mods(
-                file,
-                tokens,
-                in_linux,
-                in_test,
-                &mut linux_paths,
-                &mut test_paths,
-            );
+            let in_linux = is_linux_file(file, &mods);
+            let in_test = file.starts_with(&tests_dir) || path_matches_any(file, &mods.test);
+            let child_dir = module_child_dir(&package.directory, file);
+            let file_dir = file.parent().unwrap_or(file);
+            collect_external_mods(&child_dir, file_dir, tokens, in_linux, in_test, &mut mods);
         }
-        if (linux_paths.len(), test_paths.len()) == before {
+        if (mods.linux.len(), mods.cross.len(), mods.test.len()) == before {
             break;
         }
     }
@@ -1962,13 +1977,10 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
     let common_dir = package.directory.join("tests/common");
     let mut common_helpers = Vec::new();
     for (file, tokens) in &tokenized {
-        if !file.starts_with(&common_dir) || path_matches_any(file, &linux_paths) {
+        if !file.starts_with(&common_dir) || is_linux_file(file, &mods) {
             continue;
         }
-        let mut parsed = ParsedFile {
-            tests: Vec::new(),
-            helpers: Vec::new(),
-        };
+        let mut parsed = ParsedFile::default();
         parse_test_items(tokens, true, &mut parsed);
         common_helpers.extend(parsed.helpers);
     }
@@ -1979,23 +1991,24 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
     let merge_shared = merge_dir.join("shared.rs");
     let mut findings = Vec::new();
     for (file, tokens) in &tokenized {
-        if path_matches_any(file, &linux_paths) {
+        if is_linux_file(file, &mods) {
             continue;
         }
-        let in_tests_dir = file.starts_with(package.directory.join("tests"));
-        let is_test_file = in_tests_dir || path_matches_any(file, &test_paths);
+        let in_tests_dir = file.starts_with(&tests_dir);
+        let is_test_file = in_tests_dir || path_matches_any(file, &mods.test);
         let check_merge =
             package.name == "xtask" && file.starts_with(&merge_dir) && *file != merge_shared;
-        let mut parsed = ParsedFile {
-            tests: Vec::new(),
-            helpers: Vec::new(),
-        };
+        let mut parsed = ParsedFile::default();
         parse_test_items(tokens, is_test_file, &mut parsed);
         if parsed.tests.is_empty() {
             continue;
         }
         let empty = BTreeMap::new();
-        let shared = if in_tests_dir { &common_traits } else { &empty };
+        let shared = if in_tests_dir && declares_mod(tokens, "common") {
+            &common_traits
+        } else {
+            &empty
+        };
         let helpers = propagate_helpers(&parsed.helpers, check_merge, shared);
         let shown = file
             .strip_prefix(root)
@@ -2003,14 +2016,6 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
             .display()
             .to_string();
         for test in &parsed.tests {
-            let stand_in = check_merge
-                && (uses_stand_in_proof(&test.tokens)
-                    || helpers.iter().any(|(name, traits)| {
-                        traits.stand_in
-                            && traits
-                                .kind
-                                .is_some_and(|kind| references_helper(&test.tokens, name, kind))
-                    }));
             let helper_with = |pred: fn(&HelperTraits) -> bool| -> Option<&str> {
                 helpers.iter().find_map(|(name, traits)| {
                     (pred(traits)
@@ -2020,6 +2025,8 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
                     .then_some(name.as_str())
                 })
             };
+            let stand_in = check_merge
+                && (uses_stand_in_proof(&test.tokens) || helper_with(|t| t.stand_in).is_some());
 
             if let Some(line) = uses_proc(&test.tokens) {
                 findings.push(format!(
@@ -2032,7 +2039,7 @@ fn macos_tests_in_package(root: &Path, package: &Package) -> Result<Vec<String>,
                     test.line, test.name
                 ));
             }
-            if let Some(line) = uses_systemd_run(&test.tokens, false) {
+            if let Some(line) = uses_systemd_run(&test.tokens) {
                 findings.push(format!(
                     "{shown}:{line}: test `{}` uses `systemd-run` without `#[cfg(target_os = \"linux\")]`",
                     test.name
@@ -2284,10 +2291,7 @@ CODE5 in a fence, [no](x4.md).
             "// {proc_path}\n/* /* {proc_path} */ */\n#[test]\nfn ignores_comments_and_braces() {{\n    let open = '{{';\n    let close = '}}';\n    let _ = (open, close, r#\"plain\"#);\n}}\n\n#[cfg(all(test, target_os = \"linux\"))]\nmod linux_only {{\n    #[test]\n    fn allowed() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
         );
         let tokens = tokenize(&source);
-        let mut parsed = ParsedFile {
-            tests: Vec::new(),
-            helpers: Vec::new(),
-        };
+        let mut parsed = ParsedFile::default();
         parse_test_items(&tokens, true, &mut parsed);
         assert_eq!(parsed.tests.len(), 1);
         assert_eq!(parsed.tests[0].name, "ignores_comments_and_braces");
@@ -2313,72 +2317,108 @@ CODE5 in a fence, [no](x4.md).
     fn helper_propagation_catches_ungated_test_calling_linux_helper() {
         let proc_path = ["/pr", "oc/locks"].concat();
         let source = format!(
-            "fn read_locks() -> &'static str {{\n    \"{proc_path}\"\n}}\n\n#[test]\nfn uses_helper() {{\n    let _ = read_locks();\n}}\n"
+            "const _: &str = \"{proc_path}\";\nfn read_locks() -> &'static str {{\n    \"{proc_path}\"\n}}\n\n#[test]\nfn uses_helper() {{\n    let _ = read_locks();\n}}\n\n#[test]\nfn field_and_annotation_do_not_match_fn_helper() {{\n    let read_locks: u32 = 1;\n    let _ = (read_locks, read_locks::<u32>());\n}}\n"
         );
         let tokens = tokenize(&source);
-        let mut parsed = ParsedFile {
-            tests: Vec::new(),
-            helpers: Vec::new(),
-        };
+        let mut parsed = ParsedFile::default();
         parse_test_items(&tokens, true, &mut parsed);
         let helpers = propagate_helpers(&parsed.helpers, false, &BTreeMap::new());
+        assert!(!helpers.contains_key("_"));
         assert!(helpers.get("read_locks").is_some_and(|h| h.proc));
         assert!(references_helper(
             &parsed.tests[0].tokens,
             "read_locks",
             HelperKind::Fn
         ));
+        assert!(!references_helper(
+            &tokenize("let read_locks: u32 = 1; S { read_locks: 2 }"),
+            "read_locks",
+            HelperKind::Fn
+        ));
+        assert!(references_helper(
+            &tokenize("read_locks::<u32>()"),
+            "read_locks",
+            HelperKind::Fn
+        ));
     }
 
     #[test]
-    fn inner_cfg_and_array_element_cfg_skip_only_linux_code() {
+    fn inner_cfg_tail_expr_and_const_fn_skip_only_linux_code() {
         let proc_path = ["/pr", "oc/self/stat"].concat();
         let systemd = ["systemd", "-run"].concat();
         let source = format!(
-            "#[test]\nfn array_element() {{\n    let items = [\n        #[cfg(target_os = \"linux\")]\n        \"{proc_path}\",\n        \"{systemd}\",\n    ];\n    let _ = items;\n}}\n\nmod inline_linux {{\n    #![cfg(target_os = \"linux\")]\n    #[test]\n    fn skipped() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
+            "#[cfg(target_os = \"linux\")]\nconst fn linux_only_const_fn() -> usize {{\n    1\n}}\n\n#[test]\nfn array_and_tail_expr() {{\n    let items = [\n        #[cfg(target_os = \"linux\")]\n        \"{proc_path}\",\n        \"ok\",\n    ];\n    if !items.is_empty() {{\n        #[cfg(target_os = \"linux\")]\n        check(\"{proc_path}\")\n    }}\n    let _ = \"{systemd}\";\n}}\n\nmod inline_linux {{\n    #![cfg(target_os = \"linux\")]\n    #[test]\n    fn skipped() {{\n        let _ = \"{proc_path}\";\n    }}\n}}\n"
         );
         let tokens = tokenize(&source);
-        let mut parsed = ParsedFile {
-            tests: Vec::new(),
-            helpers: Vec::new(),
-        };
+        let mut parsed = ParsedFile::default();
         parse_test_items(&tokens, true, &mut parsed);
         assert_eq!(parsed.tests.len(), 1);
-        assert_eq!(parsed.tests[0].name, "array_element");
+        assert_eq!(parsed.tests[0].name, "array_and_tail_expr");
+        // Both `/proc/` references are inside `#[cfg(target_os = "linux")]`
+        // (an array element and a tail expression before `}`), while `systemd-run`
+        // after `}` is still detected.
         assert!(uses_proc(&parsed.tests[0].tokens).is_none());
-        assert!(uses_systemd_run(&parsed.tests[0].tokens, false).is_some());
+        assert!(uses_systemd_run(&parsed.tests[0].tokens).is_some());
     }
 
     #[test]
-    fn linux_only_external_mod_marks_submodule_files_linux_only() {
+    fn linux_only_external_mod_resolves_nested_and_crate_root_paths() {
+        let pkg = Path::new("/pkg");
         let lib = Path::new("/pkg/src/lib.rs");
-        let tokens =
-            tokenize("#[cfg(target_os = \"linux\")]\nmod server;\n#[cfg(test)]\nmod extra;\n");
-        let mut linux_paths = HashSet::new();
-        let mut test_paths = HashSet::new();
+        let tokens = tokenize(
+            "pub const fn helper() -> usize { 1 }\n#[cfg(target_os = \"linux\")]\nmod server;\n#[cfg(target_os = \"linux\")]\nmod outer { mod inner; }\n#[cfg(test)]\nmod extra;\n",
+        );
+        let mut mods = ExternalMods::default();
+        let child_dir = module_child_dir(pkg, lib);
         collect_external_mods(
-            lib,
+            &child_dir,
+            lib.parent().unwrap(),
             &tokens,
             false,
             false,
-            &mut linux_paths,
-            &mut test_paths,
+            &mut mods,
         );
         assert!(path_matches_any(
             Path::new("/pkg/src/server/cow.rs"),
-            &linux_paths
+            &mods.linux
         ));
         assert!(path_matches_any(
             Path::new("/pkg/src/server.rs"),
-            &linux_paths
-        ));
-        assert!(!path_matches_any(
-            Path::new("/pkg/src/other.rs"),
-            &linux_paths
+            &mods.linux
         ));
         assert!(path_matches_any(
-            Path::new("/pkg/src/extra.rs"),
-            &test_paths
+            Path::new("/pkg/src/outer/inner.rs"),
+            &mods.linux
         ));
+        assert!(!path_matches_any(
+            Path::new("/pkg/src/inner.rs"),
+            &mods.linux
+        ));
+        assert!(path_matches_any(Path::new("/pkg/src/extra.rs"), &mods.test));
+
+        // Crate-root integration tests resolve `mod common;` under `tests/`,
+        // and a non-Linux test including `mod common;` keeps it cross-platform.
+        let linux_test = Path::new("/pkg/tests/api.rs");
+        let cross_test = Path::new("/pkg/tests/build.rs");
+        let common_mod = tokenize("mod common;\n");
+        collect_external_mods(
+            &module_child_dir(pkg, linux_test),
+            linux_test.parent().unwrap(),
+            &common_mod,
+            true,
+            true,
+            &mut mods,
+        );
+        collect_external_mods(
+            &module_child_dir(pkg, cross_test),
+            cross_test.parent().unwrap(),
+            &common_mod,
+            false,
+            true,
+            &mut mods,
+        );
+        let common = Path::new("/pkg/tests/common/mod.rs");
+        assert!(path_matches_any(common, &mods.linux));
+        assert!(path_matches_any(common, &mods.cross));
     }
 }

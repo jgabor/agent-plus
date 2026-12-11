@@ -21,6 +21,12 @@ const COMPLETED: [i32; 3] = [0, 2, 3];
 /// The harness's own packages, which fakes join by their `fake-` prefix.
 const NOT_PRODUCT: [&str; 4] = ["fuzz", "t1", "t2", "xtask"];
 
+/// Whether `cargo mutants` covers a workspace package of this name: every
+/// workspace member except `fuzz`, `t1`, `t2`, `xtask`, and `fake-*`.
+pub fn is_product(name: &str) -> bool {
+    !name.starts_with("fake-") && !NOT_PRODUCT.contains(&name)
+}
+
 /// Fails before the nightly's first step when `cargo mutants` can't run, so a
 /// night doesn't spend its earlier steps only to fail at the last one.
 pub fn require_tool(root: &Path) -> Result<(), Problem> {
@@ -109,10 +115,7 @@ fn changed_packages(
         };
         let directory = directory.to_string_lossy().into_owned();
         let prefix = format!("{directory}/");
-        if !package.name.starts_with("fake-")
-            && !NOT_PRODUCT.contains(&package.name.as_str())
-            && files.lines().any(|file| file.starts_with(&prefix))
-        {
+        if is_product(&package.name) && files.lines().any(|file| file.starts_with(&prefix)) {
             changed.push((package, directory));
         }
     }
@@ -176,4 +179,27 @@ fn file_issue(
     );
     gh.create_issue(&title, &body)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_product;
+
+    #[test]
+    fn product_selection_excludes_harness_and_fake_crates() {
+        for name in ["ap", "vmm", "share", "agentfile", "store", "compositor"] {
+            assert!(is_product(name), "{name} should be a product crate");
+        }
+        for name in [
+            "fuzz",
+            "t1",
+            "t2",
+            "xtask",
+            "fake-harness",
+            "fake-upstream",
+            "fake-vm",
+        ] {
+            assert!(!is_product(name), "{name} should not be a product crate");
+        }
+    }
 }

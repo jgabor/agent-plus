@@ -3,7 +3,8 @@
 use crate::lock::Hold;
 use crate::workspace::{self, Package, no_cargo};
 use crate::{
-    Problem, Verdict, accepts, base, bench, floors, ledger, lock, nightly, score, spec, testrun,
+    Problem, Verdict, accepts, base, bench, floors, ledger, lock, mutation, nightly, score, spec,
+    testrun,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,9 @@ const CHECKS: &[Check] = &[
 
 /// The target that `lint-macos` checks.
 const MACOS: &str = "aarch64-apple-darwin";
+
+/// The package that holds the T1 checks.
+const T1_PACKAGE: &str = "t1";
 
 /// The package that holds the T2 checks.
 pub const T2_PACKAGE: &str = "t2";
@@ -308,6 +312,31 @@ fn pins_hold(
     Ok(held != Some(false))
 }
 
+/// Every path that differs from `commit` in the working tree, plus untracked
+/// non-ignored paths, alongside the set of those that are untracked.
+fn changed_paths(root: &Path, commit: &str) -> Result<(Vec<String>, HashSet<String>), Problem> {
+    let diffed = base::git_text(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
+    )?;
+    let untracked = base::git_text(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut untracked_set = HashSet::new();
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    for path in diffed.split('\0').filter(|p| !p.is_empty()) {
+        if seen.insert(path) {
+            paths.push(path.to_string());
+        }
+    }
+    for path in untracked.split('\0').filter(|p| !p.is_empty()) {
+        untracked_set.insert(path.to_string());
+        if seen.insert(path) {
+            paths.push(path.to_string());
+        }
+    }
+    Ok((paths, untracked_set))
+}
+
 /// Whether the tree, with its untracked files, differs from its base on an
 /// adapter path, a file or a directory that ends in `/`. A tree with no base,
 /// or one that differs from it only in the ledger, where an earlier attempt at
@@ -316,15 +345,11 @@ fn needs_t2(root: &Path) -> Result<bool, Problem> {
     let Some(commit) = base::find(root)? else {
         return Ok(true);
     };
-    let changed = base::git_text(
-        root,
-        &["diff", "--name-only", "--no-renames", "-z", &commit, "--"],
-    )?;
-    let untracked = base::git_text(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut paths = changed
-        .split('\0')
-        .chain(untracked.split('\0'))
-        .filter(|path| !path.is_empty() && !path.starts_with(&format!("{}/", ledger::DIRECTORY)))
+    let (paths, _) = changed_paths(root, &commit)?;
+    let ledger_prefix = format!("{}/", ledger::DIRECTORY);
+    let mut paths = paths
+        .iter()
+        .filter(|path| !path.starts_with(&ledger_prefix))
         .peekable();
     let unchanged = paths.peek().is_none();
     Ok(unchanged || paths.any(|path| accepts::covers(&ADAPTER_PATHS, path)))
@@ -347,7 +372,335 @@ fn compare_with_base(
             "hills: the spec count is level with the base's at {floor}, so the PR body needs a `Hill: none, <reason>` line unless the journey or a budget rises"
         );
     }
+    for warning in mutated_without_local_tests(root, &commit)? {
+        eprintln!("mutation: {warning}");
+    }
     Ok(())
+}
+
+/// Warnings for mutated product crates whose non-test `src/` code changed
+/// relative to `commit` while tests changed in `t1` or `t2` with no test
+/// change in the crate itself.
+fn mutated_without_local_tests(root: &Path, commit: &str) -> Result<Vec<String>, Problem> {
+    let (paths, untracked) = changed_paths(root, commit)?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let packages = workspace::packages(root)?;
+    let mut by_package: BTreeMap<usize, Vec<(&str, &str)>> = BTreeMap::new();
+    for path in &paths {
+        let Some((index, rel)) = owner_package(&packages, root, path) else {
+            continue;
+        };
+        let name = packages[index].name.as_str();
+        if name != T1_PACKAGE && name != T2_PACKAGE && !mutation::is_product(name) {
+            continue;
+        }
+        if (rel.starts_with("src/") || rel.starts_with("tests/")) && rel.ends_with(".rs") {
+            by_package
+                .entry(index)
+                .or_default()
+                .push((path.as_str(), rel));
+        }
+    }
+    let mut t1_changed = false;
+    let mut t2_changed = false;
+    for (&index, changed) in &by_package {
+        let package = &packages[index];
+        if matches!(package.name.as_str(), T1_PACKAGE | T2_PACKAGE) {
+            let (_, test_changed) =
+                inspect_package_changes(root, commit, package, changed, &untracked, false)?;
+            if package.name == T1_PACKAGE {
+                t1_changed = test_changed;
+            } else {
+                t2_changed = test_changed;
+            }
+        }
+    }
+    if !t1_changed && !t2_changed {
+        return Ok(Vec::new());
+    }
+    let mut warned = Vec::new();
+    for (index, changed) in by_package {
+        let package = &packages[index];
+        if package.name == T1_PACKAGE || package.name == T2_PACKAGE {
+            continue;
+        }
+        let (src_code_changed, test_changed) =
+            inspect_package_changes(root, commit, package, &changed, &untracked, true)?;
+        if src_code_changed && !test_changed {
+            warned.push(package.name.as_str());
+        }
+    }
+    if warned.is_empty() {
+        return Ok(Vec::new());
+    }
+    warned.sort();
+    let tier = match (t1_changed, t2_changed) {
+        (true, true) => "`t1` and `t2`",
+        (true, false) => "`t1`",
+        (false, true) => "`t2`",
+        (false, false) => unreachable!(),
+    };
+    Ok(warned
+        .into_iter()
+        .map(|name| {
+            format!(
+                "warning: `{name}` changes `src/` with tests changed in {tier} and none in `{name}`; add a local test so nightly `cargo mutants -p {name}` covers it"
+            )
+        })
+        .collect())
+}
+
+/// The most specific workspace package owning `path`, with `path` relative to
+/// that package's directory.
+fn owner_package<'a>(packages: &[Package], root: &Path, path: &'a str) -> Option<(usize, &'a str)> {
+    packages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, package)| path_in_package(package, root, path).map(|rel| (index, rel)))
+        .min_by_key(|(_, rel)| rel.len())
+}
+
+fn path_in_package<'a>(package: &Package, root: &Path, path: &'a str) -> Option<&'a str> {
+    let dir = package.directory.strip_prefix(root).ok()?;
+    let dir = dir.to_string_lossy();
+    if dir.is_empty() {
+        Some(path)
+    } else {
+        path.strip_prefix(dir.as_ref())?.strip_prefix('/')
+    }
+}
+
+/// Returns `(src_code_changed, test_changed)` for `package` given its changed
+/// `.rs` paths under `src/` and `tests/`. When `check_code` is false, only
+/// `test_changed` is computed.
+fn inspect_package_changes(
+    root: &Path,
+    commit: &str,
+    package: &Package,
+    changed: &[(&str, &str)],
+    untracked: &HashSet<String>,
+    check_code: bool,
+) -> Result<(bool, bool), Problem> {
+    let mut src_code_changed = false;
+    let mut test_changed = false;
+    for &(path, rel) in changed {
+        if rel.starts_with("tests/") && root.join(path).is_file() {
+            test_changed = true;
+            break;
+        }
+    }
+    if test_changed {
+        return Ok((false, true));
+    }
+    let src_changed: Vec<&str> = changed
+        .iter()
+        .filter(|&&(_, rel)| rel.starts_with("src/"))
+        .map(|&(path, _)| path)
+        .collect();
+    if src_changed.is_empty() {
+        return Ok((false, false));
+    }
+    let src_dir = package.directory.join("src");
+    let mut tokenized = Vec::new();
+    if src_dir.is_dir() {
+        for file in score::rust_files(&src_dir)? {
+            let source = fs::read_to_string(&file)
+                .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
+            tokenized.push((file, tokenize(&source)));
+        }
+    }
+    let (_, test_files) = classify_files(&package.directory, &tokenized);
+    let spans_by_path: HashMap<PathBuf, LineSpans> = tokenized
+        .into_iter()
+        .map(|(file, tokens)| {
+            let is_test_file = test_files.contains(&file);
+            let spans = file_line_spans(&tokens, is_test_file);
+            (file, spans)
+        })
+        .collect();
+
+    for path in src_changed {
+        let full = root.join(path);
+        let new_spans = spans_by_path.get(&full);
+        if untracked.contains(path) {
+            if let Some(spans) = new_spans {
+                if check_code && !spans.code.is_empty() {
+                    src_code_changed = true;
+                }
+                if !spans.test.is_empty() {
+                    test_changed = true;
+                }
+            }
+            if test_changed {
+                return Ok((src_code_changed, true));
+            }
+            continue;
+        }
+        let diff = base::git_text(
+            root,
+            &[
+                "diff",
+                "-U0",
+                "--no-renames",
+                "--no-ext-diff",
+                commit,
+                "--",
+                path,
+            ],
+        )?;
+        let hunks = parse_diff_hunks(&diff);
+        if let Some(spans) = new_spans {
+            for &(start, end) in &hunks.new {
+                if check_code && spans.overlaps_code(start, end) {
+                    src_code_changed = true;
+                }
+                if spans.overlaps_test(start, end) {
+                    test_changed = true;
+                }
+            }
+        }
+        if check_code && !src_code_changed && !hunks.old.is_empty() {
+            let base_source = base::git_text(root, &["show", &format!("{commit}:{path}")])?;
+            let old_spans = file_line_spans(&tokenize(&base_source), test_files.contains(&full));
+            if hunks
+                .old
+                .iter()
+                .any(|&(start, end)| old_spans.overlaps_code(start, end))
+            {
+                src_code_changed = true;
+            }
+        }
+        if test_changed {
+            return Ok((src_code_changed, true));
+        }
+    }
+    Ok((src_code_changed, test_changed))
+}
+
+type LineRange = (usize, usize);
+
+#[derive(Default)]
+struct LineSpans {
+    code: Vec<LineRange>,
+    test: Vec<LineRange>,
+}
+
+impl LineSpans {
+    fn overlaps_code(&self, start: usize, end: usize) -> bool {
+        overlaps(&self.code, start, end)
+    }
+
+    fn overlaps_test(&self, start: usize, end: usize) -> bool {
+        overlaps(&self.test, start, end)
+    }
+}
+
+fn overlaps(ranges: &[LineRange], start: usize, end: usize) -> bool {
+    ranges.iter().any(|&(a, b)| a <= end && start <= b)
+}
+
+fn file_line_spans(tokens: &[Token], is_test_file: bool) -> LineSpans {
+    if is_test_file || has_file_test_cfg(tokens) {
+        return if tokens.is_empty() {
+            LineSpans::default()
+        } else {
+            LineSpans {
+                code: Vec::new(),
+                test: vec![(1, usize::MAX)],
+            }
+        };
+    }
+    let mut out = LineSpans::default();
+    collect_line_spans(tokens, &mut out);
+    out
+}
+
+/// Partition top-level and inline-module items into non-test `code` line spans
+/// and `test` (`#[test]` / `#[cfg(test)]`) line spans.
+fn collect_line_spans(tokens: &[Token], out: &mut LineSpans) {
+    if has_file_test_cfg(tokens) {
+        if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
+            out.test.push((first.line, last.line));
+        }
+        return;
+    }
+    let mut at = 0;
+    while at < tokens.len() {
+        if let Some((true, _, next)) = parse_attr(tokens, at) {
+            at = next;
+            continue;
+        }
+        let (flags, item_start) = collect_outer_attrs(tokens, at);
+        let item_test = flags.is_test || flags.is_test_cfg;
+        let after_vis = skip_visibility(tokens, item_start);
+        if !item_test
+            && tokens.get(after_vis).is_some_and(|t| t.is_ident("mod"))
+            && matches!(
+                tokens.get(after_vis + 1).map(|t| &t.kind),
+                Some(TokenKind::Ident(_))
+            )
+            && tokens.get(after_vis + 2).is_some_and(|t| t.is_punct('{'))
+        {
+            let close = matching_delim(tokens, after_vis + 2, '{', '}');
+            let body = &tokens[after_vis + 3..close.min(tokens.len())];
+            collect_line_spans(body, out);
+            at = (close + 1).min(tokens.len()).max(at + 1);
+            continue;
+        }
+        let end = skip_item_or_stmt(tokens, item_start)
+            .min(tokens.len())
+            .max(at + 1);
+        let span = (tokens[at].line, tokens[end - 1].line);
+        if item_test {
+            out.test.push(span);
+        } else {
+            out.code.push(span);
+        }
+        at = end;
+    }
+}
+
+struct DiffHunks {
+    old: Vec<LineRange>,
+    new: Vec<LineRange>,
+}
+
+/// Parses unified diff hunk headers (`@@ -a[,b] +c[,d] @@`) into 1-based
+/// inclusive `(start, end)` line ranges on the old and new sides.
+fn parse_diff_hunks(diff: &str) -> DiffHunks {
+    let mut old = Vec::new();
+    let mut new = Vec::new();
+    for line in diff.lines() {
+        let Some(rest) = line.strip_prefix("@@ -") else {
+            continue;
+        };
+        let Some((header, _)) = rest.split_once(" @@") else {
+            continue;
+        };
+        let Some((old_part, new_part)) = header.split_once(" +") else {
+            continue;
+        };
+        if let Some(range) = parse_hunk_range(old_part) {
+            old.push(range);
+        }
+        if let Some(range) = parse_hunk_range(new_part) {
+            new.push(range);
+        }
+    }
+    DiffHunks { old, new }
+}
+
+fn parse_hunk_range(part: &str) -> Option<LineRange> {
+    let (start, count) = match part.split_once(',') {
+        Some((start, count)) => (start.parse::<usize>().ok()?, count.parse::<usize>().ok()?),
+        None => (part.parse::<usize>().ok()?, 1),
+    };
+    if count == 0 || start == 0 {
+        return None;
+    }
+    Some((start, start.saturating_add(count - 1)))
 }
 
 /// Compares a tree's `score` with the commit `below` it, whose spec count is
@@ -1330,18 +1683,26 @@ fn collect_outer_attrs(tokens: &[Token], mut at: usize) -> (AttrFlags, usize) {
     (flags, at)
 }
 
-fn has_file_linux_cfg(tokens: &[Token]) -> bool {
+fn has_file_cfg(tokens: &[Token], pred: fn(&[Token]) -> bool) -> bool {
     let mut at = 0;
     while let Some((is_inner, inside, next)) = parse_attr(tokens, at) {
         if !is_inner {
             break;
         }
-        if cfg_args(inside).is_some_and(is_linux_only_cfg) {
+        if cfg_args(inside).is_some_and(pred) {
             return true;
         }
         at = next;
     }
     false
+}
+
+fn has_file_linux_cfg(tokens: &[Token]) -> bool {
+    has_file_cfg(tokens, is_linux_only_cfg)
+}
+
+fn has_file_test_cfg(tokens: &[Token]) -> bool {
+    has_file_cfg(tokens, is_test_cfg)
 }
 
 fn is_test_attr(inside: &[Token]) -> bool {
@@ -2492,5 +2853,81 @@ CODE5 in a fence, [no](x4.md).
         assert!(linux_files.contains(Path::new("/pkg/tests/api.rs")));
         assert!(!linux_files.contains(Path::new("/pkg/tests/common/mod.rs")));
         assert!(test_files.contains(Path::new("/pkg/src/extra.rs")));
+    }
+
+    #[test]
+    fn diff_hunks_parse_edits_insertions_and_deletions() {
+        let diff = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2 +2 @@ fn answer()
+-    42
++    43
+@@ -5,0 +6,3 @@
++fn added() {}
+@@ -10,2 +12,0 @@
+-fn removed() {}
+@@ -15,3 +15,4 @@
+-@@ -99 +99 @@
++@@ -100 +100 @@
+";
+        let hunks = parse_diff_hunks(diff);
+        assert_eq!(hunks.old, [(2, 2), (10, 11), (15, 17)]);
+        assert_eq!(hunks.new, [(2, 2), (6, 8), (15, 18)]);
+    }
+
+    #[test]
+    fn line_spans_separate_library_code_from_inline_and_file_tests() {
+        let source = "\
+pub fn answer() -> u32 {
+    42
+}
+
+// comment between items
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn checks() {}
+}
+
+mod inner {
+    pub fn helper() {}
+
+    #[cfg(all(test, target_os = \"linux\"))]
+    mod linux_tests {
+        #[test]
+        fn only_linux() {}
+    }
+}
+
+#[test]
+fn top_level_test() {}
+
+#[cfg(test)]
+mod external;
+";
+        let spans = file_line_spans(&tokenize(source), false);
+        assert!(spans.overlaps_code(1, 3));
+        assert!(!spans.overlaps_test(1, 3));
+        // Comment and blank lines between items belong to neither span.
+        assert!(!spans.overlaps_code(4, 6));
+        assert!(!spans.overlaps_test(4, 6));
+        assert!(spans.overlaps_test(7, 11));
+        assert!(!spans.overlaps_code(7, 11));
+        assert!(spans.overlaps_code(14, 14));
+        assert!(spans.overlaps_test(16, 20));
+        assert!(spans.overlaps_test(23, 24));
+        assert!(spans.overlaps_test(26, 27));
+        assert!(!spans.overlaps_code(26, 27));
+
+        let file_cfg = file_line_spans(&tokenize("#![cfg(test)]\nfn helper() {}\n"), false);
+        assert!(file_cfg.code.is_empty());
+        assert!(file_cfg.overlaps_test(2, 2));
+
+        let external = file_line_spans(&tokenize("fn helper() {}\n"), true);
+        assert!(external.code.is_empty());
+        assert!(external.overlaps_test(1, 1));
     }
 }

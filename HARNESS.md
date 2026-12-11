@@ -1293,8 +1293,10 @@ to be staged: teach the reader first, and change the file in a later PR.
 
 1. `merge` refuses a PR unless its issue has `auto:merge`. All three commands
    refuse a PR that comes from a fork, doesn't close exactly one issue, doesn't
-   target `main`, or has changes requested. `merge` and `prepare` refuse a
-   thread that doesn't hold the issue's live claim.
+   target `main`, has changes requested, or has a body that leaks `to11y`
+   usage figures, subscription plan names, or quota reset times or durations.
+   `merge` and `prepare` refuse a thread that doesn't hold the issue's live
+   claim.
    `merge` and `prepare` then fetch `main` and the branch into refs of their
    own, with no tags and no maintenance, so that the fetch takes no lock the
    merge in the slot needs. They compare `main` with the tree that merging the

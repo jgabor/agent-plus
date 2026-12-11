@@ -408,3 +408,130 @@ fn a_record_commit_that_changes_more_is_not_merged() {
         )
     );
 }
+
+/// Runs `args` while `merge.lock` is held, failing at once if the command
+/// reaches the wait for the merge slot instead of refusing first.
+fn refused_before_the_slot(repo: &Repo, args: &[&str]) -> Output {
+    let _held = repo.hold("merge.lock");
+    let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+    command.args(args);
+    let mut child = piped(&mut command);
+    let mut out_pipe = child.stdout.take().unwrap();
+    let out_reader = thread::spawn(move || {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut out_pipe, &mut out).unwrap();
+        out
+    });
+    let mut err_reader = BufReader::new(child.stderr.take().unwrap());
+    let mut err = Vec::new();
+    let mut line = String::new();
+    while err_reader.read_line(&mut line).unwrap() > 0 {
+        if line.contains("waits for the merge slot") {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_reader.join();
+            panic!("{args:?} waited for the merge slot instead of refusing first:\n{line}");
+        }
+        err.extend_from_slice(line.as_bytes());
+        line.clear();
+    }
+    let status = child.wait().unwrap();
+    let stdout = out_reader.join().unwrap();
+    Output {
+        status,
+        stdout,
+        stderr: err,
+    }
+}
+
+#[test]
+fn a_pr_body_that_leaks_to11y_details_is_refused_before_the_slot() {
+    let cases = [
+        (
+            "Closes #7.\n\nHill: none, tooling.\n\n## Review\nDroid was skipped (97% used).\n",
+            "usage figure",
+            "97%",
+        ),
+        (
+            "Closes #7.\n\nHill: none, tooling.\n\n## Review\n{\"used_pct\": 98}\n",
+            "usage figure",
+            "98",
+        ),
+        (
+            "Closes #7.\n\nHill: none, tooling.\n\n## Review\nReviewed on Claude Max.\n",
+            "subscription plan",
+            "Claude Max",
+        ),
+        (
+            "Closes #7.\n\nHill: none, tooling.\n\n## Review\nAntigravity failed: Your quota will reset after 12h34m56s.\n",
+            "reset time",
+            "12h34m56s",
+        ),
+        (
+            "Closes #7.\n\nHill: none, tooling.\n\n## Review\nDroid is blocked until Monday 12:10.\n",
+            "reset time",
+            "12:10",
+        ),
+        (
+            "Closes #7.\n\nHill: none, tooling.\n\n## Review\n\"resets_at\": \"2026-12-12T14:00:00Z\"\n",
+            "reset time",
+            "2026-12-12",
+        ),
+    ];
+    let repo = Repo::new("to11y-leaks");
+    for (body, expected, leaked) in cases {
+        repo.set_pr(&Pr {
+            body,
+            ..Pr::default()
+        });
+        for command in ["merge", "prepare"] {
+            repo.forget_calls();
+            let output = refused_before_the_slot(&repo, &[command, "9"]);
+            assert_refused(&repo, &output, expected);
+            assert!(
+                !stderr(&output).contains(leaked),
+                "refusal echoed `{leaked}`: {}",
+                stderr(&output)
+            );
+            assert!(
+                !repo.calls().contains("git fetch"),
+                "{command} fetched before refusing: {}",
+                repo.calls()
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_body_with_normal_review_skip_notes_passes() {
+    let body = "\
+## Problem
+Fix `ap reset` and plan mode on the desktop tier.
+
+## Change
+Keep the band at 10% or 5 ms, and ensure a stuck request is reset at the guest's next exit.
+
+<details>
+<summary>Proof and review</summary>
+
+## Review
+Droid was skipped as blocked, because `to11y` showed its standard scope blocked.
+Antigravity's reading was stale, so it was asked, and the call failed with
+\"Individual quota reached. Please upgrade your subscription to increase your limits.\"
+Claude Code (`claude-opus-5-5`, effort high) reviewed.
+
+</details>
+
+Closes #7.
+
+Hill: none, tooling.
+";
+    let repo = Repo::new("review-skip-notes");
+    repo.set_pr(&Pr {
+        body,
+        ..Pr::default()
+    });
+    assert_prepared(&repo, &repo.prepare());
+    assert_merged(&repo, &repo.merge());
+}

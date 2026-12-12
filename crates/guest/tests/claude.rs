@@ -19,8 +19,8 @@ fn to_claude(name: &str) -> Vec<Value> {
     driven::to_harness("claude", name)
 }
 
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
-// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | What the model's provider sends of it |
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
 // spec(ap acp): Claude Code reports a subagent's tool calls, and not its text or its reasoning.
 #[test]
 fn the_agents_text_and_its_reasoning_become_chunks() {
@@ -58,8 +58,8 @@ fn the_agents_text_and_its_reasoning_become_chunks() {
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
-// spec(ap acp): Claude Code and Codex report the agent's text, a tool call's start, and its result.
-// spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends |
+// spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+// spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
 // spec(ap acp): Claude Code reports a subagent's tool calls, and not its text or its reasoning.
 #[test]
 fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
@@ -93,7 +93,7 @@ fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
     );
 }
 
-// spec(ap acp): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `edit`, `write`, and `patch` |
+// spec(ap acp): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit`, `write`, and `patch` |
 // spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
 #[test]
 fn edit_write_and_notebook_edit_give_a_diff_of_the_file_they_changed() {
@@ -145,9 +145,9 @@ fn edit_write_and_notebook_edit_give_a_diff_of_the_file_they_changed() {
     assert_eq!(sed.unwrap().content, []);
 }
 
-// spec(ap acp): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
-// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on.
-// spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else.
+// spec(ap acp): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity, whose turn ends there.
+// spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else, unless the harness writes it as text in the turn.
 // spec(ap acp): Such questions include those of Claude Code's `AskUserQuestion` tool and Codex's `request_user_input` tool, and an MCP server's form with fields to fill in, or a link it asks you to open.
 #[test]
 fn each_answer_to_a_question_reaches_claude_code() {
@@ -219,7 +219,7 @@ fn each_answer_to_a_question_reaches_claude_code() {
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
-// spec(ap acp): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
+// spec(ap acp): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
 // spec(ap acp): When the harness ends a turn with an error and goes on running, `session/prompt` answers with an error that holds the harness's message, and the session takes the next prompt.
 #[test]
 fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
@@ -243,8 +243,8 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
     assert_eq!(interrupts, 1);
 }
 
-// spec(ap acp): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing |
-// spec(ap acp): Each entry of a plan has the `priority` `medium`, because neither harness gives one.
+// spec(ap acp): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
+// spec(ap acp): Each entry of a plan has the `priority` `medium`, because no harness gives one.
 #[test]
 fn todo_write_task_create_and_task_update_make_a_plan() {
     let sent = golden("plans");

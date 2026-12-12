@@ -3491,7 +3491,7 @@ mod tests {
         }
     }
 
-    // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+    // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
     #[test]
     fn a_run_points_claude_code_at_the_mcp_file_of_an_agent_with_servers() {
         let pointer = ["--mcp-config", "/etc/ap/mcp.json"];

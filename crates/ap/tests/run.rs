@@ -1121,7 +1121,7 @@ fn an_agentfile_can_t_name_a_secret_s_command() {
     );
 }
 
-// spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code and `CODEX_API_KEY` for Codex, the way it reads any [secret](#secret).
+// spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 // spec(AUTH): **`AUTH key`** uses the harness's API key.
 #[cfg(target_os = "linux")]
 #[test]

@@ -716,7 +716,7 @@ fn a_prompt_s_text_links_and_files_reach_the_harness_as_text() {
 /// without asking, and asks before it runs a command.
 const EDITING: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nMODE edit\n";
 
-// spec(MODE): In a session (see [ap api](#ap-api)), the adapter sets the mode as it does for any run, and what the harness would ask you in its own interface, it asks the client (see [Questions](#questions)).
+// spec(MODE): In a session (see [ap api](#ap-api)), the adapter sets the mode as the table says, and what the harness would ask you in its own interface, it asks the client (see [Questions](#questions)), unless `ap` answers it itself.
 // spec(Questions): Three questions reach the client as ACP's `session/request_permission`.
 // spec(Questions): | A request by the harness under [`MODE`](#mode) | When the harness asks |
 // spec(Questions): A harness's request names the harness's own tool call.

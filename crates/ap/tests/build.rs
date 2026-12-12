@@ -641,7 +641,7 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./b"]);
 }
 
-// spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from `MODE` for Claude Code and `PLUGIN` for Codex.
+// spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from other instructions where the harness needs them, such as `MODE` for Claude Code and `PLUGIN` for Codex.
 #[test]
 fn the_last_layer_holds_the_configuration_the_adapter_renders() {
     use ap::adapter::{claude, codex};
@@ -1718,7 +1718,7 @@ impl Settling {
 
 // spec(Build): **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile.
 // spec(AGENT): Channels resolve to an exact version at build time and are recorded in the lockfile.
-// spec(AGENT): `ap` downloads it from Anthropic on your machine during the build, verifies it against the lockfile, and never redistributes it.
+// spec(AGENT): `ap` downloads each from its vendor on your machine during the build, verifies it against the lockfile, and never redistributes it.
 #[test]
 fn claude_stable_resolves_downloads_and_writes_the_lock() {
     let digest = common::digest(common::HARNESS);
@@ -5749,7 +5749,7 @@ const NOTES_PLUGINS_MCP: &str = r#"{
 // spec(MCP): `ap build` captures the source's directory.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
-// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 #[test]
 fn a_local_mcp_source_registers_its_servers_for_claude_code() {
     let scratch = Scratch::new("mcp-local-claude");
@@ -5797,7 +5797,7 @@ fn a_local_mcp_source_registers_its_servers_for_claude_code() {
 // spec(MCP): `ap build` captures the source's directory.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
-// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 #[test]
 fn a_local_mcp_source_registers_its_servers_for_codex() {
     let scratch = Scratch::new("mcp-local-codex");
@@ -5886,7 +5886,7 @@ fn an_agent_without_mcp_lines_has_no_mcp_file() {
     }
 }
 
-// spec(MCP): A source with both files is read from the one native to the target harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
+// spec(MCP): A source with both files is read from `.mcp.json` for `claude`, and from `mcp.json`, Agent Plugins 1.0's file, for any other harness.
 #[test]
 fn a_source_with_both_files_is_read_from_the_targets_own() {
     let plugins = NOTES_PLUGINS_MCP.replace("\"notes\"", "\"plugins\"");
@@ -6140,7 +6140,7 @@ const FILES_MCP: &str = r#"{"mcpServers": {
     "env": {"DATA": "${CLAUDE_PLUGIN_ROOT}/data"}}
 }}"#;
 
-// spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on both harnesses, as it names a plugin's directory in Claude Code.
+// spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on every harness, as it names a plugin's directory in Claude Code.
 // spec(MCP): An argument that is a relative path to a file in the source's directory names that file, as in `"args": ["./dist/index.js"]`.
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
 #[test]
@@ -6250,7 +6250,7 @@ fn below(dir: &str, at: &str) -> String {
     }
 }
 
-// spec(MCP): A stdio server's relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a directory in the source's directory, and the server starts there on both harnesses.
+// spec(MCP): A stdio server's relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a directory in the source's directory, and the server starts there on every harness.
 // spec(MCP): Claude Code ignores a `cwd` in its configuration, so the adapter starts such a server through `/bin/sh`, which changes to the directory first.
 #[test]
 fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
@@ -6374,7 +6374,7 @@ const MORE_MCP: &str = r#"{
 // spec(MCP): So moving the line keeps the directory, and another source gets another one.
 // spec(MCP): `ap build` makes the directory, empty, in the image, and the agent owns it.
 // spec(MCP): It is in the agent's home, so `PERSIST home` keeps what the servers write there, through a rebuild too.
-// spec(MCP): `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that directory on both harnesses, and the adapter sets `PLUGIN_DATA` to it in the server's environment.
+// spec(MCP): `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that directory on every harness, and the adapter sets `PLUGIN_DATA` to it in the server's environment.
 // spec(MCP): `ap build` makes a `cwd` in it too.
 #[test]
 fn an_mcp_server_gets_a_plugin_data_directory() {
@@ -6624,7 +6624,7 @@ fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> Stri
 
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
-// spec(PLUGIN): For Claude Code and Codex, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]

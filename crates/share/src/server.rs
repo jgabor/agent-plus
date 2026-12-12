@@ -260,64 +260,129 @@ fn holds(directory: BorrowedFd, name: &CStr) -> bool {
     !matches!(found, Err(error) if error.raw_os_error() == Some(libc::ENOENT))
 }
 
-/// Which of the entries git finds a bare repository by `directory` holds,
-/// folded, or `None` if it can't be listed.
-fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<String>> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
-    let fd = sys::open_beneath(directory, c".", flags).ok()?;
-    let mut names = BTreeSet::new();
-    let mut raw = vec![0; MAX_READ];
+/// Calls `visit` for each entry name in `directory`, up to `batches`
+/// `getdents64` reads of `chunk` bytes (or until EOF when `batches` is
+/// `None`), stopping early on `ControlFlow::Break`. Returns `None` if
+/// `directory` can't be read.
+fn visit_entries<T>(
+    directory: BorrowedFd,
+    chunk: usize,
+    batches: Option<usize>,
+    mut visit: impl FnMut(&CStr) -> std::ops::ControlFlow<T>,
+) -> Option<Option<T>> {
+    let mut raw = vec![0; chunk];
     let mut offset = 0;
-    loop {
-        let len = sys::read_directory(fd.as_fd(), &mut raw, offset).ok()?;
+    for batch in 0.. {
+        if batches.is_some_and(|limit| batch >= limit) {
+            return Some(None);
+        }
+        let len = sys::read_directory(directory, &mut raw, offset).ok()?;
         if len == 0 {
-            return Some(names);
+            return Some(None);
         }
         let mut at = 0;
         // `struct linux_dirent64`: inode, offset, record length, type, name.
         while at + 19 < len {
             offset = u64_at(&raw, at + 8)?;
             let record = usize::from(u16::from_le_bytes([raw[at + 16], raw[at + 17]]));
-            let name = raw.get(at + 19..at + record)?;
+            let name = (record > 19)
+                .then(|| raw.get(at + 19..at + record))
+                .flatten()?;
             let name = CStr::from_bytes_until_nul(name).ok()?;
-            let name = fold(name.to_bytes()).unwrap_or_default();
-            if BARE.contains(&name.as_str()) {
-                names.insert(name);
+            if let std::ops::ControlFlow::Break(found) = visit(name) {
+                return Some(Some(found));
             }
             at += record;
+        }
+    }
+    Some(None)
+}
+
+/// Which of the entries git finds a bare repository by `directory` holds,
+/// folded, or `None` if it can't be listed.
+fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<String>> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    let fd = sys::open_beneath(directory, c".", flags).ok()?;
+    let mut names = BTreeSet::new();
+    visit_entries(fd.as_fd(), MAX_READ, None, |name| {
+        let name = fold(name.to_bytes()).unwrap_or_default();
+        if BARE.contains(&name.as_str()) {
+            names.insert(name);
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    })?;
+    Some(names)
+}
+
+/// Appends `name` as a case-insensitive filesystem compares it: Unicode
+/// lowercase, the characters that fold to ASCII letters or sequences of
+/// them, and without Unicode `Default_Ignorable_Code_Point`s that HFS+,
+/// APFS, and Linux casefold ignore.
+fn fold_str(name: &str, out: &mut Vec<u8>) {
+    let mut utf8 = [0; 4];
+    for c in name.chars() {
+        match c {
+            // Unicode `Default_Ignorable_Code_Point` ranges.
+            '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}' => {}
+            // The Kelvin sign, the long s, sharp s, and final sigma.
+            '\u{212a}' => out.push(b'k'),
+            '\u{017f}' => out.push(b's'),
+            '\u{00df}' | '\u{1e9e}' => out.extend_from_slice(b"ss"),
+            '\u{03c2}' => out.extend_from_slice("\u{03c3}".as_bytes()),
+            // Ligatures that fold to more than one letter.
+            '\u{fb00}' => out.extend_from_slice(b"ff"),
+            '\u{fb01}' => out.extend_from_slice(b"fi"),
+            '\u{fb02}' => out.extend_from_slice(b"fl"),
+            '\u{fb03}' => out.extend_from_slice(b"ffi"),
+            '\u{fb04}' => out.extend_from_slice(b"ffl"),
+            '\u{fb05}' | '\u{fb06}' => out.extend_from_slice(b"st"),
+            c => {
+                for lower in c.to_lowercase() {
+                    out.extend_from_slice(lower.encode_utf8(&mut utf8).as_bytes());
+                }
+            }
         }
     }
 }
 
 /// A name as a case-insensitive filesystem compares it, as far as the names
-/// protected here go: ASCII letters in lowercase, the non-ASCII letters that
-/// fold to them, without the code points that HFS+ ignores, as git knows
-/// them, and without trailing dots, which vfat and exFAT ignore. `None` for
-/// a name that isn't UTF-8, which is none of them.
+/// protected here go, without trailing dots, which vfat and exFAT ignore.
+/// `None` for a name that isn't UTF-8, which is none of them.
 fn fold(name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(name).ok()?;
-    let mut folded = String::with_capacity(name.len());
-    for c in name.chars() {
-        match c {
-            '\u{200c}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{206a}'..='\u{206f}'
-            | '\u{feff}' => {}
-            // The Kelvin sign, and the long s.
-            '\u{212a}' => folded.push('k'),
-            '\u{17f}' => folded.push('s'),
-            // Ligatures that fold to more than one letter.
-            '\u{fb00}' => folded.push_str("ff"),
-            '\u{fb01}' => folded.push_str("fi"),
-            '\u{fb02}' => folded.push_str("fl"),
-            '\u{fb03}' => folded.push_str("ffi"),
-            '\u{fb04}' => folded.push_str("ffl"),
-            '\u{fb05}' | '\u{fb06}' => folded.push_str("st"),
-            c => folded.push(c.to_ascii_lowercase()),
-        }
+    let mut out = Vec::with_capacity(name.len());
+    fold_str(name, &mut out);
+    while out.last() == Some(&b'.') {
+        out.pop();
     }
-    folded.truncate(folded.trim_end_matches('.').len());
-    Some(folded)
+    String::from_utf8(out).ok()
+}
+
+/// `name` folded for case-insensitive comparison, keeping any non-UTF-8
+/// bytes as they are.
+fn fold_bytes(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    for chunk in name.utf8_chunks() {
+        fold_str(chunk.valid(), &mut out);
+        out.extend_from_slice(chunk.invalid());
+    }
+    out
 }
 
 /// A host file the guest has looked up.
@@ -1550,7 +1615,11 @@ impl Server {
                      mode,
                      rules: share,
                  }| {
-                    rules.push(rules::Rules::new(share));
+                    rules.push(rules::Rules::new(
+                        share,
+                        directory.as_fd(),
+                        file.as_deref(),
+                    )?);
                     match mode {
                         Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
                             "a copy-on-write file share is not built yet",

@@ -289,35 +289,61 @@ fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<String>> {
     }
 }
 
-/// A name as a case-insensitive filesystem compares it, as far as the names
-/// protected here go: ASCII letters in lowercase, the non-ASCII letters that
-/// fold to them, without the code points that HFS+ ignores, as git knows
-/// them, and without trailing dots, which vfat and exFAT ignore. `None` for
-/// a name that isn't UTF-8, which is none of them.
-fn fold(name: &[u8]) -> Option<String> {
-    let name = std::str::from_utf8(name).ok()?;
-    let mut folded = String::with_capacity(name.len());
+/// Appends `name` as a case-insensitive filesystem compares it: Unicode
+/// lowercase, the characters that fold to ASCII letters or sequences of
+/// them, and without code points that HFS+ and Linux casefold ignore.
+fn fold_str(name: &str, out: &mut Vec<u8>) {
+    let mut utf8 = [0; 4];
     for c in name.chars() {
         match c {
-            '\u{200c}'..='\u{200f}'
+            '\u{00ad}'
+            | '\u{200c}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{206a}'..='\u{206f}'
             | '\u{feff}' => {}
-            // The Kelvin sign, and the long s.
-            '\u{212a}' => folded.push('k'),
-            '\u{17f}' => folded.push('s'),
+            // The Kelvin sign, the long s, sharp s, and final sigma.
+            '\u{212a}' => out.push(b'k'),
+            '\u{017f}' => out.push(b's'),
+            '\u{00df}' | '\u{1e9e}' => out.extend_from_slice(b"ss"),
+            '\u{03c2}' => out.extend_from_slice("\u{03c3}".as_bytes()),
             // Ligatures that fold to more than one letter.
-            '\u{fb00}' => folded.push_str("ff"),
-            '\u{fb01}' => folded.push_str("fi"),
-            '\u{fb02}' => folded.push_str("fl"),
-            '\u{fb03}' => folded.push_str("ffi"),
-            '\u{fb04}' => folded.push_str("ffl"),
-            '\u{fb05}' | '\u{fb06}' => folded.push_str("st"),
-            c => folded.push(c.to_ascii_lowercase()),
+            '\u{fb00}' => out.extend_from_slice(b"ff"),
+            '\u{fb01}' => out.extend_from_slice(b"fi"),
+            '\u{fb02}' => out.extend_from_slice(b"fl"),
+            '\u{fb03}' => out.extend_from_slice(b"ffi"),
+            '\u{fb04}' => out.extend_from_slice(b"ffl"),
+            '\u{fb05}' | '\u{fb06}' => out.extend_from_slice(b"st"),
+            c => {
+                for lower in c.to_lowercase() {
+                    out.extend_from_slice(lower.encode_utf8(&mut utf8).as_bytes());
+                }
+            }
         }
     }
-    folded.truncate(folded.trim_end_matches('.').len());
-    Some(folded)
+}
+
+/// A name as a case-insensitive filesystem compares it, as far as the names
+/// protected here go, without trailing dots, which vfat and exFAT ignore.
+/// `None` for a name that isn't UTF-8, which is none of them.
+fn fold(name: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(name).ok()?;
+    let mut out = Vec::with_capacity(name.len());
+    fold_str(name, &mut out);
+    while out.last() == Some(&b'.') {
+        out.pop();
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `name` folded for case-insensitive comparison, keeping any non-UTF-8
+/// bytes as they are.
+fn fold_bytes(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    for chunk in name.utf8_chunks() {
+        fold_str(chunk.valid(), &mut out);
+        out.extend_from_slice(chunk.invalid());
+    }
+    out
 }
 
 /// A host file the guest has looked up.
@@ -1550,7 +1576,11 @@ impl Server {
                      mode,
                      rules: share,
                  }| {
-                    rules.push(rules::Rules::new(share));
+                    rules.push(rules::Rules::new(
+                        share,
+                        directory.as_fd(),
+                        file.as_deref(),
+                    )?);
                     match mode {
                         Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
                             "a copy-on-write file share is not built yet",

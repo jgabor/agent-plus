@@ -8,11 +8,229 @@ mod guest;
 
 use guest::*;
 use share::{Mode, Root, Rule};
-use std::ffi::CString;
+use std::env;
+use std::ffi::{CString, OsString};
 use std::fs::{self, File};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// The mode and mount directory for the casefold helper process.
+const CASEFOLD: &str = "AP_SHARE_PERMISSIONS_CASEFOLD";
+
+/// `FS_IOC_SETFLAGS` (`_IOW('f', 2, long)`) and `FS_CASEFOLD_FL`, from
+/// `<linux/fs.h>`.
+const FS_IOC_SETFLAGS: libc::c_long = 0x4008_6602;
+const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
+
+/// Helper process for tests that mount a `tmpfs` with `casefold` in an
+/// unprivileged user and mount namespace. Runs before the test harness so
+/// the process has one thread, which `unshare(CLONE_NEWUSER)` requires.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static CASEFOLD_PROCESS: extern "C" fn() = casefold_process;
+
+extern "C" fn casefold_process() {
+    guest::server_process(CASEFOLD, run_casefold);
+}
+
+fn mount_casefold_tmpfs(mount: &Path) {
+    user_namespace(libc::CLONE_NEWNS, (0, 0))().unwrap();
+    let target = CString::new(mount.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: all pointers are NUL-terminated C strings that outlive the call.
+    let mounted = unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            target.as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            c"casefold".as_ptr().cast(),
+        )
+    };
+    assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
+}
+
+fn make_casefold_dir(path: &Path) {
+    fs::create_dir(path).unwrap();
+    let dir = File::open(path).unwrap();
+    let mut flags = FS_CASEFOLD_FL;
+    // SAFETY: `FS_IOC_SETFLAGS` reads a `c_int` from `flags`.
+    let set = unsafe {
+        libc::syscall(
+            libc::SYS_ioctl,
+            dir.as_raw_fd(),
+            FS_IOC_SETFLAGS,
+            &raw mut flags,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+fn run_casefold(args: String) -> u8 {
+    let (mode, mount) = args.split_once('\n').unwrap();
+    let mount = Path::new(mount);
+    mount_casefold_tmpfs(mount);
+    match mode {
+        "confined" => serve_confined_casefold(mount),
+        "run" => {
+            check_casefold_shares(mount);
+            0
+        }
+        other => panic!("unexpected casefold mode {other}"),
+    }
+}
+
+fn serve_confined_casefold(mount: &Path) -> u8 {
+    let root = mount.join("ci");
+    make_casefold_dir(&root);
+    fs::write(root.join(".env"), "TOKEN=1").unwrap();
+    fs::write(root.join("caf\u{00e9}"), "coffee").unwrap();
+    fs::write(root.join("other.txt"), "other").unwrap();
+    let fd = File::open(&root).unwrap().into_raw_fd();
+    let args: Vec<OsString> = [
+        "rule",
+        "-read:3",
+        ".env",
+        "rule",
+        "-read:3",
+        "caf\u{00e9}",
+        "ro",
+        &fd.to_string(),
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    share::main(&args)
+}
+
+fn check_casefold_shares(mount: &Path) {
+    let root = mount.join("ci");
+    make_casefold_dir(&root);
+    for dir in [".husky", "secrets", "notes"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for (file, text) in [
+        (".env", "TOKEN=1"),
+        (".husky/pre-commit", "hook"),
+        (".husky/ok", "ok"),
+        ("secrets/key", "key"),
+        ("notes/a", "a"),
+        ("caf\u{00e9}", "coffee"),
+        ("other.txt", "other"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+
+    // All three share modes (`ro`, `rw`, `cow`) against the case-insensitive root.
+    for mode in 0..3 {
+        let pending = mount.join(format!("pending-{mode}"));
+        let share_root = match mode {
+            0 => direct(&root, Mode::ReadOnly),
+            1 => direct(&root, Mode::ReadWrite),
+            _ => cow_root(&root, &pending),
+        };
+        let rules = [
+            ("-read:3", ".env"),
+            ("-read:3", "caf\u{00e9}"),
+            ("-read:4", "SECRETS/KEY"),
+            ("-write:3", ".husky"),
+            ("+write:4", ".HUSKY/ok"),
+            ("-write:3", "missing.env"),
+            ("-write:4", "build/out"),
+            ("+read:3", "notes"),
+            ("-read:3", "NOTES"),
+        ];
+        let mut guest = ruled(share_root, &rules);
+        assert_eq!(guest.read_file(".ENV"), Err(EACCES), "mode {mode}");
+        assert_eq!(guest.read_file(".e\u{00ad}nv"), Err(EACCES), "mode {mode}");
+        // Reusing `.env`'s node by another spelling must not lift its rule.
+        let env = guest.walk(".env").unwrap();
+        let env_upper = guest.walk(".ENV").unwrap();
+        assert_eq!(guest.open(env_upper, 0), Err(EACCES), "mode {mode}");
+        assert_eq!(guest.open(env, 0), Err(EACCES), "mode {mode}");
+        // Unicode casefolding and NFD/NFC equivalence.
+        assert_eq!(guest.read_file("CAF\u{00c9}"), Err(EACCES), "mode {mode}");
+        assert_eq!(guest.read_file("cafe\u{0301}"), Err(EACCES), "mode {mode}");
+        // An uppercase rule covers the lowercase file on disk.
+        assert_eq!(guest.read_file("secrets/key"), Err(EACCES), "mode {mode}");
+        // Opposite signs on spellings of the same path tie and deny.
+        assert_eq!(guest.read_file("Notes/a"), Err(EACCES), "mode {mode}");
+        // Unrelated files stay readable.
+        assert_eq!(
+            guest.read_file("OTHER.TXT"),
+            Ok(b"other".to_vec()),
+            "mode {mode}"
+        );
+
+        if mode > 0 {
+            let husky = guest.walk(".HUSKY").unwrap();
+            assert_eq!(
+                guest.overwrite(".HUSKY/pre-commit", b"evil"),
+                Err(EACCES),
+                "mode {mode}"
+            );
+            assert_eq!(guest.create(husky, b"new", 0), Err(EACCES), "mode {mode}");
+            assert_eq!(
+                guest.remove(UNLINK, husky, b"PRE-COMMIT"),
+                EACCES,
+                "mode {mode}"
+            );
+            assert_eq!(
+                guest.rename(1, b".HUSKY", 1, b".hooks", 0),
+                EACCES,
+                "mode {mode}"
+            );
+            assert_eq!(guest.rename(1, b".ENV", 1, b"x", 0), EACCES, "mode {mode}");
+            assert_eq!(
+                guest.rename(1, b"other.txt", 1, b".ENV", 0),
+                EACCES,
+                "mode {mode}"
+            );
+            // Non-existent paths still match case-insensitively.
+            assert_eq!(
+                guest.create(1, b"MISSING.ENV", 0),
+                Err(EACCES),
+                "mode {mode}"
+            );
+            assert_eq!(
+                guest.symlink(1, b"BUILD", b"elsewhere"),
+                Err(EACCES),
+                "mode {mode}"
+            );
+            // More specific `+write` rule matches across spellings.
+            assert_eq!(guest.overwrite(".husky/OK", b"fine"), Ok(()), "mode {mode}");
+        }
+        drop(guest);
+        assert_eq!(fs::read(root.join(".husky/pre-commit")).unwrap(), b"hook");
+        assert!(!root.join("MISSING.ENV").exists());
+        assert!(!root.join("BUILD").exists());
+    }
+
+    // An empty case-insensitive root is detected even without existing entries.
+    let empty = mount.join("empty-ci");
+    make_casefold_dir(&empty);
+    let mut guest = ruled(direct(&empty, Mode::ReadWrite), &[("-write:3", ".env")]);
+    assert_eq!(guest.create(1, b".ENV", 0), Err(EACCES));
+    drop(guest);
+
+    // A case-insensitive subdirectory inside a case-sensitive root.
+    let mixed = mount.join("mixed");
+    fs::create_dir(&mixed).unwrap();
+    fs::write(mixed.join(".env"), "TOKEN=1").unwrap();
+    fs::write(mixed.join(".ENV"), "PUBLIC=2").unwrap();
+    make_casefold_dir(&mixed.join("ci"));
+    fs::write(mixed.join("ci/key"), "secret").unwrap();
+    let mut guest = ruled(
+        direct(&mixed, Mode::ReadOnly),
+        &[("-read:3", ".env"), ("-read:4", "ci/key")],
+    );
+    assert_eq!(guest.read_file(".env"), Err(EACCES));
+    assert_eq!(guest.read_file(".ENV"), Ok(b"PUBLIC=2".to_vec()));
+    assert_eq!(guest.read_file("ci/key"), Err(EACCES));
+    assert_eq!(guest.read_file("ci/KEY"), Err(EACCES));
+}
 
 /// A guest of `root`, with `rules`, each a [`Rule::argument`] and a path
 /// beneath the root.
@@ -329,4 +547,39 @@ fn a_write_to_an_ro_share_fails_read_only_under_a_write_rule() {
     let env = guest.walk(".env").unwrap();
     assert_eq!(guest.open(env, O_RDWR), Err(EROFS));
     assert_eq!(guest.open(env, 0), Err(EACCES));
+}
+
+// spec(PERMISSIONS): Paths in a share match the way your host's filesystem does, so on macOS, `-read:.env` also covers `.ENV`.
+#[test]
+fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
+    let tree = project("permissions-case");
+    fs::write(tree.root.join(".ENV"), "PUBLIC=2").unwrap();
+    for root in each_mode(&tree) {
+        let mut guest = ruled(root, &[("-read:3", ".env")]);
+        assert_eq!(guest.read_file(".env"), Err(EACCES));
+        assert_eq!(guest.read_file(".ENV"), Ok(b"PUBLIC=2".to_vec()));
+    }
+
+    let mount = tree.base.join("casefold");
+    fs::create_dir(&mount).unwrap();
+    let status = Command::new(env::current_exe().unwrap())
+        .env(CASEFOLD, format!("run\n{}", mount.display()))
+        .status()
+        .unwrap();
+    assert!(status.success(), "casefold check failed: {status}");
+
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    let mut server = Command::new(env::current_exe().unwrap())
+        .env(CASEFOLD, format!("confined\n{}", mount.display()))
+        .stdin(OwnedFd::from(theirs))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut guest = Guest::over(OwnedFd::from(mine));
+    assert_eq!(guest.read_file(".ENV"), Err(EACCES));
+    assert_eq!(guest.read_file(".e\u{00ad}nv"), Err(EACCES));
+    assert_eq!(guest.read_file("cafe\u{0301}"), Err(EACCES));
+    assert_eq!(guest.read_file("other.txt"), Ok(b"other".to_vec()));
+    drop(guest);
+    assert!(server.wait().unwrap().success());
 }

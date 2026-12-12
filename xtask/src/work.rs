@@ -686,6 +686,7 @@ fn claim(
             "#{number} continues on `{kept}`, but this is `{branch}`"
         )));
     }
+    let was_abandoned = matches!(state, State::Abandoned { .. });
     let (held, _) = view.held(&states);
     let paths = touches(&issue.body);
     if any_overlap(&paths, &held) {
@@ -724,12 +725,15 @@ fn claim(
         }
         None => forge.post_comment(number, &body)?,
     };
-    let read_again = || -> Result<(bool, Option<String>), Problem> {
-        let after = forge.issue(number)?;
-        let intact = after
+    let intact_in = |after: &Issue| {
+        after
             .comments
             .iter()
-            .any(|comment| comment.id == mine && comment.body == body);
+            .any(|comment| comment.id == mine && comment.body == body)
+    };
+    let read_again = || -> Result<(bool, Option<String>), Problem> {
+        let after = forge.issue(number)?;
+        let intact = intact_in(&after);
         let winner = statuses_by(&after, &view.owner)
             .into_iter()
             .find(|status| status.is_live(now));
@@ -747,21 +751,49 @@ fn claim(
     };
     let retired = body.replace("**State:** working", "**State:** parked");
     let undo = earlier.map_or(retired.as_str(), |comment| comment.body.as_str());
+    let undo_write = || {
+        if let Err(failed) = forge.edit_comment(mine, undo) {
+            let action = if fresh { "park" } else { "restore" };
+            eprintln!("claim: couldn't {action} comment {mine}: {}", failed.0);
+        }
+    };
     let (intact, lost) = match read_again() {
         Ok(found) => found,
         Err(problem) => {
             // A live comment beats every later claim until its lease runs out,
             // and parking a reused comment would leave an abandoned issue
             // claimed for good, so undo our write if GitHub lets us.
-            if let Err(failed) = forge.edit_comment(mine, undo) {
-                let action = if fresh { "park" } else { "restore" };
-                eprintln!("claim: couldn't {action} comment {mine}: {}", failed.0);
-            }
+            undo_write();
             return Err(problem);
         }
     };
     let Some(reason) = lost else {
-        forge.add_label(number, IN_PROGRESS)?;
+        if let Err(problem) = forge.add_label(number, IN_PROGRESS) {
+            if was_abandoned {
+                // Restoring the earlier body keeps an abandoned issue
+                // abandoned, whether or not the label write landed.
+                undo_write();
+            } else {
+                // Only undo when GitHub confirms `in-progress` didn't land: a
+                // parked comment beside `in-progress` leaves the issue claimed
+                // for good.
+                match forge.issue(number) {
+                    Ok(after) if !has(&after, IN_PROGRESS) => {
+                        if intact_in(&after) {
+                            undo_write();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(check) => {
+                        eprintln!(
+                            "claim: couldn't check `{IN_PROGRESS}` on #{number}: {}",
+                            check.0
+                        );
+                    }
+                }
+            }
+            return Err(problem);
+        }
         return Ok(Claim::Won {
             comment: mine,
             replaced,
@@ -960,6 +992,17 @@ mod tests {
 
     type Interference = Box<dyn Fn(&mut Vec<Issue>)>;
 
+    /// How `Fake::add_label` fails, when a test faults it.
+    #[derive(Clone, Copy)]
+    enum LabelFault {
+        /// `gh issue edit` fails without applying the label.
+        Unapplied,
+        /// `gh issue edit` applies the label, then fails.
+        Applied,
+        /// `gh issue edit` fails and leaves the issue unreadable.
+        Unreadable,
+    }
+
     /// An in-memory forge. `interfere` runs once, just before the claim reads
     /// the issue again, as another worker's writes would land.
     struct Fake {
@@ -970,6 +1013,7 @@ mod tests {
         branch_date: Option<String>,
         /// The issue whose read fails, as `gh` out of quota does.
         unreadable: Cell<Option<u64>>,
+        label_fault: Cell<Option<LabelFault>>,
     }
 
     impl Fake {
@@ -981,6 +1025,7 @@ mod tests {
                 interfere: RefCell::new(None),
                 branch_date: None,
                 unreadable: Cell::new(None),
+                label_fault: Cell::new(None),
             }
         }
 
@@ -1037,14 +1082,45 @@ mod tests {
             self.writes
                 .borrow_mut()
                 .push(format!("label {number} {label}"));
-            Ok(())
+            let apply = || {
+                if let Some(issue) = self
+                    .issues
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|issue| issue.number == number)
+                    && !super::has(issue, label)
+                {
+                    issue.labels.push(label.to_string());
+                }
+            };
+            match self.label_fault.get() {
+                None => {
+                    apply();
+                    Ok(())
+                }
+                Some(LabelFault::Unapplied) => {
+                    Err(Problem("gh: API rate limit exceeded".to_string()))
+                }
+                Some(LabelFault::Applied) => {
+                    apply();
+                    Err(Problem("gh: HTTP 502".to_string()))
+                }
+                Some(LabelFault::Unreadable) => {
+                    self.unreadable.set(Some(number));
+                    Err(Problem("gh: API rate limit exceeded".to_string()))
+                }
+            }
         }
 
         fn post_comment(&self, number: u64, body: &str) -> Result<u64, Problem> {
             let id = self.next_id.get();
             self.next_id.set(id + 1);
             self.writes.borrow_mut().push(format!("post {number}"));
-            self.issues.borrow_mut()[0]
+            self.issues
+                .borrow_mut()
+                .iter_mut()
+                .find(|issue| issue.number == number)
+                .unwrap()
                 .comments
                 .push(comment(id, OWNER, body));
             Ok(id)
@@ -1443,6 +1519,88 @@ mod tests {
         assert_eq!(forge.writes(), ["post 7", "edit 100"]);
     }
 
+    #[test]
+    fn a_claim_whose_label_does_not_land_retires_its_comment() {
+        let forge = Fake::new(vec![issue(vec![])]);
+        forge.label_fault.set(Some(LabelFault::Unapplied));
+        let result = claim(&forge, 7, "7-x", "thread", NOW, Host::Linux, "n");
+        assert!(result.is_err());
+        assert!(forge.body_of(100).contains("**State:** parked"));
+        assert_eq!(
+            forge.writes(),
+            ["post 7", "label 7 in-progress", "edit 100"]
+        );
+
+        forge.label_fault.set(None);
+        assert_eq!(
+            try_claim(&forge),
+            Claim::Won {
+                comment: 100,
+                replaced: None,
+            }
+        );
+
+        let overlap = Fake::new(vec![issue(vec![]), overlapping()]);
+        overlap.label_fault.set(Some(LabelFault::Unapplied));
+        assert!(claim(&overlap, 7, "7-x", "thread", NOW, Host::Linux, "n").is_err());
+        overlap.label_fault.set(None);
+        assert!(matches!(
+            claim(&overlap, 8, "8-x", "mac", NOW, Host::Macos, "m").unwrap(),
+            Claim::Won { .. }
+        ));
+    }
+
+    #[test]
+    fn a_claim_whose_label_does_not_land_restores_a_reused_comment() {
+        let earlier = status_of("parked", NOW - 3600, "old");
+        let mut forge = Fake::new(vec![issue(vec![comment(40, OWNER, &earlier)])]);
+        forge.branch_date = Some(stamp(NOW - 7200));
+        forge.label_fault.set(Some(LabelFault::Unapplied));
+        assert!(claim(&forge, 7, "b", "thread", NOW, Host::Linux, "n").is_err());
+        assert_eq!(forge.body_of(40), earlier);
+        assert_eq!(
+            forge.writes(),
+            ["edit 40", "label 7 in-progress", "edit 40"]
+        );
+
+        forge.label_fault.set(None);
+        assert_eq!(
+            try_claim_on(&forge, "b"),
+            Claim::Won {
+                comment: 40,
+                replaced: Some("old".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_claim_keeps_its_comment_live_when_the_label_landed_or_can_not_be_checked() {
+        let fresh = Fake::new(vec![issue(vec![])]);
+        fresh.label_fault.set(Some(LabelFault::Applied));
+        assert!(claim(&fresh, 7, "7-x", "thread", NOW, Host::Linux, "n").is_err());
+        assert!(fresh.body_of(100).contains("**State:** working"));
+        assert_eq!(fresh.writes(), ["post 7", "label 7 in-progress"]);
+        assert_eq!(next(&fresh, NOW, Host::Linux, &HashMap::new()).unwrap(), []);
+        // Not parked beside `in-progress`, so it becomes abandoned once the lease expires.
+        let expired = next(&fresh, NOW + 12 * 3600 + 60, Host::Linux, &HashMap::new()).unwrap();
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].issue, 7);
+
+        let earlier = status_of("parked", NOW - 3600, "old");
+        let mut returning = Fake::new(vec![issue(vec![comment(40, OWNER, &earlier)])]);
+        returning.branch_date = Some(stamp(NOW - 7200));
+        returning.label_fault.set(Some(LabelFault::Applied));
+        assert!(claim(&returning, 7, "b", "thread", NOW, Host::Linux, "n").is_err());
+        assert!(returning.body_of(40).contains("**State:** working"));
+        assert_eq!(returning.writes(), ["edit 40", "label 7 in-progress"]);
+
+        let unreadable = Fake::new(vec![issue(vec![])]);
+        unreadable.label_fault.set(Some(LabelFault::Unreadable));
+        assert!(claim(&unreadable, 7, "7-x", "thread", NOW, Host::Linux, "n").is_err());
+        assert!(unreadable.body_of(100).contains("**State:** working"));
+        assert_eq!(unreadable.writes(), ["post 7", "label 7 in-progress"]);
+    }
+
     /// The owner answers the other host's issue, and its claim lands, between
     /// this claim's two reads.
     #[test]
@@ -1514,6 +1672,12 @@ mod tests {
         *forge.interfere.borrow_mut() = Some(rival_at(1, 900, OWNER));
         assert!(matches!(try_claim_on(&forge, "b"), Claim::Lost(_)));
         forge.issues.borrow_mut()[1].comments.clear();
+        stays_abandoned(&forge);
+
+        let forge = abandoned();
+        forge.label_fault.set(Some(LabelFault::Unapplied));
+        assert!(claim(&forge, 7, "b", "thread", NOW, Host::Linux, "n").is_err());
+        forge.label_fault.set(None);
         stays_abandoned(&forge);
     }
 

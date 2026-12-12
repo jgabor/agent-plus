@@ -1341,9 +1341,8 @@ through the harness's own structured mode, and translates what the harness
 writes into ACP's messages, unless the harness speaks ACP itself. For Claude
 Code, that is `claude -p` with `stream-json` for its input and its output.
 For Codex, it is `codex app-server`. For Antigravity, it is `agy acp`, which
-speaks ACP itself, so the adapter doesn't translate it. For OpenCode, it
-is `opencode acp`, which speaks ACP itself, and starts a private OpenCode
-server for the session.
+speaks ACP itself. For OpenCode, it is `opencode acp`, which speaks ACP
+itself, and starts a private OpenCode server for the session.
 
 Each harness reports the agent's text, a tool call's start, and its result.
 What else each reports differs:
@@ -2092,11 +2091,11 @@ default is `auto`.
 | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
 | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
 
-- The adapter sets the mode every time it starts the harness, including on
-  `--resume`, so a project's settings or an earlier session can't pick a
-  different one. Except under OpenCode, it sets it on the harness's command
-  line, with flags or Codex's `-c` overrides, and, in an Antigravity session,
-  also with `session/set_mode`.
+- Except under OpenCode, the adapter sets the mode on the harness's command
+  line, with flags, Codex's `-c` overrides, or a settings file it writes at
+  every start, or with `session/set_mode` in an Antigravity session, every
+  time it starts the harness, including on `--resume`, so a project's
+  settings or an earlier session can't pick a different one.
   A project's Claude Code settings can still turn a mode off:
   `disableAutoMode` makes `auto` start in manual mode, and
   `permissions.disableBypassPermissionsMode` makes Claude Code reject
@@ -2632,8 +2631,6 @@ Rules:
   their place.
 - A source with both files is read from `.mcp.json` for `claude`, and from
   `mcp.json`, Agent Plugins 1.0's file, for any other harness.
-- Under OpenCode, which reads neither, it is read from `mcp.json`, as Agent
-  Plugins 1.0 has it.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,
   as Claude Code reads a plugin's.
 - A server that breaks its format's rules fails the build, and the error

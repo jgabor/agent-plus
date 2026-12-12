@@ -1,0 +1,37 @@
+issue = 1839
+pr = 2399
+commit = "3fc231638b1f7f6d7c4460245e6d567a569b9301"
+base = "95ed173765709aad61e11cb645409b9106b25007"
+date = "2026-12-12"
+host = "linux-x86_64"
+spec = { proven = 1409, promises = 1868 }
+journey = { passing = 15, steps = 29 }
+reason = ""
+
+[budgets]
+binary_bytes = 11334608
+boot_ms = 117.33
+desktop_idle_mib = 0.15
+idle_mib = 53.42
+kernel_bytes = 15654944
+noop_build_ms = 1.51
+os_bytes = 183574528
+run_ms = 146.12
+version_ms = 0.27
+
+[seconds]
+slot = 1353.2
+place = 0.0
+activity_lock = 8.0
+handoff = 20.0
+start = 10.0
+lint = 33.6
+tests = 386.1
+journey = 397.9
+bench = 40.9
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.4, 6 = 0.1, 7 = 0.4, 8 = 41.4, 9 = 0.7, 10 = 5.0, 11 = 6.7, 14 = 14.5, 15 = 2.9, 16 = 250.6, 17 = 16.5, 18 = 0.0, 19 = 0.0, 22 = 0.0, 24 = 0.0, 26 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 141.8, tests = 78, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 86.9 }, sum = 1723.4 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 136.9, tests = 66, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 104.9 }, sum = 1355.2 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 120.3, tests = 37, longest = { name = "mains_xtask::a_checkout_of_main_proves_a_pr_with_the_xtask_of_main", seconds = 97.9 }, sum = 943.8 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 118.5, tests = 41, longest = { name = "slot::waiters_get_the_merge_slot_in_the_order_they_came", seconds = 79.7 }, sum = 866.9 }, { package = "xtask", name = "tests/gate.rs", seconds = 102.8, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 65.3 }, sum = 764.8 }, { package = "xtask", name = "tests/nightly.rs", seconds = 92.9, tests = 107, longest = { name = "a_mutation_run_killed_before_its_limit_fails", seconds = 46.0 }, sum = 1397.2 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 80.6, tests = 23, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 80.6 }, sum = 816.9 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 68.8, tests = 9, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 68.8 }, sum = 579.1 }, { package = "t1", name = "tests/os.rs", seconds = 61.2, tests = 3, longest = { name = "every_tier_comes_from_debian_13_at_the_one_snapshot", seconds = 61.2 }, sum = 127.4 }, { package = "xtask", name = "tests/base.rs", seconds = 45.6, tests = 34, longest = { name = "a_change_to_an_adapter_path_runs_t2", seconds = 35.6 }, sum = 665.5 }]
+
+[downloads]
+layers = 4
+files = 6

@@ -22,12 +22,14 @@
 
 use crate::steps::{self, Turn};
 use acp::{
-    AgentCapabilities, Answer, Content, Error, Id, Message, Method, Notification, OptionKind,
-    Outcome, PermissionOption, Refusal, Request, RequestPermission, SessionUpdate, StopReason,
-    ToolCall, ToolCallUpdate, ToolContent, ToolKind, ToolStatus, VERSION, Value,
+    AgentCapabilities, Answer, ConfigOption, ConfigOptionKind, ConfigSelectOption,
+    ConfigSelectOptions, Content, Error, Id, Message, Method, Notification, OptionKind, Outcome,
+    PermissionOption, Refusal, Request, RequestPermission, SessionUpdate, StopReason, ToolCall,
+    ToolCallUpdate, ToolContent, ToolKind, ToolStatus, VERSION, Value,
 };
 use extensions::json;
 use std::env;
+use std::fs;
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -96,7 +98,28 @@ impl Client {
                 })?;
                 let session_id = format!("fake-{}", self.sessions.len() + 1);
                 self.sessions.push(session_id.clone());
-                Answer::NewSession { session_id }
+                let config_options = reported_model()
+                    .map(|model| {
+                        vec![ConfigOption {
+                            id: "model".to_owned(),
+                            name: "Model".to_owned(),
+                            description: None,
+                            category: Some("model".to_owned()),
+                            kind: ConfigOptionKind::Select {
+                                current_value: model.clone(),
+                                options: ConfigSelectOptions::Ungrouped(vec![ConfigSelectOption {
+                                    value: model.clone(),
+                                    name: model,
+                                    description: None,
+                                }]),
+                            },
+                        }]
+                    })
+                    .unwrap_or_default();
+                Answer::NewSession {
+                    session_id,
+                    config_options,
+                }
             }
             Request::Prompt { session_id, prompt } if self.sessions.contains(&session_id) => {
                 return self.turn(&session_id, &prompt, arguments);
@@ -175,6 +198,19 @@ impl Client {
             write_line(&line);
         }
     }
+}
+
+/// The model this session reports in `session/new`'s `configOptions`, if
+/// configured: the contents of `FAKE_HARNESS_MODEL_FILE` (with one trailing
+/// newline stripped, so internal newlines and spaces stay intact), or else
+/// `FAKE_HARNESS_MODEL`.
+fn reported_model() -> Option<String> {
+    if let Some(path) = env::var_os("FAKE_HARNESS_MODEL_FILE") {
+        let text = fs::read_to_string(path).ok()?;
+        let model = text.strip_suffix('\n').unwrap_or(&text);
+        return Some(model.to_owned());
+    }
+    env::var("FAKE_HARNESS_MODEL").ok()
 }
 
 /// A line on standard output, which a client may wait for.

@@ -453,3 +453,92 @@ fn outside_a_session_ask_is_denied_and_request_fails() {
         "fake-harness: only a session has a client to ask\n"
     );
 }
+
+#[test]
+fn session_new_reports_configured_model_from_file_or_env() {
+    let directory = empty_directory("model");
+    let work = directory.join("work");
+    fs::create_dir(&work).unwrap();
+    let model_file = work.join("model.txt");
+
+    let open_with = |env_pair: Option<(&str, &str)>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
+        command
+            .args(["app-server", "--"])
+            .current_dir(&directory)
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", directory.join("configuration"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some((key, value)) = env_pair {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stdout.split(b'\n') {
+                if sender.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut harness = Harness {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            sent: 0,
+        };
+        harness
+            .result(Request::Initialize {
+                protocol_version: acp::VERSION,
+            })
+            .unwrap();
+        let opened = harness
+            .result(Request::NewSession(acp::NewSession {
+                cwd: work.to_string_lossy().into_owned(),
+                mcp_servers: Vec::new(),
+                additional_directories: Vec::new(),
+                system_prompt: None,
+                agent: None,
+                network: Vec::new(),
+                share: true,
+            }))
+            .unwrap();
+        assert!(harness.close().success());
+        acp::Answer::read(acp::Method::NewSession, &opened).unwrap()
+    };
+
+    // Without either variable, no configOptions are sent.
+    let acp::Answer::NewSession { config_options, .. } = open_with(None) else {
+        panic!("expected NewSession");
+    };
+    assert!(config_options.is_empty(), "{config_options:?}");
+
+    // With FAKE_HARNESS_MODEL_FILE, the model moves when the file changes, and
+    // preserves internal spaces/newlines while stripping one trailing newline.
+    for (contents, expected) in [
+        ("fake-model-1\n", "fake-model-1"),
+        ("fake-model-2\n", "fake-model-2"),
+        ("bad model\n", "bad model"),
+        ("bad\nmodel\n", "bad\nmodel"),
+    ] {
+        fs::write(&model_file, contents).unwrap();
+        let acp::Answer::NewSession { config_options, .. } =
+            open_with(Some(("FAKE_HARNESS_MODEL_FILE", "model.txt")))
+        else {
+            panic!("expected NewSession");
+        };
+        let model = config_options.iter().find_map(acp::ConfigOption::model);
+        assert_eq!(model, Some(expected), "{contents:?}");
+    }
+
+    // With FAKE_HARNESS_MODEL and no file variable, the env value is reported.
+    let acp::Answer::NewSession { config_options, .. } =
+        open_with(Some(("FAKE_HARNESS_MODEL", "fake-env-1")))
+    else {
+        panic!("expected NewSession");
+    };
+    let model = config_options.iter().find_map(acp::ConfigOption::model);
+    assert_eq!(model, Some("fake-env-1"));
+}

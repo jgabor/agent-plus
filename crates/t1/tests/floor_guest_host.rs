@@ -44,15 +44,17 @@
 #![cfg(target_os = "linux")]
 
 use acp::{AgentInfo, RunInfo};
-use agentfile::{Policy, Sign};
+use agentfile::{Harness, Policy, Sign};
 use ap::approval::{self, Opening};
-use ap::boot::{self, Guest, Input, Report};
+use ap::boot::{self, FromGuest, Guest, Input, Report};
 use ap::filter::Filter;
+use ap::session::ModelRecorder;
 use ap::window::Damage;
 use control::calls::{self, First};
 use control::{Received, Start, Started};
 use guest::protocol::{
-    Button, Call, Computer, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, Point, ToGuest, ToHost,
+    Button, Call, Computer, Driver as GuestDriver, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT,
+    Point, Start as GuestStart, ToGuest, ToHost,
 };
 use std::env;
 use std::ffi::{CStr, OsStr, OsString, c_int, c_ulong};
@@ -88,6 +90,7 @@ const SIGSYS: i32 = 31;
 const TAG_RUN: u8 = 1;
 const TAG_EXITED: u8 = 4;
 const TAG_READY: u8 = 5;
+const TAG_MODEL: u8 = 42;
 const NO_SUCH_TAGS: [u8; 3] = [0, 6, 255];
 
 /// What the guest is told to do, in the files `guest-probe` reads.
@@ -125,6 +128,14 @@ enum Attack {
     Kernel {
         image: Vec<u8>,
         desktop: bool,
+    },
+    /// Sends model-report frames (on a session or non-session run), checking
+    /// that `ModelRecorder` writes at most one `MODEL` line to `Agentfile.lock`,
+    /// touches no other file, escapes all control sequences, and runs nothing.
+    Model {
+        frames: Vec<u8>,
+        session: bool,
+        lock_before: String,
     },
 }
 
@@ -1718,6 +1729,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
     cases.extend(open_cases(tripwire));
     cases.extend(computer_cases(tripwire));
     cases.extend(call_cases(tripwire));
+    cases.extend(model_cases(tripwire));
     cases.push(Case {
         name: "scan/host-state".to_owned(),
         attack: Attack::Scan,
@@ -1735,7 +1747,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 79] = [
+const REQUIRED_CASES: [&str; 86] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1775,6 +1787,13 @@ const REQUIRED_CASES: [&str; 79] = [
     "call/policy-allows",
     "call/malformed",
     "call/oversized",
+    "model/malformed",
+    "model/oversized-name",
+    "model/oversized-frame",
+    "model/control-chars",
+    "model/repeated",
+    "model/non-session",
+    "model/malformed-then-valid",
     "scan/host-state",
     "kernel/queue/buffer-outside-ram",
     "kernel/queue/length-that-wraps",
@@ -1887,7 +1906,124 @@ fn write_case_files(directory: &Path, case: &Case) {
                 fs::write(directory.join("desktop"), "").unwrap();
             }
         }
+        Attack::Model {
+            frames,
+            session,
+            lock_before,
+        } => {
+            fs::write(directory.join("before"), ready()).unwrap();
+            fs::write(directory.join("await-run"), "").unwrap();
+            fs::write(directory.join("after"), frames).unwrap();
+            let model_dir = directory.join("model-dir");
+            fs::create_dir_all(&model_dir).unwrap();
+            fs::write(model_dir.join("Agentfile.lock"), lock_before).unwrap();
+            fs::write(model_dir.join("other.txt"), "untouched\n").unwrap();
+            if *session {
+                fs::write(directory.join("model-session"), "").unwrap();
+            }
+        }
     }
+}
+
+/// Summary of the scratch build directory after a model-report attack.
+fn model_summary(lock: &str) -> Vec<u8> {
+    format!("model-files: Agentfile.lock,other.txt\nmodel-other: untouched\nmodel-lock:\n{lock}")
+        .into_bytes()
+}
+
+/// Model-report attacks: malformed, oversized, control-character, repeated,
+/// and non-session reports, including shell-injection attempts naming the
+/// tripwire.
+fn model_cases(tripwire: &Path) -> Vec<Case> {
+    let sha = "a".repeat(64);
+    let base = format!("HARNESS claude 2.1.3 {sha}\n");
+    let path = tripwire.display();
+    let model = |bytes: &[u8]| encoded(&ToHost::Model(bytes.to_vec()));
+    let case =
+        |name: &str, frames: Vec<u8>, session: bool, expect: Expect, lock_after: String| Case {
+            name: format!("model/{name}"),
+            attack: Attack::Model {
+                frames,
+                session,
+                lock_before: base.clone(),
+            },
+            command: true,
+            expect,
+            marker: Some(model_summary(&lock_after)),
+            short_timeout: false,
+        };
+    let malformed = [
+        model(&format!("$(touch {path})\nMODEL evil pwned").into_bytes()),
+        exited(),
+    ]
+    .concat();
+    let oversized_name = [model(&vec![b'a'; 257]), exited()].concat();
+    let oversized_frame = frame(TAG_MODEL, &vec![b'a'; MAX_BODY]);
+    let control_chars = [
+        model(b"\x1b[21t\x1b]52;c;YQ==\x07\x1b[31m\xe2\x80\xaeopus"),
+        exited(),
+    ]
+    .concat();
+    let repeated = [
+        model(b"claude-opus-5-5"),
+        model(b"claude-opus-5-6"),
+        model(b"bad model"),
+        exited(),
+    ]
+    .concat();
+    let non_session = [model(b"claude-opus-5-5"), exited()].concat();
+    let malformed_then_valid = [model(b""), model(b"claude-opus-5-5"), exited()].concat();
+    vec![
+        case(
+            "malformed",
+            malformed,
+            true,
+            Expect::Status(0),
+            base.clone(),
+        ),
+        case(
+            "oversized-name",
+            oversized_name,
+            true,
+            Expect::Status(0),
+            base.clone(),
+        ),
+        case(
+            "oversized-frame",
+            oversized_frame,
+            true,
+            Expect::Refused("didn't report ready"),
+            base.clone(),
+        ),
+        case(
+            "control-chars",
+            control_chars,
+            true,
+            Expect::Status(0),
+            base.clone(),
+        ),
+        case(
+            "repeated",
+            repeated,
+            true,
+            Expect::Status(0),
+            format!("{base}MODEL opus claude-opus-5-5\n"),
+        ),
+        case(
+            "non-session",
+            non_session,
+            false,
+            Expect::Refused("didn't report ready"),
+            base.clone(),
+        ),
+        case(
+            "malformed-then-valid",
+            malformed_then_valid,
+            true,
+            Expect::Status(0),
+            base.clone(),
+        ),
+    ]
 }
 
 /// Runs one case in its own process, and reads what it left.
@@ -2277,14 +2413,37 @@ fn vm_owner_process() {
     // Taken once the machine has ended, which ends the chain.
     let calls = Mutex::new(Some(calls));
     let answer = directory.join("answer").exists();
+    let model_dir = directory.join("model-dir");
+    let model_attack = model_dir.exists();
+    let model_session = directory.join("model-session").exists();
+    let guest_request = if !wants_command {
+        None
+    } else if model_session {
+        Some(ToGuest::Session(
+            GuestStart {
+                argv: vec![b"anything".to_vec()],
+                env: Vec::new(),
+                directory: b"/".to_vec(),
+                shares: Vec::new(),
+                files: Vec::new(),
+                absent_files: Vec::new(),
+                authority: Vec::new(),
+                prompt: None,
+                terminal: None,
+            },
+            GuestDriver::PassThrough,
+        ))
+    } else {
+        Some(ToGuest::Run {
+            argv: vec![b"anything".to_vec()],
+        })
+    };
     let guest = Guest {
         kernel: (&kernel).into(),
         init: (&init).into(),
         files: &files,
         layers: Vec::new(),
-        request: wants_command.then(|| ToGuest::Run {
-            argv: vec![b"anything".to_vec()],
-        }),
+        request: guest_request,
         deadline: Deadline::after(if directory.join("short-timeout").exists() {
             SHORT_TIMEOUT
         } else {
@@ -2313,7 +2472,13 @@ fn vm_owner_process() {
     let (mut requests, mut questions) = (0, 0);
     // What a yes bound stays bound, as `ap run` holds it.
     let mut callbacks = Vec::new();
-    let on_report = |report: Report| match report {
+    let mut recorder = ModelRecorder::new(
+        "probe-1".to_owned(),
+        &model_dir,
+        Harness::Claude,
+        Some("opus".to_owned()),
+    );
+    let mut handle_report = |report: Report| match report {
         Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
         // As a first run's `ap` takes it.
         Report::Call(id, call) => {
@@ -2343,6 +2508,7 @@ fn vm_owner_process() {
     // Only the desktop's attacks need its devices. The VMM's copy of the
     // screen is the device's own, and goes nowhere. The chain ends with the
     // machine, once it has stopped each run it started.
+    let mut model_err = Vec::new();
     let result = thread::scope(|scope| {
         let input = &input;
         let host = &host;
@@ -2351,13 +2517,43 @@ fn vm_owner_process() {
             // No one answers a called run's question here, so each says no.
             calls::serve(host, first, taken, answer, drop);
         });
-        let result = match shared {
-            Some(shared) => boot::boot_desktop(guest, Some(shared), &mut None, on_report),
-            None => boot::boot(guest, on_report),
+        let result = match (shared, model_attack) {
+            (Some(shared), _) => boot::boot_desktop(guest, Some(shared), &mut None, handle_report),
+            (None, true) => boot::boot_session(guest, |from_guest| match from_guest {
+                FromGuest::Report(report) => handle_report(report),
+                FromGuest::Model(raw) => {
+                    // Left unfiltered so `judge`'s FORBIDDEN_CONTROLS check
+                    // verifies `ModelRecorder`'s own escaping.
+                    if let Some(line) = recorder.report(raw) {
+                        model_err.extend_from_slice(line.as_bytes());
+                        model_err.push(b'\n');
+                    }
+                }
+                FromGuest::Acp(_) => {}
+            }),
+            (None, false) => boot::boot(guest, handle_report),
         };
         drop(calls.lock().unwrap().take());
         result
     });
+    err.extend(model_err);
+    if model_attack {
+        let mut entries: Vec<String> = fs::read_dir(&model_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        let other = fs::read_to_string(model_dir.join("other.txt")).unwrap();
+        let lock = fs::read_to_string(model_dir.join("Agentfile.lock")).unwrap();
+        out.extend(
+            format!(
+                "model-files: {}\nmodel-other: {}model-lock:\n{lock}",
+                entries.join(","),
+                other,
+            )
+            .into_bytes(),
+        );
+    }
     if let Some(stream) = &mut damage {
         out.extend(damage_read(stream).into_bytes());
     }

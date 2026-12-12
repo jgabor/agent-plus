@@ -115,7 +115,7 @@
 use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
 use crate::mcp;
 use crate::protocol::{
-    Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
+    Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
     ProtocolError, Size, Start, ToCompositor, ToGuest, ToHost,
 };
 use crate::session::{self, Drive, Out};
@@ -1609,6 +1609,16 @@ fn converse(
                 // A program that has ended takes nothing more.
                 Out::Harness(line) => drop(to_harness.send(Some(line))),
                 Out::Host(message) => ToHost::Acp(message).write(channel)?,
+                Out::Model(model) => {
+                    let mut bytes = model.into_bytes();
+                    // A valid model name is at most 256 bytes; cap what the
+                    // frame carries so an oversized harness value still reaches
+                    // the host for reporting instead of failing the channel.
+                    if bytes.len() >= MAX_BODY {
+                        bytes.truncate(MAX_BODY - 1);
+                    }
+                    ToHost::Model(bytes).write(channel)?;
+                }
                 Out::Failed(reason) => {
                     failed.get_or_insert(reason);
                     drop(to_harness.send(None));

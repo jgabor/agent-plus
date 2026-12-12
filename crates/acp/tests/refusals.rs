@@ -242,3 +242,33 @@ fn a_message_the_reader_would_refuse_is_not_written() {
     let longer = update(61, &"a".repeat(acp::MAX_MESSAGE - shell + 1));
     assert_eq!(longer.write(), Err(Refusal::TooLong));
 }
+
+#[test]
+fn config_options_refuse_invalid_kinds_and_values() {
+    for (result, expected) in [
+        (
+            r#"{"sessionId":"s","configOptions":"bad"}"#,
+            "result.configOptions is not an array",
+        ),
+        (
+            r#"{"sessionId":"s","configOptions":[{"id":"m","name":"M","type":"number","currentValue":1}]}"#,
+            r#"result.configOptions[0].type can't be "number""#,
+        ),
+        (
+            r#"{"sessionId":"s","configOptions":[{"id":"m","name":"M","type":"select","currentValue":1,"options":[]}]}"#,
+            "result.configOptions[0].currentValue is not a string",
+        ),
+        (
+            r#"{"sessionId":"s","configOptions":[{"id":"m","name":"M","type":"boolean","currentValue":"yes"}]}"#,
+            "result.configOptions[0].currentValue is not true or false",
+        ),
+        (
+            r#"{"sessionId":"s","configOptions":[{"id":"m","name":"M","type":"select","currentValue":"a","options":[{"group":"g","name":"G","options":[]},{"value":"a","name":"A"}]}]}"#,
+            "result.configOptions[0].options[1].group is missing",
+        ),
+    ] {
+        let value = extensions::json::parse(result).unwrap();
+        let error = acp::Answer::read(Method::NewSession, &value).unwrap_err();
+        assert_eq!(error.0, expected, "{result}");
+    }
+}

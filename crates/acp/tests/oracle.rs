@@ -222,7 +222,7 @@ fn each_set_of_names_is_the_one_the_schema_lists() {
 
 /// Where each object in a fixture is, the schema's definition of it, and
 /// the member that picks that definition from the ones its parent allows.
-const OBJECTS: [(&str, &str, &str, Option<&str>); 30] = [
+const OBJECTS: [(&str, &str, &str, Option<&str>); 36] = [
     (
         "initialize.request.json",
         "/params",
@@ -258,6 +258,42 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 30] = [
         "/result",
         "NewSessionResponse",
         None,
+    ),
+    (
+        "session-new.config_options.json",
+        "/result",
+        "NewSessionResponse",
+        None,
+    ),
+    (
+        "session-new.config_options.json",
+        "/result/configOptions/0",
+        "SessionConfigOption",
+        Some("type"),
+    ),
+    (
+        "session-new.config_options.json",
+        "/result/configOptions/0/options/0",
+        "SessionConfigSelectOption",
+        None,
+    ),
+    (
+        "session-new.config_options.json",
+        "/result/configOptions/1/options/0",
+        "SessionConfigSelectGroup",
+        None,
+    ),
+    (
+        "session-new.config_options.json",
+        "/result/configOptions/1/options/0/options/0",
+        "SessionConfigSelectOption",
+        None,
+    ),
+    (
+        "session-new.config_options.json",
+        "/result/configOptions/2",
+        "SessionConfigOption",
+        Some("type"),
     ),
     (
         "session-prompt.request.json",
@@ -400,6 +436,24 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 30] = [
     ),
 ];
 
+#[test]
+fn config_options_round_trip_with_theirs_for_edge_cases() {
+    for fixture in [
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[]}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"m","name":"M","category":"model","type":"select","currentValue":"v","options":[]}]}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"x","name":"X","category":"custom","type":"boolean","currentValue":false}]}}"#,
+    ] {
+        let (message, answer) = ours(Method::NewSession, fixture);
+        let written = write(&message, answer.as_ref());
+        let their_written = theirs(Method::NewSession, &written).to_string();
+        assert_eq!(
+            ours(Method::NewSession, &their_written),
+            (message, answer),
+            "{fixture} -> ours: {written} -> theirs: {their_written}"
+        );
+    }
+}
+
 /// Each member of each object above is one that the schema defines. Without
 /// one that the schema requires, ours refuses the message, and without any
 /// other, ours reads it.
@@ -414,12 +468,45 @@ fn ours_requires_what_the_schema_requires_and_nothing_else() {
             .unwrap();
         let message: Json = serde_json::from_str(&fixture.text).unwrap();
         let definition_json = &schema["$defs"][definition];
-        let defined = definition_json["properties"].as_object().unwrap();
-        let required = definition_json["required"]
+        let mut defined = definition_json["properties"].as_object().unwrap().clone();
+        let mut required = definition_json["required"]
             .as_array()
             .cloned()
             .unwrap_or_default();
         let members = message.pointer(pointer).unwrap().as_object().unwrap();
+        // Merge properties and required fields from the matching discriminated
+        // `oneOf` branch (e.g. `SessionConfigOption`'s `select` / `boolean`).
+        if let (Some(pick), Some(branches)) = (picks, definition_json["oneOf"].as_array())
+            && let Some(chosen) = members.get(pick)
+        {
+            for branch in branches {
+                if branch["properties"][pick]["const"] != *chosen {
+                    continue;
+                }
+                if let Some(props) = branch["properties"].as_object() {
+                    defined.extend(props.clone());
+                }
+                if let Some(reqs) = branch["required"].as_array() {
+                    required.extend(reqs.iter().cloned());
+                }
+                if let Some(all_of) = branch["allOf"].as_array() {
+                    for part in all_of {
+                        if let Some(name) = part["$ref"]
+                            .as_str()
+                            .and_then(|r| r.strip_prefix("#/$defs/"))
+                        {
+                            let target = &schema["$defs"][name];
+                            if let Some(props) = target["properties"].as_object() {
+                                defined.extend(props.clone());
+                            }
+                            if let Some(reqs) = target["required"].as_array() {
+                                required.extend(reqs.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for name in members.keys() {
             assert!(
                 defined.contains_key(name) || Some(name.as_str()) == picks,

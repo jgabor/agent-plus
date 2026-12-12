@@ -146,7 +146,7 @@ use ap::network::{Hidden, Injection, same_host};
 use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
-use ap::session::{FromClient, Question, ToClient, Transcript};
+use ap::session::{FromClient, ModelRecorder, Question, ToClient, Transcript};
 use control::calls::{self, First};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
@@ -430,8 +430,20 @@ fn take_standard_streams() -> io::Result<(File, File)> {
 /// Runs the agent as `start` prepared it, for `client` if the run is a
 /// session, and returns the harness's status.
 fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Result<u8, Error> {
-    let (name, root, layers, shares, start, network, injection, active, ports, tier, pending) =
-        prepared;
+    let (
+        name,
+        root,
+        layers,
+        shares,
+        start,
+        network,
+        injection,
+        active,
+        ports,
+        tier,
+        model_lock,
+        pending,
+    ) = prepared;
     // Only a session's client is asked about what is pending.
     let client = match (client, pending) {
         (Some(client), pending) => Some((client, pending)),
@@ -439,7 +451,8 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
         (None, Some(pending)) => return Err(Error::Failed(pending.refused())),
     };
     let ran = run_agent(
-        &name, &root, args, layers, shares, start, &network, injection, ports, tier, client,
+        &name, &root, args, layers, shares, start, &network, injection, ports, tier, model_lock,
+        client,
     );
     // The run is active in its history and its home until it has ended.
     if let Some(home) = &active.home
@@ -628,6 +641,7 @@ fn run_agent(
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
     (os, policy): (Os, Policy),
+    model_lock: ModelLock,
     client: Option<(Client, Option<approval::Shares>)>,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
@@ -865,7 +879,7 @@ fn run_agent(
             Some(forwarding),
         ))
     });
-    let session = match client {
+    let mut session = match client {
         None => None,
         Some((Client { input, output }, held)) => {
             // Unless it was told before it was asked.
@@ -895,7 +909,13 @@ fn run_agent(
                 Arc::clone(&log),
                 Arc::clone(&client),
             );
-            Some((log, client))
+            let models = ModelRecorder::new(
+                run.name.clone(),
+                &model_lock.directory,
+                model_lock.harness,
+                model_lock.configured,
+            );
+            Some((log, client, models))
         }
     };
     let raw = match interactive {
@@ -923,7 +943,7 @@ fn run_agent(
                 root: root.to_owned(),
                 dir: dir.clone(),
             };
-            let client = session.as_ref().map(|(_, client)| client);
+            let client = session.as_ref().map(|(_, client, _)| client);
             let asker = asker(asking.as_ref(), client);
             (first, host, Arc::clone(&writer), asker)
         }),
@@ -934,13 +954,16 @@ fn run_agent(
         &execs,
         &mut log,
         asking.as_deref(),
-        session.as_ref().map(|(log, client)| (&**log, &**client)),
+        session
+            .as_mut()
+            .map(|(log, client, models)| (&**log, &**client, models)),
         &mut calls,
+        |line| output::eprintln(line),
     )
     .map_err(fail("lost the run"));
     calls.end();
     // A call still open when the run ends shows the status it has.
-    if let Some((log, _)) = &session {
+    if let Some((log, ..)) = &session {
         log.add(Transcript::end);
     }
     // SPEC.md's Run, under **Desktop**: the run's end closes the window.
@@ -1030,7 +1053,7 @@ type Chain = (mpsc::Sender<(u32, Call)>, thread::JoinHandle<()>);
 
 impl Calls {
     /// Passes on the call with this id: to the chain, or to `client`.
-    fn call(&mut self, id: u32, call: Call, client: Option<&AskingClient>) {
+    fn call<W: Write>(&mut self, id: u32, call: Call, client: Option<&AskingClient<W>>) {
         if let Some((first, host, to_run, asker)) = self.first.take() {
             let (calls, taken) = mpsc::channel();
             let served = thread::spawn(move || {
@@ -1525,13 +1548,14 @@ pub(super) fn terminal_size() -> Size {
 /// says. Each call of an agent goes where `calls` says. Write errors are
 /// ignored: a reader that went away, or a full disk, shouldn't change what
 /// the harness does or how it ends.
-fn relay(
+fn relay<W: Write>(
     stream: &mut UnixStream,
     execs: &runs::Execs,
     log: &mut File,
     asking: Option<&Asking>,
-    session: Option<(&SessionLog, &AskingClient)>,
+    mut session: Option<(&SessionLog, &AskingClient<W>, &mut ModelRecorder)>,
     calls: &mut Calls,
+    mut on_model_line: impl FnMut(&str),
 ) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
@@ -1542,7 +1566,7 @@ fn relay(
             Some(FromRun::Open(url)) => {
                 if let Some(asking) = asking {
                     asking.ask(&url, terminal_size());
-                } else if let Some((_, client)) = session {
+                } else if let Some((_, client, _)) = session.as_ref() {
                     client.ask(&url);
                 }
                 continue;
@@ -1553,14 +1577,23 @@ fn relay(
             }
             // Only a session's run sends one.
             Some(FromRun::Acp(message)) => {
-                if let Some((log, client)) = session {
+                if let Some((log, client, _)) = session.as_ref() {
                     log.add(|transcript| transcript.from_guest(&message));
                     client.send(&FromRun::Acp(message));
                 }
                 continue;
             }
+            // Only a session's run sends one.
+            Some(FromRun::Model(raw)) => {
+                if let Some((_, _, models)) = session.as_mut()
+                    && let Some(line) = models.report(&raw)
+                {
+                    on_model_line(&line);
+                }
+                continue;
+            }
             Some(FromRun::Call(id, call)) => {
-                calls.call(id, call, session.map(|(_, client)| client));
+                calls.call(id, call, session.as_ref().map(|(_, client, _)| *client));
                 continue;
             }
             Some(FromRun::End(end)) => return Ok(end),
@@ -1958,12 +1991,20 @@ fn keep_pending(
     Ok((roots, run_states))
 }
 
+/// What a session's [`ModelRecorder`] needs to read and update `Agentfile.lock`.
+struct ModelLock {
+    directory: PathBuf,
+    harness: Harness,
+    configured: Option<String>,
+}
+
 /// The agent's name, the store's root, the agent's layers with the lock from
 /// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
 /// to start its harness, the network process's arguments, what it puts in
 /// requests, what the run holds while it is active, its ports, bound, its
-/// tier and the `POLICY` approved for its image, and what a session's
-/// client must approve before its VM starts.
+/// tier and the `POLICY` approved for its image, what its lockfile needs to
+/// record a model, and what a session's client must approve before its VM
+/// starts.
 type Prepared = (
     String,
     PathBuf,
@@ -1976,6 +2017,7 @@ type Prepared = (
     Active,
     Vec<(TcpListener, Forward)>,
     (Os, Policy),
+    ModelLock,
     Option<approval::Shares>,
 );
 
@@ -2673,6 +2715,11 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .collect(),
         secrets: hidden,
     };
+    let model_lock = ModelLock {
+        directory: PathBuf::from(&record.directory),
+        harness: settings.agent.harness,
+        configured: settings.model.clone(),
+    };
     let ports = bind_ports(&files.port, ap::listen_on_loopback).map_err(fail)?;
     Ok((
         name,
@@ -2685,6 +2732,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         active,
         ports,
         (settings.os, policy),
+        model_lock,
         pending,
     ))
 }
@@ -4304,5 +4352,218 @@ mod tests {
             ]
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(MODEL): When the harness reports another model than the lockfile holds, the run goes on.
+    // spec(MODEL): When `ap` can't read the lockfile or write the line, it says so on standard error, and the run goes on.
+    // spec(MODEL): `ap` neither records nor compares any other report, and says so on standard error.
+    // spec(MODEL): An interactive or a headless `ap run` neither records nor compares a model.
+    // spec(MODEL): For a called run, that is the `ap` of the first run in its chain.
+    #[test]
+    fn relay_handles_session_model_reports_and_continues_and_ignores_non_session_reports() {
+        let root = std::env::temp_dir().join(format!("ap-run-model-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let lockfile = root.join("Agentfile.lock");
+        let sha = "a".repeat(64);
+        let base = format!("HARNESS claude 2.1.3 {sha}\n");
+        let acp_msg = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#.to_vec();
+
+        let run_relay = |is_session: bool, frames: &[FromRun]| -> (End, Vec<String>, Vec<u8>) {
+            let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
+            for frame in frames {
+                runs::send_to_exec(&mut run_end, frame).unwrap();
+            }
+            drop(run_end);
+            let sock = root.join("exec.sock");
+            let _ = fs::remove_file(&sock);
+            let listener = UnixListener::bind(&sock).unwrap();
+            let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
+            let execs = runs::Execs::serve(
+                listener,
+                Arc::new(Mutex::new(dummy_a)),
+                None,
+                share_with_attach("helper", Os::Minimal, None),
+            );
+            let mut log_file = File::options()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(root.join("run.log"))
+                .unwrap();
+            let session_log = SessionLog {
+                written: Mutex::new((log_file.try_clone().unwrap(), Transcript::default())),
+                execs: Arc::clone(&execs),
+            };
+            let sent = Sent::default();
+            let client = AskingClient::new("helper-1", None, sent.clone());
+            let mut recorder = ModelRecorder::new(
+                "helper-1".to_owned(),
+                &root,
+                Harness::Claude,
+                Some("opus".to_owned()),
+            );
+            let mut calls = Calls {
+                first: None,
+                chain: None,
+            };
+            let mut model_lines = Vec::new();
+            let end = relay(
+                &mut host_end,
+                &execs,
+                &mut log_file,
+                None,
+                is_session.then_some((&session_log, &client, &mut recorder)),
+                &mut calls,
+                |line| model_lines.push(line.to_owned()),
+            )
+            .unwrap();
+            (end, model_lines, sent.take_bytes())
+        };
+
+        // Non-session `ap run` ignores FromRun::Model completely.
+        fs::write(&lockfile, &base).unwrap();
+        let (end, lines, _) = run_relay(
+            false,
+            &[
+                FromRun::Model(b"claude-opus-5-5".to_vec()),
+                FromRun::End(End::Exited(0)),
+            ],
+        );
+        assert_eq!(end, End::Exited(0));
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(fs::read_to_string(&lockfile).unwrap(), base);
+
+        // Session: records model, forwards subsequent ACP, and exits 0.
+        let (end, lines, forwarded) = run_relay(
+            true,
+            &[
+                FromRun::Model(b"claude-opus-5-5".to_vec()),
+                FromRun::Model(b"claude-haiku-5-5".to_vec()),
+                FromRun::Acp(acp_msg.clone()),
+                FromRun::End(End::Exited(0)),
+            ],
+        );
+        assert_eq!(end, End::Exited(0));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("claude-opus-5-5"));
+        assert_eq!(
+            fs::read_to_string(&lockfile).unwrap(),
+            format!("{base}MODEL opus claude-opus-5-5\n")
+        );
+        let mut cursor = forwarded.as_slice();
+        assert_eq!(
+            runs::read_from_run(&mut cursor).unwrap(),
+            Some(FromRun::Acp(acp_msg.clone()))
+        );
+
+        // Differing model: run still delivers ACP and exits 0.
+        let (end, lines, forwarded) = run_relay(
+            true,
+            &[
+                FromRun::Model(b"claude-opus-5-6".to_vec()),
+                FromRun::Acp(acp_msg.clone()),
+                FromRun::End(End::Exited(0)),
+            ],
+        );
+        assert_eq!(end, End::Exited(0));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("helper-1")
+                && lines[0].contains("claude-opus-5-5")
+                && lines[0].contains("claude-opus-5-6")
+                && lines[0].contains("ap update"),
+            "{lines:?}"
+        );
+        let mut cursor = forwarded.as_slice();
+        assert_eq!(
+            runs::read_from_run(&mut cursor).unwrap(),
+            Some(FromRun::Acp(acp_msg.clone()))
+        );
+
+        // Invalid model report: says so on stderr, run goes on.
+        let (end, lines, forwarded) = run_relay(
+            true,
+            &[
+                FromRun::Model(b"bad\nmodel".to_vec()),
+                FromRun::Acp(acp_msg.clone()),
+                FromRun::End(End::Exited(0)),
+            ],
+        );
+        assert_eq!(end, End::Exited(0));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(r"bad\u{a}model"), "{lines:?}");
+        let mut cursor = forwarded.as_slice();
+        assert_eq!(
+            runs::read_from_run(&mut cursor).unwrap(),
+            Some(FromRun::Acp(acp_msg.clone()))
+        );
+
+        // Unreadable/malformed lockfile: says so on stderr, run goes on.
+        fs::write(&lockfile, "corrupt\n").unwrap();
+        let (end, lines, forwarded) = run_relay(
+            true,
+            &[
+                FromRun::Model(b"claude-opus-5-5".to_vec()),
+                FromRun::Acp(acp_msg.clone()),
+                FromRun::End(End::Exited(0)),
+            ],
+        );
+        assert_eq!(end, End::Exited(0));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Agentfile.lock"), "{lines:?}");
+        let mut cursor = forwarded.as_slice();
+        assert_eq!(
+            runs::read_from_run(&mut cursor).unwrap(),
+            Some(FromRun::Acp(acp_msg))
+        );
+
+        // A called run is parsed as a session with a non-empty chain, so its
+        // `ap-session` child (started by the first run's `ap` inheriting its
+        // stderr) handles its own `ModelRecorder` and forwards nested calls
+        // back to the first run's `ap`.
+        let called = parse_session(&[
+            OsString::from("helper"),
+            OsString::from(""),
+            OsString::from(ap::session::UNSHARED),
+            OsString::from("ab12cd34"),
+        ])
+        .unwrap();
+        assert!(called.session);
+        assert_eq!(called.chain, ["ab12cd34"]);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(MODEL): A recorded model changes nothing that a run passes to the harness.
+    #[test]
+    fn recorded_model_changes_nothing_passed_to_the_harness() {
+        let settings = Settings {
+            agent: agentfile::Agent {
+                harness: Harness::Claude,
+                version: "2.1.319".to_owned(),
+            },
+            os: Os::Minimal,
+            model: Some("opus".to_owned()),
+            effort: None,
+            mode: agentfile::Mode::Auto,
+            compression: agentfile::Compression::default(),
+        };
+        let argv = harness_argv(
+            (&settings, false),
+            "2.1.319",
+            Taking::Session,
+            (false, 0),
+            std::iter::empty(),
+            None,
+        );
+        assert!(
+            argv.windows(2).any(|w| w == ["--model", "opus"]),
+            "{argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg.contains("claude-opus-5-5")),
+            "{argv:?}"
+        );
     }
 }

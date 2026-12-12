@@ -55,6 +55,7 @@ fn write(harness: &str, played: &mut String, sent: Vec<Out>) {
                 format!("to {harness}: {line}")
             }
             Out::Host(message) => format!("to host: {}", String::from_utf8(message).unwrap()),
+            Out::Model(model) => format!("model: {model}"),
             Out::Failed(why) => format!("failed: {why}"),
             Out::End => "end".to_string(),
         };

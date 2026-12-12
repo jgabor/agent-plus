@@ -494,7 +494,13 @@ impl<'a, R> Connection<'a, R> {
         let session_id = started.name.clone();
         // The client learns the session's ID before anything its run sends.
         vec![
-            answer(id, Ok(Answer::NewSession { session_id })),
+            answer(
+                id,
+                Ok(Answer::NewSession {
+                    session_id,
+                    config_options: Vec::new(),
+                }),
+            ),
             Effect::Relay(started.name, run),
         ]
     }

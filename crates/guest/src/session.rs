@@ -30,9 +30,9 @@ use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::protocol::Driver;
 use acp::{
-    Answer, Content, Error, Id, MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind,
-    Outcome, PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate,
-    StopReason, ToolCall, ToolCallUpdate, VERSION, Value,
+    Answer, ConfigOption, Content, Error, Id, MAX_MESSAGE, Message, Method, NewSession,
+    Notification, OptionKind, Outcome, PermissionOption, Refusal, Request, RequestPermission,
+    Resource, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, VERSION, Value,
 };
 use extensions::json;
 
@@ -69,6 +69,8 @@ pub enum Out {
     Harness(Vec<u8>),
     /// A message for the host, with no line feed.
     Host(Vec<u8>),
+    /// The model that the harness reported as the session started.
+    Model(String),
     /// The session couldn't open, for this reason, and the harness's input
     /// ends.
     Failed(String),
@@ -265,12 +267,19 @@ impl PassThrough {
             }
             (Stage::Opening, Id::Number(NEW_SESSION)) => {
                 match result.map(|result| Answer::read(Method::NewSession, &result)) {
-                    Ok(Ok(Answer::NewSession { session_id })) => {
+                    Ok(Ok(Answer::NewSession {
+                        session_id,
+                        config_options,
+                    })) => {
                         self.stage = Stage::Open(session_id);
-                        let held = std::mem::take(&mut self.held);
-                        let mut sent: Vec<Out> = (held.iter())
-                            .flat_map(|message| self.host_message(message))
+                        let mut sent: Vec<Out> = config_options
+                            .iter()
+                            .find_map(ConfigOption::model)
+                            .map(|model| Out::Model(model.to_owned()))
+                            .into_iter()
                             .collect();
+                        let held = std::mem::take(&mut self.held);
+                        sent.extend(held.iter().flat_map(|message| self.host_message(message)));
                         sent.extend(self.ended.then_some(Out::End));
                         sent
                     }

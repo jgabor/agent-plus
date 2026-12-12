@@ -47,6 +47,7 @@ const CALL: u8 = 38;
 const AGENT: u8 = 39;
 const TEXT: u8 = 40;
 const TURN: u8 = 41;
+const MODEL: u8 = 42;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -369,6 +370,9 @@ fn every_message_survives_the_wire() {
         ToHost::Acp(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec()),
         ToHost::Acp(vec![0, 255, b'\n']),
         ToHost::Acp(vec![b'x'; MAX_ACP]),
+        ToHost::Model(b"claude-opus-5-5".to_vec()),
+        ToHost::Model(Vec::new()),
+        ToHost::Model(vec![0, 255, b'\n']),
     ]
     .into_iter()
     .chain(computer_requests().into_iter().map(ToHost::Computer))
@@ -1454,7 +1458,9 @@ fn every_unknown_tag_is_refused() {
                 Err(ProtocolError::UnknownTag(found)) if found == tag
             ));
         }
-        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN, COMPUTER, ACP, CALL].contains(&tag) {
+        if !(STDOUT..=READY).contains(&tag)
+            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL].contains(&tag)
+        {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),
                 Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -1475,6 +1481,10 @@ fn an_oversized_length_is_refused_before_its_body_arrives() {
         ));
         assert!(matches!(
             to_host([&header[..], &[STDOUT]].concat()),
+            Err(ProtocolError::TooLarge(found)) if found == length as usize
+        ));
+        assert!(matches!(
+            to_host([&header[..], &[MODEL]].concat()),
             Err(ProtocolError::TooLarge(found)) if found == length as usize
         ));
         for read in [to_compositor_error, from_compositor_error] {

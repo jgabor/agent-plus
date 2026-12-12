@@ -121,11 +121,15 @@ pub enum Report<'a> {
 }
 
 /// What a machine hands on from its guest: a report, or in a session, one
-/// of the harness's ACP messages, as the guest sent it. Only a run's
-/// machine runs a session, so only [`boot_agent`] hands on the messages.
-pub(crate) enum FromGuest<'a> {
+/// of the harness's ACP messages or its reported model, as the guest sent it.
+/// Only a run's machine runs a session, so only [`boot_agent`] and
+/// [`boot_session`] hand on the session messages.
+pub enum FromGuest<'a> {
     Report(Report<'a>),
     Acp(&'a [u8]),
+    /// The model that a session's harness reported as the session started.
+    /// The guest chose every byte.
+    Model(&'a [u8]),
 }
 
 /// What a machine boots.
@@ -691,6 +695,7 @@ fn relayed(
                 Report::Call(id, call) => Piece::Call(id, call.clone()),
             }),
             FromGuest::Acp(message) => relay.send(Piece::Acp(message.to_vec())),
+            FromGuest::Model(model) => relay.send(Piece::Model(model.to_vec())),
         },
     );
     relay.finish();
@@ -706,6 +711,7 @@ enum Piece {
     Open(Vec<u8>),
     Call(u32, Call),
     Acp(Vec<u8>),
+    Model(Vec<u8>),
 }
 
 /// Hands output to a thread of its own, so that a reader that doesn't read
@@ -778,6 +784,7 @@ fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMu
             Piece::Open(url) => FromGuest::Report(Report::Open(url)),
             Piece::Call(id, call) => FromGuest::Report(Report::Call(*id, call)),
             Piece::Acp(message) => FromGuest::Acp(message),
+            Piece::Model(model) => FromGuest::Model(model),
         });
         if written.send(()).is_err() {
             return;
@@ -794,6 +801,12 @@ fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMu
 /// reason, the VM is gone.
 pub fn boot(guest: Guest, on_report: impl FnMut(Report)) -> Result<Option<u8>, Error> {
     boot_sharing(guest, None, on_report)
+}
+
+/// Boots `guest` as [`boot`] does, handing on session messages too, such as
+/// [`FromGuest::Model`].
+pub fn boot_session(guest: Guest, on_report: impl FnMut(FromGuest)) -> Result<Option<u8>, Error> {
+    boot_machine(guest, None, None, None, false, on_report)
 }
 
 /// What a machine that runs no session hands on, which is only reports, as
@@ -1755,6 +1768,9 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             Ok(Some(ToHost::Acp(message))) if running && self.session => {
                 (self.on_report)(FromGuest::Acp(&message));
             }
+            Ok(Some(ToHost::Model(model))) if running && self.session => {
+                (self.on_report)(FromGuest::Model(&model));
+            }
             Ok(Some(ToHost::Exited(status))) if running => {
                 self.status = Some(status);
                 self.hang_up(connection);
@@ -2648,6 +2664,7 @@ mod tests {
         Open(Vec<u8>),
         Call(u32, Call),
         Acp(Vec<u8>),
+        Model(Vec<u8>),
     }
 
     type Reports<'a> = Box<dyn FnMut(FromGuest) + 'a>;
@@ -2776,6 +2793,7 @@ mod tests {
                     FromGuest::Report(Report::Open(url)) => Seen::Open(url.to_vec()),
                     FromGuest::Report(Report::Call(id, call)) => Seen::Call(id, call.clone()),
                     FromGuest::Acp(message) => Seen::Acp(message.to_vec()),
+                    FromGuest::Model(model) => Seen::Model(model.to_vec()),
                 });
             });
             let lines = Rc::clone(&pulses);
@@ -3096,6 +3114,42 @@ mod tests {
             driver.machine.outcome(Stop::Shutdown, true).unwrap(),
             Some(0)
         );
+    }
+
+    #[test]
+    fn a_session_takes_model_reports_and_a_non_session_refuses_them() {
+        let session_memory = memory();
+        let mut driver = Driver::new(&session_memory, no_parts(), Some(&session()), None);
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        driver.say(
+            INIT,
+            PORT,
+            &[
+                ToHost::Model(b"claude-opus-5-5".to_vec()),
+                ToHost::Exited(0),
+            ],
+        );
+        assert_eq!(
+            driver.seen(),
+            [
+                Seen::Ready("6.1.0".to_owned()),
+                Seen::Model(b"claude-opus-5-5".to_vec()),
+            ]
+        );
+        assert_eq!(
+            driver.machine.outcome(Stop::Shutdown, true).unwrap(),
+            Some(0)
+        );
+
+        let non_session_memory = memory();
+        let mut non_session = Driver::new(&non_session_memory, no_parts(), Some(&run()), None);
+        non_session.connect(INIT, PORT);
+        non_session.say(INIT, PORT, &[ready()]);
+        non_session.say(INIT, PORT, &[ToHost::Model(b"claude-opus-5-5".to_vec())]);
+        assert_eq!(non_session.seen(), [Seen::Ready("6.1.0".to_owned())]);
+        assert!(non_session.shut_down(INIT));
+        assert!(non_session.machine.outcome(Stop::Shutdown, true).is_err());
     }
 
     #[test]

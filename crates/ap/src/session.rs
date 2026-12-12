@@ -34,7 +34,7 @@ use std::ffi::OsStr;
 use std::io::{self, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -43,10 +43,11 @@ use acp::{
     PermissionOption, Request, RequestPermission, Resource, SessionUpdate, ToolCallUpdate,
     ToolStatus,
 };
-use agentfile::{Grants, Network, Policy, Sign};
+use agentfile::{Grants, Harness, Network, Policy, Sign};
 use control::{Received, Run, Share, Start, Started};
 
 use crate::filter::Filter;
+use crate::lock::{MAX_MODEL_BYTES, ModelRecord, is_valid_model, record_model};
 use crate::runs::{self, ACP, ANSWER, End, FromRun, REFUSED, STARTED, STOP};
 
 /// The `argv[0]` that starts `ap` as a session process, whose arguments are
@@ -414,6 +415,92 @@ impl Drop for Session {
         drop(lock(&self.input).take());
         *lock(&self.output) = Output::Ended(String::new());
         let _ = self.process.wait();
+    }
+}
+
+/// Records or compares the first model a session's harness reports against
+/// `Agentfile.lock` in the directory the agent was built from, once per run.
+pub struct ModelRecorder {
+    run: String,
+    lockfile: Option<PathBuf>,
+    harness: Harness,
+    configured: Option<String>,
+    handled: bool,
+}
+
+impl ModelRecorder {
+    /// A recorder for the run `run` of an agent built from `directory` with
+    /// `harness` and `configured` (from `MODEL`, or `None` for none).
+    pub fn new(
+        run: String,
+        directory: &Path,
+        harness: Harness,
+        configured: Option<String>,
+    ) -> Self {
+        let lockfile =
+            (!directory.as_os_str().is_empty()).then(|| directory.join("Agentfile.lock"));
+        Self {
+            run,
+            lockfile,
+            harness,
+            configured,
+            handled: false,
+        }
+    }
+
+    /// Handles a raw model report from the guest, returning the one-line
+    /// message to write to standard error, if any. Only the first report of
+    /// the run is acted on.
+    pub fn report(&mut self, raw: &[u8]) -> Option<String> {
+        if self.handled {
+            return None;
+        }
+        self.handled = true;
+        let reported = match std::str::from_utf8(raw) {
+            Ok(reported) if is_valid_model(reported) => reported,
+            _ => return Some(self.invalid_message(raw)),
+        };
+        let lockfile = self.lockfile.as_deref()?;
+        match record_model(lockfile, self.harness, self.configured.as_deref(), reported) {
+            Ok(ModelRecord::Recorded) => {
+                let path = agentfile::printable(&lockfile.display().to_string());
+                Some(format!(
+                    "ap: run {} recorded model {reported} in {path}",
+                    self.run
+                ))
+            }
+            Ok(ModelRecord::Differs { locked }) => Some(format!(
+                "ap: run {} reported model {reported}, which differs from {locked} in Agentfile.lock; run `ap update` to record the new model",
+                self.run
+            )),
+            Ok(ModelRecord::Missing | ModelRecord::Unmatched | ModelRecord::Unchanged) => None,
+            Err(error) => {
+                let why = agentfile::printable(&error.to_string());
+                Some(format!(
+                    "ap: run {} couldn't update Agentfile.lock: {why}",
+                    self.run
+                ))
+            }
+        }
+    }
+
+    fn invalid_message(&self, raw: &[u8]) -> String {
+        let lossy = String::from_utf8_lossy(raw);
+        if raw.len() > MAX_MODEL_BYTES {
+            let preview: String = lossy.chars().take(64).collect();
+            let shown = agentfile::printable(&preview);
+            format!(
+                "ap: run {} reported an invalid model `{shown}...` ({} bytes; must be 1 to {MAX_MODEL_BYTES} bytes of printable ASCII with no space)",
+                self.run,
+                raw.len(),
+            )
+        } else {
+            let shown = agentfile::printable(&lossy);
+            format!(
+                "ap: run {} reported an invalid model `{shown}` (must be 1 to {MAX_MODEL_BYTES} bytes of printable ASCII with no space)",
+                self.run,
+            )
+        }
     }
 }
 
@@ -874,5 +961,308 @@ mod tests {
         assert_eq!(question.answer(&answer()), None);
         assert_eq!(question.answer(&prompt("yes")), None);
         assert_eq!(question.answer(b"not json"), None);
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir =
+                std::env::temp_dir().join(format!("ap-session-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn base_lock(harness: &str) -> String {
+        let sha = "a".repeat(64);
+        format!("HARNESS {harness} 2.1.3 {sha}\n")
+    }
+
+    // spec(MODEL): A [session](#sessions) records the model that its harness reports as the session starts, which is the first model it reports (see [AGENT](#agent)), so that you see when an alias such as `opus`, or the harness's default, moves to another model.
+    // spec(MODEL): A model that the harness switches to later in the session, such as for a fallback, for a subagent, or for one turn, isn't a difference.
+    // spec(MODEL): `ap` records or compares once for each run.
+    // spec(MODEL): When the lockfile has no `MODEL` line, the `ap` that started the session adds one to `Agentfile.lock` in the directory that the agent was built from (see [Build](#build)), and says so in one line on standard error.
+    // spec(MODEL): When the harness reports the model that the lockfile holds, `ap` changes nothing, and says nothing about the model.
+    // spec(MODEL): When the harness reports another model than the lockfile holds, the run goes on.
+    // spec(MODEL): `ap` prints one line on standard error that names the run, both models, and `ap update`, and the lockfile stays as it is.
+    // spec(MODEL): A session reads the lockfile when its harness reports, so it compares with the lockfile as it is then, such as after a `git pull`, with no rebuild.
+    #[test]
+    fn model_recorder_records_once_compares_dynamically_and_reports_differences() {
+        use std::os::unix::fs::MetadataExt;
+
+        let scratch = Scratch::new("record-compare");
+        let lockfile = scratch.0.join("Agentfile.lock");
+        let base = base_lock("claude");
+        std::fs::write(&lockfile, &base).unwrap();
+
+        // First session records the first model and ignores a later switch in the same run.
+        let mut first = ModelRecorder::new(
+            "coder-1".to_owned(),
+            &scratch.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        let said = first.report(b"claude-opus-5-5").unwrap();
+        assert!(!said.contains('\n'), "{said:?}");
+        assert!(
+            said.contains("coder-1") && said.contains("claude-opus-5-5"),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&lockfile).unwrap(),
+            format!("{base}MODEL opus claude-opus-5-5\n")
+        );
+        // A later switch in the same session isn't a difference.
+        assert_eq!(first.report(b"claude-haiku-5-5"), None);
+        assert_eq!(
+            std::fs::read_to_string(&lockfile).unwrap(),
+            format!("{base}MODEL opus claude-opus-5-5\n")
+        );
+
+        // Matching model changes nothing (same inode) and says nothing.
+        let inode = std::fs::symlink_metadata(&lockfile).unwrap().ino();
+        let mut second = ModelRecorder::new(
+            "coder-2".to_owned(),
+            &scratch.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        assert_eq!(second.report(b"claude-opus-5-5"), None);
+        assert_eq!(std::fs::symlink_metadata(&lockfile).unwrap().ino(), inode);
+
+        // Differing model prints one line naming run, both models, and `ap update`,
+        // leaving the lockfile unchanged.
+        let mut third = ModelRecorder::new(
+            "coder-3".to_owned(),
+            &scratch.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        let diff = third.report(b"claude-opus-5-6").unwrap();
+        assert!(!diff.contains('\n'), "{diff:?}");
+        assert!(
+            diff.contains("coder-3")
+                && diff.contains("claude-opus-5-5")
+                && diff.contains("claude-opus-5-6")
+                && diff.contains("ap update"),
+            "{diff}"
+        );
+        assert_eq!(std::fs::symlink_metadata(&lockfile).unwrap().ino(), inode);
+        assert_eq!(
+            std::fs::read_to_string(&lockfile).unwrap(),
+            format!("{base}MODEL opus claude-opus-5-5\n")
+        );
+
+        // Lockfile updated on disk (e.g. after `git pull`) BEFORE the harness reports:
+        // session reads it when the harness reports, with no rebuild.
+        let mut pulled = ModelRecorder::new(
+            "coder-4".to_owned(),
+            &scratch.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        std::fs::write(&lockfile, format!("{base}MODEL opus claude-opus-5-7\n")).unwrap();
+        let diff = pulled.report(b"claude-opus-5-6").unwrap();
+        assert!(
+            diff.contains("claude-opus-5-7") && diff.contains("claude-opus-5-6"),
+            "{diff}"
+        );
+
+        // Default model (no `MODEL` in Agentfile) records `-`.
+        let default_dir = Scratch::new("default-model");
+        let default_lock = default_dir.0.join("Agentfile.lock");
+        std::fs::write(&default_lock, &base).unwrap();
+        let mut default_run =
+            ModelRecorder::new("coder-5".to_owned(), &default_dir.0, Harness::Claude, None);
+        assert!(default_run.report(b"claude-sonnet-5-5").is_some());
+        assert_eq!(
+            std::fs::read_to_string(&default_lock).unwrap(),
+            format!("{base}MODEL - claude-sonnet-5-5\n")
+        );
+    }
+
+    // spec(MODEL): Where that directory has no lockfile, `ap` writes nothing.
+    // spec(MODEL): When `ap` can't read the lockfile or write the line, it says so on standard error, and the run goes on.
+    // spec(MODEL): A session neither records nor compares a model when the lockfile doesn't name the agent's harness, or when its `MODEL` line doesn't hold the name that the agent was built with, or `-` for an agent with none.
+    #[test]
+    fn model_recorder_handles_missing_unmatched_and_unreadable_or_unwritable_lockfiles() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // No lockfile in directory -> writes nothing, says nothing.
+        let missing = Scratch::new("missing");
+        let mut rec = ModelRecorder::new(
+            "coder-1".to_owned(),
+            &missing.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        assert_eq!(rec.report(b"claude-opus-5-5"), None);
+        assert!(!missing.0.join("Agentfile.lock").exists());
+
+        // Empty build directory -> writes nothing, says nothing.
+        let mut no_ctx =
+            ModelRecorder::new("coder-2".to_owned(), Path::new(""), Harness::Claude, None);
+        assert_eq!(no_ctx.report(b"claude-opus-5-5"), None);
+
+        // Wrong harness, missing HARNESS line, or mismatched MODEL name / `-` -> unmatched, silent.
+        let unmatched = Scratch::new("unmatched");
+        let lockfile = unmatched.0.join("Agentfile.lock");
+        let sha = "b".repeat(64);
+        for (contents, harness, configured) in [
+            (
+                format!("HARNESS codex 0.171.0 {sha}\n"),
+                Harness::Claude,
+                Some("opus"),
+            ),
+            (
+                "OS minimal 13-ap.2 ".to_owned() + &sha + "\n",
+                Harness::Claude,
+                Some("opus"),
+            ),
+            (
+                format!("HARNESS claude 2.1.3 {sha}\nMODEL sonnet claude-sonnet-5-5\n"),
+                Harness::Claude,
+                Some("opus"),
+            ),
+            (
+                format!("HARNESS claude 2.1.3 {sha}\nMODEL - claude-opus-5-5\n"),
+                Harness::Claude,
+                Some("opus"),
+            ),
+            (
+                format!("HARNESS claude 2.1.3 {sha}\nMODEL opus claude-opus-5-5\n"),
+                Harness::Claude,
+                None,
+            ),
+        ] {
+            std::fs::write(&lockfile, &contents).unwrap();
+            let mut rec = ModelRecorder::new(
+                "coder-3".to_owned(),
+                &unmatched.0,
+                harness,
+                configured.map(str::to_owned),
+            );
+            assert_eq!(rec.report(b"claude-opus-5-6"), None, "{contents:?}");
+            assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), contents);
+        }
+
+        // Malformed lockfile (e.g. git conflict markers) -> says so on stderr, leaves file alone.
+        let broken = Scratch::new("broken");
+        let lockfile = broken.0.join("Agentfile.lock");
+        let conflict = "<<<<<<< HEAD\nHARNESS claude 2.1.3\n=======\n>>>>>>> main\n";
+        std::fs::write(&lockfile, conflict).unwrap();
+        let mut rec = ModelRecorder::new(
+            "coder-4".to_owned(),
+            &broken.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        let err = rec.report(b"claude-opus-5-5").unwrap();
+        assert!(!err.contains('\n'), "{err:?}");
+        assert!(
+            err.contains("coder-4") && err.contains("Agentfile.lock"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), conflict);
+
+        // Read-only directory (can read lockfile, can't write temp file) -> says so on stderr.
+        let ro = Scratch::new("readonly");
+        let lockfile = ro.0.join("Agentfile.lock");
+        let base = base_lock("claude");
+        std::fs::write(&lockfile, &base).unwrap();
+        std::fs::set_permissions(&ro.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut rec = ModelRecorder::new(
+            "coder-5".to_owned(),
+            &ro.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        let err = rec.report(b"claude-opus-5-5");
+        // Restore permissions before asserting so Scratch Drop always cleans up.
+        std::fs::set_permissions(&ro.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // When running as non-root, writing into 0o555 fails and reports on stderr.
+        if unsafe { libc::geteuid() } != 0 {
+            let err = err.unwrap();
+            assert!(!err.contains('\n'), "{err:?}");
+            assert!(
+                err.contains("coder-5") && err.contains("Agentfile.lock"),
+                "{err}"
+            );
+            assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), base);
+        }
+    }
+
+    // spec(MODEL): A reported model's name is 1 to 256 bytes of printable ASCII, with no space.
+    // spec(MODEL): `ap` neither records nor compares any other report, and says so on standard error.
+    // spec(MODEL): Any reported name that `ap` shows is escaped as approval prompts are (see [Grants](#grants)).
+    #[test]
+    fn model_recorder_rejects_invalid_reports_and_escapes_shown_names() {
+        let scratch = Scratch::new("invalid");
+        let lockfile = scratch.0.join("Agentfile.lock");
+        let base = base_lock("claude");
+        std::fs::write(&lockfile, &base).unwrap();
+
+        let too_long = vec![b'x'; MAX_MODEL_BYTES + 1];
+        for bad in [
+            &b""[..],
+            b"claude opus",
+            b"claude\nopus",
+            b"claude\x1b[31mopus\xe2\x80\xae",
+            &[0xff, 0xfe],
+            &too_long,
+        ] {
+            let mut rec = ModelRecorder::new(
+                "coder-1".to_owned(),
+                &scratch.0,
+                Harness::Claude,
+                Some("opus".to_owned()),
+            );
+            let said = rec.report(bad).unwrap();
+            assert!(
+                !said.contains('\n') && !said.contains('\x1b') && !said.contains('\u{202e}'),
+                "{said:?}"
+            );
+            assert!(
+                said.contains("coder-1") && said.contains("invalid model"),
+                "{said}"
+            );
+            assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), base);
+            // A second report in the same run is ignored even after an invalid first report.
+            assert_eq!(rec.report(b"claude-opus-5-5"), None);
+            assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), base);
+        }
+
+        // Verify the exact approval-prompt escape format for control & bidi characters.
+        let mut rec = ModelRecorder::new(
+            "coder-2".to_owned(),
+            &scratch.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        let said = rec.report("bad\x1b\n\u{202e}name".as_bytes()).unwrap();
+        assert!(said.contains(r"bad\u{1b}\u{a}\u{202e}name"), "{said:?}");
+
+        // Boundary: 1 byte and 256 bytes of printable non-space ASCII are accepted.
+        let max_valid = "m".repeat(MAX_MODEL_BYTES);
+        let mut rec = ModelRecorder::new(
+            "coder-3".to_owned(),
+            &scratch.0,
+            Harness::Claude,
+            Some("opus".to_owned()),
+        );
+        let said = rec.report(max_valid.as_bytes()).unwrap();
+        assert!(said.contains(&max_valid), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(&lockfile).unwrap(),
+            format!("{base}MODEL opus {max_valid}\n")
+        );
     }
 }

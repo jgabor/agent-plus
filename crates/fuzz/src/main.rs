@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 41] = [
+const TARGETS: [Target; 42] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2104,7 +2104,7 @@ const TARGETS: [Target; 41] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
                 "\n",
-                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"claude-opus-5-5","options":[{"value":"claude-opus-5-5","name":"Opus"}]}]}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
                 "\n",
@@ -2126,7 +2126,7 @@ const TARGETS: [Target; 41] = [
                 "\n>!\n",
                 r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
                 "\n",
-                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"claude-opus-5-5","options":[{"value":"claude-opus-5-5","name":"Opus"}]}]}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
             ),
@@ -2156,6 +2156,7 @@ const TARGETS: [Target; 41] = [
             "\"error\":{\"code\":-32603,\"message\":\"no\"}",
             "{\"protocolVersion\":1}",
             "{\"sessionId\":\"s\"}",
+            "\"configOptions\":[{\"id\":\"m\",\"name\":\"M\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"v\",\"options\":[]}]",
             "\"method\":\"session/request_permission\",",
             "\"method\":\"session/update\",",
             "\"method\":\"session/prompt\",",
@@ -2492,6 +2493,39 @@ const TARGETS: [Target; 41] = [
             "\\\\",
             "\\u{a}",
             "\\u{7f}",
+        ],
+    },
+    Target {
+        name: "model-report",
+        check: |input| {
+            model_report_input(input);
+        },
+        corpus: &[
+            "",
+            "claude-opus-5-5",
+            "gpt-5.5",
+            "anthropic/claude-haiku-5-5",
+            "bad model",
+            "bad\nmodel",
+            "\x1b[21t\u{202e}opus",
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        ],
+        words: &[
+            "claude-opus-5-5",
+            "gpt-5.5",
+            "/",
+            "-",
+            ".",
+            " ",
+            "\n",
+            "\r",
+            "\t",
+            "\0",
+            "\x1b[21t",
+            "\u{202e}",
+            "é",
+            "🦀",
+            "mmmmmmmmmmmmmmmm",
         ],
     },
 ];
@@ -3688,6 +3722,8 @@ struct PassedThrough {
     failed: bool,
     /// Whether the harness's input has ended.
     ended: bool,
+    /// Whether the driver has reported a model.
+    model_reported: bool,
 }
 
 impl PassedThrough {
@@ -3783,6 +3819,10 @@ impl PassedThrough {
                         other => panic!("the harness got {other:?} from {input:?}"),
                     }
                 }
+                guest::session::Out::Model(_) => {
+                    assert!(!self.failed && !self.model_reported, "{input:?}");
+                    self.model_reported = true;
+                }
                 guest::session::Out::End => {
                     assert!(self.opened && self.host_ended && !self.ended, "{input:?}");
                     self.ended = true;
@@ -3856,6 +3896,8 @@ struct Drove {
     reached: usize,
     /// Whether Claude Code's input has ended.
     ended: bool,
+    /// Whether the driver has reported a model.
+    model_reported: bool,
 }
 
 impl Drove {
@@ -3957,6 +3999,10 @@ impl Drove {
                         _ => panic!("Claude Code got {line:?} from {input:?}"),
                     }
                 }
+                guest::session::Out::Model(_) => {
+                    assert!(!self.model_reported, "{input:?}");
+                    self.model_reported = true;
+                }
                 guest::session::Out::End => {
                     assert!(self.host_ended && !self.ended, "{input:?}");
                     self.ended = true;
@@ -4052,6 +4098,8 @@ struct Coded {
     /// Whether Codex's input has ended.
     ended: bool,
     failed: bool,
+    /// Whether the driver has reported a model.
+    model_reported: bool,
 }
 
 impl Coded {
@@ -4201,6 +4249,10 @@ impl Coded {
                             self.asked.remove(at);
                         }
                     }
+                }
+                guest::session::Out::Model(_) => {
+                    assert!(!self.failed && !self.model_reported, "{input:?}");
+                    self.model_reported = true;
                 }
                 guest::session::Out::End => {
                     assert!(self.host_ended && !self.ended, "{input:?}");
@@ -4462,6 +4514,44 @@ fn lock_input(input: &str) -> bool {
         .unwrap_or_else(|error| panic!("printed lockfile failed to parse: {error:?}\n{printed:?}"));
     assert_eq!(again, lock, "printed lockfile differed:\n{printed:?}");
     true
+}
+
+/// Feeds `input` to `ToHost::Model`'s wire reader and to `ModelRecorder`,
+/// checking round-tripping and that any shown stderr line holds no raw control
+/// or bidi character and stays on one line.
+fn model_report_input(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut wire = Vec::new();
+    match ToHost::Model(bytes.to_vec()).write(&mut wire) {
+        Ok(()) => {
+            assert_eq!(
+                ToHost::read(&mut wire.as_slice()).unwrap(),
+                Some(ToHost::Model(bytes.to_vec())),
+                "{input:?}"
+            );
+        }
+        Err(ProtocolError::TooLarge(_)) => assert!(bytes.len() + 1 > MAX_BODY, "{input:?}"),
+        Err(error) => panic!("unexpected ToHost::Model write error {error:?} for {input:?}"),
+    }
+    let mut recorder = ap::session::ModelRecorder::new(
+        "fuzz-1".to_owned(),
+        Path::new(""),
+        agentfile::Harness::Claude,
+        Some("opus".to_owned()),
+    );
+    let valid = ap::lock::is_valid_model(input);
+    let line = recorder.report(bytes);
+    if valid {
+        assert_eq!(line, None, "{input:?}");
+    } else {
+        let line = line.unwrap_or_else(|| panic!("invalid model produced no message: {input:?}"));
+        assert!(
+            !line.contains('\n') && !line.chars().any(|c| c.is_control()),
+            "control char leaked into stderr line: {line:?}"
+        );
+    }
+    assert_eq!(recorder.report(b"claude-opus-5-5"), None);
+    valid
 }
 
 /// Lists `windows` through the built-in server, and reads its answer with
@@ -7195,6 +7285,22 @@ mod tests {
         for _ in 0..2048 {
             let input = generate(lock, &mut random);
             lock_input(&input);
+        }
+    }
+
+    #[test]
+    fn the_model_report_corpus_validates_and_escapes_each_case() {
+        let target = TARGETS.iter().find(|t| t.name == "model-report").unwrap();
+        let read: Vec<bool> = target
+            .corpus
+            .iter()
+            .map(|i| model_report_input(i))
+            .collect();
+        assert_eq!(read, [false, true, true, true, false, false, false, false]);
+        let mut random = Random::new(42);
+        for _ in 0..2048 {
+            let input = generate(target, &mut random);
+            model_report_input(&input);
         }
     }
 

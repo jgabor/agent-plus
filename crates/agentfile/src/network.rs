@@ -7,7 +7,7 @@
 //! addresses it refuses, for the network proxy and for the checks here
 //! alike.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::{Error, Instruction};
 
@@ -277,10 +277,9 @@ impl Network {
             .flat_map(|(network, prefix)| {
                 let other = match network {
                     IpAddr::V4(v4) => Some((IpAddr::V6(v4.to_ipv6_mapped()), prefix + 96)),
-                    IpAddr::V6(v6) if prefix >= 96 => {
-                        v6.to_ipv4_mapped().map(|v4| (IpAddr::V4(v4), prefix - 96))
+                    IpAddr::V6(v6) => {
+                        mapped_v4(v6, prefix).map(|(v4, prefix)| (IpAddr::V4(v4), prefix))
                     }
-                    IpAddr::V6(_) => None,
                 };
                 std::iter::once((network, prefix)).chain(other)
             })
@@ -351,12 +350,8 @@ pub fn address_rule(rules: &[NetworkRule], address: IpAddr, port: u16) -> Option
             (IpAddr::V6(_), IpAddr::V6(_)) => masked(address, prefix) == Some(network),
             // A plain IPv4 address meets an IPv6 rule only inside the
             // IPv4-mapped block.
-            (IpAddr::V6(v6), IpAddr::V4(v4)) => {
-                prefix >= 96
-                    && v6.to_ipv4_mapped().is_some_and(|network| {
-                        masked(v4.into(), prefix - 96) == Some(network.into())
-                    })
-            }
+            (IpAddr::V6(v6), IpAddr::V4(v4)) => mapped_v4(v6, prefix)
+                .is_some_and(|(network, prefix)| masked(v4.into(), prefix) == Some(network.into())),
         };
         let bits = match network {
             IpAddr::V4(_) => prefix + 96,
@@ -551,6 +546,11 @@ fn masked(address: IpAddr, prefix: u8) -> Option<IpAddr> {
             IpAddr::V6((u128::from(address) & mask.unwrap_or(0)).into())
         }
     })
+}
+
+/// The IPv4 block that an IPv6 CIDR inside `::ffff:0:0/96` names.
+fn mapped_v4(network: Ipv6Addr, prefix: u8) -> Option<(Ipv4Addr, u8)> {
+    Some((network.to_ipv4_mapped()?, prefix.checked_sub(96)?))
 }
 
 /// The instructions with `typed`, the rules from `ap run --network`, merged

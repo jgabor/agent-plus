@@ -2099,3 +2099,61 @@ fn a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too() {
         "{comments}"
     );
 }
+
+/// The nightly prepares its revert PR and labels its issue `land-needed`.
+/// Once the owner arms auto-merge, a refresh proves the revert on the newest
+/// `main` and squashes it, even after `main` moved.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_proves_and_squashes_an_armed_revert_pr_behind_main() {
+    let (repo, _) = revert_of_a_check("refresh-revert", None);
+    repo.set_pr(&Pr {
+        body: "Hill: none, this is a revert.\n\nCloses #7.\n",
+        ..Pr::default()
+    });
+    let prepared = repo.prepare();
+    assert_prepared(&repo, &prepared);
+    let comments = repo.pr_comments();
+    assert!(comments.contains("exact revert"), "{comments}");
+    // Another PR merges to `main`, leaving the revert PR behind.
+    repo.advance_main("later.txt", "x\n");
+    repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
+    repo.arm_again(9);
+    repo.set_land_needed(&[7]);
+    repo.forget_calls();
+
+    let (output, summary) = repo.refresh_summed_up();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let head = repo.head();
+    let calls = repo.calls();
+    assert!(!calls.contains("--disable-auto"), "{calls}");
+    assert!(!stdout(&output).contains("bench:"), "{}", stdout(&output));
+    assert!(calls.contains(&status(&head, "success")), "{calls}");
+    assert!(calls.contains(&merged(9, &head)), "{calls}");
+    assert!(calls.contains(&unlabeled(7)), "{calls}");
+    assert!(calls.contains(&unlabeled(9)), "{calls}");
+    assert!(calls.contains(&closed(7)), "{calls}");
+    assert!(summary.contains("| #9 | merged | "), "{summary}");
+    let listed = format!("Merging this PR at `{head}` accepts:\n\n- an exact revert");
+    assert!(
+        repo.pr_comments().contains(&listed),
+        "{}",
+        repo.pr_comments()
+    );
+    // The revert kept `later.txt` from the newer `main`, undid the check, and
+    // kept the reverted commit's ledger record.
+    let main = repo.origin(&["rev-parse", "refs/heads/main"]);
+    assert_eq!(
+        repo.origin(&["show", &format!("{main}:crates/demo/src/lib.rs")]),
+        NO_CHECK.trim_end()
+    );
+    assert_eq!(repo.origin(&["show", &format!("{main}:later.txt")]), "x");
+    repo.origin(&["cat-file", "-e", &format!("{main}:harness/ledger/8.toml")]);
+    repo.origin(&["cat-file", "-e", &format!("{main}:harness/ledger/7.toml")]);
+}

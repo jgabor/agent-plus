@@ -351,7 +351,11 @@ fn the_revert_is_prepared_after_the_issue_hears_of_it() {
     let read = calls.find("pr view 90").expect("the PR was read");
     assert!(told < read, "{calls}");
     let status = format!("statuses/{tip} -f state=success -f context=xtask/gate");
-    assert!(calls.contains(&status), "{calls}");
+    let green = calls.find(&status).expect("prepare posted a green");
+    let labeled = calls
+        .find("api -X POST repos/{owner}/{repo}/issues/78/labels -f labels[]=land-needed")
+        .expect("issue 78 got land-needed");
+    assert!(green < labeled, "{calls}");
     assert!(!calls.contains("pr merge"), "{calls}");
     assert_eq!(repo.comment(78).matches("Couldn't").count(), 0);
     let accepted = fs::read_to_string(repo.bin.join("pr-comment")).unwrap();
@@ -377,6 +381,7 @@ fn a_failed_prepare_leaves_the_response_and_says_how_to_run_it() {
     assert!(comment.contains(&format!("`{bad}`")), "{comment}");
     assert!(comment.contains("cargo xtask prepare 90"), "{comment}");
     assert_eq!(repo.calls().matches("issue comment 78").count(), 2);
+    assert!(!repo.calls().contains("land-needed"), "{}", repo.calls());
 }
 
 #[test]

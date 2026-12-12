@@ -5,6 +5,7 @@ use crate::forge::{Forge, Gh};
 use crate::gate;
 use crate::lock::{self, Hold};
 use crate::merge::Tree;
+use crate::work::LAND_NEEDED;
 use crate::{Problem, base};
 use std::env;
 use std::io;
@@ -59,13 +60,15 @@ pub fn respond(root: &Path, head: &str, status: &str) -> Result<(), Problem> {
     // The response is over. Preparing takes the activity lock in its own right,
     // and waiting for it under this hold can deadlock against a pending bench.
     drop((tree, hold, slot));
-    if let Some(pr) = revert
-        && !prepared(root, pr)
-    {
-        let told = format!(
-            "Couldn't prepare #{pr}, so it isn't ready to merge. Run `cargo xtask prepare {pr}`."
-        );
-        gh.post_comment(issue, &told)?;
+    if let Some(pr) = revert {
+        if prepared(root, pr) {
+            gh.apply_label(issue, LAND_NEEDED)?;
+        } else {
+            let told = format!(
+                "Couldn't prepare #{pr}, so it isn't ready to merge. Run `cargo xtask prepare {pr}`."
+            );
+            gh.post_comment(issue, &told)?;
+        }
     }
     Ok(())
 }

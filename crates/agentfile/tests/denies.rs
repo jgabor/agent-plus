@@ -131,6 +131,49 @@ fn an_ipv6_rule_never_matches_an_ipv4_address() {
         false,
     );
     denies("NETWORK +\nNETWORK -[2606:4700::]/64\n", "1.1.1.1", false);
+    denies("NETWORK +\nNETWORK -[2606:4700::]/104\n", "1.1.1.1", false);
+}
+
+#[test]
+fn an_ipv4_mapped_ipv6_rule_splits_the_ipv4_space() {
+    // Every IPv6 address and IPv4 0.0.0.0/1 and 128.0.0.0/2 are denied,
+    // leaving plain IPv4 192.0.0.0/2 uncovered.
+    denies(
+        "NETWORK -\nNETWORK +kagi.com\nNETWORK -[::]/0\nNETWORK -0.0.0.0/1\n\
+         NETWORK -[::ffff:128.0.0.0]/98\n",
+        "kagi.com",
+        false,
+    );
+    denies(
+        "NETWORK -\nNETWORK +kagi.com\nNETWORK -[::]/0\nNETWORK -0.0.0.0/1\n\
+         NETWORK -[::ffff:128.0.0.0]/97\n",
+        "kagi.com",
+        true,
+    );
+    denies(
+        "NETWORK -\nNETWORK +kagi.com\nNETWORK -[::]/0\nNETWORK -[::ffff:0.0.0.0]/96\n",
+        "kagi.com",
+        true,
+    );
+    denies(
+        "NETWORK -\nNETWORK +kagi.com\nNETWORK -[::]/0\nNETWORK -[::fffe:0:0]/95\n",
+        "kagi.com",
+        false,
+    );
+}
+
+#[test]
+fn an_ipv4_mapped_ipv6_rule_matches_its_ipv4_addresses() {
+    denies(
+        "NETWORK -\nNETWORK +[::ffff:10.0.0.0]/104\n",
+        "10.9.0.1",
+        false,
+    );
+    denies(
+        "NETWORK -\nNETWORK +[::ffff:10.0.0.0]/104\n",
+        "11.0.0.1",
+        true,
+    );
 }
 
 #[test]

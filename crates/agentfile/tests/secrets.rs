@@ -1094,6 +1094,13 @@ fn a_rule_that_would_decrypt_a_harness_host_fails_on_its_line() {
             3,
             "-harness.example:22",
         ),
+        // A bare `NETWORK` line or another instruction that looks like a
+        // rule doesn't shift the line or text reported for a rule after it.
+        (
+            "NETWORK -\nPOLICY +reviewer\nNETWORK +https://api.harness.example/v1",
+            4,
+            "+https://api.harness.example/v1",
+        ),
     ] {
         let errors = reserved_errors(rules);
         assert_eq!(lines_of(&errors), [line], "{rules}: {errors:?}");
@@ -1135,12 +1142,17 @@ fn rules_that_decrypt_no_harness_host_pass() {
         "NETWORK +https://harness.example/v1",
         "NETWORK +https://sub.api.harness.example/v1",
         "NETWORK +other.example\nNETWORK -sub.other.example",
+        // Decrypting another host while the harness host is allowed doesn't
+        // decrypt the harness host.
+        "NETWORK +api.harness.example\nNETWORK +other.example\nNETWORK -sub.other.example",
         // The `-` rule decides the harness host, so nothing decrypts it.
         "NETWORK +harness.example\nNETWORK -api.harness.example",
         // Under `NETWORK +`, a `-` rule on its own never decrypts.
         "NETWORK +\nNETWORK -other.harness.example",
-        // A broader `-` rule allows nothing to decrypt.
+        // A broader `-` rule allows nothing to decrypt, even with a
+        // narrower `-` rule under it.
         "NETWORK -harness.example\nNETWORK +api.harness.example",
+        "NETWORK -harness.example\nNETWORK +api.harness.example\nNETWORK -other.harness.example",
         // Rules for two ports of one name are disjoint, so neither is
         // narrower.
         "NETWORK +api.harness.example:443\nNETWORK -api.harness.example:22",

@@ -1084,7 +1084,6 @@ fn supervise(root: &Path, number: u64, command: &str) -> ! {
     match ended {
         Ok(status) => end_as(status),
         Err(Problem(message)) => {
-            // A supervisor whose caller has gone can have no stderr.
             let _ = writeln!(io::stderr(), "error: {message}");
             process::exit(2);
         }

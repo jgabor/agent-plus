@@ -114,7 +114,9 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
     let mut proven = HashSet::new();
     let mut quoted = HashMap::new();
     // The gate runs T2 only for an adapter change, so a promise that only a
-    // T2 check proves would leave the score whenever T2 doesn't run.
+    // T2 check proves would leave the score whenever T2 doesn't run. Before
+    // the tests run, any non-fake check outside T2 satisfies this statically;
+    // after the tests, at least one must have passed.
     let mut in_t2: HashMap<Sentence, (String, usize)> = HashMap::new();
     let mut elsewhere = HashSet::new();
     for package in workspace::packages(root)? {
@@ -166,7 +168,7 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
                         in_t2
                             .entry(key.clone())
                             .or_insert_with(|| (shown.clone(), quote.line));
-                    } else if passed && !package.fake {
+                    } else if !package.fake && (results.is_none() || passed) {
                         elsewhere.insert(key.clone());
                     }
                     if passed && !package.fake {
@@ -188,11 +190,15 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
     }
     for sentence in &ordered {
         if let Some((shown, line)) = in_t2.get(sentence)
-            && results.is_some()
             && !elsewhere.contains(sentence)
         {
+            let what = if results.is_some() {
+                "no passing check"
+            } else {
+                "no check"
+            };
             findings.push(format!(
-                "{shown}:{line}: no passing check outside {T2_PACKAGE} proves this sentence under `{}`: {}. The gate runs {T2_PACKAGE} only for an adapter change, so add a check in another tier",
+                "{shown}:{line}: {what} outside {T2_PACKAGE} proves this sentence under `{}`: {}. The gate runs {T2_PACKAGE} only for an adapter change, so add a check in another tier",
                 sentence.0, sentence.1
             ));
         }

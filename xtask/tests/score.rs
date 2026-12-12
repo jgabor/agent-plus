@@ -129,21 +129,31 @@ fn a_check_linked_to_a_fake_is_not_another_tier() {
     assert!(stderr.contains("another tier"), "{stderr}");
 }
 
+const IGNORED_ONE: &str = "// spec(A): One.\n#[test]\n#[ignore]\nfn one() {}\n";
+
 #[test]
 fn an_ignored_check_is_not_another_tier() {
-    let ignored = "// spec(A): One.\n#[test]\n#[ignore]\nfn one() {}\n";
-    let root = with_packages("t2-and-ignored", &[("t2", CHECK_ONE), ("demo", ignored)]);
+    let root = with_packages(
+        "t2-and-ignored",
+        &[("t2", CHECK_ONE), ("demo", IGNORED_ONE)],
+    );
     let (code, _, stderr) = xtask_in(&root, "score");
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("another tier"), "{stderr}");
 }
 
-/// A check whose test leaves a marker in its package when it runs.
-const MARKS: &str = "// spec(A): Gone.\n#[test]\nfn one() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}\n";
+/// A check quoting `sentence` whose test leaves a marker in its package when
+/// it runs.
+fn marks(sentence: &str) -> String {
+    format!(
+        "// spec(A): {sentence}\n#[test]\nfn one() {{\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}}\n"
+    )
+}
 
 #[test]
 fn spec_reports_a_stale_quote_without_running_a_test() {
-    let root = with_packages("spec-stale", &[("demo", MARKS)]);
+    let stale = marks("Gone.");
+    let root = with_packages("spec-stale", &[("demo", &stale)]);
     let (code, stdout, stderr) = xtask_in(&root, "spec");
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("demo/src/lib.rs:1"), "{stderr}");
@@ -153,8 +163,47 @@ fn spec_reports_a_stale_quote_without_running_a_test() {
 }
 
 #[test]
+fn spec_fails_a_promise_only_a_t2_check_quotes_without_running_a_test() {
+    let one = marks("One.");
+    let root = with_packages("spec-t2-only", &[("t2", &one)]);
+    let (code, stdout, stderr) = xtask_in(&root, "spec");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("t2/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("another tier"), "{stderr}");
+    assert_eq!(stdout, "");
+    assert!(!root.join("t2/marker").exists(), "{stderr}");
+}
+
+#[test]
+fn spec_fails_when_only_a_fake_package_quotes_a_t2_promise() {
+    let root = with_packages(
+        "spec-t2-and-fake",
+        &[("t2", CHECK_ONE), ("fake-demo", CHECK_ONE)],
+    );
+    let (code, stdout, stderr) = xtask_in(&root, "spec");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("t2/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("another tier"), "{stderr}");
+    assert_eq!(stdout, "");
+}
+
+#[test]
+fn spec_passes_when_another_package_also_quotes_a_t2_promise() {
+    let root = with_packages(
+        "spec-t2-and-demo",
+        &[("t2", CHECK_ONE), ("demo", CHECK_ONE)],
+    );
+    let (code, stdout, stderr) = xtask_in(&root, "spec");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+}
+
+#[test]
 fn spec_leaves_what_needs_a_test_result_to_the_tests() {
-    let root = with_packages("spec-t2-only", &[("t2", CHECK_ONE)]);
+    let root = with_packages(
+        "spec-t2-and-ignored",
+        &[("t2", CHECK_ONE), ("demo", IGNORED_ONE)],
+    );
     let (code, stdout, stderr) = xtask_in(&root, "spec");
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));

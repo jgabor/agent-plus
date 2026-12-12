@@ -249,6 +249,29 @@ fn editing_a_quoted_sentence_fails_the_gate() {
 }
 
 #[test]
+fn a_t2_only_quote_fails_the_gate_before_the_tests() {
+    let demo = "#[test]\nfn marks() {\n    let path = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\");\n    std::fs::write(path, \"\").unwrap();\n}\n";
+    let t2 = common::manifest("t2");
+    let root = workspace(
+        "gate-t2-only",
+        SPEC,
+        demo,
+        &[
+            ("crates/t2/Cargo.toml", t2.as_str()),
+            ("crates/t2/src/lib.rs", CHECK_ONE),
+        ],
+    );
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("crates/t2/src/lib.rs:1"), "{err}");
+    assert!(err.contains("another tier"), "{err}");
+    assert!(out.contains("fail spec\n"), "{out:?}");
+    assert!(!out.contains(" tests\n"), "{out:?}");
+    assert!(!root.join("crates/demo/marker").exists(), "{err}");
+}
+
+#[test]
 fn a_failing_test_still_fails_the_gate() {
     let lib = "#[test]\nfn planted() {\n    panic!();\n}\n";
     let root = workspace("gate-failing", SPEC, lib, &[]);

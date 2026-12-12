@@ -426,13 +426,14 @@ checked. It prints each finding on stderr, then `pass docs` or `fail docs`.
 `spec` check needs no test result: a quote that matches no sentence, a
 waiver out of place or of a kind not on the list, a check of a waived
 sentence, a spec comment that isn't above a test, a check's name used twice
-in its package, and the commands that SPEC.md, the milestones, and the
-README must agree on. On such a finding it prints `fail spec` and stops,
-and starts no test, so `merge` and `prepare` stop there too. The nightly
-job then fails `t2`, which didn't run, and writes no roadmap. Otherwise
-the `spec` check runs after the tests, for a promise that a `t2` check
-quotes and no passing check in another tier proves. `cargo xtask spec`
-reports the same findings in seconds.
+in its package, a promise that a `t2` check quotes with no check in another
+tier, and the commands that SPEC.md, the milestones, and the README must
+agree on. On such a finding it prints `fail spec` and stops, and starts no
+test, so `merge` and `prepare` stop there too. The nightly job then fails
+`t2`, which didn't run, and writes no roadmap. Otherwise the `spec` check
+runs after the tests, for a promise that a `t2` check quotes and no passing
+check in another tier proves. `cargo xtask spec` reports the same findings
+in seconds.
 
 **Pins first.** The tests start with the check that a published layer's pin
 holds what the tree builds: that the compositor's layer, which
@@ -460,9 +461,11 @@ that is `main` as it is: one with no base, or no change from it but in
 Otherwise it prints `skip t2` and leaves `t2` out. A `t2` check counts toward
 the spec score only when `t2` runs, so a promise needs a check in another
 tier too. The gate's `spec` check fails a promise that a `t2` check quotes
-when no passing check in another tier proves it. A check in a package that
-links a `fake-*` crate earns no score, so it doesn't count. The nightly job
-tests `main` as it is, so its gate runs `t2`, and that run is its T2 check.
+before the tests run when no check in another tier quotes it, and after the
+tests when no passing check in another tier proves it. A check in a package
+that links a `fake-*` crate earns no score, so it doesn't count. The nightly
+job tests `main` as it is, so its gate runs `t2`, and that run is its T2
+check.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

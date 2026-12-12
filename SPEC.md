@@ -2092,10 +2092,10 @@ default is `auto`.
 | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
 
 - Except under OpenCode, the adapter sets the mode on the harness's command
-  line, with flags, Codex's `-c` overrides, or a settings file it writes at
-  every start, or with `session/set_mode` in an Antigravity session, every
-  time it starts the harness, including on `--resume`, so a project's
-  settings or an earlier session can't pick a different one.
+  line, with flags, Codex's `-c` overrides, or a settings file it writes, or
+  with `session/set_mode` in an Antigravity session, every time it starts the
+  harness, including on `--resume`, so a project's settings or an earlier
+  session can't pick a different one.
   A project's Claude Code settings can still turn a mode off:
   `disableAutoMode` makes `auto` start in manual mode, and
   `permissions.disableBypassPermissionsMode` makes Claude Code reject

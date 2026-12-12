@@ -272,9 +272,10 @@ harness gets the same tools for it:
   headers, on requests to that secret's hosts.
 - **The harness's own review stays on.** Agents run in `MODE auto` by
   default, so the reviewer of Claude Code, Codex, or Antigravity (where it
-  offers `auto`) checks anything beyond routine work in the workspace. `MODE
-  full` turns it off when the VM is all you want. OpenCode has no reviewer,
-  so its `MODE auto` is close to `full`, and the VM is the boundary.
+  offers `auto`) checks anything beyond routine work in the workspace.
+  `MODE full` turns it off when the VM is all you want. OpenCode has no
+  reviewer, so its `MODE auto` is close to `full`, and the VM is the
+  boundary.
 - **Your files stay yours.** Shares are copy-on-write. `ap diff` shows what
   changed, and `ap apply` brings it back, as a git branch when the share is
   a repository's root. Nothing under `.git/` is ever applied, because hooks

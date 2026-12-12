@@ -159,6 +159,7 @@ fn each_error_code_is_acp_s() {
         (acp::Error::METHOD_NOT_FOUND, ErrorCode::MethodNotFound),
         (acp::Error::INVALID_PARAMS, ErrorCode::InvalidParams),
         (acp::Error::INTERNAL, ErrorCode::InternalError),
+        (acp::Error::AUTH_REQUIRED, ErrorCode::AuthRequired),
     ] {
         assert_eq!(ours, i32::from(theirs));
     }

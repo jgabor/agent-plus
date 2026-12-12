@@ -81,14 +81,14 @@ nightly job: main -> slow tiers -> report, or a revert PR
 | Component | Kind | Model | Responsibility |
 |---|---|---|---|
 | `xtask` | Program | None | Scoring, gating, measuring, selection, and merging |
-| Dispatcher | T3 Code scheduled task | `gemini-4-carbon` | Starts workers for claimable issues |
+| Dispatcher | T3 Code scheduled task | `gemini-4-neon` | Starts workers for claimable issues |
 | Planner | T3 Code scheduled task | `gemini-4-neon` | Files issues from score gaps |
 | Triage | T3 Code scheduled task | `gemini-4-neon` | Says what each unlabeled issue needs, and closes the fixed and the covered |
 | Drafter | Delegated agent, from the planner | `claude-fable-5-2` (fallback `gemini-4-neon`) | Drafts the parent of a milestone that has none |
 | Worker | T3 Code thread, one per issue | `gemini-4-neon` (fallback `claude-opus-5-5`) | Takes one issue from claim to merge |
 | Reviewer | Delegated agent, one per round | Another provider | Reviews a diff, and changes nothing |
-| Nightly job | T3 Code scheduled task | `gemini-4-carbon` | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
-| Mac check | T3 Code scheduled task, on the Mac | `gemini-4-carbon` | Runs the tests on macOS at `main`, and files an issue on failure |
+| Nightly job | T3 Code scheduled task | `gemini-4-neon` | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
+| Mac check | T3 Code scheduled task, on the Mac | `gemini-4-neon` | Runs the tests on macOS at `main`, and files an issue on failure |
 
 | State | Stored in |
 |---|---|

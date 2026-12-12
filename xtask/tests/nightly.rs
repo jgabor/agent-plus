@@ -319,6 +319,8 @@ impl Repo {
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("BOAT_NO_UPDATE")
             .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_READY_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
             .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
             .env_remove("XTASK_ACTIVITY_HELD")
@@ -1816,13 +1818,17 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_call_to_boat_that_hangs_ends_the_build_and_deletes_its_sandbox() {
-    common::each(&["new", "stop"], |&hung| {
+    let cases = [
+        ("new", "XTASK_SANDBOX_READY_TIMEOUT_SECONDS"),
+        ("stop", "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS"),
+    ];
+    common::each(&cases, |&(hung, limit_env)| {
         let repo = sandbox_repo(&format!("sandbox-hangs-{hung}"));
         common::fifo(&repo.bin.join(format!("hold-{hung}")));
         let output = repo
             .command(env!("CARGO_BIN_EXE_xtask"))
             .arg("nightly")
-            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+            .env(limit_env, "1")
             .output()
             .unwrap();
         let said = stderr(&output);

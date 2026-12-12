@@ -177,6 +177,8 @@ impl Repo {
             .env_remove("BOAT_NO_UPDATE")
             .env_remove("XTASK_MERGE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_READY_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
             .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
             .env_remove("XTASK_ACTIVITY_HELD")
@@ -692,12 +694,32 @@ fn after_a_fallback_later_commands_run_here_at_once_for_thirty_minutes() {
 #[test]
 fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
     let cases = [
-        ("status", "hold-status", false),
-        ("list", "hold-list", false),
-        ("fork", "hold-fork", true),
-        ("delete", "hold-delete", false),
+        (
+            "status",
+            "hold-status",
+            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
+            false,
+        ),
+        (
+            "list",
+            "hold-list",
+            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
+            false,
+        ),
+        (
+            "fork",
+            "hold-fork",
+            "XTASK_SANDBOX_READY_TIMEOUT_SECONDS",
+            true,
+        ),
+        (
+            "delete",
+            "hold-delete",
+            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
+            false,
+        ),
     ];
-    common::each(&cases, |&(name, hold, created)| {
+    common::each(&cases, |&(name, hold, limit_env, created)| {
         let repo = Repo::new(&format!("hung-{name}"));
         common::fifo(&repo.bin.join(hold));
         if name == "fork" {
@@ -709,7 +731,7 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
         }
         let output = repo
             .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+            .env(limit_env, "1")
             .output()
             .unwrap();
         let said = stderr(&output);
@@ -738,19 +760,18 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_merge_time
         let repo = Repo::new(&format!("silent-{mode}"));
         repo.answer("exec", PRINTED);
         common::fifo(&repo.bin.join("hold-2"));
+        let mut command = repo.xtask(&["run", "--sandbox", "sh", "-c", "echo here"]);
+        command
+            .env("XTASK_MERGE_TIMEOUT_SECONDS", "60")
+            .env("XTASK_SANDBOX_SILENCE_SECONDS", "1");
         if mode == "fails" {
             repo.answer("probe.status", "1\n");
             repo.answer("probe.err", "HTTP 503 Service Unavailable\n");
         } else {
             common::fifo(&repo.bin.join("hold-probe"));
+            command.env("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS", "1");
         }
-        let output = repo
-            .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-            .env("XTASK_MERGE_TIMEOUT_SECONDS", "60")
-            .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
-            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
-            .output()
-            .unwrap();
+        let output = command.output().unwrap();
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(0), "{said}");
         assert!(stdout(&output).ends_with("here\n"), "{said}");
@@ -777,7 +798,6 @@ fn a_command_that_the_gate_keeps_busy_still_gets_the_merge_timeout() {
         .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
         .env("XTASK_MERGE_TIMEOUT_SECONDS", "3")
         .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
-        .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
         .output()
         .unwrap();
     let said = stderr(&output);
@@ -787,7 +807,7 @@ fn a_command_that_the_gate_keeps_busy_still_gets_the_merge_timeout() {
     assert!(
         repo.calls()
             .iter()
-            .any(|call| call.starts_with("1 exec bx_fork --timeout 1 ")
+            .any(|call| call.starts_with("1 exec bx_fork --timeout ")
                 && call.ends_with(" -- true")),
         "{:?}",
         repo.calls()

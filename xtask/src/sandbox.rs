@@ -44,18 +44,22 @@ const TRIES: u32 = 3;
 /// and check out the commit, which has this long.
 const MARGIN_SECONDS: u64 = 5 * 60;
 /// Time limit for a short `boat` RPC (`status`, `list`, `stop`, `rename`,
-/// `delete`, or a liveness probe).
+/// or `delete`).
 const CALL_TIMEOUT_SECONDS: u64 = 30;
 const CALL_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS";
 /// Time limit for provisioning a sandbox (`boat fork --wait` or `boat new`).
 const READY_TIMEOUT_SECONDS: u64 = 4 * 60;
+const READY_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_READY_TIMEOUT_SECONDS";
+/// Time limit for a liveness probe while a command is silent.
+const PROBE_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS";
 /// How long `boat exec` may stay silent before a probe checks whether the
-/// service and sandbox still answer. With a 30 s probe and a 30 s delete, a
-/// dead service falls back within 5 minutes.
-const SILENCE_SECONDS: u64 = 4 * 60;
+/// service and sandbox still answer. Together with a 30 s probe and a 30 s
+/// delete, a dead service falls back within 4 minutes (under the 5-minute
+/// limit).
+const SILENCE_SECONDS: u64 = 3 * 60;
 const SILENCE_OVERRIDE: &str = "XTASK_SANDBOX_SILENCE_SECONDS";
 /// How long `--sandbox` commands skip boat.dev after a fallback.
-const FALLBACK_SECONDS: i64 = 30 * 60;
+const FALLBACK_SECONDS: u64 = 30 * 60;
 const FALLBACK_OVERRIDE: &str = "XTASK_SANDBOX_FALLBACK_SECONDS";
 /// The file in the shared `xtask` directory that records an active fallback.
 const FALLBACK_FILE: &str = "sandbox-fallback";
@@ -122,10 +126,7 @@ pub fn build(
         (Err(why), _) => Err(Problem(format!("{stays} {why}"))),
     };
     if let Some(sandbox) = &made
-        && let Err(why) = call(
-            &["delete", sandbox, "--yes", "--json"],
-            call_limit.min(limit::STOP_SECONDS),
-        )
+        && let Err(why) = call(&["delete", sandbox, "--yes", "--json"], limit::STOP_SECONDS)
     {
         say(&format!(
             "the next build that passes deletes {sandbox}, because {}",
@@ -148,6 +149,7 @@ fn warm_up(
 ) -> Result<bool, String> {
     let call_limit = call_timeout();
     let ready_limit = ready_timeout();
+    let probe_limit = probe_timeout();
     let silence_limit = silence_timeout();
     let left = |own: u64| deadline.limit(own).map_err(|Problem(why)| why);
     left(lifetime)?;
@@ -175,7 +177,7 @@ fn warm_up(
             &sandbox,
             argv,
             seconds,
-            call_limit,
+            probe_limit,
             silence_limit,
             Out::Marked,
         )? {
@@ -307,13 +309,9 @@ struct Fallback {
 /// The fallback file path inside the shared `xtask` directory, without
 /// creating that directory so a passing sandbox run leaves no local state.
 fn fallback_path(root: &Path) -> Option<PathBuf> {
-    let base = if root.join(".git").exists() {
-        let common = base::git_text(root, &["rev-parse", "--git-common-dir"]).ok()?;
-        root.join(common.trim())
-    } else {
-        root.join("target")
-    };
-    Some(base.join("xtask").join(FALLBACK_FILE))
+    lock::directory_path(root)
+        .ok()
+        .map(|dir| dir.join(FALLBACK_FILE))
 }
 
 fn active_fallback(root: &Path) -> Option<Fallback> {
@@ -399,6 +397,7 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
 fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
     let call_limit = call_timeout();
     let ready_limit = ready_timeout();
+    let probe_limit = probe_timeout();
     let silence_limit = silence_timeout();
     signed_in(call_limit)?;
     let seconds = merge::timeout_seconds();
@@ -424,7 +423,14 @@ fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
                 arguments.join(" "),
                 commits.head
             ));
-            command(fork, commits, arguments, seconds, call_limit, silence_limit)
+            command(
+                fork,
+                commits,
+                arguments,
+                seconds,
+                probe_limit,
+                silence_limit,
+            )
         });
         guard.end(lifetime, call_limit);
         match ended {
@@ -448,7 +454,11 @@ fn call_timeout() -> u64 {
 }
 
 fn ready_timeout() -> u64 {
-    override_u64(CALL_TIMEOUT_OVERRIDE, READY_TIMEOUT_SECONDS).max(1)
+    override_u64(READY_TIMEOUT_OVERRIDE, READY_TIMEOUT_SECONDS).max(1)
+}
+
+fn probe_timeout() -> u64 {
+    override_u64(PROBE_TIMEOUT_OVERRIDE, CALL_TIMEOUT_SECONDS).max(1)
 }
 
 fn silence_timeout() -> u64 {
@@ -456,10 +466,7 @@ fn silence_timeout() -> u64 {
 }
 
 fn fallback_seconds() -> i64 {
-    env::var(FALLBACK_OVERRIDE)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(FALLBACK_SECONDS)
+    i64::try_from(override_u64(FALLBACK_OVERRIDE, FALLBACK_SECONDS)).unwrap_or(i64::MAX)
 }
 
 fn override_u64(variable: &str, default: u64) -> u64 {
@@ -483,20 +490,84 @@ impl Fail {
     }
 }
 
-/// Classifies a `boat` error message. Only an error that can pass, such as a
-/// busy service, a lost connection, or a replaced warm sandbox during `fork`,
-/// is tried again. Everything else falls back after one try.
+/// Classifies a `boat` error message. When the message is JSON, checks its
+/// `code` field first and searches only its error/message values rather than
+/// JSON keys. Only an error that can pass, such as a busy service, a lost
+/// connection, or a replaced warm sandbox during `fork`, is tried again.
 fn classify(why: String, forking: bool) -> Fail {
-    let lower = why.to_ascii_lowercase();
+    let permanent_json_codes = [
+        "unauthorized",
+        "unauthenticated",
+        "auth_required",
+        "invalid_token",
+        "token_expired",
+        "session_expired",
+        "payment_required",
+        "billing_error",
+        "subscription_cancelled",
+        "subscription_canceled",
+        "past_due",
+        "plan_limit",
+        "plan_required",
+        "account_closed",
+        "account_suspended",
+        "forbidden",
+        "permission_denied",
+        "access_denied",
+        "bad_request",
+        "invalid_request",
+    ];
+    let transient_json_codes = [
+        "no_ready_machine",
+        "service_unavailable",
+        "temporarily_unavailable",
+        "overloaded",
+        "rate_limit",
+        "rate_limited",
+        "rate_limit_exceeded",
+        "too_many_requests",
+        "timeout",
+        "gateway_timeout",
+        "bad_gateway",
+        "internal_error",
+        "internal_server_error",
+    ];
+
+    let text = if let Ok(parsed) = json::parse(&why) {
+        if let Some(code) = parsed.get("code").and_then(Json::as_str) {
+            let code = code.to_ascii_lowercase();
+            if permanent_json_codes.contains(&code.as_str()) {
+                return Fail::Permanent(why);
+            }
+            if transient_json_codes.contains(&code.as_str()) || (forking && code == "not_found") {
+                return Fail::Transient(why);
+            }
+        }
+        let mut parts = Vec::new();
+        for key in ["error", "message"] {
+            if let Some(val) = parsed.get(key).and_then(Json::as_str) {
+                parts.push(val);
+            }
+        }
+        if parts.is_empty() {
+            why.to_ascii_lowercase()
+        } else {
+            parts.join(" ").to_ascii_lowercase()
+        }
+    } else {
+        why.to_ascii_lowercase()
+    };
+
     let permanent_codes = ["400", "401", "402", "403", "422"];
-    let permanent_words = [
+    let permanent_phrases = [
         "unauthorized",
         "unauthenticated",
         "not signed in",
         "not logged in",
         "sign in",
         "sign-in",
-        "login",
+        "login required",
+        "please login",
         "session expired",
         "token expired",
         "invalid token",
@@ -510,10 +581,11 @@ fn classify(why: String, forking: bool) -> Fail {
         "canceled",
         "past_due",
         "past due",
-        "insufficient",
-        "credit",
+        "insufficient credits",
+        "insufficient credit",
+        "insufficient balance",
+        "insufficient funds",
         "wallet",
-        "balance",
         "unpaid",
         "plan",
         "account closed",
@@ -521,7 +593,6 @@ fn classify(why: String, forking: bool) -> Fail {
         "suspended",
         "disabled",
         "banned",
-        "upgrade",
         "forbidden",
         "permission",
         "access denied",
@@ -534,13 +605,15 @@ fn classify(why: String, forking: bool) -> Fail {
         "unexpected argument",
         "unrecognized",
     ];
-    if permanent_codes.iter().any(|code| has_code(&lower, code))
-        || permanent_words.iter().any(|word| lower.contains(word))
+    if permanent_codes.iter().any(|code| has_code(&text, code))
+        || permanent_phrases
+            .iter()
+            .any(|phrase| has_phrase(&text, phrase))
     {
         return Fail::Permanent(why);
     }
     let transient_codes = ["408", "429", "500", "502", "503", "504"];
-    let transient_words = [
+    let transient_phrases = [
         "no_ready_machine",
         "no machine is ready",
         "service unavailable",
@@ -581,15 +654,37 @@ fn classify(why: String, forking: bool) -> Fail {
         "tls handshake",
     ];
     let replaced_warm = forking
-        && (has_code(&lower, "404") || lower.contains("not_found") || lower.contains("not found"));
-    if transient_codes.iter().any(|code| has_code(&lower, code))
-        || transient_words.iter().any(|word| lower.contains(word))
+        && (has_code(&text, "404")
+            || has_phrase(&text, "not_found")
+            || has_phrase(&text, "not found"));
+    if transient_codes.iter().any(|code| has_code(&text, code))
+        || transient_phrases
+            .iter()
+            .any(|phrase| has_phrase(&text, phrase))
         || replaced_warm
     {
         Fail::Transient(why)
     } else {
         Fail::Permanent(why)
     }
+}
+
+/// Whether `phrase` appears in `text` on word boundaries, so `"plan"` does
+/// not match `"planned"` and `"balance"` does not match `"balancer"`.
+fn has_phrase(text: &str, phrase: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = text[start..].find(phrase) {
+        let at = start + offset;
+        let end = at + phrase.len();
+        let before = at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        let after = end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if !before && !after {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
 }
 
 /// Whether `code` appears in `text` as a standalone number, not inside a
@@ -885,16 +980,18 @@ fn command(
     commits: &Commits,
     arguments: &[&str],
     seconds: u64,
-    call_limit: u64,
+    probe_limit: u64,
     silence_limit: u64,
 ) -> Result<i32, String> {
     let lost = |why| format!("{fork} was lost before its command ended: {why}");
+    // Checkout already has the 5-minute `MARGIN_SECONDS` total timeout, so it
+    // doesn't need a shorter silence probe override.
     match exec(
         fork,
         &checkout(commits),
         MARGIN_SECONDS,
-        call_limit,
-        silence_limit,
+        probe_limit,
+        MARGIN_SECONDS,
         Out::Stderr,
     )? {
         Some(Ended::Exited(0)) => {}
@@ -914,7 +1011,7 @@ fn command(
         fork,
         &xtask(arguments),
         seconds,
-        call_limit,
+        probe_limit,
         silence_limit,
         Out::Own,
     )? {
@@ -995,13 +1092,13 @@ fn probe(sandbox: &str, timeout: Duration) -> Result<(), ProbeFail> {
 
 /// Runs `argv` in `sandbox`, for at most `seconds`, and prints what it prints
 /// as `to` says. When no frame arrives for `silence_limit` seconds, probes
-/// `sandbox` within `call_limit` seconds so a dead service or sandbox is
+/// `sandbox` within `probe_limit` seconds so a dead service or sandbox is
 /// detected within 5 minutes while a busy command keeps its full timeout.
 fn exec(
     sandbox: &str,
     argv: &[&str],
     seconds: u64,
-    call_limit: u64,
+    probe_limit: u64,
     silence_limit: u64,
     to: Out,
 ) -> Result<Option<Ended>, String> {
@@ -1021,12 +1118,11 @@ fn exec(
     let (mut child, stdout, stderr, watcher) = spawn_boat(&arguments)?;
     let (tx, rx) = mpsc::channel();
     let worker = thread::spawn(move || {
-        let err_thread = thread::spawn(move || read_all(stderr));
+        let err_thread = thread::spawn(move || forward_stderr(stderr, to));
         let mut ended = relay(stdout, to, &tx);
         let err = err_thread.join().unwrap_or_default();
         let _ = child.wait();
         if let Ended::Lost(why) = &mut ended {
-            let err = String::from_utf8_lossy(&err);
             let err = err.trim();
             if !err.is_empty() && why == "`boat exec` ended with no exit status" {
                 *why = err.to_string();
@@ -1036,7 +1132,7 @@ fn exec(
     });
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let silence = Duration::from_secs(silence_limit);
-    let call_duration = Duration::from_secs(call_limit);
+    let probe_duration = Duration::from_secs(probe_limit);
     let mut silent_at = Instant::now() + silence;
     let result = loop {
         let now = Instant::now();
@@ -1060,11 +1156,11 @@ fn exec(
                     break None;
                 }
                 let left = deadline.saturating_duration_since(now);
-                let probe_limit = call_duration.min(left);
-                if probe_limit.is_zero() {
+                let limit = probe_duration.min(left);
+                if limit.is_zero() {
                     break None;
                 }
-                match probe(sandbox, probe_limit) {
+                match probe(sandbox, limit) {
                     Ok(()) => {
                         silent_at = Instant::now() + silence;
                     }
@@ -1123,6 +1219,29 @@ fn relay(out: impl Read, to: Out, events: &Sender<ExecEvent>) -> Ended {
     ended.unwrap_or_else(|| {
         Ended::Lost(why.unwrap_or_else(|| "`boat exec` ended with no exit status".to_string()))
     })
+}
+
+/// Forwards `boat exec`'s own stderr as it arrives (marked in `Out::Marked`)
+/// while capturing a copy for any `Ended::Lost` reason.
+fn forward_stderr(mut reader: impl Read, to: Out) -> String {
+    let mut kept = String::new();
+    let mut unended = String::new();
+    let mut buf = [0u8; 1024];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        let chunk = String::from_utf8_lossy(&buf[..n]);
+        kept.push_str(&chunk);
+        match to {
+            Out::Marked => mark(&mut unended, &chunk),
+            Out::Own | Out::Stderr => pass_on(io::stderr(), &chunk),
+        }
+    }
+    if !unended.is_empty() {
+        say(&unended);
+    }
+    kept
 }
 
 fn pass_on(mut to: impl Write, data: &str) {
@@ -1251,10 +1370,16 @@ mod tests {
     fn classify_retries_only_transient_errors() {
         let transient = [
             "{\"code\":\"no_ready_machine\",\"error\":\"no machine is ready\"}",
+            "{\"code\":\"service_unavailable\",\"plan\":\"pro\",\"error\":\"temporarily busy\"}",
             "HTTP 503 Service Unavailable",
             "HTTP 429 Too Many Requests",
             "error: connection reset by peer",
             "request timed out",
+            "insufficient capacity",
+            "load balancer 502",
+            "planned maintenance: service unavailable",
+            "login.boat.dev: connection refused",
+            "503 try again or upgrade",
         ];
         for msg in transient {
             assert!(
@@ -1269,6 +1394,7 @@ mod tests {
             "your plan does not allow more sandboxes",
             "account closed",
             "HTTP 401 unauthorized: connection timeout",
+            "{\"code\":\"payment_required\",\"error\":\"try again after updating card\"}",
             "something completely unexpected",
         ];
         for msg in permanent {

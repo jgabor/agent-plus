@@ -415,19 +415,25 @@ fn sections(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The body of the newest posted report on the report issue. Only the owner's
+/// Posted reports on the report issue, newest first. Only the owner's
 /// comments count, and non-report remarks are skipped.
-pub fn latest_report(gh: &Gh, issues: &[OpenIssue]) -> Result<Option<String>, Problem> {
+fn owner_reports(gh: &Gh, issues: &[OpenIssue]) -> Result<Vec<String>, Problem> {
     let Some(issue) = issues.iter().find(|issue| issue.title == ISSUE_TITLE) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let comments = gh.issue(issue.number)?.comments;
     let owner = gh.owner()?;
     Ok(comments
         .into_iter()
         .rev()
-        .find(|comment| comment.author == owner && comment.body.starts_with(HEADING))
-        .map(|comment| comment.body))
+        .filter(|comment| comment.author == owner && comment.body.starts_with(HEADING))
+        .map(|comment| comment.body)
+        .collect())
+}
+
+/// The body of the newest posted report on the report issue.
+pub fn latest_report(gh: &Gh, issues: &[OpenIssue]) -> Result<Option<String>, Problem> {
+    Ok(owner_reports(gh, issues)?.into_iter().next())
 }
 
 /// The commit the newest posted report was for, so that a night that ran late
@@ -439,16 +445,11 @@ fn last_reported(
     issues: &[OpenIssue],
     counts: fn(&str) -> bool,
 ) -> Result<Option<String>, Problem> {
-    let Some(issue) = issues.iter().find(|issue| issue.title == ISSUE_TITLE) else {
-        return Ok(None);
-    };
-    let comments = gh.issue(issue.number)?.comments;
-    let owner = gh.owner()?;
-    let newest = comments
+    let reports = owner_reports(gh, issues)?;
+    let newest = reports
         .iter()
-        .rev()
-        .filter(|comment| comment.author == owner && counts(&comment.body))
-        .find_map(|comment| comment.body.strip_prefix(HEADING)?.split('`').next());
+        .filter(|body| counts(body))
+        .find_map(|body| body.strip_prefix(HEADING)?.split('`').next());
     let Some(commit) = newest else {
         return Ok(None);
     };

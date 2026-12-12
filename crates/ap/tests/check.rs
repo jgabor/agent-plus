@@ -696,17 +696,15 @@ fn add_and_share_paths_are_checked_inside_context_and_when_approved() {
 #[test]
 fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     let scratch = Scratch::new("past");
-    let twenty = paragraph("word", 20);
-    let repeated = format!("{twenty}\n\n{twenty}\n\n");
-    let big = padded(repeated.clone(), MAX_FILE + 1);
-    let big_skill = padded(skill_md("big", &repeated), MAX_FILE + 1);
+
+    // 1. An oversized Agentfile (unformatted and with a contract error) gets
+    // what `ap lint` gives it, and neither format nor contract findings.
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\nSYSTEM ./big.md\nSKILL ./skills\n",
+            &padded("agent claude\nREPO ./code\n".to_string(), MAX_FILE + 1),
         ),
-        ("big.md", &big),
-        ("skills/big/SKILL.md", &big_skill),
+        ("code/README.md", "code\n"),
     ]);
     let lint = scratch.ap(&["lint"]);
     let check = scratch.ap(&["check"]);
@@ -714,9 +712,82 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     assert_eq!(
         printed(&check, 0),
         [
-            "Agentfile:2: warning: system-size: ./big.md is over 1 MiB, the most that `ap lint` reads",
-            "Agentfile:3: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads",
+            "Agentfile:1: warning: not checked: Agentfile is over 1 MiB, the most that `ap lint` reads"
         ]
+    );
+    assert_eq!(
+        printed(&scratch.ap(&["check", "--strict"]), 1),
+        printed(&lint, 0)
+    );
+
+    // 2. Oversized `Agentfile.lock`, `SYSTEM`, `SKILL.md`, `.mcp.json`, and
+    // `plugin.json` files that would otherwise emit contract findings get only
+    // what `ap lint` gives them, and no contract finding.
+    let scratch = Scratch::new("past-files");
+    let twenty = paragraph("word", 20);
+    let repeated = format!("{twenty}\n\n{twenty}\n\n");
+    let big = padded(repeated.clone(), MAX_FILE + 1);
+    let big_skill = padded(skill_md("big", &repeated), MAX_FILE + 1);
+    let big_bad_mcp = padded("{not json\n".to_string(), MAX_FILE + 1);
+    let big_bad_plugin = padded("{not json\n".to_string(), MAX_FILE + 1);
+    let big_bad_lock = padded("NOT_A_LINE\n".to_string(), MAX_FILE + 1);
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             SYSTEM ./big.md\n\
+             SKILL ./skills\n\
+             MCP ./bad-mcp\n\
+             PLUGIN ./bad-plugin\n",
+        ),
+        ("Agentfile.lock", &big_bad_lock),
+        ("big.md", &big),
+        ("skills/big/SKILL.md", &big_skill),
+        ("bad-mcp/.mcp.json", &big_bad_mcp),
+        ("bad-plugin/.claude-plugin/plugin.json", &big_bad_plugin),
+    ]);
+    let lint = scratch.ap(&["lint"]);
+    let check = scratch.ap(&["check"]);
+    let agent = scratch.agent();
+    assert_eq!(printed(&check, 0), printed(&lint, 0));
+    assert_eq!(
+        printed(&check, 0),
+        [
+            "Agentfile:1: warning: not checked: Agentfile.lock is over 1 MiB, the most that `ap lint` reads, so nothing it pins was read".to_string(),
+            "Agentfile:2: warning: system-size: ./big.md is over 1 MiB, the most that `ap lint` reads".to_string(),
+            "Agentfile:3: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads".to_string(),
+            format!(
+                "Agentfile:4: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+                agent.join("bad-mcp/.mcp.json").display()
+            ),
+            format!(
+                "Agentfile:5: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+                agent.join("bad-plugin/.claude-plugin/plugin.json").display()
+            ),
+        ]
+    );
+
+    // 3. Under Codex, an oversized `.mcp.json` with an SSE server gets only
+    // `not checked`, and no Codex SSE contract warning.
+    let scratch = Scratch::new("past-codex");
+    let big_sse = padded(
+        "{\"mcpServers\": {\"legacy\": {\"type\": \"sse\", \"url\": \"https://mcp.example.com/sse\"}}}\n"
+            .to_string(),
+        MAX_FILE + 1,
+    );
+    scratch.write(&[
+        ("Agentfile", "AGENT codex\nMCP ./servers\n"),
+        ("servers/.mcp.json", &big_sse),
+    ]);
+    let lint = scratch.ap(&["lint"]);
+    let check = scratch.ap(&["check"]);
+    assert_eq!(printed(&check, 0), printed(&lint, 0));
+    assert_eq!(
+        printed(&check, 0),
+        [format!(
+            "Agentfile:2: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+            scratch.agent().join("servers/.mcp.json").display()
+        )]
     );
 }
 

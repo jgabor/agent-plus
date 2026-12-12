@@ -240,6 +240,16 @@ pub struct Located {
 /// Finds the Agentfile in `dir`, or else in the current directory, and
 /// reads it. It returns the error `ap build` prints when it can't.
 pub fn locate(dir: Option<&Path>) -> Result<Located, String> {
+    Ok(locate_inner(dir, None)?.expect("an unlimited locate returns the Agentfile"))
+}
+
+/// As [`locate`], except that it reads at most `limit + 1` bytes of the
+/// Agentfile and returns `Ok(None)` when the file is longer than `limit`.
+pub fn locate_limited(dir: Option<&Path>, limit: usize) -> Result<Option<Located>, String> {
+    locate_inner(dir, Some(limit))
+}
+
+fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Located>, String> {
     let (path, context) = match dir {
         Some(dir) => {
             if !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
@@ -283,18 +293,17 @@ pub fn locate(dir: Option<&Path>) -> Result<Located, String> {
         _ => (path, given),
     };
     let shown = path.display();
-    let mut bytes = Vec::new();
-    agentfile
-        .open()
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .map_err(|error| format!("ap: {shown}: {error}"))?;
+    let bytes = read_bounded(&agentfile, limit).map_err(|error| format!("ap: {shown}: {error}"))?;
+    if limit.is_some_and(|max| bytes.len() > max) {
+        return Ok(None);
+    }
     let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Ok(Located {
+    Ok(Some(Located {
         agentfile,
         path,
         context,
         source,
-    })
+    }))
 }
 
 /// Where `ap` keeps what it keeps for you, from `HOME` and the XDG
@@ -357,8 +366,8 @@ pub enum Reach {
     All,
     /// Only what the grants you approved for the Agentfile cover, if you
     /// approved any: a host path outside the build context, by its canonical
-    /// path, and what your git credentials fetched, by its repository. A
-    /// `SYSTEM` file is read only as far as `ap lint` reads it.
+    /// path, and what your git credentials fetched, by its repository. Every
+    /// file is read only up to [`lint::MAX_FILE`] bytes.
     Approved(Option<Grants>),
 }
 
@@ -382,6 +391,15 @@ impl Reach {
             Reach::Approved(approved) => (approved.iter())
                 .flat_map(|grants| &grants.credentials)
                 .any(|approved| approved == repository),
+        }
+    }
+
+    /// The most bytes of a file to read: unlimited as `ap build` reads, and
+    /// [`lint::MAX_FILE`] as `ap lint` reads.
+    fn limit(&self) -> Option<usize> {
+        match self {
+            Reach::All => None,
+            Reach::Approved(_) => Some(lint::MAX_FILE),
         }
     }
 }
@@ -511,13 +529,10 @@ pub fn read(
     };
     let context = &located.context;
     let lockfile = located.path.with_file_name("Agentfile.lock");
-    let read = read_lock(&lockfile, context, &reach)?;
-    // A lockfile that links outside the build context, where `reach` doesn't
-    // go, has a `not checked` warning on the `AGENT` line.
-    let unread = read.is_none().then_some(
-        "not checked: Agentfile.lock links outside the build context, so nothing it pins was read",
-    );
-    let mut lock = read.unwrap_or_default();
+    let (mut lock, unread) = match read_lock(&lockfile, context, &reach)? {
+        ReadLock::Read(lock) => (lock, None),
+        ReadLock::Unread(why) => (Lock::default(), Some(why)),
+    };
     let on_disk = lock.sources.clone();
     // The OS image the layers are built with: the one the lock records for
     // the tier, or for `ap update` the one `ap` pins. The lock keeps the
@@ -544,12 +559,12 @@ pub fn read(
         unread: Vec::new(),
         texts: Texts::default(),
     };
-    if let Some(unread) = unread {
-        resolved.unread(agent_line(&instructions), unread.to_string());
+    if let Some(unread) = &unread {
+        resolved.unread(agent_line(&instructions), unread.clone());
     }
     let cached = Cached {
         lock: &lock,
-        unread,
+        unread: unread.as_deref(),
         image: &image,
         cache,
     };
@@ -1138,13 +1153,22 @@ impl Resolved {
         }
     }
 
-    /// How much of a `SYSTEM` file to read: all of it as `ap build` reads,
-    /// and otherwise as much as `ap lint` reads.
-    fn limit(&self) -> Option<usize> {
-        match self.reach {
-            Reach::All => None,
-            Reach::Approved(_) => Some(lint::MAX_FILE + 1),
+    /// Records a `not checked` warning and returns `true` when `error` is a
+    /// byte-limit refusal from a limited read.
+    fn past_size(&mut self, line: usize, error: &io::Error) -> bool {
+        match add::past_size(error) {
+            Some(why) => {
+                self.unread(line, format!("not checked: {why}"));
+                true
+            }
+            None => false,
         }
+    }
+
+    /// The most bytes of a file to read: unlimited as `ap build` reads, and
+    /// [`lint::MAX_FILE`] as `ap lint` reads.
+    fn limit(&self) -> Option<usize> {
+        self.reach.limit()
     }
 
     /// Keeps the errors `found`, which stopped the reading of what an `ap
@@ -1238,26 +1262,44 @@ struct Cached<'a> {
     cache: Option<&'a Path>,
 }
 
+/// Whether [`read_lock`] read the lockfile, or skipped it with a `not checked`
+/// warning.
+enum ReadLock {
+    Read(Lock),
+    Unread(String),
+}
+
 /// Reads the lockfile at `path`, shown as it is, through its canonical path
-/// in `context`, or `None` when `reach` doesn't read it. A missing lockfile
-/// pins nothing.
-fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<Option<Lock>, String> {
+/// in `context`, or returns [`ReadLock::Unread`] when `reach` doesn't read it
+/// or the file is past [`lint::MAX_FILE`]. A missing lockfile pins nothing.
+fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, String> {
     let shown = path.display();
     let name = path.file_name().unwrap_or_default();
     let host = match HostPath::resolve(&name.to_string_lossy(), context, Path::new("/")) {
         Ok(host) => host,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(Lock::default())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ReadLock::Read(Lock::default()));
+        }
         Err(error) => return Err(format!("ap: {shown}: {error}")),
     };
     if !reach.path(&host) {
-        return Ok(None);
+        return Ok(ReadLock::Unread(
+            "not checked: Agentfile.lock links outside the build context, so nothing it pins was read"
+                .to_string(),
+        ));
     }
-    let mut bytes = Vec::new();
-    host.open()
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .map_err(|error| format!("ap: {shown}: {error}"))?;
+    let limit = reach.limit();
+    let bytes = read_bounded(&host, limit).map_err(|error| format!("ap: {shown}: {error}"))?;
+    if let Some(max) = limit
+        && bytes.len() > max
+    {
+        return Ok(ReadLock::Unread(format!(
+            "not checked: {}, so nothing it pins was read",
+            add::over_limit("Agentfile.lock", max)
+        )));
+    }
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Lock::read(&text).map(Some).map_err(|error| {
+    Lock::read(&text).map(ReadLock::Read).map_err(|error| {
         let message = agentfile::printable(&error.message);
         format!("{shown}:{}: {message}", error.line)
     })
@@ -1355,6 +1397,13 @@ fn plan(
             }
             system.push(value);
         } else {
+            if let Some(path) = file
+                && let Some(max) = resolved.limit()
+                && value.len() > max
+            {
+                resolved.unread(line, format!("not checked: {}", add::over_limit(path, max)));
+                continue;
+            }
             // An empty prompt is no prompt, which leaves runs interactive.
             prompt = (!value.is_empty()).then_some(value);
         }
@@ -1421,7 +1470,8 @@ fn plan(
         let Some(host) = resolved.read(&add.source, add.line) else {
             continue;
         };
-        let layer = host.and_then(|host| add::Layer::read(add, &host, &guest.path));
+        let layer = host
+            .and_then(|host| add::Layer::read_limited(add, &host, &guest.path, resolved.limit()));
         match layer {
             Ok(layer) => {
                 warnings.extend(layer.warnings.iter().map(|w| fail(add.line, w.clone())));
@@ -1433,7 +1483,11 @@ fn plan(
                     content: Content::Add(layer),
                 });
             }
-            Err(error) => errors.push(fail(add.line, error.to_string())),
+            Err(error) => {
+                if !resolved.past_size(add.line, &error) {
+                    errors.push(fail(add.line, error.to_string()));
+                }
+            }
         }
     }
     for repo in &sources.repo {
@@ -1482,8 +1536,16 @@ fn plan(
                 let Some(host) = resolved.read(path, skill.line) else {
                     continue;
                 };
-                let layer = host
-                    .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills, nested));
+                let layer = host.and_then(|host| {
+                    add::Layer::skills_limited(
+                        path,
+                        &skill.names,
+                        &host,
+                        skills,
+                        nested,
+                        resolved.limit(),
+                    )
+                });
                 match layer {
                     Ok((layer, found)) => {
                         resolved.skills(skill.line, settings.agent.harness, &layer.texts);
@@ -1494,9 +1556,11 @@ fn plan(
                         (Content::Add(layer), found, key)
                     }
                     Err(error) => {
-                        let error = fail(skill.line, error.to_string());
-                        resolved.stopped(std::slice::from_ref(&error));
-                        errors.push(error);
+                        if !resolved.past_size(skill.line, &error) {
+                            let error = fail(skill.line, error.to_string());
+                            resolved.stopped(std::slice::from_ref(&error));
+                            errors.push(error);
+                        }
                         continue;
                     }
                 }
@@ -1550,14 +1614,14 @@ fn plan(
                     }
                     continue;
                 };
-                let read = source::Skills::read(
+                let read = source::Skills::read_limited(
                     remote,
                     &locked.resolved.commit,
                     &skill.names,
                     locked.credentials,
                     &fetched,
-                    skills,
-                    nested,
+                    (skills, nested),
+                    resolved.limit(),
                 );
                 match read {
                     Ok(read) => {
@@ -1567,9 +1631,11 @@ fn plan(
                         (Content::Skills(read), found, key)
                     }
                     Err(error) => {
-                        let error = fail(skill.line, format!("{}: {error}", remote.repository));
-                        resolved.stopped(std::slice::from_ref(&error));
-                        errors.push(error);
+                        if !resolved.past_size(skill.line, &error) {
+                            let error = fail(skill.line, format!("{}: {error}", remote.repository));
+                            resolved.stopped(std::slice::from_ref(&error));
+                            errors.push(error);
+                        }
                         continue;
                     }
                 }
@@ -1631,11 +1697,15 @@ fn plan(
                 let Some(host) = resolved.read(path, line) else {
                     continue;
                 };
-                let layer = host.and_then(|host| add::Layer::mcp(path, &host, &dir, format));
+                let layer = host.and_then(|host| {
+                    add::Layer::mcp_limited(path, &host, &dir, format, resolved.limit())
+                });
                 let (layer, found) = match layer {
                     Ok(read) => read,
                     Err(error) => {
-                        errors.push(fail(line, error.to_string()));
+                        if !resolved.past_size(line, &error) {
+                            errors.push(fail(line, error.to_string()));
+                        }
                         continue;
                     }
                 };
@@ -1731,14 +1801,24 @@ fn plan(
         let Some(host) = resolved.read(path, line) else {
             continue;
         };
-        let layer =
-            host.and_then(|host| add::Layer::plugins(path, &plugin.names, &host, harness, first));
+        let layer = host.and_then(|host| {
+            add::Layer::plugins_limited(
+                path,
+                &plugin.names,
+                &host,
+                harness,
+                first,
+                resolved.limit(),
+            )
+        });
         let (layer, found) = match layer {
             Ok(read) => read,
             Err(error) => {
-                let error = fail(line, error.to_string());
-                resolved.stopped(std::slice::from_ref(&error));
-                errors.push(error);
+                if !resolved.past_size(line, &error) {
+                    let error = fail(line, error.to_string());
+                    resolved.stopped(std::slice::from_ref(&error));
+                    errors.push(error);
+                }
                 continue;
             }
         };
@@ -2130,16 +2210,26 @@ fn take<T>(errors: &mut Vec<Error>, result: Result<T, Vec<Error>>) -> Option<T> 
     result.map_err(|found| errors.extend(found)).ok()
 }
 
+/// Reads `file` whole, or with `limit`, at most `limit + 1` bytes.
+fn read_file_bounded(file: std::fs::File, limit: Option<usize>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let cap = limit.map_or(u64::MAX, |max| (max as u64).saturating_add(1));
+    file.take(cap).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Opens `host` and reads it whole, or with `limit`, at most `limit + 1` bytes.
+fn read_bounded(host: &HostPath, limit: Option<usize>) -> io::Result<Vec<u8>> {
+    read_file_bounded(host.open()?, limit)
+}
+
 /// Reads the file a `SYSTEM` or `PROMPT` path names, through the handle that
-/// its checked path opens, or with a `limit`, no more bytes of it than that.
+/// its checked path opens, or with a `limit`, no more than `limit + 1` bytes.
 fn read_text(host: &HostPath, limit: Option<usize>) -> io::Result<Vec<u8>> {
-    let mut value = Vec::new();
-    let limit = limit.map_or(u64::MAX, |limit| limit as u64);
     let file = host.open()?;
-    file.take(limit).read_to_end(&mut value).map_err(|error| {
+    read_file_bounded(file, limit).map_err(|error| {
         io::Error::new(error.kind(), format!("{}: {error}", host.path().display()))
-    })?;
-    Ok(value)
+    })
 }
 
 /// `server`, from an `MCP` source captured at `dir`, whose plugin data

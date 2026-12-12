@@ -40,17 +40,26 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
 /// exit status: 1 for an error, or with `--strict` for any finding, and
 /// otherwise 0.
 pub fn run(args: &Args) -> u8 {
-    let located = match build::locate(args.dir.as_deref()) {
-        Ok(located) => located,
+    // Findings show the Agentfile by the path `ap fmt` shows, and not the
+    // path of the file that a linked Agentfile leads to.
+    let path = super::fmt::shown(args.dir.as_deref());
+    let shown = path.display();
+    let located = match build::locate_limited(args.dir.as_deref(), lint::MAX_FILE) {
+        Ok(Some(located)) => located,
+        Ok(None) => {
+            let message = format!(
+                "warning: not checked: {}",
+                ap::add::over_limit(&shown.to_string(), lint::MAX_FILE)
+            );
+            let message = agentfile::printable(&message);
+            output::eprintln(format_args!("{shown}:1: {message}"));
+            return u8::from(args.strict);
+        }
         Err(message) => {
             output::eprintln(message);
             return 1;
         }
     };
-    // Findings show the Agentfile by the path `ap fmt` shows, and not the
-    // path of the file that a linked Agentfile leads to.
-    let path = super::fmt::shown(args.dir.as_deref());
-    let shown = path.display();
     // What `ap fmt` can't read, it prints as `ap fmt` does.
     if let Err(errors) = agentfile::parse(&located.source) {
         for error in errors {

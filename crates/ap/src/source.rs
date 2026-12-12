@@ -470,6 +470,34 @@ fn read_failed(error: git::Error) -> io::Error {
     }
 }
 
+/// Whether `error` is a `git` size-limit refusal.
+fn is_past_limit(error: &git::Error) -> bool {
+    matches!(error, git::Error::Corrupt(why) if why.contains("larger than the limit"))
+}
+
+/// Converts a `git` error from a read that had `limit` (`max` bytes, for
+/// `remote`), turning a size-limit refusal into [`crate::add::past_size`].
+fn read_failed_limited(error: git::Error, limit: Option<(usize, &str)>) -> io::Error {
+    if let (Some((max, remote)), git::Error::Corrupt(why)) = (limit, &error)
+        && why.contains("larger than the limit")
+    {
+        let message = if let Some(path) = why.strip_suffix(" is larger than the limit")
+            && path.ends_with(".idx")
+        {
+            crate::add::over_limit(path, max)
+        } else if why.ends_with(" are larger than the limit in all") {
+            format!(
+                "the pack indexes of {remote} are over {} MiB in all, the most that `ap lint` reads",
+                max >> 20
+            )
+        } else {
+            crate::add::over_limit(&format!("an object in {remote}"), max)
+        };
+        return crate::add::past_size_error(message);
+    }
+    read_failed(error)
+}
+
 /// One `REPO` line, resolved, which [`Repo::image`] turns into a layer.
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -670,14 +698,42 @@ impl Skills {
         skills: &str,
         nested: bool,
     ) -> io::Result<Skills> {
-        let repository = Repository::at(fetched).with_limit(MAX_OBJECT);
-        let mut tree = (repository.object(commit).map_err(read_failed)?)
-            .ok_or_else(|| missing(commit))?
-            .commit()
-            .map_err(read_failed)?
-            .tree;
+        Skills::read_limited(
+            remote,
+            commit,
+            names,
+            credentials,
+            fetched,
+            (skills, nested),
+            None,
+        )
+    }
+
+    /// As [`Skills::read`], except that with `limit` set, no object or pack
+    /// index larger than `limit` bytes is read. A `SKILL.md` blob past `limit`
+    /// is recorded as past the size for `ap lint` without inflating it; any
+    /// other object or pack index past `limit` fails with
+    /// [`crate::add::past_size`].
+    pub fn read_limited(
+        remote: &agentfile::Remote,
+        commit: &Id,
+        names: &[String],
+        credentials: bool,
+        fetched: &Path,
+        (skills, nested): (&str, bool),
+        limit: Option<usize>,
+    ) -> io::Result<Skills> {
+        let bounded = limit.map(|max| (max, remote.repository.as_str()));
+        let repository = Repository::at(fetched).with_limit(limit.unwrap_or(MAX_OBJECT));
+        let mut tree = (repository
+            .object(commit)
+            .map_err(|error| read_failed_limited(error, bounded))?)
+        .ok_or_else(|| missing(commit))?
+        .commit()
+        .map_err(read_failed)?
+        .tree;
         let subdirectory = remote.subdirectory.as_deref().unwrap_or("");
-        tree = subtree(&repository, &tree, subdirectory)?.ok_or_else(|| {
+        tree = subtree(&repository, &tree, subdirectory, bounded)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{commit} has no directory `{}`", printable(subdirectory)),
@@ -692,6 +748,7 @@ impl Skills {
             0,
             &mut read,
             &mut files,
+            bounded,
         )?;
         let root = match subdirectory.rsplit_once('/') {
             Some((_, last)) => last,
@@ -722,9 +779,21 @@ impl Skills {
         // by its path.
         let read_mds = std::cell::RefCell::new(BTreeMap::new());
         let read_md = |path: &str, id: &Id| -> io::Result<io::Cursor<Vec<u8>>> {
-            let data = blob(&repository, id)?;
-            let head = lint::head(&data).to_vec();
-            read_mds.borrow_mut().insert(path.to_string(), head);
+            let data = match blob_limited(&repository, id, bounded)? {
+                Some(data) => {
+                    let head = lint::head(&data).to_vec();
+                    read_mds.borrow_mut().insert(path.to_string(), head);
+                    data
+                }
+                None => {
+                    let max = limit.expect("only a limited read skips a large SKILL.md");
+                    let name = path.rsplit('/').nth(1).unwrap_or(root);
+                    read_mds
+                        .borrow_mut()
+                        .insert(path.to_string(), vec![0; max + 1]);
+                    format!("---\nname: {}\ndescription: x\n---\n", yaml_quoted(name)).into_bytes()
+                }
+            };
             Ok(io::Cursor::new(data))
         };
         let at = |path: &str| match subdirectory {
@@ -758,6 +827,7 @@ impl Skills {
                     &skill,
                     &mut read,
                     &mut listed,
+                    bounded,
                 )?;
                 inner.push((skill, listed));
             }
@@ -851,19 +921,30 @@ impl Skills {
 }
 
 /// The entries of the tree `id`.
-fn entries(repository: &Repository, id: &Id) -> io::Result<Vec<git::TreeEntry>> {
-    (repository.object(id).map_err(read_failed)?)
-        .ok_or_else(|| missing(id))?
-        .entries()
-        .map_err(read_failed)
+fn entries(
+    repository: &Repository,
+    id: &Id,
+    limit: Option<(usize, &str)>,
+) -> io::Result<Vec<git::TreeEntry>> {
+    (repository
+        .object(id)
+        .map_err(|error| read_failed_limited(error, limit))?)
+    .ok_or_else(|| missing(id))?
+    .entries()
+    .map_err(read_failed)
 }
 
 /// The tree at `path`, relative to the tree `id`, with `/` between its
 /// parts, or `None` if there is no directory there.
-fn subtree(repository: &Repository, id: &Id, path: &str) -> io::Result<Option<Id>> {
+fn subtree(
+    repository: &Repository,
+    id: &Id,
+    path: &str,
+    limit: Option<(usize, &str)>,
+) -> io::Result<Option<Id>> {
     let mut id = *id;
     for part in path.split('/').filter(|part| !part.is_empty()) {
-        let found = entries(repository, &id)?
+        let found = entries(repository, &id, limit)?
             .into_iter()
             .find(|entry| entry.mode == 0o40000 && entry.name == part.as_bytes());
         match found {
@@ -876,14 +957,65 @@ fn subtree(repository: &Repository, id: &Id, path: &str) -> io::Result<Option<Id
 
 /// The bytes of the blob `id`.
 fn blob(repository: &Repository, id: &Id) -> io::Result<Vec<u8>> {
-    let object = (repository.object(id).map_err(read_failed)?).ok_or_else(|| missing(id))?;
-    if object.kind != Kind::Blob {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{id} is a {}, not a blob", object.kind),
-        ));
+    Ok(blob_limited(repository, id, None)?.expect("an unlimited blob read returns its bytes"))
+}
+
+/// The bytes of the blob `id`, or `None` when `limit` is set and the blob
+/// itself is larger than `limit`. A pack index larger than `limit` still
+/// fails with [`crate::add::past_size`].
+fn blob_limited(
+    repository: &Repository,
+    id: &Id,
+    limit: Option<(usize, &str)>,
+) -> io::Result<Option<Vec<u8>>> {
+    if limit.is_some() {
+        // Checks that the pack indexes fit and that `id` is a blob, reading
+        // only headers, before `object` can fail on the blob's own size.
+        let kind = repository
+            .kind(id)
+            .map_err(|error| read_failed_limited(error, limit))?
+            .ok_or_else(|| missing(id))?;
+        if kind != Kind::Blob {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{id} is a {kind}, not a blob"),
+            ));
+        }
     }
-    Ok(object.data)
+    match repository.object(id) {
+        Ok(Some(object)) => {
+            if object.kind != Kind::Blob {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{id} is a {}, not a blob", object.kind),
+                ));
+            }
+            Ok(Some(object.data))
+        }
+        Ok(None) => Err(missing(id)),
+        Err(error) if limit.is_some() && is_past_limit(&error) => Ok(None),
+        Err(error) => Err(read_failed(error)),
+    }
+}
+
+/// Quotes `value` as a YAML double-quoted scalar.
+fn yaml_quoted(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Adds the `SKILL.md` of each directory in the tree `id`, which is `rel`
@@ -899,11 +1031,12 @@ fn list(
     depth: usize,
     read: &mut Layer,
     files: &mut BTreeMap<String, (u32, Id, Id)>,
+    limit: Option<(usize, &str)>,
 ) -> io::Result<()> {
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
-    let entries = read_tree(repository, id, rel, read)?;
+    let entries = read_tree(repository, id, rel, read, limit)?;
     let skill = (entries.iter()).find(|entry| {
         entry.name == SKILL_MD.as_bytes() && !matches!(entry.mode, 0o40000 | 0o160000)
     });
@@ -928,7 +1061,7 @@ fn list(
             rel.push('/');
         }
         rel.push_str(name);
-        list(repository, &entry.id, rel, depth + 1, read, files)?;
+        list(repository, &entry.id, rel, depth + 1, read, files, limit)?;
         rel.truncate(at);
     }
     Ok(())
@@ -948,8 +1081,9 @@ fn inside(
     skill: &str,
     read: &mut Layer,
     files: &mut BTreeMap<String, Id>,
+    limit: Option<(usize, &str)>,
 ) -> io::Result<()> {
-    let entries = read_tree(repository, id, rel, read)?;
+    let entries = read_tree(repository, id, rel, read, limit)?;
     let own = rel.as_str() == skill;
     let at = rel.len();
     for entry in entries {
@@ -962,7 +1096,7 @@ fn inside(
         rel.push_str(name);
         match entry.mode {
             0o40000 if extensions::skill::codex_lists(rel, skill, 1) => {
-                inside(repository, &entry.id, rel, skill, read, files)?;
+                inside(repository, &entry.id, rel, skill, read, files, limit)?;
             }
             0o40000 | 0o120000 | 0o160000 => {}
             _ if name == SKILL_MD && !own => {
@@ -982,8 +1116,9 @@ fn read_tree(
     id: &Id,
     rel: &str,
     read: &mut Layer,
+    limit: Option<(usize, &str)>,
 ) -> io::Result<Vec<git::TreeEntry>> {
-    let entries = entries(repository, id)?;
+    let entries = entries(repository, id, limit)?;
     let prefix = rel.len() + usize::from(!rel.is_empty());
     for entry in &entries {
         read.take((prefix + entry.name.len()) as u64)?;
@@ -1175,7 +1310,7 @@ fn worktree(
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
-    let entries = entries(repository, id)?;
+    let entries = entries(repository, id, None)?;
     layer.take_blocks(entries.len() as u64)?;
     let mut placed = BTreeMap::new();
     for entry in entries {
@@ -1374,6 +1509,48 @@ mod tests {
             layer.index - written <= 7 * 7 + 4 * 38,
             "{written}, {}",
             layer.index
+        );
+    }
+
+    #[test]
+    fn read_failed_limited_distinguishes_pack_indexes_from_objects() {
+        let limit = Some((1 << 20, "https://github.com/skillful/skills"));
+        let check = |why: &str| {
+            let error = read_failed_limited(git::Error::Corrupt(why.to_string()), limit);
+            crate::add::past_size(&error).map(str::to_string)
+        };
+        assert_eq!(
+            check("/cache/objects/pack/pack-1.idx is larger than the limit"),
+            Some(
+                "/cache/objects/pack/pack-1.idx is over 1 MiB, the most that `ap lint` reads"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            check("the pack indexes in /cache/objects/pack are larger than the limit in all"),
+            Some(
+                "the pack indexes of https://github.com/skillful/skills are over 1 MiB in all, \
+                 the most that `ap lint` reads"
+                    .to_string()
+            )
+        );
+        let object = Some(
+            "an object in https://github.com/skillful/skills is over 1 MiB, the most that `ap lint` reads"
+                .to_string(),
+        );
+        assert_eq!(
+            check(
+                "/cache/objects/pack/pack-1.pack has a delta whose result is larger than the limit"
+            ),
+            object
+        );
+        assert_eq!(
+            check("/cache/objects/pack/pack-1.pack has an entry at 12 larger than the limit"),
+            object
+        );
+        assert_eq!(
+            check("0123456789abcdef0123456789abcdef01234567 is larger than the limit"),
+            object
         );
     }
 }

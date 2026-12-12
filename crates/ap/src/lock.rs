@@ -735,27 +735,21 @@ pub fn record_model(
     }
     let shown = path.display();
     let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-    {
+    let mut file = match open_regular(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ModelRecord::Missing),
-        Err(error) => return Err(failed(error)),
+        Err(error) => return Err(error),
     };
-    if !file.metadata().map_err(failed)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{shown} isn't a file"),
-        ));
-    }
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(failed)?;
     let mut lock = Lock::read(&text).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{shown}:{}: {}", error.line, error.message),
+            format!(
+                "{shown}:{}: {}",
+                error.line,
+                agentfile::printable(&error.message)
+            ),
         )
     })?;
     if lock.harness.as_ref().map(|locked| locked.harness) != Some(harness) {
@@ -816,12 +810,13 @@ fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, Str
     }
 }
 
-/// Checks that `path` is a file with the digest `sha256`, which is `what`'s.
-fn check_file(path: &Path, sha256: &str, what: &str) -> io::Result<()> {
+/// Opens `path` non-blockingly for reading and checks that it is a regular
+/// file, so a FIFO or directory fails instead of blocking or misreading.
+fn open_regular(path: &Path) -> io::Result<fs::File> {
     let shown = path.display();
     let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
     // Nonblocking, so that a FIFO fails the check instead of waiting.
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
@@ -832,6 +827,14 @@ fn check_file(path: &Path, sha256: &str, what: &str) -> io::Result<()> {
             format!("{shown} isn't a file"),
         ));
     }
+    Ok(file)
+}
+
+/// Checks that `path` is a file with the digest `sha256`, which is `what`'s.
+fn check_file(path: &Path, sha256: &str, what: &str) -> io::Result<()> {
+    let shown = path.display();
+    let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
+    let mut file = open_regular(path)?;
     let mut hash = Sha256Context::new();
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -1391,17 +1394,38 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), base);
 
-        // Malformed lockfile or directory returns InvalidData.
+        // Malformed lockfile escapes control/bidi characters, and a directory
+        // or FIFO returns InvalidData without blocking.
         let bad_lock = scratch.0.join("bad.lock");
-        fs::write(&bad_lock, "NOPE x\n").unwrap();
+        fs::write(&bad_lock, "NOPE\x1b[8m\u{202e} x\n").unwrap();
+        let error =
+            record_model(&bad_lock, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let message = error.to_string();
+        assert!(
+            !message.contains('\x1b') && !message.contains('\u{202e}'),
+            "{message:?}"
+        );
+        assert!(
+            message.contains("\\u{1b}") && message.contains("\\u{202e}"),
+            "{message:?}"
+        );
         assert_eq!(
-            record_model(&bad_lock, Harness::Claude, Some("opus"), "claude-opus-5-5")
+            record_model(&scratch.0, Harness::Claude, Some("opus"), "claude-opus-5-5")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
         );
+        let fifo = scratch.0.join("fifo.lock");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert_eq!(
-            record_model(&scratch.0, Harness::Claude, Some("opus"), "claude-opus-5-5")
+            record_model(&fifo, Harness::Claude, Some("opus"), "claude-opus-5-5")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData

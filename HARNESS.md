@@ -983,8 +983,11 @@ this host waits for the claim slot. It wins only if its comment is the lowest
 live one on its issue, and lower than every live one on those that aren't
 parked. A claim that edited an earlier comment loses to any live one on
 those, because its id is old. Only a claim that wins adds `in-progress`. A
-claim that loses or can't read again gives a comment it edited back its
-earlier body, and parks a comment it posted.
+claim that loses, can't read again, or fails to add `in-progress` gives a
+comment it edited back its earlier body, and parks a comment it posted. On an
+issue that wasn't already `in-progress`, it does so only after reading the
+issue again confirms `in-progress` didn't land, so a label never stays beside
+a parked comment.
 
 While an issue has a live claim, `merge` and `prepare` refuse its PR with exit
 1, and name the holder, unless `--thread` names it. They check again after the

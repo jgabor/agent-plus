@@ -762,42 +762,94 @@ fn detached(repo: &Repo, program: &str) -> Command {
 const JOINS: &str =
     "merge: PR 9 waits for the run that an earlier command started, and ends as that run ends";
 
+/// Live, non-zombie processes as `(pid, ppid, sid)`.
+fn live_processes() -> Vec<(u32, u32, u32)> {
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| {
+            let pid = entry.ok()?.file_name().into_string().ok()?.parse().ok()?;
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // After the name: the state, the parent, the group, and the
+            // session.
+            let (_, rest) = stat.rsplit_once(')')?;
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            if fields.first() == Some(&"Z") {
+                return None;
+            }
+            let ppid = fields.get(1)?.parse().ok()?;
+            let sid = fields.get(3)?.parse().ok()?;
+            Some((pid, ppid, sid))
+        })
+        .collect()
+}
+
 /// Kills each process in the session that `leader` leads, and again until
-/// none is left, as Claude Code stops a background command.
+/// none is left, as Claude Code stops a background command by session.
 fn stop_session(leader: u32) {
-    let leader = leader.to_string();
     loop {
-        let members: Vec<String> = fs::read_dir("/proc")
-            .unwrap()
-            .filter_map(|entry| {
-                let pid = entry.ok()?.file_name().into_string().ok()?;
-                if !pid.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
-                }
-                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-                // After the name: the state, the parent, the group, and the
-                // session.
-                let (_, rest) = stat.rsplit_once(')')?;
-                let fields: Vec<&str> = rest.split_whitespace().collect();
-                (fields.get(3) == Some(&leader.as_str()) && fields[0] != "Z").then_some(pid)
-            })
+        let members: Vec<u32> = live_processes()
+            .into_iter()
+            .filter(|&(_, _, sid)| sid == leader)
+            .map(|(pid, _, _)| pid)
             .collect();
         if members.is_empty() {
             return;
         }
         for pid in members {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+    }
+}
+
+/// Kills `root` and every process that descends from it by parent, and again
+/// until none is left, as Claude Code stops a background command by walking
+/// its process tree.
+fn stop_tree(root: u32) {
+    loop {
+        let mut children: std::collections::HashMap<u32, Vec<u32>> =
+            std::collections::HashMap::new();
+        let mut alive = std::collections::HashSet::new();
+        for (pid, ppid, _) in live_processes() {
+            alive.insert(pid);
+            children.entry(ppid).or_default().push(pid);
+        }
+        let mut tree = Vec::new();
+        let mut stack = vec![root];
+        while let Some(pid) = stack.pop() {
+            if alive.contains(&pid) {
+                tree.push(pid);
+            }
+            if let Some(kids) = children.get(&pid) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        if tree.is_empty() {
+            return;
+        }
+        // Children before parents, so killing a parent doesn't reparent its
+        // children out of reach before they are killed too.
+        for pid in tree.into_iter().rev() {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
         }
     }
 }
 
 /// Starts a merge of PR 9 with `env` as a harness starts a background command,
-/// in a session of its own, and stops it as Claude Code does once the proof
-/// begins its format check, where the proof then runs `then`. The command's
-/// output goes with it, so the merge that goes on writes to closed pipes. Then
-/// starts the next merge of PR 9, as the worker does, and returns once that
-/// one says it waits for the first.
-fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Waiter {
+/// in a session of its own, and stops it with `stop` once the proof begins its
+/// format check, where the proof then runs `then`. The command's output goes
+/// with it, so the merge that goes on writes to closed pipes. Then starts the
+/// next merge of PR 9, as the worker does, and returns once that one says it
+/// waits for the first.
+fn stopped_during_the_proof(
+    repo: &Repo,
+    env: &[(&str, &str)],
+    then: &str,
+    stop: fn(u32),
+) -> Waiter {
     let proving = repo.bin.join("proving");
     let mut caller = piped(
         detached(repo, "setsid")
@@ -826,10 +878,14 @@ fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Wa
             stderr(&output)
         );
     }
-    stop_session(caller.id());
+    stop(caller.id());
     drop(caller.stdout.take());
     drop(caller.stderr.take());
     assert_eq!(caller.wait().unwrap().code(), None);
+    assert!(
+        common::locked(&run),
+        "stopping the command killed the merge's run"
+    );
     let deadline = Instant::now() + Duration::from_secs(120);
     Waiter::start_until(
         &mut detached(repo, env!("CARGO_BIN_EXE_xtask")),
@@ -839,20 +895,15 @@ fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Wa
     )
 }
 
-/// A merge whose command is stopped during its proof goes on to its verdict,
-/// and stops what it started as it ends. The next merge of the PR waits for it,
-/// and ends as it ended, with no proof of its own.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_merge_whose_command_is_stopped_during_its_proof_goes_on_to_its_verdict() {
-    let repo = Repo::new("command-stopped");
+fn assert_goes_on_when_stopped(name: &str, stop: fn(u32)) {
+    let repo = Repo::new(name);
     let go = repo.bin.join("go");
     // Bounded, so that a failed test leaves nothing waiting for good.
     let wait = format!(
         "n=0; until [ -f '{}' ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n+1)); done",
         go.display()
     );
-    let next = stopped_during_the_proof(&repo, &[], &format!("{}; {wait}", stray(&repo)));
+    let next = stopped_during_the_proof(&repo, &[], &format!("{}; {wait}", stray(&repo)), stop);
     fs::write(&go, "").unwrap();
     let output = next.end(&repo);
     assert_merged(&repo, &output);
@@ -870,6 +921,24 @@ fn a_merge_whose_command_is_stopped_during_its_proof_goes_on_to_its_verdict() {
     assert_stray_stopped(&repo);
 }
 
+/// A merge whose command is stopped during its proof goes on to its verdict,
+/// and stops what it started as it ends. The next merge of the PR waits for it,
+/// and ends as it ended, with no proof of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_whose_command_is_stopped_during_its_proof_goes_on_to_its_verdict() {
+    assert_goes_on_when_stopped("command-stopped", stop_session);
+}
+
+/// A merge whose command and every process descending from it by parent are
+/// killed during its proof still goes on to its verdict, and the next merge
+/// of the PR waits for it and ends as it ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_whose_command_tree_is_stopped_during_its_proof_goes_on_to_its_verdict() {
+    assert_goes_on_when_stopped("command-tree-stopped", stop_tree);
+}
+
 /// A merge that goes on without its command still stops at the timeout, and
 /// the next merge of the PR ends as it did.
 #[cfg(target_os = "linux")]
@@ -882,7 +951,7 @@ fn a_merge_that_goes_on_without_its_command_stops_at_the_timeout() {
         ("HANG_FOR", "600"),
         ("XTASK_MERGE_TIMEOUT_SECONDS", timeout.as_str()),
     ];
-    let output = stopped_during_the_proof(&repo, &env, "true").end(&repo);
+    let output = stopped_during_the_proof(&repo, &env, "true", stop_session).end(&repo);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     assert!(
         stderr(&output).contains("second timeout"),

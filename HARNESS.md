@@ -1539,16 +1539,18 @@ releases the slot. So does a merge whose caller stops before it holds the slot,
 as on Ctrl-C. Once it has held the slot, a merge goes on without its caller, to
 its verdict or to the timeout, because one that stopped then would wait at the
 back of the queue again. A worker's harness can stop the command, and Claude
-Code does so by killing each process in the command's session, so the merge's
-supervisor runs in a session of its own. While such a merge goes on, the next
-run of the same command for the PR waits for it, and proves nothing. It then
-says what that merge said, and ends as it ended. A merge that another merge's
-proof starts, as that proof's tests do, keeps its supervisor in its caller, so
-that it ends with that proof. So does a merge that a refresh runs in its turn,
-so that nothing it started outlives the turn. Running a merge again otherwise
-starts over from the fetch, and so does running it after a kill at any step. A
-merge stopped at the timeout posts `failure` on the head that the PR shows.
-One whose caller stops it can leave `pending` until the next proof.
+Code does so by killing each process in the command's session and each process
+that descends from the command by parent. So the merge's supervisor runs in a
+session of its own, detached from the command's process tree. While such a
+merge goes on, the next run of the same command for the PR waits for it, and
+proves nothing. It then says what that merge said, and ends as it ended. A
+merge that another merge's proof starts, as that proof's tests do, keeps its
+supervisor in its caller, so that it ends with that proof. So does a merge that
+a refresh runs in its turn, so that nothing it started outlives the turn.
+Running a merge again otherwise starts over from the fetch, and so does running
+it after a kill at any step. A merge stopped at the timeout posts `failure` on
+the head that the PR shows. One whose caller stops it can leave `pending` until
+the next proof.
 The timeout stops while the command waits for the slot, and while it removes
 trees and builds the xtask of `main` before that. It stops too once the xtask
 of `main` has ended, while the command removes trees again. It stops while

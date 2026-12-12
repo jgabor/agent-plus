@@ -15,8 +15,9 @@ use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -1043,28 +1044,46 @@ fn tell_supervisor(report: u8) -> Result<(), Problem> {
 
 /// Runs the merge under a supervisor, and ends as the merge does. A worker's
 /// harness can stop the command that runs a merge, as Claude Code does at its
-/// limit by killing each process in the command's session. So the supervisor
-/// runs in a session of its own, through `setsid`, which comes with Linux,
-/// where a merge runs.
+/// limit by killing each process in the command's session and each process
+/// that descends from the command by parent. So the supervisor runs in a
+/// session of its own and outside the command's process tree, through `setsid
+/// --fork`, which comes with Linux, where a merge runs.
 fn supervise(root: &Path, number: u64, command: &str) -> ! {
-    let ended = if env::var_os(SUPERVISOR).is_some() {
-        Run::new(root, number, command).map(|run| {
-            let run = Arc::new(run);
-            run.end(supervised(root, number, Some(Arc::clone(&run))))
-        })
-    } else {
-        detaches(root).and_then(|detaches| {
-            if detaches {
-                detach(root, number, command)
-            } else {
-                supervised(root, number, None)
+    if env::var_os(SUPERVISOR).is_some() {
+        let Ok(fd) = io::stdin().as_fd().try_clone_to_owned() else {
+            process::exit(2);
+        };
+        let mut caller = UnixStream::from(fd);
+        // Wait for the caller to reap `setsid --fork`, so that the supervisor
+        // is outside the caller's process tree before the merge can take the
+        // slot. If the caller ended first, stop before starting the worker.
+        if caller.read_exact(&mut [0; 1]).is_err() {
+            process::exit(1);
+        }
+        let status = match Run::new(root, number, command) {
+            Ok(run) => {
+                let run = Arc::new(run);
+                run.end(supervised(root, number, Some(Arc::clone(&run))))
             }
-        })
-    };
+            Err(Problem(message)) => {
+                // A supervisor whose caller has gone can have no stderr.
+                let _ = writeln!(io::stderr(), "error: {message}");
+                process::ExitStatus::from_raw(2 << 8)
+            }
+        };
+        let _ = caller.write_all(&status.into_raw().to_ne_bytes());
+        end_as(status);
+    }
+    let ended = detaches(root).and_then(|detaches| {
+        if detaches {
+            detach(root, number, command)
+        } else {
+            supervised(root, number, None)
+        }
+    });
     match ended {
         Ok(status) => end_as(status),
         Err(Problem(message)) => {
-            // A supervisor whose caller has gone can have no stderr.
             let _ = writeln!(io::stderr(), "error: {message}");
             process::exit(2);
         }
@@ -1079,28 +1098,43 @@ fn detaches(root: &Path) -> Result<bool, Problem> {
     Ok(cfg!(target_os = "linux") && env::var_os(WORKER_OF).is_none() && !lock::has_turn(root)?)
 }
 
-/// Starts the supervisor in a session of its own, waits for it, and ends as
-/// it does. If a run of the same command for the PR goes on without the
-/// command that started it, this waits for that run instead, and ends as it
-/// ended. Only this process holds the other end of the supervisor's input,
-/// so the input ends when this process does.
+/// Starts the supervisor in a session of its own and outside this process's
+/// tree, waits for it, and ends as it does. If a run of the same command for
+/// the PR goes on without the command that started it, this waits for that
+/// run instead, and ends as it ended. Only this process holds the caller end
+/// of the supervisor's socket, so the supervisor's input ends when this
+/// process does, and the supervisor sends its exit status back over the same
+/// socket.
 fn detach(root: &Path, number: u64, command: &str) -> Result<process::ExitStatus, Problem> {
     if let Some(ended) = Run::join(root, number, command)? {
         return Ok(ended);
     }
     let couldnt = |what: &str, e: io::Error| Problem(format!("couldn't {what}: {e}"));
-    let (input, _alive) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
+    let (mut caller, supervisor) = UnixStream::pair().map_err(|e| couldnt("make a socket", e))?;
     let program = env::current_exe().map_err(|e| couldnt("find this program", e))?;
-    let mut supervisor = process::Command::new("setsid")
+    let mut start = process::Command::new("setsid")
+        .arg("--fork")
         .arg(program)
         .args(env::args_os().skip(1))
         .env(SUPERVISOR, "1")
-        .stdin(input)
+        .stdin(OwnedFd::from(supervisor))
         .spawn()
         .map_err(|e| couldnt("start the merge", e))?;
-    supervisor
-        .wait()
-        .map_err(|e| couldnt("wait for the merge", e))
+    let started = start.wait().map_err(|e| couldnt("start the merge", e))?;
+    if !started.success() {
+        return Err(Problem(format!(
+            "couldn't start the merge: `setsid` exited {started}"
+        )));
+    }
+    let _ = caller.write_all(&[1]);
+    let mut status = Vec::new();
+    caller
+        .read_to_end(&mut status)
+        .map_err(|e| couldnt("wait for the merge", e))?;
+    let raw: [u8; 4] = status
+        .try_into()
+        .map_err(|_| Problem("the merge ended without saying how".to_string()))?;
+    Ok(process::ExitStatus::from_raw(i32::from_ne_bytes(raw)))
 }
 
 /// Runs this merge again as a worker in a process group that its watcher

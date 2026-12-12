@@ -904,8 +904,8 @@ fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
         ]
     );
 
-    // Local sources with 2 GiB sparse files — SYSTEM, PROMPT, SKILL.md,
-    // .gitignore, .mcp.json, plugin.json, non-checked assets, and ADD — all
+    // Local sources with 2 GiB sparse files (SYSTEM, PROMPT, SKILL.md,
+    // .gitignore, .mcp.json, plugin.json, non-checked assets, and ADD) all
     // stay well within 256 MiB.
     let scratch = Scratch::new("sparse-local");
     let agentfile = "\

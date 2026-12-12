@@ -482,7 +482,7 @@ fn read_failed_limited(error: git::Error, limit: Option<(usize, &str)>) -> io::E
         && why.contains("larger than the limit")
     {
         let message = if let Some(path) = why.strip_suffix(" is larger than the limit")
-            && path.contains('/')
+            && path.ends_with(".idx")
         {
             crate::add::over_limit(path, max)
         } else if why.ends_with(" are larger than the limit in all") {
@@ -1010,7 +1010,7 @@ fn yaml_quoted(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\x7f' => out.push_str(&format!("\\x{:02x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -1509,6 +1509,48 @@ mod tests {
             layer.index - written <= 7 * 7 + 4 * 38,
             "{written}, {}",
             layer.index
+        );
+    }
+
+    #[test]
+    fn read_failed_limited_distinguishes_pack_indexes_from_objects() {
+        let limit = Some((1 << 20, "https://github.com/skillful/skills"));
+        let check = |why: &str| {
+            let error = read_failed_limited(git::Error::Corrupt(why.to_string()), limit);
+            crate::add::past_size(&error).map(str::to_string)
+        };
+        assert_eq!(
+            check("/cache/objects/pack/pack-1.idx is larger than the limit"),
+            Some(
+                "/cache/objects/pack/pack-1.idx is over 1 MiB, the most that `ap lint` reads"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            check("the pack indexes in /cache/objects/pack are larger than the limit in all"),
+            Some(
+                "the pack indexes of https://github.com/skillful/skills are over 1 MiB in all, \
+                 the most that `ap lint` reads"
+                    .to_string()
+            )
+        );
+        let object = Some(
+            "an object in https://github.com/skillful/skills is over 1 MiB, the most that `ap lint` reads"
+                .to_string(),
+        );
+        assert_eq!(
+            check(
+                "/cache/objects/pack/pack-1.pack has a delta whose result is larger than the limit"
+            ),
+            object
+        );
+        assert_eq!(
+            check("/cache/objects/pack/pack-1.pack has an entry at 12 larger than the limit"),
+            object
+        );
+        assert_eq!(
+            check("0123456789abcdef0123456789abcdef01234567 is larger than the limit"),
+            object
         );
     }
 }

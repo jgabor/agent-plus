@@ -7,6 +7,7 @@
 //! the same bytes. A directory is walked through the handles it opens, one
 //! name at a time, and a symlink inside it is never followed.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -336,17 +337,16 @@ impl Layer {
                 .into_iter()
                 .find(|format| files.contains_key(format.file()));
             let read_marketplace = |format: marketplace::Format| {
-                marketplace::read(format, |path| reader.bytes(path, false)).map_err(|error| {
-                    match error {
-                        marketplace::Error::Read { error, .. } if past_size(&error).is_some() => {
-                            error
-                        }
-                        marketplace::Error::Read { path, error } => {
-                            io::Error::other(format!("couldn't read {}: {error}", at(&path)))
-                        }
-                        marketplace::Error::Invalid { path, problem } => {
-                            io::Error::other(format!("{}: {problem}", at(&path)))
-                        }
+                marketplace::read(format, |path| {
+                    reader.bytes(path, false).map(Cow::into_owned)
+                })
+                .map_err(|error| match error {
+                    marketplace::Error::Read { error, .. } if past_size(&error).is_some() => error,
+                    marketplace::Error::Read { path, error } => {
+                        io::Error::other(format!("couldn't read {}: {error}", at(&path)))
+                    }
+                    marketplace::Error::Invalid { path, problem } => {
+                        io::Error::other(format!("{}: {problem}", at(&path)))
                     }
                 })
             };
@@ -654,10 +654,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn bytes(&self, path: &str, allow_past_size: bool) -> io::Result<Vec<u8>> {
+    fn bytes(&self, path: &str, allow_past_size: bool) -> io::Result<Cow<'a, [u8]>> {
         let listed = read_listed(self.files, path)?;
         let Some(max) = self.limit else {
-            return Ok(listed.to_vec());
+            return Ok(Cow::Borrowed(listed));
         };
         let mut cache = self.cache.borrow_mut();
         let data = match cache.get(path) {
@@ -672,10 +672,10 @@ impl<'a> Reader<'a> {
             let shown = self.host.join(path).display().to_string();
             return Err(past_size_error(over_limit(&shown, max)));
         }
-        Ok(data.clone())
+        Ok(Cow::Owned(data.clone()))
     }
 
-    fn open(&self, path: &str, allow_past_size: bool) -> io::Result<Cursor<Vec<u8>>> {
+    fn open(&self, path: &str, allow_past_size: bool) -> io::Result<Cursor<Cow<'a, [u8]>>> {
         self.bytes(path, allow_past_size).map(Cursor::new)
     }
 }
@@ -692,9 +692,9 @@ fn read_listed<'a>(files: &BTreeMap<String, Option<&'a [u8]>>, path: &str) -> io
 
 /// The name of each skill in `found`, with as much of its `SKILL.md`, which
 /// `read` gives by its path, as `ap lint` reads.
-fn texts(
+fn texts<'a>(
     found: &[extensions::skill::Skill],
-    read: impl Fn(&str) -> io::Result<Vec<u8>>,
+    read: impl Fn(&str) -> io::Result<Cow<'a, [u8]>>,
 ) -> Vec<(String, Vec<u8>)> {
     (found.iter())
         .filter_map(|one| {

@@ -68,6 +68,7 @@ fn clean_workspace_passes() {
     for line in [
         "pass docs",
         "pass macos-tests",
+        "pass shell",
         "pass format",
         "pass lint",
         "pass lint-macos",
@@ -182,6 +183,40 @@ fn the_gate_fails_each_break_of_the_documents_rules() {
         ],
         "{err}"
     );
+}
+
+#[test]
+fn a_tracked_shell_script_with_a_finding_fails_the_gate_and_passes_once_fixed() {
+    let root = workspace("shell", GOOD);
+    formatted_repository(&root);
+    common::write(&root, ".shellcheckrc", "disable=SC2086\n");
+    common::write(&root, "scripts/check.sh", "#!/bin/sh\necho $1\n");
+    common::write(&root, "scripts/untracked.sh", "#!/bin/sh\necho $1\n");
+    let added = Command::new("git")
+        .args(["add", "scripts/check.sh"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let output = xtask_with(&root, &["gate"], &[("SHELLCHECK_OPTS", "-e SC2086")]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("fail shell\n"), "{out:?}");
+    assert!(out.contains("gate: fail\n"), "{out:?}");
+    assert!(!out.contains("SC2086"), "{out:?}");
+    assert!(
+        err.contains("scripts/check.sh") && err.contains("SC2086"),
+        "{err}"
+    );
+    assert!(!err.contains("scripts/untracked.sh"), "{err}");
+
+    common::write(&root, "scripts/check.sh", "#!/bin/sh\necho \"$1\"\n");
+    let output = xtask_with(&root, &["gate"], &[("SHELLCHECK_OPTS", "--bogus")]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(out.contains("pass shell\n"), "{out:?}");
+    assert!(out.contains("gate: pass\n"), "{out:?}");
 }
 
 #[test]
@@ -760,6 +795,27 @@ fn missing_cargo_is_an_environment_error() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("cargo"), "{}", stderr(&output));
+}
+
+#[test]
+fn missing_shellcheck_is_an_environment_error() {
+    let root = workspace("noshellcheck", GOOD);
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("gate")
+        .current_dir(&root)
+        .env("CARGO_HOME", common::cargo_home())
+        .env("PATH", common::toolchain())
+        .env_remove("RUSTC")
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("shellcheck"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 /// Allocates and touches 2 GiB, then stops, so that without a limit the test

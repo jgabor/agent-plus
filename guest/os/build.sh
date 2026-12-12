@@ -37,7 +37,7 @@ root() {
   # one. The guest mounts a devtmpfs on /dev, so its device nodes stay out.
   if [ -d "$out/$1" ]; then
     chmod -R u+w "$out/$1"
-    rm -rf "$out/$1"
+    rm -rf "${out:?}/${1:?}"
   fi
   mkdir "$out/$1"
   tar -xpf "$out/$1.tar" -C "$out/$1" --exclude='./dev/*'
@@ -58,6 +58,8 @@ image() {
   for below in $lower; do
     images=$images${images:+:}$out/$below.erofs
   done
+  # $test holds zero or more space-separated test names; POSIX sh has no arrays.
+  # shellcheck disable=SC2086
   AP_OS_TREE=$out/$tier AP_OS_IMAGE=$out/$tier.erofs.part AP_OS_LOWER=$images \
     cargo test --quiet --release -p erofs --test round_trip -- \
     --ignored --test-threads 1 --exact the_os_layer_holds_its_tree $test \

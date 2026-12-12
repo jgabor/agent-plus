@@ -544,7 +544,8 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     );
 }
 
-// spec(MODE): For Claude Code and Codex, the adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): The adapter sets the mode every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): Except under OpenCode, it sets it on the harness's command line, with flags or Codex's `-c` overrides, and, in an Antigravity session, also with `session/set_mode`.
 // spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.
 // spec(AGENT): which first-run state it prepares, so a new VM doesn't repeat the harness's setup
 // spec(Run): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
@@ -4250,7 +4251,8 @@ fn session_holding(report: &str, text: &str) -> String {
 // spec(PERSIST): A non-empty `-p` is submitted, and the run is headless unless you add `-i`.
 // spec(PERSIST): Without one, the run is interactive.
 // spec(PERSIST): A session continues on the agent's current image, even after a rebuild.
-// spec(MODE): For Claude Code and Codex, the adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): The adapter sets the mode every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): Except under OpenCode, it sets it on the harness's command line, with flags or Codex's `-c` overrides, and, in an Antigravity session, also with `session/set_mode`.
 #[test]
 fn ap_run_resume_continues_the_latest_session_in_the_directory() {
     let scratch = scratch("resume");

@@ -252,12 +252,13 @@ fn a_codex_project_cant_change_a_subagents_effort() {
     }
 }
 
-// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
-// spec(MODE): | `ask` | reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
-// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | As `ask`, with `edit` allowed in the workspace |
-// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
-// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | Every action allowed, `.env` files included, and `--auto` on a headless run |
-// spec(MODE): For Claude Code and Codex, the adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE): The adapter sets the mode every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): Except under OpenCode, it sets it on the harness's command line, with flags or Codex's `-c` overrides, and, in an Antigravity session, also with `session/set_mode`.
 #[test]
 fn each_mode_is_set_on_the_command_line() {
     let mut lines = String::new();
@@ -270,7 +271,7 @@ fn each_mode_is_set_on_the_command_line() {
     golden("mode.txt", lines.as_bytes());
 }
 
-// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | What the model's provider sends of it |
+// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
 #[test]
 fn a_session_asks_claude_code_for_its_questions_and_its_thinking() {
     let arguments = claude::session_arguments("2.1.94");
@@ -304,7 +305,7 @@ fn a_session_of_claude_code_before_its_thinking_display_asks_for_none() {
     }
 }
 
-// spec(ap acp): The adapter turns on neither harness's plan tool.
+// spec(ap acp): The adapter turns on no harness's plan tool.
 #[test]
 fn neither_harness_gets_its_plan_tool() {
     // Claude Code turns `TodoWrite` and its task tools on for every model
@@ -486,12 +487,13 @@ fn codex_plan_mode_gets_the_effort() {
     }
 }
 
-// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
-// spec(MODE): | `ask` | reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
-// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | As `ask`, with `edit` allowed in the workspace |
-// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
-// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | Every action allowed, `.env` files included, and `--auto` on a headless run |
-// spec(MODE): For Claude Code and Codex, the adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE): The adapter sets the mode every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+// spec(MODE): Except under OpenCode, it sets it on the harness's command line, with flags or Codex's `-c` overrides, and, in an Antigravity session, also with `session/set_mode`.
 // spec(MODE): With `auto`, the adapter turns it on (`sandbox_workspace_write.network_access`), because `NETWORK` already decides what the agent can reach.
 // spec(MODE): With `edit`, it stays off, so Codex asks before commands that need the network.
 // spec(MODE): In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`, which selects the same sandbox, approval policy, and reviewer.
@@ -851,7 +853,7 @@ fn shares(agent: &str) -> (String, Vec<String>) {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): For Claude Code and Codex, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
 #[test]
 fn every_share_joins_the_claude_workspace() {
@@ -866,7 +868,7 @@ fn every_share_joins_the_claude_workspace() {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): For Claude Code and Codex, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
 // spec(Run): The Codex adapter marks every share as trusted (`trust_level = "trusted"`), so Codex loads a repository's own configuration, hooks, and rules.
 #[test]
@@ -1000,7 +1002,7 @@ fn every_codex_run_bypasses_hook_trust() {
     }
 }
 
-// spec(SECRET): Each adapter's allowlist is `Authorization` and `x-api-key`.
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
 #[test]
 fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
     for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
@@ -1123,7 +1125,7 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
     }
 }
 
-// spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code and `CODEX_API_KEY` for Codex, the way it reads any [secret](#secret).
+// spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 #[test]
 fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
     golden("auth.txt", sign_ins(agentfile::Harness::Claude).as_bytes());
@@ -1142,7 +1144,7 @@ fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
     assert!(claude::SIGN_IN.contains(&claude::TOKEN));
 }
 
-// spec(AUTH): It can appear once, and for Claude Code and Codex, the adapter maps `AUTH key` to that harness's own API key, so an `AUTH key` line still works after you change `AGENT` from one to the other.
+// spec(AUTH): It can appear once, and for Claude Code, Codex, and Antigravity, the adapter maps `AUTH key` to that harness's own API key, so an `AUTH key` line still works after you change `AGENT` among them.
 #[test]
 fn auth_appears_once_and_auth_key_works_under_either_harness() {
     for (agent, key) in [("claude", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")] {
@@ -1766,7 +1768,7 @@ fn plugin_layer(
     listing.into_bytes()
 }
 
-// spec(PLUGIN): For Claude Code and Codex, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
@@ -1835,7 +1837,7 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
     ]
 }
 
-// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 #[test]
 fn each_adapter_writes_mcp_servers_to_its_file() {
     let servers = mcp_servers();
@@ -1862,7 +1864,7 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
     assert_eq!(claude::mcp(&[]), b"{\n  \"mcpServers\": {}\n}\n".to_vec());
 }
 
-// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
 // spec(MCP): When `ap`'s own server would offer no tool, the adapter leaves it out of that file.
 #[test]

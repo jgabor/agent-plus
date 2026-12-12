@@ -401,8 +401,8 @@ fn claude_code_runs_a_tool_in_the_guest() {
 
 // The fake model calls `Bash` until it has a tool's result, so the first
 // turn calls it, and the second, whose history holds that result, doesn't.
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
-// spec(ap acp): Claude Code and Codex report the agent's text, a tool call's start, and its result.
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {

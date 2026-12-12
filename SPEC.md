@@ -1627,6 +1627,7 @@ version. It must be the first instruction, and it appears exactly once.
 AGENT claude:2.1.319
 AGENT claude:stable
 AGENT codex:latest
+AGENT antigravity:latest
 AGENT opencode:2.5.1
 ```
 
@@ -2045,7 +2046,7 @@ EFFORT high
 ```
 
 - Without `EFFORT`, the harness uses its default effort.
-- Under Claude Code and Codex, `EFFORT` works with or without `MODEL`.
+- Except under OpenCode, `EFFORT` works with or without `MODEL`.
 - Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL`
   names, as `<provider>/<model>#<level>`. A variant belongs to a model, so
   `EFFORT` with no `MODEL` is a build error under OpenCode, and the error
@@ -2103,11 +2104,10 @@ default is `auto`.
   key that skips the first-run warning
   (`skipDangerousModePermissionPrompt`).
 - The harness's workspace is the working directory plus every `SHARE` and
-  `REPO`. For Claude Code and Codex, the adapter adds those on the
-  harness's command line, with `--add-dir` or a configuration override. For
-  a single file, it adds the parent directory, unless that is the home
-  directory. The OpenCode adapter adds them as rules in its file, in the
-  same way.
+  `REPO`. Except under OpenCode, the adapter adds those on the harness's
+  command line, with `--add-dir` or a configuration override. For a single
+  file, it adds the parent directory, unless that is the home directory. The
+  OpenCode adapter adds them as rules in its file, in the same way.
 - With `read` and `ask`, Codex's `read-only` sandbox lets it read every
   file, so the Codex adapter adds no directory with `--add-dir`, which an
   interactive Codex refuses with that sandbox.
@@ -2907,9 +2907,9 @@ AUTH login | key | token
 ```
 
 `AUTH` chooses how the harness signs in. It can appear once, and for Claude
-Code and Codex, the adapter maps `AUTH key` to that harness's own API key,
-so an `AUTH key` line still works after you change `AGENT` from one to the
-other. For OpenCode, it maps `AUTH key` to the key of the provider that
+Code, Codex, and Antigravity, the adapter maps `AUTH key` to that harness's
+own API key, so an `AUTH key` line still works after you change `AGENT`
+among them. For OpenCode, it maps `AUTH key` to the key of the provider that
 `MODEL` names, so after you change `AGENT` to `opencode`, the line works
 with a `MODEL` of that provider, such as `anthropic/claude-haiku-5-5` for
 the key that Claude Code read. The adapter maps `AUTH login` to that
@@ -2999,7 +2999,7 @@ With any harness but Claude Code, it is a build error.
   question.
   <!-- waived: vendor -->
 - Google's [terms for Antigravity](https://antigravity.google/terms), read
-  on 2026-12-10, permit running the unmodified harness through its supported
+  on 2026-12-12, permit running the unmodified harness through its supported
   interfaces, such as ACP and its headless mode, and forbid using its
   sign-in in other software, changing or bypassing the harness, using it as
   a raw model proxy, or sharing a sign-in with other people.
@@ -3655,8 +3655,8 @@ rules, and a failure fails the run.
 **Harness hosts.** The hosts the harness needs for its model API and sign-in
 stay allowed under `NETWORK -`, so an agent never loses its own model, except
 under OpenCode with no `MODEL`, or with a provider outside the table under
-[AUTH](#auth). An explicit `-` rule for such a host still wins. For Claude Code
-and Codex, the hosts follow from `AGENT`, so the grants you approve name the
+[AUTH](#auth). An explicit `-` rule for such a host still wins. Except under
+OpenCode, the hosts follow from `AGENT`, so the grants you approve name the
 harness, not its hosts. A build that changes the harness under `NETWORK -` asks
 again, and names the hosts the new harness adds. It leaves out a host that the
 approved rules already allow on every connection, so with `+api.openai.com`

@@ -926,8 +926,8 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
 // from nothing an Agentfile sets: `ap` sets `CODEX_HOME`, `/etc` is
 // reserved, and a project can't choose one. With `OPENAI_BASE_URL` set,
 // Codex 0.171.0's app server still sent its requests to `api.openai.com`.
-// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
-// spec(ap acp): Claude Code and Codex report the agent's text, a tool call's start, and its result.
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
 #[test]
 fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let scratch = Scratch::new("codex-session");

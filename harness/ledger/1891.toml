@@ -1,0 +1,37 @@
+issue = 1891
+pr = 2408
+commit = "45303225145d0c18eb32d6a1a699807a99ea6927"
+base = "06a5360be3baa10d0530ab3f87389fbd5ed31ba2"
+date = "2026-12-12"
+host = "linux-x86_64"
+spec = { proven = 1428, promises = 1869 }
+journey = { passing = 15, steps = 29 }
+reason = ""
+
+[budgets]
+binary_bytes = 11375568
+boot_ms = 128.34
+desktop_idle_mib = 0.21
+idle_mib = 53.42
+kernel_bytes = 15654944
+noop_build_ms = 1.36
+os_bytes = 183574528
+run_ms = 150.42
+version_ms = 0.34
+
+[seconds]
+slot = 4345.8
+place = 0.0
+activity_lock = 0.7
+handoff = 26.4
+start = 17.7
+lint = 28.0
+tests = 484.0
+journey = 384.9
+bench = 70.7
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.2, 6 = 0.1, 7 = 0.5, 8 = 46.9, 9 = 0.9, 10 = 5.1, 11 = 6.8, 14 = 15.6, 15 = 3.0, 16 = 250.5, 17 = 14.9, 18 = 0.0, 19 = 0.0, 22 = 0.0, 24 = 0.0, 26 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_timeout.rs", seconds = 106.6, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 106.6 }, sum = 795.2 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 99.1, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 82.0 }, sum = 899.0 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 96.2, tests = 79, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 68.9 }, sum = 1274.8 }, { package = "xtask", name = "tests/gate.rs", seconds = 94.9, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 60.4 }, sum = 740.3 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 89.4, tests = 66, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 53.6 }, sum = 1137.1 }, { package = "ap", name = "tests/apply.rs", seconds = 75.2, tests = 80, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 75.2 }, sum = 205.2 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 74.4, tests = 41, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 59.1 }, sum = 762.6 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 71.8, tests = 9, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 71.8 }, sum = 628.0 }, { package = "guest", name = "tests/linux.rs", seconds = 66.2, tests = 7, longest = { name = "a_refused_power_off_is_an_error", seconds = 66.2 }, sum = 66.4 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 58.5, tests = 14, longest = { name = "a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree", seconds = 58.4 }, sum = 295.0 }]
+
+[downloads]
+layers = 4
+files = 6

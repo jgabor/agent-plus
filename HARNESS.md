@@ -1210,10 +1210,12 @@ the Linux machine.
 - The sandbox is a fork of the warm sandbox, a stopped one that holds the
   toolchain, a clone of the repository, and the target directory of a gate
   that passed on `main`. A fork is ready in seconds, whatever its disk
-  holds, so the gate there builds only what changed since. A fork that fails
-  is tried again, up to the [tries](#isolation-and-limits), and each try
-  looks for the warm sandbox again, because the nightly job may have
-  replaced it.
+  holds, so the gate there builds only what changed since. Only an error that
+  can pass, such as a busy service, a lost connection, or a warm sandbox
+  replaced by the nightly job, is tried again, up to the
+  [tries](#isolation-and-limits), and each try looks for the warm sandbox
+  again. An error that a retry can't fix, such as a refused sign-in, payment,
+  plan, or permission, falls back after one try.
 - The fork gets none of the account's stored secrets. It takes no snapshots,
   so it is erased when it stops, and it stops at the end of its
   [lifetime](#isolation-and-limits).
@@ -1221,7 +1223,10 @@ the Linux machine.
   it, each line on its own stream, and exits with its status. So `gate
   --sandbox` prints the gate's own result lines. The command there gets the
   merge timeout, as the [runner gate](#runner-gate) does, and fails when it
-  runs out.
+  runs out. Every call to `boat` has a time limit of its own, and when a
+  command in a fork stays silent for 4 minutes, `xtask` probes the fork so a
+  service or sandbox that stops answering falls back within 5 minutes, while a
+  command that the gate itself keeps busy still gets the merge timeout.
 - The command deletes the sandbox when the command there ends. When the
   command is stopped, however it is stopped, a guard in a session of its own,
   as a merge's supervisor is, deletes the sandbox. If the machine stops as
@@ -1230,8 +1235,11 @@ the Linux machine.
   runs on the Linux machine as it would without `--sandbox`, so the worker
   waits for a place as before. That happens when `boat` is missing or isn't
   signed in, when there is no warm sandbox, when the guard can't start, when
-  every try to fork fails, when the fork can't check out `HEAD`, or when the
-  sandbox is lost before its command ends.
+  a call to `boat` times out, when forking fails, when the fork can't check
+  out `HEAD`, or when the sandbox is lost before its command ends. After a
+  fallback, each `--sandbox` command in the repository runs locally at once
+  for the next 30 minutes, and says on stderr why and since when. The first
+  command after that tries boat.dev again.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
   installs nothing on the machine.
 
@@ -2027,7 +2035,9 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 - Keep `boat`, boat.dev's CLI, signed in on the Linux machine, with `boat
   login`, to the account whose sandboxes workers fork. `boat status --check`
   exits 0 when it is. Until it is, the nightly `sandbox` check fails, and
-  workers wait for places, as they do without `--sandbox`.
+  workers wait for places, as they do without `--sandbox`. To turn sandbox
+  checks off on the Linux machine, run `boat logout`; every `--sandbox`
+  command then runs locally at once.
 - Answer `answer-needed` issues. The owner can set or clear `land-needed` and
   `answer-needed` on the issue or on the open PR that closes it. A workflow
   runs `cargo xtask mirror` to copy the change to the other side, and only the

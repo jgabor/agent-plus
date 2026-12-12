@@ -19,7 +19,9 @@ mod common;
 /// the call, such as `fork-2` for the second fork, answers that call alone.
 /// An `exec` records its process id, as `exec-1.pid` for the first, and waits
 /// at the FIFO with its number, such as `hold-2`, if there is one. The first
-/// `exec` in a fork checks out `HEAD`, and the second runs the command.
+/// `exec` in a fork checks out `HEAD`, and the second runs the command. A
+/// non-streaming `exec` is a liveness probe, answered by `probe.*` and
+/// `hold-probe`.
 const BOAT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/calls"
@@ -30,17 +32,43 @@ count() {
 answer() {
   if [ -f "$d/$1-$n" ]; then cat "$d/$1-$n"; else cat "$d/$1"; fi
 }
+maybe() {
+  if [ -f "$d/$1-$n" ]; then cat "$d/$1-$n"; elif [ -f "$d/$1" ]; then cat "$d/$1"; else return 1; fi
+}
 case "$1" in
-  status) exit "$(cat "$d/status")" ;;
-  list) count list; answer list ;;
-  fork) count fork; answer fork; exit "$(answer fork.status)" ;;
+  status)
+    if [ -p "$d/hold-status" ]; then read _ < "$d/hold-status"; fi
+    if [ -f "$d/status.err" ]; then cat "$d/status.err" >&2; fi
+    exit "$(cat "$d/status")" ;;
+  list)
+    count list
+    if [ -p "$d/hold-list" ]; then read _ < "$d/hold-list"; fi
+    answer list
+    maybe list.err >&2
+    exit "$(maybe list.status || echo 0)" ;;
+  fork)
+    count fork
+    answer fork
+    if [ -p "$d/hold-fork" ]; then read _ < "$d/hold-fork"; fi
+    maybe fork.err >&2
+    exit "$(answer fork.status)" ;;
   exec)
-    count exec
-    echo $$ > "$d/exec-$n.pid"
-    answer exec
-    if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi
-    exit "$(answer exec.status)" ;;
-  delete) ;;
+    case " $* " in
+      *" --stream "*)
+        count exec
+        echo $$ > "$d/exec-$n.pid"
+        answer exec
+        if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi
+        exit "$(answer exec.status)" ;;
+      *)
+        count probe
+        if [ -p "$d/hold-probe" ]; then read _ < "$d/hold-probe"; fi
+        maybe probe.err >&2
+        exit "$(maybe probe.status || echo 0)" ;;
+    esac ;;
+  delete)
+    if [ -p "$d/hold-delete" ]; then read _ < "$d/hold-delete"; fi
+    exit "$(cat "$d/delete.status" 2>/dev/null || echo 0)" ;;
   *) echo "unexpected boat call: $*" >&2; exit 3 ;;
 esac
 "#;
@@ -148,6 +176,9 @@ impl Repo {
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
             .env_remove("BOAT_NO_UPDATE")
             .env_remove("XTASK_MERGE_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
+            .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
             .env_remove("XTASK_ACTIVITY_HELD")
             .env_remove("XTASK_PLACE_HELD")
             .env_remove("XTASK_PLACES")
@@ -518,4 +549,247 @@ fn a_gate_that_no_sandbox_runs_is_the_gate_here() {
     let why = said.find("signed in").expect(&said);
     let here = said.find("couldn't run `no-such-rustc`").expect(&said);
     assert!(why < here, "{said}");
+}
+
+#[test]
+fn an_error_a_retry_cant_fix_falls_back_after_one_try() {
+    let cases = [
+        (
+            "sign-in",
+            "{\"code\":\"unauthorized\",\"error\":\"HTTP 401: sign-in expired\",\"event\":\"error\"}\n",
+            "sign-in expired",
+        ),
+        (
+            "payment",
+            "{\"code\":\"payment_required\",\"error\":\"HTTP 402: payment cancelled\",\"event\":\"error\"}\n",
+            "payment cancelled",
+        ),
+        (
+            "plan",
+            "{\"code\":\"plan_limit\",\"error\":\"your plan does not allow sandboxes\",\"event\":\"error\"}\n",
+            "plan",
+        ),
+        (
+            "permission",
+            "{\"code\":\"forbidden\",\"error\":\"HTTP 403: permission denied\",\"event\":\"error\"}\n",
+            "permission denied",
+        ),
+        (
+            "unknown",
+            "{\"code\":\"other\",\"error\":\"something unexpected\",\"event\":\"error\"}\n",
+            "something unexpected",
+        ),
+    ];
+    common::each(&cases, |&(name, refused, expected)| {
+        let repo = Repo::new(&format!("permanent-{name}"));
+        repo.answer("fork", refused);
+        repo.answer("fork.status", "1\n");
+        let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), expected);
+        assert!(!said.contains("try 2"), "{said}");
+        common::assert_boat_calls(
+            repo.calls(),
+            &["status --check", "list --filter s --json", "fork bx_warm "],
+        );
+    });
+}
+
+#[test]
+fn a_transient_error_is_tried_again_and_recovers_when_it_passes() {
+    let cases = [
+        ("busy", "HTTP 503 Service Unavailable\n"),
+        ("connection", "error: connection reset by peer\n"),
+    ];
+    common::each(&cases, |&(name, err)| {
+        let repo = Repo::new(&format!("transient-{name}"));
+        repo.answer("fork-1", "");
+        repo.answer("fork.err-1", err);
+        repo.answer("fork.status-1", "1\n");
+        let output = repo
+            .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+            .output()
+            .unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+        assert!(said.contains("try 1 of 3"), "{said}");
+        common::assert_boat_calls(
+            repo.calls(),
+            &[
+                "status --check",
+                "list --filter s --json",
+                "fork bx_warm ",
+                "list --filter s --json",
+                "fork bx_warm ",
+                "exec bx_fork ",
+                "exec bx_fork ",
+                "delete bx_fork --yes --json",
+            ],
+        );
+    });
+}
+
+#[test]
+fn after_a_fallback_later_commands_run_here_at_once_for_thirty_minutes() {
+    let repo = Repo::new("cooldown");
+    repo.answer("status", "1\n");
+    assert_runs_here(&repo, without_boat(Some(&repo.bin)), "signed in");
+    assert_eq!(repo.calls().len(), 1);
+
+    // A second worktree of the same repository skips boat.dev immediately and
+    // says on stderr why and since when.
+    let worktree = repo.temp.join("worktree-2");
+    repo.git(&["worktree", "add", "-q", worktree.to_str().unwrap(), "HEAD"]);
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(stdout(&output).ends_with("here\n"), "{said}");
+    assert!(said.contains("signed in"), "{said}");
+    assert!(said.contains("since 20"), "{said}");
+    assert_eq!(repo.calls().len(), 1, "skipped command called boat");
+
+    // 29 minutes later, it still runs locally without calling boat.dev.
+    let record = repo.root.join(".git/xtask/sandbox-fallback");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let write_since = |since: u64| {
+        let body = format!("{{\"since\":{since},\"why\":\"boat isn't signed in\"}}\n");
+        fs::write(&record, body).unwrap();
+    };
+    write_since(now - 29 * 60);
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(repo.calls().len(), 1, "still inside the 30 minute window");
+
+    // Past 30 minutes, the next command tries boat.dev again.
+    write_since(now - 31 * 60);
+    repo.answer("status", "0\n");
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+    assert!(
+        repo.calls().len() > 1,
+        "expected boat.dev to be tried again"
+    );
+    assert!(
+        !record.exists(),
+        "successful try clears the fallback record"
+    );
+}
+
+#[test]
+fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
+    let cases = [
+        ("status", "hold-status", false),
+        ("list", "hold-list", false),
+        ("fork", "hold-fork", true),
+        ("delete", "hold-delete", false),
+    ];
+    common::each(&cases, |&(name, hold, created)| {
+        let repo = Repo::new(&format!("hung-{name}"));
+        common::fifo(&repo.bin.join(hold));
+        if name == "fork" {
+            repo.answer("fork", "{\"event\":\"created\",\"id\":\"bx_fork\"}\n");
+        }
+        if name == "delete" {
+            repo.answer("exec", &format!("{PRINTED}{LOST}"));
+            repo.answer("exec.status", "1\n");
+        }
+        let output = repo
+            .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+            .output()
+            .unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        assert!(stdout(&output).ends_with("here\n"), "{said}");
+        if created {
+            // A fork created before hanging is still deleted by the guard.
+            assert!(
+                repo.calls()
+                    .iter()
+                    .any(|call| call == "1 delete bx_fork --yes --json"),
+                "{:?}",
+                repo.calls()
+            );
+        }
+        if name != "delete" {
+            assert!(said.contains("timed out"), "{said}");
+            assert!(!said.contains("try 2"), "{said}");
+        }
+    });
+}
+
+#[test]
+fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_merge_timeout() {
+    common::each(&["fails", "hangs"], |&mode| {
+        let repo = Repo::new(&format!("silent-{mode}"));
+        repo.answer("exec", PRINTED);
+        common::fifo(&repo.bin.join("hold-2"));
+        if mode == "fails" {
+            repo.answer("probe.status", "1\n");
+            repo.answer("probe.err", "HTTP 503 Service Unavailable\n");
+        } else {
+            common::fifo(&repo.bin.join("hold-probe"));
+        }
+        let output = repo
+            .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+            .env("XTASK_MERGE_TIMEOUT_SECONDS", "60")
+            .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
+            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+            .output()
+            .unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        assert!(stdout(&output).ends_with("here\n"), "{said}");
+        assert!(said.contains("lost"), "{said}");
+        assert!(
+            repo.calls()
+                .iter()
+                .any(|call| call == "1 delete bx_fork --yes --json"),
+            "{:?}",
+            repo.calls()
+        );
+    });
+}
+
+#[test]
+fn a_command_that_the_gate_keeps_busy_still_gets_the_merge_timeout() {
+    let repo = Repo::new("busy-gate");
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
+    // The probe succeeds, showing the service and fork are alive while the
+    // command is busy without printing.
+    repo.answer("probe.status", "0\n");
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .env("XTASK_MERGE_TIMEOUT_SECONDS", "3")
+        .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
+        .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("3 second timeout"), "{said}");
+    assert!(!stdout(&output).contains("here"), "{said}");
+    assert!(
+        repo.calls()
+            .iter()
+            .any(|call| call.starts_with("1 exec bx_fork --timeout 1 ")
+                && call.ends_with(" -- true")),
+        "{:?}",
+        repo.calls()
+    );
 }

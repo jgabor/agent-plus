@@ -47,7 +47,9 @@ answer() {
 }
 now() { sed -i "s/^$1 \([^ ]*\) [^ ]* /$1 \1 $2 /" "$d/sandboxes"; }
 case "$1" in
-  status) exit "$(cat "$d/boat-status")" ;;
+  status)
+    if [ -p "$d/hold-status" ]; then read _ < "$d/hold-status"; fi
+    exit "$(cat "$d/boat-status")" ;;
   new)
     while [ $# -gt 1 ] && [ "$1" != --name ]; do shift; done
     echo "bx_new $2 running 2026-12-09T03:00:00.000Z" >> "$d/sandboxes"
@@ -55,9 +57,16 @@ case "$1" in
     if [ -p "$d/hold-new" ]; then exec 2>&-; read _ < "$d/hold-new"; fi
     echo '{"event":"ready","id":"bx_new","state":"ready"}' ;;
   exec)
-    answer exec
-    if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi ;;
+    case " $* " in
+      *" --stream "*)
+        answer exec
+        if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi ;;
+      *)
+        if [ -p "$d/hold-probe" ]; then read _ < "$d/hold-probe"; fi
+        exit "$(cat "$d/probe-status" 2>/dev/null || echo 0)" ;;
+    esac ;;
   stop)
+    if [ -p "$d/hold-stop" ]; then read _ < "$d/hold-stop"; fi
     if [ "$3" = --status ]; then
       s="$(answer stop-status)"
       [ "$s" != completed ] || now "$2" stopped
@@ -66,7 +75,9 @@ case "$1" in
       now "$2" stopping
       echo "{\"id\":\"$2\",\"operation\":{\"id\":\"stop_1\",\"status\":\"pending\"},\"status\":\"stopping\"}"
     fi ;;
-  rename) sed -i "s/^$2 [^ ]* /$2 $3 /" "$d/sandboxes" ;;
+  rename)
+    if [ -p "$d/hold-rename" ]; then read _ < "$d/hold-rename"; fi
+    sed -i "s/^$2 [^ ]* /$2 $3 /" "$d/sandboxes" ;;
   list)
     printf '{"sandboxes":['
     sep=
@@ -76,7 +87,9 @@ case "$1" in
       sep=,
     done < "$d/sandboxes"
     echo ']}' ;;
-  delete) sed -i "/^$2 /d" "$d/sandboxes" ;;
+  delete)
+    if [ -p "$d/hold-delete" ]; then read _ < "$d/hold-delete"; fi
+    sed -i "/^$2 /d" "$d/sandboxes" ;;
   fork)
     echo '{"event":"created","id":"bx_fork"}'
     echo '{"event":"ready","id":"bx_fork","state":"ready"}' ;;
@@ -106,7 +119,10 @@ case "$1 $2" in
     cat > "$(dirname "$0")/edited-$3" ;;
   "issue view") cat "$(dirname "$0")/issue.json" ;;
   "repo view") echo '{"owner":{"login":"o"},"url":"https://github.com/o/r"}' ;;
-  "issue create") echo "https://github.com/o/r/issues/77" ;;
+  "issue create")
+    printf '%s' "$4" > "$(dirname "$0")/created-title"
+    printf '%s' "$6" > "$(dirname "$0")/created-body"
+    echo "https://github.com/o/r/issues/77" ;;
   "api repos/"*) echo '{"statuses":[]}' ;;
   "issue pin") ;;
   "issue comment")
@@ -302,6 +318,9 @@ impl Repo {
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("BOAT_NO_UPDATE")
+            .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
+            .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
             .env_remove("XTASK_ACTIVITY_HELD")
             .env_remove("XTASK_FUZZ_SECONDS")
             .env_remove("XTASK_MUTATION_SECONDS")
@@ -1796,49 +1815,30 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_call_to_boat_that_hangs_leaves_the_build_behind_at_the_night_s_limit() {
-    let repo = sandbox_repo("sandbox-hangs");
-    // boat.dev makes the sandbox, and never readies it.
-    let hold = repo.bin.join("hold-new");
-    common::fifo(&hold);
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("nightly")
-        .env("XTASK_NIGHTLY_SECONDS", "615")
-        .output()
-        .unwrap();
-    let calls = repo.boat_calls();
-    // A busy machine can leave the build no time to make a sandbox at all.
-    // Otherwise the fake `boat new` that the night left behind still waits.
-    let made = calls.len() > 1;
-    if made {
-        common::meet(&hold, true);
-    }
-    let said = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    let comment = repo.comment();
-    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
-    let why = if made {
-        "nightly: the warm sandbox's build ran into the night's limit"
-    } else {
-        "nightly: the warm sandbox stays as it was, because no time is left before the night's limit"
-    };
-    assert!(said.lines().any(|line| line == why), "{said}");
-    // The night left the build behind, as a kill does.
-    assert!(
-        !calls
-            .iter()
-            .any(|call| call.contains("rename") || call.contains("delete")),
-        "{calls:#?}"
-    );
-    let left = if made {
-        "bx_new agent-plus-build running 2026-12-09T03:00:00.000Z"
-    } else {
-        ""
-    };
-    let sandboxes = format!("{SANDBOXES}{left}");
-    assert_eq!(repo.read_bin("sandboxes"), sandboxes.trim_end());
-    assert_forks(&repo, "bx_warm");
+fn a_call_to_boat_that_hangs_ends_the_build_and_deletes_its_sandbox() {
+    common::each(&["new", "stop"], |&hung| {
+        let repo = sandbox_repo(&format!("sandbox-hangs-{hung}"));
+        common::fifo(&repo.bin.join(format!("hold-{hung}")));
+        let output = repo
+            .command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("nightly")
+            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", "1")
+            .output()
+            .unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        let comment = repo.comment();
+        assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+        assert!(said.contains("timed out"), "{said}");
+        let calls = repo.boat_calls();
+        assert!(
+            !calls.iter().any(|call| call.contains("rename")),
+            "{calls:#?}"
+        );
+        assert_eq!(calls.last().unwrap(), "1 delete bx_new --yes --json");
+        assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
+        assert_forks(&repo, "bx_warm");
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -1854,6 +1854,100 @@ fn the_sandbox_check_fails_and_says_why_when_boat_isnt_signed_in() {
     assert!(said.contains("boat isn't signed in"), "{said}");
     common::assert_boat_calls(repo.boat_calls(), &["status --check"]);
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nightly_files_an_action_needed_issue_after_two_failing_sandbox_nights() {
+    let repo = sandbox_repo("sandbox-two-nights");
+    repo.set_boat("boat-status", "1\n");
+    let head = repo.short("HEAD");
+    repo.set_issues(REPORT_ISSUE);
+    repo.set_report_comments(&[(
+        "o",
+        &format!(
+            "# Nightly report for `{head}`\n\n**Failed: sandbox.** spec 1 of 7\n\nChecks: 2 passed, 1 failed (`sandbox`), 7 skipped (`t2`, `release`, `harnesses`, `t3`, `fuzz`, `mutation`, `journey`)\n"
+        ),
+    )]);
+    let output = repo.xtask(&["nightly"]);
+    let said = stderr(&output);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(check_state(&repo.comment(), "sandbox"), "fail");
+    assert!(
+        out.contains("nightly: filed action-needed #77 for the failing sandbox"),
+        "{out}"
+    );
+    let title = repo.read_bin("created-title");
+    assert!(title.contains("on the Linux machine"), "{title}");
+    let body = fs::read_to_string(repo.bin.join("created-body")).unwrap();
+    assert!(body.lines().count() <= 20, "body over 20 lines:\n{body}");
+    assert!(!body.contains("<details>"), "{body}");
+    let do_this = body.find("## Do this").expect(&body);
+    let until = body.find("## Until you do").expect(&body);
+    let how = body.find("## How to check").expect(&body);
+    assert!(do_this < until && until < how, "{body}");
+    let do_section = &body[do_this..until];
+    assert!(do_section.contains("```"), "{do_section}");
+    assert!(do_section.contains("boat login"), "{do_section}");
+    assert!(do_section.contains("boat logout"), "{do_section}");
+    let how_section = &body[how..];
+    assert!(how_section.contains("boat status --check"), "{how_section}");
+    let calls = repo.calls();
+    assert!(
+        calls.iter().any(|call| call
+            == "api -X POST repos/{owner}/{repo}/issues/77/labels -f labels[]=action-needed"),
+        "{calls:#?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nightly_does_not_file_a_sandbox_action_on_one_failure_or_when_one_is_open() {
+    // One failing night after a passing night files nothing.
+    let repo = sandbox_repo("sandbox-one-night");
+    repo.set_boat("boat-status", "1\n");
+    let head = repo.short("HEAD");
+    repo.set_issues(REPORT_ISSUE);
+    repo.set_report_comments(&[
+        (
+            "o",
+            &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
+        ),
+        (
+            "o",
+            &format!("# Nightly report for `{head}`\n\nChecks: 3 passed\n"),
+        ),
+        (
+            "stranger",
+            &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
+        ),
+    ]);
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!repo.bin.join("created-title").exists());
+
+    // Two failing nights when the action-needed issue is already open files
+    // nothing a second time.
+    let repo = sandbox_repo("sandbox-action-open");
+    repo.set_boat("boat-status", "1\n");
+    let head = repo.short("HEAD");
+    repo.set_issues(
+        "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true},\
+         {\"number\":88,\"title\":\"Sign boat in again or turn sandbox checks off, on the Linux machine\",\"labels\":[{\"name\":\"action-needed\"}],\"isPinned\":false}]",
+    );
+    repo.set_report_comments(&[(
+        "o",
+        &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
+    )]);
+    let output = repo.xtask(&["nightly"]);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!repo.bin.join("created-title").exists());
+    assert!(
+        out.contains("nightly: #88 already covers the failing sandbox"),
+        "{out}"
+    );
 }
 
 #[test]

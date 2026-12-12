@@ -15,8 +15,6 @@ pub const ISSUE_TITLE: &str = "Nightly report";
 const HEADING: &str = "# Nightly report for `";
 /// How far back to look when no earlier report can say where to start.
 const WINDOW: &str = "--since=24.hours";
-/// How a report folded its checks before they became one line.
-const MUTATION_FAILED: &str = "\n- fail mutation\n";
 const SPEC: &str = "SPEC.md";
 const RULES: [&str; 2] = ["AGENTS.md", "HARNESS.md"];
 
@@ -121,7 +119,7 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
 /// The `git log` argument that limits it to what no report has covered yet,
 /// where a night when the mutation step failed covered nothing.
 pub fn mutation_start(root: &Path, gh: &Gh, issues: &[OpenIssue]) -> Result<String, Problem> {
-    start_after(root, gh, issues, |report| !mutation_failed(report))
+    start_after(root, gh, issues, |report| !check_failed(report, "mutation"))
 }
 
 fn start_after(
@@ -417,6 +415,21 @@ fn sections(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The body of the newest posted report on the report issue. Only the owner's
+/// comments count, and non-report remarks are skipped.
+pub fn latest_report(gh: &Gh, issues: &[OpenIssue]) -> Result<Option<String>, Problem> {
+    let Some(issue) = issues.iter().find(|issue| issue.title == ISSUE_TITLE) else {
+        return Ok(None);
+    };
+    let comments = gh.issue(issue.number)?.comments;
+    let owner = gh.owner()?;
+    Ok(comments
+        .into_iter()
+        .rev()
+        .find(|comment| comment.author == owner && comment.body.starts_with(HEADING))
+        .map(|comment| comment.body))
+}
+
 /// The commit the newest posted report was for, so that a night that ran late
 /// or not at all loses nothing. A comment is only data, so only the owner's
 /// count, and anything but a commit in this history means there's no report.
@@ -557,14 +570,16 @@ fn tally(checks: &[(&str, &str)]) -> String {
     format!("Checks: {}", counts.join(", "))
 }
 
-/// Whether this posted report failed its mutation check, in its checks line
-/// or in the fold of checks it had before.
-fn mutation_failed(report: &str) -> bool {
-    report.contains(MUTATION_FAILED)
+/// Whether this posted report failed check `name`, in its checks line or in
+/// the fold of checks it had before.
+pub fn check_failed(report: &str, name: &str) -> bool {
+    let folded = format!("\n- fail {name}\n");
+    let quoted = format!("`{name}`");
+    report.contains(&folded)
         || report.lines().any(|line| {
             line.strip_prefix("Checks: ")
                 .and_then(|counts| counts.split_once(" failed (")?.1.split_once(')'))
-                .is_some_and(|(names, _)| names.split(", ").any(|name| name == "`mutation`"))
+                .is_some_and(|(names, _)| names.split(", ").any(|item| item == quoted))
         })
 }
 

@@ -5,7 +5,7 @@ use crate::journey::Outcome;
 use crate::report::ISSUE_TITLE;
 use crate::{
     Problem, Verdict, base, bench, bisect, fuzz, gate, journey, ledger, limit, lock, mutation,
-    report, roadmap, sandbox, workspace,
+    report, roadmap, sandbox, work, workspace,
 };
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,25 @@ const HARNESSES_DIRECTORY: &str = "target/harnesses";
 pub const PINS: &str = "crates/t2/harnesses.lock";
 /// Each harness, and the channel the check builds it from.
 const CHANNELS: [(&str, &str); 2] = [("claude", "claude:stable"), ("codex", "codex:latest")];
+/// The `action-needed` issue filed when the nightly `sandbox` check fails on
+/// two nights in a row.
+const SANDBOX_ACTION_TITLE: &str =
+    "Sign boat in again or turn sandbox checks off, on the Linux machine";
+const SANDBOX_ACTION_BODY: &str = "\
+## Do this
+Sign `boat` in again, or stop using boat.dev:
+```sh
+boat login
+# or, to stop using boat.dev:
+boat logout
+```
+
+## Until you do
+The nightly `sandbox` check keeps failing, and `--sandbox` commands fall back to running locally on the Linux machine.
+
+## How to check
+Run `boat status --check`. It exits 0 when `boat` is signed in, and exits 1 after `boat logout`.
+";
 
 pub fn run() -> Result<Verdict, Problem> {
     let seconds = limit::seconds(SECONDS_OVERRIDE, SECONDS)?;
@@ -112,7 +131,17 @@ pub fn run() -> Result<Verdict, Problem> {
             Err(Problem("the warm sandbox's build panicked".to_string()))
         }
     };
-    checks.push(("sandbox", warmed.transpose().map_or(SKIP, state)));
+    let sandbox_gate_failed = matches!(warmed, Ok(Some(Verdict::Fail)));
+    let sandboxed = warmed.transpose().map_or(SKIP, state);
+    checks.push(("sandbox", sandboxed));
+    // Check before posting tonight's report whether last night's `sandbox`
+    // check failed too, skipping the case where both `gate` and `sandbox`
+    // failed only because the gate on main failed.
+    let two_sandbox_failures = if sandboxed == FAIL && !(gated == FAIL && sandbox_gate_failed) {
+        sandbox_failed_last_night(&root)
+    } else {
+        Ok(false)
+    };
 
     // A report that can't be built still leaves its result on the commit.
     let built = report::build(&root)
@@ -139,6 +168,11 @@ pub fn run() -> Result<Verdict, Problem> {
     } else {
         Ok(())
     };
+    let acted = match two_sandbox_failures {
+        Ok(true) => file_sandbox_action(&root),
+        Ok(false) => Ok(()),
+        Err(problem) => Err(problem),
+    };
     // The roadmap shows the journey and the checks this night ran. One that
     // couldn't run has already failed its check.
     let written = match (&walked, &score) {
@@ -147,6 +181,7 @@ pub fn run() -> Result<Verdict, Problem> {
     };
     posted?;
     responded?;
+    acted?;
     written?;
     for (name, state) in &checks {
         println!("{state} {name}");
@@ -385,5 +420,34 @@ fn post(root: &Path, report: &str) -> Result<(), Problem> {
         gh.pin_issue(number)?;
     }
     gh.post_comment(number, report)?;
+    Ok(())
+}
+
+/// Whether the newest posted nightly report failed its `sandbox` check.
+fn sandbox_failed_last_night(root: &Path) -> Result<bool, Problem> {
+    let gh = Gh::new(root);
+    let issues = gh.open_issues()?;
+    Ok(report::latest_report(&gh, &issues)?
+        .is_some_and(|body| report::check_failed(&body, "sandbox")))
+}
+
+/// Files an `action-needed` issue when the nightly `sandbox` check has failed
+/// on two nights in a row, unless one is already open.
+fn file_sandbox_action(root: &Path) -> Result<(), Problem> {
+    let gh = Gh::new(root);
+    if let Some(open) = gh
+        .open_issues()?
+        .into_iter()
+        .find(|issue| issue.title == SANDBOX_ACTION_TITLE)
+    {
+        println!(
+            "nightly: #{} already covers the failing sandbox",
+            open.number
+        );
+        return Ok(());
+    }
+    let number = gh.create_issue(SANDBOX_ACTION_TITLE, SANDBOX_ACTION_BODY)?;
+    gh.apply_label(number, work::ACTION_NEEDED)?;
+    println!("nightly: filed action-needed #{number} for the failing sandbox");
     Ok(())
 }

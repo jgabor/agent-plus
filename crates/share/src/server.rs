@@ -291,8 +291,9 @@ fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<String>> {
 
 /// A name as a case-insensitive filesystem compares it, as far as the names
 /// protected here go: ASCII letters in lowercase, the non-ASCII letters that
-/// fold to them, and without the code points that HFS+ ignores, as git
-/// knows them. `None` for a name that isn't UTF-8, which is none of them.
+/// fold to them, without the code points that HFS+ ignores, as git knows
+/// them, and without trailing dots, which vfat and exFAT ignore. `None` for
+/// a name that isn't UTF-8, which is none of them.
 fn fold(name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(name).ok()?;
     let mut folded = String::with_capacity(name.len());
@@ -315,6 +316,7 @@ fn fold(name: &[u8]) -> Option<String> {
             c => folded.push(c.to_ascii_lowercase()),
         }
     }
+    folded.truncate(folded.trim_end_matches('.').len());
     Some(folded)
 }
 

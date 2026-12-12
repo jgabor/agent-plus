@@ -3114,7 +3114,8 @@ In `rw` shares, the files your host acts on are read-only to the agent.
   `.git/modules` or `.git/worktrees`, or to `modules` or `worktrees` in a
   git directory, and no symlink can be made in those places, so nothing
   the agent wrote becomes a git directory.
-- Names match case-insensitively, as they do on macOS filesystems.
+- Names match case-insensitively, as they do on macOS filesystems. Trailing
+  dots are ignored too, as they are on vfat and exFAT filesystems.
 - A file with more than one hard link can't be changed in place in an `rw`
   share, because another of its names may be one of these.
 - A change these rules refuse fails with an `Operation not permitted`

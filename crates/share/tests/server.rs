@@ -1152,6 +1152,7 @@ fn no_directory_the_agent_writes_becomes_a_bare_repository() {
 }
 
 // spec(SHARE): Names match case-insensitively, as they do on macOS filesystems.
+// spec(SHARE): Trailing dots are ignored too, as they are on vfat and exFAT filesystems.
 #[test]
 fn protected_names_match_without_regard_to_case() {
     let tree = protected_tree("case");
@@ -1166,6 +1167,11 @@ fn protected_names_match_without_regard_to_case() {
         b".Git",
         // HFS+ ignores some code points in names, as git knows.
         ".g\u{200c}it".as_bytes(),
+        // vfat and exFAT ignore trailing dots on lookup and create.
+        b"Agentfile.",
+        b"agentfile.lock..",
+        b".git.",
+        "Agentfile.\u{200c}".as_bytes(),
     ] {
         assert_eq!(guest.create(dir, name, 0), Err(EPERM), "{name:?}");
         assert_eq!(guest.mkdir(dir, name), Err(EPERM), "{name:?}");
@@ -1177,10 +1183,20 @@ fn protected_names_match_without_regard_to_case() {
         b"HOOKS",
         b"CommonDir",
         b"GITDIR",
+        b"config.",
+        b"hooks.",
+        b"config.worktree.",
     ] {
         assert_eq!(guest.create(git, name, 0), Err(EPERM), "{name:?}");
     }
     assert!(!tree.root.join("dir/AGENTFILE").exists());
+    // Looking up an existing trailing-dot spelling keeps its protected place.
+    fs::create_dir_all(tree.root.join(".git/hooks.")).unwrap();
+    let hooks_dot = guest.walk(".git/hooks.").unwrap();
+    assert_eq!(guest.create(hooks_dot, b"pre-commit", 0), Err(EPERM));
+    fs::write(tree.root.join("dir/Agentfile."), b"host").unwrap();
+    assert_eq!(guest.overwrite("dir/Agentfile.", b"agent"), Err(EPERM));
+    assert_eq!(fs::read(tree.root.join("dir/Agentfile.")).unwrap(), b"host");
 }
 
 // spec(SHARE): File locks pass through to the host.

@@ -12,7 +12,7 @@ use std::env;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -188,14 +188,25 @@ fn check_casefold_shares(mount: &Path) {
                 EACCES,
                 "mode {mode}"
             );
-            // Non-existent paths still match case-insensitively.
+            // Non-existent paths still match case-insensitively, including
+            // Unicode default-ignorable code points like U+200B.
             assert_eq!(
                 guest.create(1, b"MISSING.ENV", 0),
                 Err(EACCES),
                 "mode {mode}"
             );
             assert_eq!(
+                guest.create(1, "missing.\u{200b}env".as_bytes(), 0),
+                Err(EACCES),
+                "mode {mode}"
+            );
+            assert_eq!(
                 guest.symlink(1, b"BUILD", b"elsewhere"),
+                Err(EACCES),
+                "mode {mode}"
+            );
+            assert_eq!(
+                guest.symlink(1, "b\u{200b}uild".as_bytes(), b"elsewhere"),
                 Err(EACCES),
                 "mode {mode}"
             );
@@ -205,31 +216,57 @@ fn check_casefold_shares(mount: &Path) {
         drop(guest);
         assert_eq!(fs::read(root.join(".husky/pre-commit")).unwrap(), b"hook");
         assert!(!root.join("MISSING.ENV").exists());
+        assert!(!root.join("missing.\u{200b}env").exists());
         assert!(!root.join("BUILD").exists());
+        assert!(!root.join("b\u{200b}uild").exists());
     }
+
+    // Hard-linked files fall back to folded matching so another link's name
+    // isn't conflated with the denied path while spellings of it stay denied.
+    fs::hard_link(root.join(".env"), root.join("hardlink.txt")).unwrap();
+    let mut guest = ruled(direct(&root, Mode::ReadOnly), &[("-read:3", ".env")]);
+    assert_eq!(guest.read_file(".ENV"), Err(EACCES));
+    assert_eq!(guest.read_file(".\u{200b}env"), Err(EACCES));
+    assert_eq!(guest.read_file("hardlink.txt"), Ok(b"TOKEN=1".to_vec()));
+    drop(guest);
 
     // An empty case-insensitive root is detected even without existing entries.
     let empty = mount.join("empty-ci");
     make_casefold_dir(&empty);
     let mut guest = ruled(direct(&empty, Mode::ReadWrite), &[("-write:3", ".env")]);
     assert_eq!(guest.create(1, b".ENV", 0), Err(EACCES));
+    assert_eq!(guest.create(1, ".\u{200b}env".as_bytes(), 0), Err(EACCES));
     drop(guest);
 
-    // A case-insensitive subdirectory inside a case-sensitive root.
+    // A case-insensitive subdirectory inside a case-sensitive root, including
+    // beneath an execute-only (0o111) intermediate directory.
     let mixed = mount.join("mixed");
     fs::create_dir(&mixed).unwrap();
     fs::write(mixed.join(".env"), "TOKEN=1").unwrap();
     fs::write(mixed.join(".ENV"), "PUBLIC=2").unwrap();
     make_casefold_dir(&mixed.join("ci"));
     fs::write(mixed.join("ci/key"), "secret").unwrap();
+    let blind = mixed.join("blind");
+    fs::create_dir(&blind).unwrap();
+    make_casefold_dir(&blind.join("ci"));
+    fs::write(blind.join("ci/key"), "hidden").unwrap();
+    fs::set_permissions(&blind, fs::Permissions::from_mode(0o111)).unwrap();
     let mut guest = ruled(
         direct(&mixed, Mode::ReadOnly),
-        &[("-read:3", ".env"), ("-read:4", "ci/key")],
+        &[
+            ("-read:3", ".env"),
+            ("-read:4", "ci/key"),
+            ("-read:5", "blind/ci/key"),
+        ],
     );
     assert_eq!(guest.read_file(".env"), Err(EACCES));
     assert_eq!(guest.read_file(".ENV"), Ok(b"PUBLIC=2".to_vec()));
     assert_eq!(guest.read_file("ci/key"), Err(EACCES));
     assert_eq!(guest.read_file("ci/KEY"), Err(EACCES));
+    assert_eq!(guest.read_file("blind/ci/key"), Err(EACCES));
+    assert_eq!(guest.read_file("blind/ci/KEY"), Err(EACCES));
+    drop(guest);
+    fs::set_permissions(&blind, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// A guest of `root`, with `rules`, each a [`Rule::argument`] and a path

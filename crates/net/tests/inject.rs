@@ -190,3 +190,25 @@ fn the_injecting_check_rewrites_each_head_and_passes_bodies_unread() {
     let mut strict = NameCheck::requests(NAME);
     assert!(strict.feed(second.as_bytes(), &mut Vec::new()).is_err());
 }
+
+#[test]
+fn swap_debug_leaves_the_secret_value_out() {
+    let swap = Swap {
+        placeholder: PLACEHOLDER,
+        value: VALUE,
+    };
+    let value_bytes = format!("{:?}", swap.value);
+    let placeholder_bytes = format!("{:?}", swap.placeholder);
+    let shown = format!("{swap:?}");
+    assert!(!shown.contains(&value_bytes), "{shown}");
+    assert!(!shown.contains("sk-real-value"), "{shown}");
+    assert!(!shown.contains("value:"), "{shown}");
+    assert!(shown.contains("Swap"), "{shown}");
+    assert!(shown.contains(&placeholder_bytes), "{shown}");
+    assert!(shown.contains(".."), "{shown}");
+
+    let pretty = format!("{swap:#?}");
+    assert!(!pretty.contains("115"), "{pretty}");
+    assert!(!pretty.contains("sk-real-value"), "{pretty}");
+    assert!(!pretty.contains("value:"), "{pretty}");
+}

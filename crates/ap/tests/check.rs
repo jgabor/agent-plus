@@ -789,6 +789,60 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
             scratch.agent().join("servers/.mcp.json").display()
         )]
     );
+
+    // 4. Oversized `SKILL.md` files that would trigger contract findings
+    // (`name: synced` under Claude Code, and duplicate skill names across
+    // `SKILL` lines) get only what `ap lint` gives them, and no contract
+    // finding, while `ap build` still reports those contract findings.
+    let scratch = Scratch::new("past-skills");
+    let big_dup = padded(skill_md("dup", "Oversized duplicate.\n"), MAX_FILE + 1);
+    let big_synced = padded(skill_md("synced", "Oversized synced.\n"), MAX_FILE + 1);
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             SKILL ./first\n\
+             SKILL ./second\n\
+             SKILL ./synced\n",
+        ),
+        ("first/dup/SKILL.md", &big_dup),
+        (
+            "second/dup/SKILL.md",
+            &skill_md("dup", "Small duplicate.\n"),
+        ),
+        ("synced/synced/SKILL.md", &big_synced),
+    ]);
+    let lint = scratch.ap(&["lint"]);
+    let check = scratch.ap(&["check"]);
+    assert_eq!(printed(&check, 0), printed(&lint, 0));
+    assert_eq!(
+        printed(&check, 0),
+        [
+            "Agentfile:2: warning: skill-size: the SKILL.md of skill dup is over 1 MiB, the most that `ap lint` reads"
+        ]
+    );
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    assert!(
+        stderr(&build).contains("Agentfile:3: a skill named `dup` comes from line 2 too"),
+        "{build:?}"
+    );
+
+    // Alone, the oversized `synced` skill gets nothing from `ap lint` or
+    // `ap check`, while `ap build --strict` reports Claude Code's warning.
+    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./synced\n")]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+    assert_eq!(printed(&scratch.ap(&["check"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["check", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+    let strict = scratch.ap(&["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
+    assert!(
+        stderr(&strict).contains("Agentfile:2: Claude Code keeps the skill name `synced`"),
+        "{strict:?}"
+    );
 }
 
 // spec(ap check): It never does what `ap lint` never does, and never reads what `ap lint` never reads, such as a secret's value.

@@ -767,3 +767,304 @@ fn lint_starts_nothing_connects_nowhere_reads_no_secret_and_writes_nothing() {
         Err(io::ErrorKind::WouldBlock)
     );
 }
+
+/// Writes `prefix` to `path`, then extends it to `len` bytes as a sparse file.
+#[cfg(target_os = "linux")]
+fn sparse(path: &Path, prefix: &[u8], len: u64) {
+    use std::io::Write;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(prefix).unwrap();
+    file.set_len(len).unwrap();
+}
+
+// spec(ap lint): Any other file past that size gets a `not checked` warning.
+#[test]
+fn other_files_past_the_size_get_a_not_checked_warning() {
+    // An Agentfile past 1 MiB gets a `not checked` warning and no rule runs.
+    let scratch = Scratch::new("past-other");
+    let agentfile = "AGENT claude\nSYSTEM ./system.md\n";
+    scratch.write(&[
+        ("Agentfile", &padded(agentfile.to_string(), MAX_FILE + 1)),
+        ("system.md", &numbered("Line", 201)),
+    ]);
+    let expected = [
+        "Agentfile:1: warning: not checked: Agentfile is over 1 MiB, the most that `ap lint` reads",
+    ];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), expected);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), expected);
+
+    // An Agentfile at 1 MiB is read.
+    scratch.write(&[("Agentfile", &padded(agentfile.to_string(), MAX_FILE))]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        ["Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200"]
+    );
+
+    // `Agentfile.lock`, `PROMPT`, `.mcp.json`, `plugin.json`, and `.gitignore`
+    // past 1 MiB each get one `not checked` warning, and no rule reads them.
+    let url = "https://github.com/skillful/skills";
+    let commits = cached(
+        &scratch,
+        url,
+        &[&[("report/SKILL.md", &skill_md("report", &numbered("R", 497)))]],
+        false,
+    );
+    let lock = format!("SOURCE {url} main refs/heads/main {}\n", commits[0]);
+    let agentfile = "\
+AGENT claude
+PROMPT ./prompt.md
+SKILL skillful/skills/report@main
+SKILL ./ignored
+MCP ./mcp
+PLUGIN ./tools
+";
+    scratch.write(&[
+        ("Agentfile", agentfile),
+        ("Agentfile.lock", &padded(lock.clone(), MAX_FILE + 1)),
+        (
+            "prompt.md",
+            &padded("Do the work.\n".to_string(), MAX_FILE + 1),
+        ),
+        (
+            "ignored/.gitignore",
+            &padded("*.tmp\n".to_string(), MAX_FILE + 1),
+        ),
+        (
+            "ignored/demo/SKILL.md",
+            &skill_md("demo", &numbered("D", 497)),
+        ),
+        (
+            "mcp/.mcp.json",
+            &padded("{\"mcpServers\":{}}\n".to_string(), MAX_FILE + 1),
+        ),
+        (
+            "tools/.claude-plugin/plugin.json",
+            &padded("{\"name\":\"tools\"}\n".to_string(), MAX_FILE + 1),
+        ),
+        (
+            "tools/skills/deploy/SKILL.md",
+            &skill_md("deploy", &numbered("P", 497)),
+        ),
+    ]);
+    let agent = scratch.agent();
+    let expected = [
+        "Agentfile:1: warning: not checked: Agentfile.lock is over 1 MiB, the most that `ap lint` reads, so nothing it pins was read".to_string(),
+        "Agentfile:2: warning: not checked: ./prompt.md is over 1 MiB, the most that `ap lint` reads".to_string(),
+        format!(
+            "Agentfile:4: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+            agent.join("ignored/.gitignore").display()
+        ),
+        format!(
+            "Agentfile:5: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+            agent.join("mcp/.mcp.json").display()
+        ),
+        format!(
+            "Agentfile:6: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+            agent.join("tools/.claude-plugin/plugin.json").display()
+        ),
+    ];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), expected);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), expected);
+
+    // At 1 MiB, `Agentfile.lock` and `PROMPT` are read.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nPROMPT ./prompt.md\nSKILL skillful/skills/report@main\n",
+        ),
+        ("Agentfile.lock", &padded(lock, MAX_FILE)),
+        ("prompt.md", &padded("Do the work.\n".to_string(), MAX_FILE)),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        ["Agentfile:3: warning: skill-size: skill report has 501 lines, over 500"]
+    );
+}
+
+// spec(ap lint): It reads each file only up to a fixed size.
+#[cfg(target_os = "linux")]
+#[test]
+fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
+    let mem = 256 << 20;
+    let huge = 2 << 30;
+    let run = |scratch: &Scratch| {
+        let mut command = scratch.command(&scratch.agent(), &["lint"]);
+        common::repo::limit_memory(&mut command, mem);
+        command.output().unwrap()
+    };
+
+    // A 2 GiB sparse Agentfile stops at 1 MiB.
+    let scratch = Scratch::new("sparse-agentfile");
+    sparse(&scratch.agent().join("Agentfile"), b"AGENT claude\n", huge);
+    assert_eq!(
+        printed(&run(&scratch), 0),
+        [
+            "Agentfile:1: warning: not checked: Agentfile is over 1 MiB, the most that `ap lint` reads"
+        ]
+    );
+
+    // Local sources with 2 GiB sparse files — SYSTEM, PROMPT, SKILL.md,
+    // .gitignore, .mcp.json, plugin.json, non-checked assets, and ADD — all
+    // stay well within 256 MiB.
+    let scratch = Scratch::new("sparse-local");
+    let agentfile = "\
+AGENT claude
+SYSTEM ./big.md
+PROMPT ./prompt.md
+ADD ./added /opt/added
+SKILL ./skills
+SKILL ./ignored
+MCP ./mcp-big
+MCP ./mcp-ok
+PLUGIN ./plugin-big
+PLUGIN ./plugin-ok
+";
+    scratch.write(&[
+        ("Agentfile", agentfile),
+        (
+            "skills/good/SKILL.md",
+            &skill_md("good", &numbered("G", 497)),
+        ),
+        (
+            "ignored/demo/SKILL.md",
+            &skill_md("demo", &numbered("D", 497)),
+        ),
+        ("mcp-ok/.mcp.json", "{\"mcpServers\":{}}\n"),
+        (
+            "plugin-ok/.claude-plugin/plugin.json",
+            "{\"name\":\"plugin-ok\"}\n",
+        ),
+        (
+            "plugin-ok/skills/deploy/SKILL.md",
+            &skill_md("deploy", &numbered("P", 497)),
+        ),
+    ]);
+    let agent = scratch.agent();
+    sparse(&agent.join("Agentfile.lock"), b"# lock\n", huge);
+    sparse(&agent.join("big.md"), b"Be brief.\n", huge);
+    sparse(&agent.join("prompt.md"), b"Go.\n", huge);
+    sparse(&agent.join("added/huge.bin"), b"", huge);
+    sparse(
+        &agent.join("skills/big/SKILL.md"),
+        skill_md("big", "Big skill.\n").as_bytes(),
+        huge,
+    );
+    sparse(&agent.join("skills/good/assets/huge.bin"), b"", huge);
+    sparse(&agent.join("ignored/.gitignore"), b"*.tmp\n", huge);
+    sparse(&agent.join("mcp-big/.mcp.json"), b"{", huge);
+    sparse(&agent.join("mcp-ok/server.bin"), b"", huge);
+    sparse(
+        &agent.join("plugin-big/.claude-plugin/plugin.json"),
+        b"{",
+        huge,
+    );
+    sparse(&agent.join("plugin-ok/assets/huge.bin"), b"", huge);
+
+    assert_eq!(
+        printed(&run(&scratch), 0),
+        [
+            "Agentfile:1: warning: not checked: Agentfile.lock is over 1 MiB, the most that `ap lint` reads, so nothing it pins was read".to_string(),
+            "Agentfile:2: warning: system-size: ./big.md is over 1 MiB, the most that `ap lint` reads".to_string(),
+            "Agentfile:3: warning: not checked: ./prompt.md is over 1 MiB, the most that `ap lint` reads".to_string(),
+            "Agentfile:5: warning: skill-size: skill good has 501 lines, over 500".to_string(),
+            "Agentfile:5: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads".to_string(),
+            format!(
+                "Agentfile:6: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+                agent.join("ignored/.gitignore").display()
+            ),
+            format!(
+                "Agentfile:7: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+                agent.join("mcp-big/.mcp.json").display()
+            ),
+            format!(
+                "Agentfile:9: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+                agent.join("plugin-big/.claude-plugin/plugin.json").display()
+            ),
+            "Agentfile:10: warning: skill-size: skill deploy has 501 lines, over 500".to_string(),
+        ]
+    );
+
+    // Sources in the download cache: a 300 MiB SKILL.md blob (far larger than
+    // the 256 MiB memory limit, yet below `source::MAX_OBJECT`), and a 2 GiB
+    // sparse pack index.
+    let scratch = Scratch::new("sparse-cache");
+    let big_url = "https://github.com/skillful/big";
+    let work_big = scratch.root.join("work/big");
+    fs::create_dir_all(&work_big).unwrap();
+    common::repo::run(&work_big, &["init", "-q"]);
+    sparse(
+        &work_big.join("big/SKILL.md"),
+        skill_md("big", "Big remote skill.\n").as_bytes(),
+        300 << 20,
+    );
+    fs::create_dir_all(work_big.join("ok")).unwrap();
+    fs::write(
+        work_big.join("ok/SKILL.md"),
+        padded(skill_md("ok", &numbered("O", 497)), MAX_FILE),
+    )
+    .unwrap();
+    common::repo::run(&work_big, &["-c", "core.bigFileThreshold=1", "add", "."]);
+    common::repo::run(&work_big, &["commit", "-q", "-m", "big"]);
+    let big_commit = common::repo::run(&work_big, &["rev-parse", "HEAD"]);
+    let cache = scratch.home().join(".cache/ap/git");
+    fs::create_dir_all(&cache).unwrap();
+    common::repo::run(
+        &cache,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            "--no-local",
+            work_big.to_str().unwrap(),
+            &big_commit,
+        ],
+    );
+
+    let idx_url = "https://github.com/skillful/big-idx";
+    let idx_commits = cached(
+        &scratch,
+        idx_url,
+        &[&[("report/SKILL.md", &skill_md("report", &numbered("R", 497)))]],
+        false,
+    );
+    let pack_dir = cache.join(&idx_commits[0]).join("objects/pack");
+    let idx_path = fs::read_dir(&pack_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "idx"))
+        .unwrap();
+    fs::set_permissions(&idx_path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&idx_path)
+        .unwrap()
+        .set_len(huge)
+        .unwrap();
+
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSKILL skillful/big@main\nSKILL skillful/big-idx/a@main\nSKILL skillful/big-idx/b@main\n",
+        ),
+        (
+            "Agentfile.lock",
+            &format!(
+                "SOURCE {big_url} main refs/heads/main {big_commit}\n\
+                 SOURCE {idx_url} main refs/heads/main {}\n",
+                idx_commits[0]
+            ),
+        ),
+    ]);
+    assert_eq!(
+        printed(&run(&scratch), 0),
+        [
+            "Agentfile:2: warning: skill-size: skill ok has 502 lines, over 500".to_string(),
+            "Agentfile:2: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads".to_string(),
+            format!(
+                "Agentfile:3: warning: not checked: {} is over 1 MiB, the most that `ap lint` reads",
+                idx_path.display()
+            ),
+        ]
+    );
+}

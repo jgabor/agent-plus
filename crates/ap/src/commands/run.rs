@@ -2088,35 +2088,16 @@ impl KeptHome {
 }
 
 /// How many random bytes a placeholder has. It holds them in hex.
-#[cfg(target_os = "linux")]
 const PLACEHOLDER_BYTES: usize = 16;
 
 /// A new placeholder: random bytes from the kernel, in lowercase hex.
-#[cfg(target_os = "linux")]
 fn random_placeholder() -> io::Result<Vec<u8>> {
     let mut bytes = [0u8; PLACEHOLDER_BYTES];
-    let mut filled = 0;
-    while filled < bytes.len() {
-        // SAFETY: the call writes at most the bytes left in `bytes`.
-        let drawn = unsafe {
-            libc::getrandom(bytes[filled..].as_mut_ptr().cast(), bytes.len() - filled, 0)
-        };
-        match drawn {
-            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-            -1 => return Err(io::Error::last_os_error()),
-            drawn => filled += drawn as usize,
-        }
-    }
+    graviola::random::fill(&mut bytes).map_err(io::Error::other)?;
     Ok(bytes
         .iter()
         .flat_map(|byte| format!("{byte:02x}").into_bytes())
         .collect())
-}
-
-/// macOS has no `getrandom`, and no stand-in for it yet.
-#[cfg(target_os = "macos")]
-fn random_placeholder() -> io::Result<Vec<u8>> {
-    Err(ap::not_on_macos())
 }
 
 /// Builds the agent in `dir` for the run, as `ap build` does, and returns
@@ -4612,5 +4593,21 @@ mod tests {
             !argv.iter().any(|arg| arg.contains("claude-opus-5-5")),
             "{argv:?}"
         );
+    }
+
+    #[test]
+    fn a_placeholder_is_32_random_hex_characters() {
+        let first = random_placeholder().unwrap();
+        let second = random_placeholder().unwrap();
+        for placeholder in [&first, &second] {
+            assert_eq!(placeholder.len(), 32);
+            assert!(
+                placeholder
+                    .iter()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "{placeholder:?}"
+            );
+        }
+        assert_ne!(first, second);
     }
 }

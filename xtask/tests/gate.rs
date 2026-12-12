@@ -230,6 +230,42 @@ fn bad_formatting_fails() {
 }
 
 #[test]
+fn unformatted_rust_fixture_fails_format_unless_opted_out() {
+    let root = workspace("fixture-format", GOOD);
+    // Uses a Rust 2024 `let`-chain so `format` must pass `--edition 2024`.
+    let edition_2024 = "pub fn answer(x: Option<u32>) -> u32 {\n    if let Some(n) = x\n        && n > 0\n    {\n        n\n    } else {\n        42\n    }\n}\n";
+    common::write(
+        &root,
+        "xtask/tests/fixtures/unformatted/bad.rs",
+        "pub fn  bad( ) -> u32 { 1 }\n",
+    );
+    common::write(
+        &root,
+        "xtask/tests/fixtures/unformatted/nested/also_bad.rs",
+        "pub fn  also_bad( ) -> u32 { 2 }\n",
+    );
+    common::write(&root, "xtask/tests/fixtures/note.txt", "not rust\n");
+    common::write(&root, "xtask/tests/fixtures/gate/good.rs", edition_2024);
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(out.contains("pass format\n"), "{out:?}");
+
+    common::write(
+        &root,
+        "xtask/tests/fixtures/gate/bad.rs",
+        "pub fn  bad( ) -> u32 { 1 }\n",
+    );
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("fail format\n"), "{out:?}");
+    assert!(out.contains("gate: fail\n"), "{out:?}");
+    assert!(err.contains("xtask/tests/fixtures/gate/bad.rs"), "{err}");
+    assert!(!out.contains("Diff in"), "{out:?}");
+}
+
+#[test]
 fn a_lint_warning_fails() {
     let root = workspace("lint", "pub fn answer() {\n    let unused = 42;\n}\n");
     let output = xtask(&root, &["gate"]);
@@ -322,32 +358,14 @@ fn a_failing_test_fails() {
 
 /// Starts a line on stderr, and ends it only after the other package wrote a
 /// whole line of its own.
-const STARTS: &str = r#"
-#[test]
-fn starts_a_line() {
-    use std::io::Write;
-    let mut stderr = std::io::stderr();
-    stderr.write_all(b"first half, ").unwrap();
-    meet("half", true);
-    meet("whole", false);
-    stderr.write_all(b"second half\n").unwrap();
-}
-"#;
+const STARTS: &str = include_str!("fixtures/gate/starts.rs");
 
-const BETWEEN: &str = r#"
-#[test]
-fn writes_a_line_between() {
-    use std::io::Write;
-    meet("half", false);
-    std::io::stderr().write_all(b"a whole line\n").unwrap();
-    meet("whole", true);
-}
-"#;
+const BETWEEN: &str = include_str!("fixtures/gate/between.rs");
 
 #[test]
 fn packages_run_side_by_side_and_keep_their_lines_whole() {
-    let starts = format!("{}{STARTS}", common::MEET);
-    let between = format!("{}{BETWEEN}", common::MEET);
+    let starts = format!("{}\n{STARTS}", common::MEET);
+    let between = format!("{}\n{BETWEEN}", common::MEET);
     let root = packages("side-by-side", &[("a", &starts), ("b", &between)]);
     for fifo in ["half", "whole"] {
         common::fifo(&root.join(fifo));
@@ -367,7 +385,7 @@ fn packages_run_side_by_side_and_keep_their_lines_whole() {
 fn one_packages_test_programs_run_side_by_side() {
     let root = packages("programs-side-by-side", &[("a", "pub fn f() {}\n")]);
     for (program, test) in [("starts", STARTS), ("between", BETWEEN)] {
-        let source = format!("{}{test}", common::MEET);
+        let source = format!("{}\n{test}", common::MEET);
         common::write(&root, &format!("a/tests/{program}.rs"), &source);
     }
     for fifo in ["half", "whole"] {
@@ -394,12 +412,7 @@ fn a_package_that_does_not_build_fails_the_run_and_the_others_run() {
     assert!(root.join("finished").exists(), "{}", stderr(&output));
 }
 
-const FINISHES: &str = r#"#[test]
-fn finishes() {
-    let marks = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    std::fs::write(marks.join("finished"), "").unwrap();
-}
-"#;
+const FINISHES: &str = include_str!("fixtures/gate/finishes.rs");
 
 /// One package at a time, so that the second waits for the first to fail.
 #[test]
@@ -411,15 +424,7 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
     assert!(root.join("finished").exists(), "{}", stderr(&output));
 }
 
-const SEES: &str = r#"#[test]
-fn writes_its_environment() {
-    let seen: String = std::env::vars_os()
-        .map(|(name, value)| format!("{}={}\n", name.display(), value.display()))
-        .collect();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    std::fs::write(root.join("environment"), seen).unwrap();
-}
-"#;
+const SEES: &str = include_str!("fixtures/gate/sees.rs");
 
 /// The tests run with a home of their own in the target directory, and with
 /// the caller's homes for cargo and rustup, which find their toolchain there.
@@ -443,42 +448,7 @@ fn the_tests_run_with_a_scratch_home() {
 /// seconds, so that the xtask reads a's line late, as a busy machine can. It
 /// waits until the xtask has stopped, so that the xtask can't read the line
 /// first.
-const TIMED: &str = r#"#[cfg(target_os = "linux")]
-#[test]
-fn a() {
-    let mut pid = std::process::id().to_string();
-    while std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap() != "xtask\n" {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let (_, after) = stat.rsplit_once(") ").unwrap();
-        pid = after.split(' ').nth(1).unwrap().to_string();
-    }
-    let stat = format!("/proc/{pid}/stat");
-    let signal = move |name: &str| {
-        let sent = std::process::Command::new("kill")
-            .args([name, &pid])
-            .status();
-        assert!(sent.unwrap().success());
-    };
-    signal("-STOP");
-    while !std::fs::read_to_string(&stat).unwrap().contains(") T ") {
-        std::thread::yield_now();
-    }
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        signal("-CONT");
-    });
-}
-
-#[test]
-fn b() {
-    std::thread::sleep(std::time::Duration::from_secs(4));
-}
-
-#[test]
-fn c() {
-    std::thread::sleep(std::time::Duration::from_secs(7));
-}
-"#;
+const TIMED: &str = include_str!("fixtures/gate/timed.rs");
 
 /// Runs the gate on `TIMED`, `threads` tests at once, and gives the seconds of
 /// the longest test and of all three, from the line that names the slowest
@@ -538,13 +508,7 @@ fn every_check_runs_after_a_failure() {
 
 /// A test that quotes no sentence in the spec, and leaves a marker when it
 /// runs.
-const STALE: &str = r#"// spec(A): Gone.
-#[test]
-fn stale() {
-    let marks = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    std::fs::write(marks.join("finished"), "").unwrap();
-}
-"#;
+const STALE: &str = include_str!("fixtures/gate/stale.rs");
 
 #[test]
 fn a_stale_quote_fails_the_gate_before_the_tests() {
@@ -564,16 +528,7 @@ fn a_stale_quote_fails_the_gate_before_the_tests() {
 /// says the compositor's layer holds the compositor built here. It holds
 /// while the workspace's `sources` match its `pin`, and adds a line to `ran`
 /// each time it runs.
-const PIN_CHECK: &str = r#"#[test]
-fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
-    use std::io::Write;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut ran = std::fs::OpenOptions::new().create(true).append(true).open(root.join("ran")).unwrap();
-    ran.write_all(b"ran\n").unwrap();
-    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
-    assert_eq!(read("sources"), read("pin"));
-}
-"#;
+const PIN_CHECK: &str = include_str!("fixtures/gate/pin_check.rs");
 
 /// A repository whose `erofs` package has the pin check, and beside it in
 /// its program a test that marks that it finished, as a test in the `demo`
@@ -820,15 +775,7 @@ fn missing_shellcheck_is_an_environment_error() {
 
 /// Allocates and touches 2 GiB, then stops, so that without a limit the test
 /// passes instead of taking the machine with it.
-const RUNAWAY: &str = "#[test]
-fn runaway() {
-    let mut blocks = Vec::new();
-    for _ in 0..2048 {
-        blocks.push(vec![1u8; 1 << 20]);
-    }
-    assert_eq!(blocks.len(), 2048);
-}
-";
+const RUNAWAY: &str = include_str!("fixtures/gate/runaway.rs");
 
 #[cfg(target_os = "linux")]
 #[test]

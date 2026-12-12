@@ -1808,9 +1808,10 @@ does the following on `main`:
    passing `xtask/nightly` to this one, and open a revert PR for the first bad
    commit. The revert is an exact inverse, apart from keeping the reverted
    ledger record, and is exempt from the removed-check floor under `prepare`.
-   After commenting on the issue, the job runs `prepare` on the PR, and if that
-   fails, comments how to run it. A later night leaves an issue that says how
-   it ended alone.
+   After commenting on the issue, the job runs `prepare` on the PR. When it
+   passes, the job adds `land-needed` to the issue, so arming the PR lets the
+   [refresh](#refresh) prove and merge it; when it fails, the job comments how
+   to run it. A later night leaves an issue that says how it ended alone.
 
    If the `sandbox` check has failed on two nights in a row (other than when
    `gate` on `main` also failed for the same reason), the job files an

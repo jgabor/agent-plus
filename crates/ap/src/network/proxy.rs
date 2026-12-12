@@ -343,29 +343,34 @@ impl Proxy {
                 fds.push(event(socket.as_raw_fd(), libc::POLLOUT));
             }
         }
-        for pipe in &self.pipes {
+        let mut watch = |fd: i32, read: bool, write: bool| {
             let mut events = 0;
-            if pipe.wants_to_read() {
+            if read {
                 events |= libc::POLLIN;
             }
-            if pipe.wants_to_write() {
+            if write {
                 events |= libc::POLLOUT;
             }
-            fds.push(event(pipe.upstream().as_raw_fd(), events));
+            // A socket that hung up or erred wakes the wait even for no
+            // events, so an idle one stays out of the poll set while it
+            // waits on the guest.
+            if events != 0 {
+                fds.push(event(fd, events));
+            }
+        };
+        for pipe in &self.pipes {
+            watch(
+                pipe.upstream().as_raw_fd(),
+                pipe.wants_to_read(),
+                pipe.wants_to_write(),
+            );
         }
         for decrypted in &self.decrypted {
-            let mut events = 0;
-            if decrypted.wants_to_read() {
-                events |= libc::POLLIN;
-            }
-            if decrypted.wants_to_write() {
-                events |= libc::POLLOUT;
-            }
-            // A socket that errs wakes the wait even for no events, and
-            // nothing reads it until the guest's first bytes.
-            if events != 0 {
-                fds.push(event(decrypted.upstream().as_raw_fd(), events));
-            }
+            watch(
+                decrypted.upstream().as_raw_fd(),
+                decrypted.wants_to_read(),
+                decrypted.wants_to_write(),
+            );
         }
         for flow in &self.flows {
             if let UdpState::Open(socket) = &flow.state {
@@ -1302,5 +1307,213 @@ mod tests {
         let served = proxy.serve(&File::from(link), &mut super::super::stack(), &mut resolver);
         assert!(served.is_ok(), "{served:?}");
         drop(guest);
+    }
+
+    /// Completes one TCP handshake from an in-memory guest into `stack`, and
+    /// returns the connection `stack` accepted.
+    #[cfg(target_os = "linux")]
+    fn accepted_connection(stack: &mut Stack) -> ConnectionId {
+        use std::collections::VecDeque;
+
+        use smoltcp::iface::{Config as IfaceConfig, Interface, SocketSet};
+        use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
+        use smoltcp::socket::tcp;
+        use smoltcp::time::Instant as SmolInstant;
+        use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr};
+
+        #[derive(Default)]
+        struct LoopbackLink {
+            to_guest: VecDeque<Vec<u8>>,
+            from_guest: VecDeque<Vec<u8>>,
+        }
+        struct Rx(Vec<u8>);
+        struct Tx<'a>(&'a mut VecDeque<Vec<u8>>);
+        impl phy::RxToken for Rx {
+            fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
+                f(&self.0)
+            }
+        }
+        impl phy::TxToken for Tx<'_> {
+            fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+                let mut frame = vec![0; len];
+                let result = f(&mut frame);
+                self.0.push_back(frame);
+                result
+            }
+        }
+        impl Device for LoopbackLink {
+            type RxToken<'a> = Rx;
+            type TxToken<'a> = Tx<'a>;
+            fn receive(&mut self, _: SmolInstant) -> Option<(Rx, Tx<'_>)> {
+                let frame = self.to_guest.pop_front()?;
+                Some((Rx(frame), Tx(&mut self.from_guest)))
+            }
+            fn transmit(&mut self, _: SmolInstant) -> Option<Tx<'_>> {
+                Some(Tx(&mut self.from_guest))
+            }
+            fn capabilities(&self) -> DeviceCapabilities {
+                let mut caps = DeviceCapabilities::default();
+                caps.medium = Medium::Ethernet;
+                caps.max_transmission_unit = 1514;
+                caps
+            }
+        }
+
+        let mut link = LoopbackLink::default();
+        let config = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(guest::net::MAC)));
+        let mut iface = Interface::new(config, &mut link, SmolInstant::from_millis(0));
+        iface.update_ip_addrs(|addrs| {
+            addrs
+                .push(IpCidr::new(
+                    IpAddress::Ipv4(guest::net::IPV4),
+                    guest::net::IPV4_PREFIX,
+                ))
+                .unwrap();
+        });
+        iface
+            .routes_mut()
+            .add_default_ipv4_route(guest::net::IPV4_GATEWAY)
+            .unwrap();
+        let mut sockets = SocketSet::new(Vec::new());
+        let buffer = || tcp::SocketBuffer::new(vec![0; 4096]);
+        let mut socket = tcp::Socket::new(buffer(), buffer());
+        socket
+            .connect(
+                iface.context(),
+                SocketAddr::from(([203, 0, 113, 7], 80)),
+                49152,
+            )
+            .unwrap();
+        sockets.add(socket);
+
+        let now = Instant::now();
+        for step in 0..64 {
+            iface.poll(SmolInstant::from_millis(step), &mut link, &mut sockets);
+            while let Some(frame) = link.from_guest.pop_front() {
+                stack.receive(&frame, now, |_| true);
+            }
+            if let Some(connection) = stack.accept() {
+                return connection.id;
+            }
+            while let Some(frame) = stack.transmit() {
+                link.to_guest.push_back(frame);
+            }
+        }
+        panic!("stack never accepted the guest's TCP connection");
+    }
+
+    /// Waits for `fd` to report an event for `events`, retrying on `EINTR`.
+    #[cfg(target_os = "linux")]
+    fn poll_ready(fd: i32, events: i16) -> i16 {
+        loop {
+            let mut polled = libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            };
+            // SAFETY: `polled` is one valid `pollfd` that outlives the call.
+            let ready = unsafe { libc::poll(&raw mut polled, 1, 5_000) };
+            if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            assert_eq!(
+                ready,
+                1,
+                "poll({fd}, {events}) failed: {}",
+                io::Error::last_os_error()
+            );
+            return polled.revents;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_wait_sleeps_with_idle_pipe(pipe: Pipe) {
+        assert!(!pipe.wants_to_read());
+        assert!(!pipe.wants_to_write());
+        let fd = pipe.upstream().as_raw_fd();
+        let (guest, link) = super::super::link().unwrap();
+        let mut proxy = Proxy::refusing();
+        proxy.pipes.push(pipe);
+        let wait = Duration::from_millis(50);
+        let started = Instant::now();
+        let ready = proxy.wait(link.as_raw_fd(), wait).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            !ready.contains(&fd),
+            "idle pipe fd {fd} woke Proxy::wait: {ready:?}"
+        );
+        assert!(
+            elapsed >= wait,
+            "Proxy::wait returned early after {elapsed:?} (expected at least {wait:?})"
+        );
+        drop(guest);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wait_sleeps_when_an_idle_pipe_s_upstream_hung_up_or_reset() {
+        use std::net::{Shutdown, TcpListener};
+
+        let loopback_pipe = |stack: &mut Stack| {
+            let id = accepted_connection(stack);
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let upstream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            upstream.set_nonblocking(true).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            (Pipe::new(id, upstream), server)
+        };
+
+        // Both halves of the upstream socket are shut (POLLHUP).
+        let mut stack = super::super::stack();
+        let (mut pipe, server) = loopback_pipe(&mut stack);
+        drop(server);
+        assert_ne!(
+            poll_ready(pipe.upstream().as_raw_fd(), libc::POLLIN) & libc::POLLIN,
+            0
+        );
+        assert!(pipe.pump(&mut stack));
+        pipe.upstream().shutdown(Shutdown::Write).unwrap();
+        assert_ne!(
+            poll_ready(pipe.upstream().as_raw_fd(), 0) & libc::POLLHUP,
+            0
+        );
+        assert_wait_sleeps_with_idle_pipe(pipe);
+
+        // Guest buffer is full so `to_guest` stays non-empty, and the peer
+        // resets the upstream socket (POLLERR).
+        let mut stack = super::super::stack();
+        let (mut pipe, mut server) = loopback_pipe(&mut stack);
+        server.set_nonblocking(true).unwrap();
+        let chunk = [b'x'; 16 * 1024];
+        while pipe.wants_to_read() {
+            match server.write(&chunk) {
+                Ok(n) => assert!(n > 0),
+                Err(error) if waited(&error) => {}
+                Err(error) => panic!("{error}"),
+            }
+            poll_ready(pipe.upstream().as_raw_fd(), libc::POLLIN);
+            assert!(pipe.pump(&mut stack));
+        }
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: `linger` is valid for `SO_LINGER` and outlives the call.
+        let set = unsafe {
+            libc::setsockopt(
+                server.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const linger).cast(),
+                size_of::<libc::linger>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+        drop(server);
+        assert_ne!(
+            poll_ready(pipe.upstream().as_raw_fd(), 0) & libc::POLLERR,
+            0
+        );
+        assert_wait_sleeps_with_idle_pipe(pipe);
     }
 }

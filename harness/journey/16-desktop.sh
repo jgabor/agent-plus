@@ -117,7 +117,8 @@ held=$!
 # How many times the run has said it serves port 8016, which is 0 before
 # it has printed anything.
 served() {
-  cat desk.out 2>/dev/null | grep -c '^serving http://127.0.0.1:8016/$'
+  n=$(grep -c '^serving http://127.0.0.1:8016/$' desk.out 2>/dev/null) || true
+  printf '%s\n' "${n:-0}"
 }
 
 # Fails unless the run prints its `$1`th line that starts with `serving`

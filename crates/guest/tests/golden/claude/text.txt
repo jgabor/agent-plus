@@ -1,5 +1,6 @@
-# Claude Code starts, and tells the host nothing.
+# Claude Code starts, reports its model, and sends the host no ACP message.
 claude> {"type":"system","subtype":"init","cwd":"/work","session_id":"9f0c","tools":["Bash","Edit","Read","Write"],"model":"claude-opus-5-5","permissionMode":"default","uuid":"u0"}
+  model: claude-opus-5-5
 # A prompt reaches Claude Code as a user message, with its text, its link, and its file, each as text.
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Read the notes"},{"type":"resource_link","uri":"/work/notes.md","name":"notes.md"},{"type":"resource","resource":{"uri":"/work/todo.txt","text":"ship it"}}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Read the notes"},{"type":"text","text":"/work/notes.md"},{"type":"text","text":"<context ref=\"/work/todo.txt\">\u000aship it\u000a</context>"}]},"parent_tool_use_id":null,"session_id":""}

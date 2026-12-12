@@ -480,6 +480,62 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(text.as_deref(), Some("done"));
 }
 
+// spec(AGENT): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_session_records_its_model_in_the_lockfile() {
+    let scratch = Scratch::new("claude-model-lock");
+    let pin = pin("claude");
+    scratch.build(
+        "claude",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\nMODEL opus\n",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let lockfile = scratch.root.join("claude/Agentfile.lock");
+    let before = fs::read_to_string(&lockfile).unwrap();
+    assert!(!before.contains("MODEL "), "{before}");
+
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(scratch.command(&guest_binary::ap()));
+    let params = format!(
+        r#"{{"cwd":{},"mcpServers":[],"_meta":{{"ap/agent":"claude"}}}}"#,
+        json::string(project.to_str().unwrap()),
+    );
+    let id = client.request("session/new", &params);
+    let started = client.answer(id).1;
+    let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
+
+    let prompt = format!(
+        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
+        json::string(&session),
+    );
+    let id = client.request("session/prompt", &prompt);
+    let (_before, answer) = client.answer(id);
+    drop(client);
+
+    let after = fs::read_to_string(&lockfile).unwrap();
+    let model_line = after
+        .lines()
+        .find(|line| line.starts_with("MODEL "))
+        .unwrap_or_else(|| panic!("no MODEL line in Agentfile.lock:\n{after}\nanswer: {answer:?}"));
+    let parts: Vec<&str> = model_line.split_whitespace().collect();
+    assert_eq!(parts.len(), 3, "{model_line}");
+    assert_eq!(parts[0], "MODEL", "{model_line}");
+    assert_eq!(parts[1], "opus", "{model_line}");
+    assert_ne!(
+        parts[2], "opus",
+        "expected resolved model, not alias: {model_line}"
+    );
+    assert!(
+        parts[2].starts_with("claude-"),
+        "expected resolved claude model name: {model_line}"
+    );
+}
+
 /// What the control API needs of your host, to start one session, whose
 /// run this command starts with the static `ap`.
 struct OneSession(Mutex<Option<Command>>);

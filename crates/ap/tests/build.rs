@@ -1671,7 +1671,8 @@ impl Settling {
     ) -> std::io::Result<bool> {
         let source = fs::read_to_string(self.dir.join("Agentfile")).unwrap();
         let instructions = agentfile::parse(&source).unwrap();
-        let agent = agentfile::Settings::read(&instructions).unwrap().agent;
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        let agent = settings.agent;
         let path = self.dir.join("Agentfile.lock");
         let mut lock = match fs::read_to_string(&path) {
             Ok(text) => ap::lock::Lock::read(&text).unwrap(),
@@ -1679,6 +1680,8 @@ impl Settling {
         };
         if update {
             lock.forget(&agent);
+        } else {
+            lock.retain_model(agent.harness, settings.model.as_deref());
         }
         ap::lock::settle(
             &path,
@@ -8134,4 +8137,244 @@ fn printed_raw(name: &str, agentfile: &str, named: &str, source: fn(&Path)) -> O
     let hidden = |c: char| c != '\n' && (c.is_control() || agentfile::changes_direction(c));
     let shown = agentfile::print_argument(named);
     (message.contains(hidden) || !message.contains(&shown)).then(|| format!("{name}: {message:?}"))
+}
+
+// spec(Build): A lockfile holds one `MODEL` line at most, and a build records no model.
+#[test]
+fn build_records_no_model_and_refuses_second_or_bad_model_line() {
+    let scratch = Scratch::new("model-line-limits");
+    for (name, agentfile) in [
+        ("with-model", "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n"),
+        ("without-model", "AGENT claude:2.1.3\nOS minimal\n"),
+    ] {
+        let dir = scratch.project(name, agentfile);
+        scratch.build(&dir, &[]);
+        let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+        assert!(
+            !lock.lines().any(|line| line.starts_with("MODEL ")),
+            "{name}: {lock}"
+        );
+    }
+
+    let dir = scratch.project("bad-model", "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n");
+    let valid_lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    let too_long = "a".repeat(257);
+    for bad in [
+        "MODEL\n".to_string(),
+        "MODEL opus\n".to_string(),
+        "MODEL opus claude-opus-5-5 extra\n".to_string(),
+        "MODEL \"\" claude-opus-5-5\n".to_string(),
+        "MODEL opus \"\"\n".to_string(),
+        "MODEL opus \"claude opus\"\n".to_string(),
+        "MODEL opus \\u{a}\n".to_string(),
+        "MODEL opus café\n".to_string(),
+        format!("MODEL opus {too_long}\n"),
+    ] {
+        fs::write(dir.join("Agentfile.lock"), format!("{valid_lock}{bad}")).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{bad}");
+        let message = stderr(&output);
+        assert!(message.starts_with("Agentfile.lock:"), "{bad}: {message}");
+    }
+
+    fs::write(
+        dir.join("Agentfile.lock"),
+        format!("{valid_lock}MODEL opus claude-opus-5-5\nMODEL opus claude-opus-5-5\n"),
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let duplicate_line = valid_lock.lines().count() + 2;
+    assert!(
+        message.starts_with(&format!("Agentfile.lock:{duplicate_line}: ")),
+        "{message}"
+    );
+    assert!(message.contains("a second `MODEL`"), "{message}");
+    assert!(scratch.agents().get("bad-model").unwrap().is_none());
+}
+
+// spec(Build): A session can add a `MODEL` line, such as `MODEL opus claude-opus-5-5` (see [MODEL](#model)).
+// spec(Build): It holds the name that the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the model that the agent's harness reported.
+// spec(Build): The line is part of no layer's key, so a build after a session adds it builds no layer again.
+#[test]
+fn a_session_model_line_is_part_of_no_layer_key() {
+    let scratch = Scratch::new("model-line-noop");
+    for (name, agentfile, model_line) in [
+        (
+            "named",
+            "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n",
+            "MODEL opus claude-opus-5-5",
+        ),
+        (
+            "default",
+            "AGENT claude:2.1.3\nOS minimal\n",
+            "MODEL - claude-opus-5-5",
+        ),
+    ] {
+        let dir = scratch.project(name, agentfile);
+        scratch.build(&dir, &[]);
+        let before = scratch.agent(name);
+        let lock_path = dir.join("Agentfile.lock");
+        let with_model = format!("{}{model_line}\n", fs::read_to_string(&lock_path).unwrap());
+        fs::write(&lock_path, &with_model).unwrap();
+
+        let out = scratch.build(&dir, &[]);
+        let lines = layer_lines(&out);
+        assert!(!lines.is_empty(), "{name}: {out}");
+        assert!(
+            lines.iter().all(|(status, _)| status == "hit"),
+            "{name}: {out}"
+        );
+        assert_eq!(scratch.agent(name).layers, before.layers, "{name}");
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            with_model,
+            "{name}"
+        );
+    }
+}
+
+// spec(Build): A build keeps the line while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
+#[test]
+fn build_keeps_matching_model_line_across_harness_version_change() {
+    let digest = common::digest(common::HARNESS);
+    for (name, agentfile, model_line) in [
+        (
+            "keep-named",
+            "AGENT claude:2.1.311\nOS minimal\nMODEL opus\n",
+            "MODEL opus claude-opus-5-5",
+        ),
+        (
+            "keep-default",
+            "AGENT claude:2.1.311\nOS minimal\n",
+            "MODEL - claude-opus-5-5",
+        ),
+    ] {
+        let server = anthropic(&digest);
+        let settling = Settling::new(name, agentfile);
+        fs::write(
+            settling.dir.join("Agentfile.lock"),
+            format!("HARNESS claude 2.1.3 {digest}\n{model_line}\n"),
+        )
+        .unwrap();
+        assert!(settling.settle(&server).unwrap(), "{name}");
+        assert_eq!(
+            settling.lockfile().unwrap(),
+            format!("HARNESS claude 2.1.311 {digest}\n{model_line}\n"),
+            "{name}"
+        );
+    }
+}
+
+// spec(Build): Otherwise, the build drops the line.
+#[test]
+fn build_drops_nonmatching_model_line() {
+    let scratch = Scratch::new("model-line-drop");
+    for (name, before_file, model_line, after_file) in [
+        (
+            "changed-model",
+            "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n",
+            "MODEL opus claude-opus-5-5",
+            "AGENT claude:2.1.3\nOS minimal\nMODEL sonnet\n",
+        ),
+        (
+            "removed-model",
+            "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n",
+            "MODEL opus claude-opus-5-5",
+            "AGENT claude:2.1.3\nOS minimal\n",
+        ),
+        (
+            "added-model",
+            "AGENT claude:2.1.3\nOS minimal\n",
+            "MODEL - claude-opus-5-5",
+            "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n",
+        ),
+    ] {
+        let dir = scratch.project(name, before_file);
+        scratch.build(&dir, &[]);
+        let lock_path = dir.join("Agentfile.lock");
+        let with_model = format!("{}{model_line}\n", fs::read_to_string(&lock_path).unwrap());
+        fs::write(&lock_path, with_model).unwrap();
+        fs::write(dir.join("Agentfile"), after_file).unwrap();
+
+        scratch.build(&dir, &[]);
+        let lock = fs::read_to_string(&lock_path).unwrap();
+        assert!(
+            !lock.lines().any(|line| line.starts_with("MODEL ")),
+            "{name}: {lock}"
+        );
+    }
+
+    let digest = common::digest(common::HARNESS);
+    for (name, old_lock) in [
+        (
+            "drop-other-harness",
+            format!("HARNESS codex 0.169.0 {digest} - -\nMODEL opus gpt-5.5\n"),
+        ),
+        (
+            "drop-missing-harness",
+            "MODEL opus claude-opus-5-5\n".to_string(),
+        ),
+    ] {
+        let server = anthropic(&digest);
+        let settling = Settling::new(name, "AGENT claude:2.1.311\nOS minimal\nMODEL opus\n");
+        fs::write(settling.dir.join("Agentfile.lock"), old_lock).unwrap();
+        assert!(settling.settle(&server).unwrap(), "{name}");
+        assert_eq!(
+            settling.lockfile().unwrap(),
+            format!("HARNESS claude 2.1.311 {digest}\n"),
+            "{name}"
+        );
+    }
+}
+
+// spec(Build): `ap update` drops it too, so the next session records the model again.
+#[test]
+fn update_drops_the_model_line() {
+    let scratch = Scratch::new("model-line-update");
+    for (name, agentfile, model_line) in [
+        (
+            "update-named",
+            "AGENT claude:2.1.3\nOS minimal\nMODEL opus\n",
+            "MODEL opus claude-opus-5-5",
+        ),
+        (
+            "update-default",
+            "AGENT claude:2.1.3\nOS minimal\n",
+            "MODEL - claude-opus-5-5",
+        ),
+    ] {
+        let dir = scratch.project(name, agentfile);
+        scratch.build(&dir, &[]);
+        let lock_path = dir.join("Agentfile.lock");
+        let base_lock = fs::read_to_string(&lock_path).unwrap();
+        fs::write(&lock_path, format!("{base_lock}{model_line}\n")).unwrap();
+
+        let output = scratch.ap(&dir, &["update"]);
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        let updated = fs::read_to_string(&lock_path).unwrap();
+        assert!(
+            !updated.lines().any(|line| line.starts_with("MODEL ")),
+            "{name}: {updated}"
+        );
+        assert_eq!(updated, base_lock, "{name}");
+    }
+
+    let digest = common::digest(common::HARNESS);
+    let server = anthropic(&digest);
+    let settling = Settling::new(
+        "update-channel-model",
+        "AGENT claude:stable\nOS minimal\nMODEL opus\n",
+    );
+    fs::write(
+        settling.dir.join("Agentfile.lock"),
+        format!("HARNESS claude 2.1.3 {digest}\nMODEL opus claude-opus-5-5\n"),
+    )
+    .unwrap();
+    assert!(settling.update(&server).unwrap());
+    assert_eq!(
+        settling.lockfile().unwrap(),
+        format!("HARNESS claude 2.1.311 {digest}\n")
+    );
 }

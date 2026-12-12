@@ -466,6 +466,9 @@ struct Checked {
     lock: Lock,
     /// What the lockfile on disk pins, before `ap update` forgets it.
     on_disk: Vec<lock::Source>,
+    /// Whether `lock.model` was dropped from the lockfile on disk, by
+    /// `ap update` or because the Agentfile's `MODEL` or harness changed.
+    model_dropped: bool,
     /// The layers of the OS image the layers are built with, lowest first.
     image: Vec<lock::Image>,
     resolved: Resolved,
@@ -534,6 +537,7 @@ pub fn read(
         ReadLock::Unread(why) => (Lock::default(), Some(why)),
     };
     let on_disk = lock.sources.clone();
+    let had_model = lock.model.is_some();
     // The OS image the layers are built with: the one the lock records for
     // the tier, or for `ap update` the one `ap` pins. The lock keeps the
     // image it records until the store has this one. Without settings,
@@ -542,12 +546,15 @@ pub fn read(
     if let Ok(settings) = Settings::read(&instructions) {
         if update {
             lock.forget(&settings.agent);
+        } else {
+            lock.retain_model(settings.agent.harness, settings.model.as_deref());
         }
         image = match update {
             true => lock::pinned(settings.os),
             false => lock.image(settings.os),
         };
     }
+    let model_dropped = had_model && lock.model.is_none();
     if let Some(error) = image.iter().find_map(lock::Image::unsupported) {
         return Err(format!("{}: {error}", lockfile.display()));
     }
@@ -592,6 +599,7 @@ pub fn read(
         instructions,
         lock,
         on_disk,
+        model_dropped,
         image,
         resolved,
         plan,
@@ -686,6 +694,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         instructions,
         mut lock,
         on_disk,
+        model_dropped,
         image,
         mut resolved,
         plan: first,
@@ -765,7 +774,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // used, which for `ap update` holds no source.
     let plan_stale = sources != lock.sources;
     lock.sources = sources;
-    let changed = lock::settle(
+    let harness_changed = lock::settle(
         &lock_path,
         &mut lock,
         &agent,
@@ -782,7 +791,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
-    let changed = changed || plan_stale;
+    let changed = harness_changed || plan_stale;
     let codex = (lock.harness.as_ref()).filter(|locked| locked.harness == Harness::Codex);
     if let Some(error) = codex.and_then(|locked| ap::adapter::codex::unsupported(&locked.version)) {
         return Err(at(agent_line, &error));
@@ -899,7 +908,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // The store has the OS image now, so the lock records it.
     let os_changed = lock.os != image;
     lock.os = image;
-    if marked || os_changed {
+    if marked || os_changed || (model_dropped && !harness_changed && !sources_changed) {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }

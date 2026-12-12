@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 40] = [
+const TARGETS: [Target; 41] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2442,6 +2442,58 @@ const TARGETS: [Target; 40] = [
             "\u{ff}",
         ],
     },
+    Target {
+        name: "lock",
+        check: |input| {
+            lock_input(input);
+        },
+        corpus: &[
+            "",
+            concat!(
+                "HARNESS claude 2.1.311 0000000000000000000000000000000000000000000000000000000000000000\n",
+                "OS minimal 13-ap.2 1111111111111111111111111111111111111111111111111111111111111111\n",
+                "SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 0123456789abcdef0123456789abcdef01234567\n",
+                "MODEL opus claude-opus-5-5\n",
+            ),
+            concat!(
+                "HARNESS codex 0.171.0 2222222222222222222222222222222222222222222222222222222222222222 - -\n",
+                "MODEL - gpt-5.5\n",
+            ),
+            "MODEL \"my model\" \"weird\\\"name\\\\\\\\x\"\n",
+            "MODEL opus claude-opus-5-5\nMODEL sonnet claude-sonnet-5-5\n",
+            "MODEL opus \"bad model\"\n",
+        ],
+        words: &[
+            "\n",
+            " ",
+            "HARNESS ",
+            "OS ",
+            "SOURCE ",
+            "MODEL ",
+            "model ",
+            "claude",
+            "codex",
+            "minimal",
+            "standard",
+            "desktop",
+            "compositor",
+            "opus",
+            "claude-opus-5-5",
+            "gpt-5.5",
+            "-",
+            "credentials",
+            "2.1.311",
+            "13-ap.2",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0123456789abcdef0123456789abcdef01234567",
+            "refs/heads/main",
+            "\"\"",
+            "\\\"",
+            "\\\\",
+            "\\u{a}",
+            "\\u{7f}",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -4397,6 +4449,19 @@ fn call_input(input: &str) -> bool {
         Ok(other) => panic!("{input:?} read as {other:?}"),
         Err(_) => false,
     }
+}
+
+/// Feeds `input` to the lockfile reader, and checks that any lockfile it
+/// accepts prints back to the same lock without panicking.
+fn lock_input(input: &str) -> bool {
+    let Ok(lock) = ap::lock::Lock::read(input) else {
+        return false;
+    };
+    let printed = lock.text();
+    let again = ap::lock::Lock::read(&printed)
+        .unwrap_or_else(|error| panic!("printed lockfile failed to parse: {error:?}\n{printed:?}"));
+    assert_eq!(again, lock, "printed lockfile differed:\n{printed:?}");
+    true
 }
 
 /// Lists `windows` through the built-in server, and reads its answer with
@@ -7119,6 +7184,18 @@ mod tests {
         let call = TARGETS.iter().find(|t| t.name == "call").unwrap();
         let read: Vec<bool> = call.corpus.iter().map(|i| call_input(i)).collect();
         assert_eq!(read, [false, true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn the_lock_corpus_round_trips_and_refuses_malformed_models() {
+        let lock = TARGETS.iter().find(|t| t.name == "lock").unwrap();
+        let read: Vec<bool> = lock.corpus.iter().map(|i| lock_input(i)).collect();
+        assert_eq!(read, [true, true, true, true, false, false]);
+        let mut random = Random::new(42);
+        for _ in 0..2048 {
+            let input = generate(lock, &mut random);
+            lock_input(&input);
+        }
     }
 
     #[test]

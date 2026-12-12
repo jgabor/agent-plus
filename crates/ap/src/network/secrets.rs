@@ -3,13 +3,14 @@
 //! has sent its authority, on the socket that its lookups use, so that a
 //! value is never in the process's arguments or its environment.
 
+use std::fmt;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
 use net::Swap;
 
 /// A hidden secret, whose value stays out of the run process and the guest.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Hidden {
     pub name: String,
     /// The value from your host.
@@ -20,6 +21,19 @@ pub struct Hidden {
     pub hosts: Vec<String>,
     /// Every request to its hosts must carry it, as for `AUTH key`.
     pub required: bool,
+}
+
+/// Leaves the secret's value out, so that a `{:?}` in a log, a panic, or a
+/// failed `assert_eq!` can't print it.
+impl fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hidden")
+            .field("name", &self.name)
+            .field("placeholder", &self.placeholder)
+            .field("hosts", &self.hosts)
+            .field("required", &self.required)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the network process puts in requests: the headers the harness's
@@ -269,5 +283,61 @@ mod tests {
         ] {
             assert!(!same_host(host, "github.com"), "{host}");
         }
+    }
+
+    #[test]
+    fn hidden_and_injection_debug_leave_the_secret_value_out() {
+        let secret_text = "sk-real-value";
+        let hidden = Hidden {
+            name: "STRIPE_API_KEY".into(),
+            value: secret_text.as_bytes().to_vec(),
+            placeholder: b"0123".to_vec(),
+            hosts: vec!["api.stripe.com".into()],
+            required: true,
+        };
+        let injection = Injection {
+            headers: vec!["Authorization".into()],
+            secrets: vec![hidden.clone()],
+        };
+        let value_bytes = format!("{:?}", hidden.value);
+        let placeholder_bytes = format!("{:?}", hidden.placeholder);
+
+        let hidden_debug = format!("{hidden:?}");
+        assert!(!hidden_debug.contains(&value_bytes), "{hidden_debug}");
+        assert!(!hidden_debug.contains(secret_text), "{hidden_debug}");
+        assert!(!hidden_debug.contains("value:"), "{hidden_debug}");
+        assert!(hidden_debug.contains("Hidden"), "{hidden_debug}");
+        assert!(hidden_debug.contains("STRIPE_API_KEY"), "{hidden_debug}");
+        assert!(hidden_debug.contains(&placeholder_bytes), "{hidden_debug}");
+        assert!(hidden_debug.contains("api.stripe.com"), "{hidden_debug}");
+        assert!(hidden_debug.contains("required: true"), "{hidden_debug}");
+        assert!(hidden_debug.contains(".."), "{hidden_debug}");
+
+        let hidden_pretty = format!("{hidden:#?}");
+        assert!(!hidden_pretty.contains("115"), "{hidden_pretty}");
+        assert!(!hidden_pretty.contains(secret_text), "{hidden_pretty}");
+        assert!(!hidden_pretty.contains("value:"), "{hidden_pretty}");
+
+        let injection_debug = format!("{injection:?}");
+        assert!(!injection_debug.contains(&value_bytes), "{injection_debug}");
+        assert!(!injection_debug.contains(secret_text), "{injection_debug}");
+        assert!(!injection_debug.contains("value:"), "{injection_debug}");
+        assert!(injection_debug.contains("Injection"), "{injection_debug}");
+        assert!(
+            injection_debug.contains("Authorization"),
+            "{injection_debug}"
+        );
+        assert!(
+            injection_debug.contains("STRIPE_API_KEY"),
+            "{injection_debug}"
+        );
+
+        let injection_pretty = format!("{injection:#?}");
+        assert!(!injection_pretty.contains("115"), "{injection_pretty}");
+        assert!(
+            !injection_pretty.contains(secret_text),
+            "{injection_pretty}"
+        );
+        assert!(!injection_pretty.contains("value:"), "{injection_pretty}");
     }
 }

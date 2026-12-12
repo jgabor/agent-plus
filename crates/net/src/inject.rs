@@ -3,14 +3,26 @@
 //! host whose server name names that host, with each head that the guest
 //! sends on it. The head has been read already, so its lines are whole.
 
+use std::fmt;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 /// A hidden secret's placeholder, and the value that replaces it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Swap<'a> {
     pub placeholder: &'a [u8],
     pub value: &'a [u8],
+}
+
+/// Leaves the secret's value out, so that a `{:?}` in a log, a panic, or a
+/// failed `assert_eq!` can't print it.
+impl fmt::Debug for Swap<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Swap")
+            .field("placeholder", &self.placeholder)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Adds `head`, a request head on a connection to `name`, to `out`, with

@@ -953,3 +953,61 @@ fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
         assert!(ended, "{label} never ended");
     }
 }
+
+#[test]
+fn open_directories_stop_at_the_listing_bound() {
+    const RELEASEDIR: u32 = 29;
+    let tree = Tree::new("cow-open-dirs");
+    let many = tree.root.join("many");
+    fs::create_dir(&many).unwrap();
+    for i in 0..1_000 {
+        File::create(many.join(format!("entry-{i}"))).unwrap();
+    }
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let dir = guest.walk("many").unwrap();
+    let hello = guest.walk("hello.txt").unwrap();
+
+    // Open `many` without releasing it until the share's listing bound stops it.
+    let mut handles = Vec::new();
+    let mut hit = None;
+    for _ in 0..200 {
+        match guest.opendir(dir) {
+            Ok(handle) => handles.push(handle),
+            Err(error) => {
+                hit = Some(error);
+                break;
+            }
+        }
+    }
+    assert!(!handles.is_empty());
+    assert_eq!(hit, Some(libc::EMFILE));
+    assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
+    // Non-directory error still wins over EMFILE.
+    assert_eq!(guest.opendir(hello), Err(ENOTDIR));
+
+    // Releasing one handle frees enough of the budget for one more OPENDIR.
+    let released = handles.pop().unwrap();
+    assert_eq!(guest.read(RELEASEDIR, released, 0, 0), (0, Vec::new()));
+    let reopened = guest.opendir(dir).unwrap();
+    let (error, out) = guest.read(READDIR, reopened, 0, 4096);
+    assert_eq!(error, 0);
+    assert!(!out.is_empty());
+    assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
+    // Releasing the same handle twice does not free another slot.
+    assert_eq!(guest.read(RELEASEDIR, released, 0, 0), (0, Vec::new()));
+    assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
+
+    // Release all handles and check the exact 65,536-entry boundary:
+    // 1,022 files plus `.` and `..` make 1,024 entries, so 64 opens fill it.
+    handles.push(reopened);
+    for handle in handles.drain(..) {
+        assert_eq!(guest.read(RELEASEDIR, handle, 0, 0), (0, Vec::new()));
+    }
+    for i in 1_000..1_022 {
+        File::create(many.join(format!("entry-{i}"))).unwrap();
+    }
+    for _ in 0..64 {
+        handles.push(guest.opendir(dir).unwrap());
+    }
+    assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
+}

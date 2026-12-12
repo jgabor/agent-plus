@@ -119,6 +119,9 @@ const XATTR_NAME_MAX: usize = 255;
 const XATTR_SIZE_MAX: usize = 1 << 16;
 /// The longest list of a file's attributes' names, each ended with a NUL.
 const XATTR_LIST_MAX: usize = 1 << 16;
+/// The most entries all open directory handles may hold before another
+/// `OPENDIR` fails with `EMFILE`.
+const MAX_OPEN_DIR_ENTRIES: usize = 1 << 16;
 /// `setxattr`'s flags: the attribute must be new, or must be there.
 const XATTR_CREATE: u32 = 1;
 const XATTR_REPLACE: u32 = 2;
@@ -318,6 +321,8 @@ pub(super) struct Cow {
     /// The node of each path the guest holds.
     paths: BTreeMap<Vec<u8>, u64>,
     handles: BTreeMap<u64, Handle>,
+    /// The number of entries held across open `Handle::Dir` handles.
+    open_dir_entries: usize,
     /// Each guest lock owner's POSIX locks on each file.
     locks: BTreeMap<LockKey, Locks>,
     /// Lock files on your file, for nodes that have the agent's copy now,
@@ -1223,6 +1228,7 @@ impl Cow {
             )]),
             paths: BTreeMap::from([(Vec::new(), ROOT)]),
             handles: BTreeMap::new(),
+            open_dir_entries: 0,
             locks: BTreeMap::new(),
             held: Vec::new(),
             descriptors: descriptors()?,
@@ -1811,10 +1817,22 @@ impl Cow {
     }
 
     fn add_handle(&mut self, handle: Handle) -> u64 {
+        if let Handle::Dir { entries } = &handle {
+            self.open_dir_entries += entries.len();
+        }
         let id = self.next_handle;
         self.next_handle += 1;
         self.handles.insert(id, handle);
         id
+    }
+
+    fn release(&mut self, body: &[u8]) -> Answer {
+        if let Some(handle) = u64_at(body, 0)
+            && let Some(Handle::Dir { entries }) = self.handles.remove(&handle)
+        {
+            self.open_dir_entries -= entries.len();
+        }
+        Ok(Vec::new())
     }
 
     fn file(&self, body: &[u8]) -> Result<(&OwnedFd, u64), i32> {
@@ -1922,6 +1940,9 @@ impl Cow {
         let view = self.view(&path)?;
         if !view.is_dir()? {
             return Err(libc::ENOTDIR);
+        }
+        if self.open_dir_entries >= MAX_OPEN_DIR_ENTRIES {
+            return Err(libc::EMFILE);
         }
         let dot = |name: &[u8]| Dirent {
             ino: node,
@@ -2845,12 +2866,7 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
         WRITE => share.write(body),
         CREATE => share.create(node, body),
         FALLOCATE => share.fallocate(body),
-        RELEASE | RELEASEDIR => {
-            if let Some(handle) = u64_at(body, 0) {
-                share.handles.remove(&handle);
-            }
-            Ok(Vec::new())
-        }
+        RELEASE | RELEASEDIR => share.release(body),
         OPENDIR => share.opendir(node),
         READDIR => share.readdir(body),
         STATFS => share.statfs(),

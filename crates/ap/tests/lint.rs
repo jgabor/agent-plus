@@ -1068,3 +1068,75 @@ PLUGIN ./plugin-ok
         ]
     );
 }
+
+#[test]
+fn oversized_skills_emit_no_contract_finding_in_lint_while_build_reports_them() {
+    let scratch = Scratch::new("oversized-contract");
+    let big = |name: &str| padded(skill_md(name, "Oversized body.\n"), MAX_FILE + 1);
+    let small = |name: &str| skill_md(name, "Small body.\n");
+
+    let url = "https://github.com/skillful/dup-remote";
+    let commits = cached(
+        &scratch,
+        url,
+        &[&[
+            ("a/rdup/SKILL.md", &big("rdup")),
+            ("b/rdup/SKILL.md", &small("rdup")),
+        ]],
+        false,
+    );
+    let agentfile = "\
+AGENT claude
+SKILL ./both
+SKILL skillful/dup-remote@main
+PLUGIN ./tools
+SKILL ./deploy
+SKILL ./synced
+";
+    scratch.write(&[
+        ("Agentfile", agentfile),
+        (
+            "Agentfile.lock",
+            &format!("SOURCE {url} main refs/heads/main {}\n", commits[0]),
+        ),
+        ("both/a/dup/SKILL.md", &big("dup")),
+        ("both/b/dup/SKILL.md", &small("dup")),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        ("tools/skills/deploy/SKILL.md", &big("deploy")),
+        ("deploy/deploy/SKILL.md", &small("deploy")),
+        ("synced/synced/SKILL.md", &big("synced")),
+    ]);
+
+    // `ap lint` reports only `skill-size` for each oversized skill the harness
+    // takes, with no duplicate-name error or `synced` warning.
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: skill-size: the SKILL.md of skill dup is over 1 MiB, the most that `ap lint` reads",
+            "Agentfile:3: warning: skill-size: the SKILL.md of skill rdup is over 1 MiB, the most that `ap lint` reads",
+            "Agentfile:4: warning: skill-size: the SKILL.md of skill deploy is over 1 MiB, the most that `ap lint` reads",
+        ]
+    );
+
+    // `ap build` still reports the duplicate-name contract errors.
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let out = stderr(&build);
+    assert!(out.contains("two skills are named `dup`"), "{out}");
+    assert!(out.contains("two skills are named `rdup`"), "{out}");
+    assert!(
+        out.contains("Agentfile:5: a skill named `deploy` comes from line 4 too"),
+        "{out}"
+    );
+
+    // Alone, an oversized `synced` skill under `AGENT claude` still fails
+    // `ap build --strict` with its `unloaded` warning.
+    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./synced\n")]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+    let strict = scratch.ap(&["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
+    assert!(
+        stderr(&strict).contains("Agentfile:2: Claude Code keeps the skill name `synced`"),
+        "{strict:?}"
+    );
+}

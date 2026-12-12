@@ -43,7 +43,7 @@ pub fn seconds(stamp: &str) -> Option<i64> {
 }
 
 /// The format a lease is written in, which stops at the minute.
-fn stamp(seconds: i64) -> String {
+pub fn stamp(seconds: i64) -> String {
     let (year, month, day) = civil_from_days(seconds.div_euclid(86400));
     let rest = seconds.rem_euclid(86400);
     format!(

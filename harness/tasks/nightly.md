@@ -42,7 +42,10 @@ edit those issues.
    If the grep found `fail gate`, leave out `sandbox` too when the log has a
    line starting `sandbox: the warm sandbox stays as it was, because the gate
    on main failed`, because that is the same failure. A gate that fails only
-   in the sandbox keeps `sandbox`.
+   in the sandbox keeps `sandbox`. Leave out `sandbox` too if the log has a
+   line starting `nightly: filed action-needed #` or ending `already covers
+   the failing sandbox`, because `cargo xtask nightly` already filed or found
+   an `action-needed` issue after two failing nights in a row.
 
 5. For each step left, the issue's title is ``The nightly `<step>` step
    fails``. If no step failed but the exit wasn't 0, or the command was

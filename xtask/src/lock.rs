@@ -1187,9 +1187,10 @@ fn open(directory: &Path, name: &str) -> Result<File, Problem> {
         .map_err(|e| Problem(format!("couldn't open {name}: {e}")))
 }
 
-/// The shared git directory, so that every worktree of a repository uses the
-/// same lock. A workspace that isn't a repository uses its target directory.
-pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
+/// Where the shared `xtask` directory lives for `root`, without creating it.
+/// Every worktree of a repository shares one directory under the common git
+/// directory; a workspace that isn't a repository uses its target directory.
+pub fn directory_path(root: &Path) -> Result<PathBuf, Problem> {
     let base = if root.join(".git").exists() {
         let output = Command::new("git")
             .args(["rev-parse", "--git-common-dir"])
@@ -1206,7 +1207,13 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
     } else {
         root.join("target")
     };
-    let directory = base.join("xtask");
+    Ok(base.join("xtask"))
+}
+
+/// The shared git directory, so that every worktree of a repository uses the
+/// same lock. A workspace that isn't a repository uses its target directory.
+pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
+    let directory = directory_path(root)?;
     fs::create_dir_all(&directory)
         .map_err(|e| Problem(format!("couldn't create {}: {e}", directory.display())))?;
     fs::canonicalize(&directory)

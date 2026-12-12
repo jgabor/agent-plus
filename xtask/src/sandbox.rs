@@ -3,17 +3,21 @@
 //! job's build of the warm sandbox, as Worker in HARNESS.md says. Nothing
 //! here takes a place, a lock, or a target directory. When no fork gives the
 //! command's exit status, the command runs here, as it would without
-//! `--sandbox`.
+//! `--sandbox`, and later `--sandbox` commands in the repository skip
+//! boat.dev for 30 minutes.
 
-use crate::json::{self, Json};
-use crate::limit::Deadline;
-use crate::{Problem, Verdict, base, gate, lock, merge, workspace};
+use crate::group;
+use crate::json::{self, Json, quoted};
+use crate::limit::{self, Deadline};
+use crate::{Problem, Verdict, base, gate, lock, merge, work, workspace};
+use std::env;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
-use std::process::{self, Child, ChildStdin, Command, Output, Stdio};
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The name of the warm sandbox, a stopped sandbox that the nightly job
 /// makes. While it replaces one, two can have the name, and the newer is warm.
@@ -39,6 +43,26 @@ const TRIES: u32 = 3;
 /// How much longer a fork lives than its command's timeout, for it to start
 /// and check out the commit, which has this long.
 const MARGIN_SECONDS: u64 = 5 * 60;
+/// Time limit for a short `boat` RPC (`status`, `list`, `stop`, `rename`,
+/// or `delete`).
+const CALL_TIMEOUT_SECONDS: u64 = 30;
+const CALL_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS";
+/// Time limit for provisioning a sandbox (`boat fork --wait` or `boat new`).
+const READY_TIMEOUT_SECONDS: u64 = 4 * 60;
+const READY_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_READY_TIMEOUT_SECONDS";
+/// Time limit for a liveness probe while a command is silent.
+const PROBE_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS";
+/// How long `boat exec` may stay silent before a probe checks whether the
+/// service and sandbox still answer. Together with a 30 s probe and a 30 s
+/// delete, a dead service falls back within 4 minutes (under the 5-minute
+/// limit).
+const SILENCE_SECONDS: u64 = 3 * 60;
+const SILENCE_OVERRIDE: &str = "XTASK_SANDBOX_SILENCE_SECONDS";
+/// How long `--sandbox` commands skip boat.dev after a fallback.
+const FALLBACK_SECONDS: u64 = 30 * 60;
+const FALLBACK_OVERRIDE: &str = "XTASK_SANDBOX_FALLBACK_SECONDS";
+/// The file in the shared `xtask` directory that records an active fallback.
+const FALLBACK_FILE: &str = "sandbox-fallback";
 /// Checks out the commit to test in the fork's clone, with `origin/main` at
 /// the one to compare it with, both from GitHub. The repository is public, so
 /// the fetch needs no secret. This and [`XTASK`] are one line each, so that
@@ -47,8 +71,11 @@ const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1
 /// Runs `cargo xtask` in the clone, with the arguments given.
 const XTASK: &str = "cd \"$HOME/agent-plus\" && exec cargo xtask \"$@\"";
 /// What a guard runs: it reads the id of a fork, if one is made, and deletes
-/// it once its input ends.
-const GUARD: &str = "read fork || exit 0; cat > /dev/null; exec boat delete \"$fork\" --yes --json";
+/// it once its input ends. Redirecting `boat`'s output lets `xtask` wait on
+/// the shell's stdout pipe for EOF with a timeout, without causing `SIGPIPE`
+/// if `xtask` dies first.
+const GUARD: &str =
+    "read fork || exit 0; cat > /dev/null; boat delete \"$fork\" --yes --json >/dev/null 2>&1";
 
 pub fn gate() -> Result<Verdict, Problem> {
     sandboxed(&["gate"], gate::run)
@@ -81,12 +108,13 @@ pub fn build(
     if !script.exists() {
         return Ok(None);
     }
+    let call_limit = call_timeout();
     let mut made = None;
     let warmed = warm_up(&script, commit, lifetime, &deadline, &mut made);
     let stays = "the warm sandbox stays as it was, because";
     let built = match (warmed, &made) {
         (Ok(true), Some(sandbox)) => {
-            return replace(sandbox)
+            return replace(sandbox, &deadline, call_limit)
                 .map(|()| Some(Verdict::Pass))
                 .map_err(|why| Problem(format!("{sandbox} is the warm sandbox now, but {why}")));
         }
@@ -98,10 +126,11 @@ pub fn build(
         (Err(why), _) => Err(Problem(format!("{stays} {why}"))),
     };
     if let Some(sandbox) = &made
-        && let Err(why) = call(&["delete", sandbox, "--yes", "--json"])
+        && let Err(why) = call(&["delete", sandbox, "--yes", "--json"], limit::STOP_SECONDS)
     {
         say(&format!(
-            "the next build that passes deletes {sandbox}, because {why}"
+            "the next build that passes deletes {sandbox}, because {}",
+            why.into_reason()
         ));
     }
     built
@@ -118,14 +147,22 @@ fn warm_up(
     deadline: &Deadline,
     made: &mut Option<String>,
 ) -> Result<bool, String> {
-    deadline.limit(lifetime).map_err(|Problem(why)| why)?;
-    signed_in()?;
+    let call_limit = call_timeout();
+    let ready_limit = ready_timeout();
+    let probe_limit = probe_timeout();
+    let silence_limit = silence_timeout();
+    let left = |own: u64| deadline.limit(own).map_err(|Problem(why)| why);
+    left(lifetime)?;
+    signed_in(left(call_limit)?)?;
     let ttl = lifetime.to_string();
     let file = format!("{SETUP_THERE}={}", script.display());
     let arguments = [
         "new", "--no-env", "--name", BUILD, "--ttl", &ttl, "--file", &file, "--json",
     ];
-    let sandbox = ready(&arguments, |sandbox| *made = Some(sandbox.to_string()))?;
+    let sandbox = ready(&arguments, left(ready_limit)?, false, |sandbox| {
+        *made = Some(sandbox.to_string());
+    })
+    .map_err(|fail| fail.into_reason())?;
     say(&format!(
         "builds the warm sandbox again in {sandbox}, at {commit}"
     ));
@@ -135,8 +172,15 @@ fn warm_up(
     };
     // Runs a step there, until the night's limit, and returns its exit status.
     let there = |step: &str, argv: &[&str]| {
-        let seconds = deadline.limit(lifetime).map_err(|Problem(why)| why)?;
-        match exec(&sandbox, argv, seconds, Out::Marked)? {
+        let seconds = left(lifetime)?;
+        match exec(
+            &sandbox,
+            argv,
+            seconds,
+            probe_limit,
+            silence_limit,
+            Out::Marked,
+        )? {
             Some(Ended::Exited(code)) => Ok(code),
             Some(Ended::Lost(why)) => Err(format!("{sandbox} was lost before {step} ended: {why}")),
             None => Err(format!("{step} in {sandbox} ran into the night's limit")),
@@ -154,22 +198,33 @@ fn warm_up(
     if there("the gate on main", &xtask(&["gate"]))? != 0 {
         return Ok(false);
     }
-    stop(&sandbox, deadline)?;
-    call(&["rename", &sandbox, WARM, "--json"])?;
+    stop(&sandbox, deadline, call_limit)?;
+    call(&["rename", &sandbox, WARM, "--json"], left(call_limit)?)
+        .map_err(|fail| fail.into_reason())?;
     say(&format!("{sandbox} is the warm sandbox now"));
     Ok(true)
 }
 
 /// Stops `sandbox`, and waits until the stop has finished its snapshot, which
 /// each fork starts from, or until the night's `deadline`.
-fn stop(sandbox: &str, deadline: &Deadline) -> Result<(), String> {
-    let asked = answer(&["stop", sandbox, "--json"])?;
+fn stop(sandbox: &str, deadline: &Deadline, call_limit: u64) -> Result<(), String> {
+    let left = |own: u64| {
+        deadline
+            .limit(own)
+            .map_err(|_| format!("the stop of {sandbox} ran into the night's limit"))
+    };
+    let asked = answer(&["stop", sandbox, "--json"], left(call_limit)?)
+        .map_err(|fail| fail.into_reason())?;
     let operation = asked.get("operation").and_then(|stop| stop.get("id"));
     let Some(operation) = operation.and_then(Json::as_str) else {
         return Err(format!("`boat stop {sandbox}` named no stop"));
     };
     loop {
-        let looked = answer(&["stop", sandbox, "--status", operation, "--json"])?;
+        let looked = answer(
+            &["stop", sandbox, "--status", operation, "--json"],
+            left(call_limit)?,
+        )
+        .map_err(|fail| fail.into_reason())?;
         let stop = |key| looked.get("stop")?.get(key)?.as_str();
         match stop("status") {
             Some("completed") => return Ok(()),
@@ -183,9 +238,7 @@ fn stop(sandbox: &str, deadline: &Deadline) -> Result<(), String> {
                 ));
             }
         }
-        let wait = deadline
-            .limit(LOOK_AGAIN)
-            .map_err(|_| format!("the stop of {sandbox} ran into the night's limit"))?;
+        let wait = left(LOOK_AGAIN)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "nothing tells when a stop's snapshot is done, so the build looks again"
@@ -196,11 +249,18 @@ fn stop(sandbox: &str, deadline: &Deadline) -> Result<(), String> {
 
 /// Deletes each sandbox that `warm` replaces: the warm sandboxes before it,
 /// and what an earlier build left.
-fn replace(warm: &str) -> Result<(), String> {
-    let failed: Vec<String> = listed(&["--all"])?
+fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), String> {
+    let wind_down = call_limit.min(limit::STOP_SECONDS);
+    let timeout = || deadline.limit(call_limit).unwrap_or(wind_down);
+    let failed: Vec<String> = listed(&["--all"], timeout())
+        .map_err(|fail| fail.into_reason())?
         .into_iter()
         .filter(|old| old.id != warm && [WARM, BUILD].contains(&old.name.as_str()))
-        .filter_map(|old| call(&["delete", &old.id, "--yes", "--json"]).err())
+        .filter_map(|old| {
+            call(&["delete", &old.id, "--yes", "--json"], timeout())
+                .err()
+                .map(Fail::into_reason)
+        })
         .collect();
     if failed.is_empty() {
         Ok(())
@@ -211,18 +271,80 @@ fn replace(warm: &str) -> Result<(), String> {
 
 /// Runs `cargo xtask <arguments>` in a fork, at `HEAD`, and exits with its
 /// exit status there, as a merge's supervisor ends as the merge does. If no
-/// fork gives its exit status, says why, and runs `here`.
+/// fork gives its exit status, says why, records the fallback for 30 minutes,
+/// and runs `here`.
 fn sandboxed(
     arguments: &[&str],
     here: impl FnOnce() -> Result<Verdict, Problem>,
 ) -> Result<Verdict, Problem> {
-    let commits = commits(&workspace::root()?)?;
+    let root = workspace::root()?;
+    let commits = commits(&root)?;
+    if let Some(active) = active_fallback(&root) {
+        say(&format!(
+            "skipping boat.dev since {} ({}), so the command runs here",
+            work::stamp(active.since),
+            active.why
+        ));
+        return here();
+    }
     match in_a_fork(&commits, arguments) {
-        Ok(code) => process::exit(code),
+        Ok(code) => {
+            clear_fallback(&root);
+            process::exit(code);
+        }
         Err(why) => {
+            record_fallback(&root, &why);
             say(&format!("{why}, so the command runs here"));
             here()
         }
+    }
+}
+
+/// A recorded fallback from boat.dev, active for [`FALLBACK_SECONDS`].
+struct Fallback {
+    since: i64,
+    why: String,
+}
+
+/// The fallback file path inside the shared `xtask` directory, without
+/// creating that directory so a passing sandbox run leaves no local state.
+fn fallback_path(root: &Path) -> Option<PathBuf> {
+    lock::directory_path(root)
+        .ok()
+        .map(|dir| dir.join(FALLBACK_FILE))
+}
+
+fn active_fallback(root: &Path) -> Option<Fallback> {
+    let path = fallback_path(root)?;
+    let text = fs::read_to_string(path).ok()?;
+    let parsed = json::parse(&text).ok()?;
+    let since = parsed.get("since").and_then(Json::as_u64)?;
+    let since = i64::try_from(since).ok()?;
+    let why = parsed.get("why").and_then(Json::as_str)?.to_string();
+    let now = work::now_seconds().ok()?;
+    let window = fallback_seconds();
+    (now >= since && now - since < window).then_some(Fallback { since, why })
+}
+
+fn record_fallback(root: &Path, why: &str) {
+    let Ok(now) = work::now_seconds() else {
+        return;
+    };
+    let Ok(dir) = lock::directory(root) else {
+        return;
+    };
+    let clean: String = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = format!("{{\"since\":{now},\"why\":{}}}\n", quoted(&clean));
+    let tmp = dir.join(format!("{FALLBACK_FILE}.{}", process::id()));
+    let path = dir.join(FALLBACK_FILE);
+    if fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn clear_fallback(root: &Path) {
+    if let Some(path) = fallback_path(root) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -269,42 +391,319 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
 }
 
 /// Forks the warm sandbox, and runs `cargo xtask <arguments>` there at
-/// `commits`. Returns its exit status, or why no fork gave one. Each
-/// try looks for the warm sandbox again, because the nightly job may have
-/// replaced it.
+/// `commits`. Returns its exit status, or why no fork gave one. Only a
+/// transient error is tried again, and each try looks for the warm sandbox
+/// again, because the nightly job may have replaced it.
 fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
-    signed_in()?;
+    let call_limit = call_timeout();
+    let ready_limit = ready_timeout();
+    let probe_limit = probe_timeout();
+    let silence_limit = silence_timeout();
+    signed_in(call_limit)?;
     let seconds = merge::timeout_seconds();
     let lifetime = seconds.saturating_add(MARGIN_SECONDS);
+    let mut last = String::new();
     for attempt in 1..=TRIES {
-        let warm = match warm() {
+        let warm = match warm(call_limit) {
             Ok(Some(warm)) => warm,
             Ok(None) => return Err(format!("no stopped sandbox is named {WARM}")),
-            Err(why) => {
+            Err(Fail::Permanent(why)) => return Err(why),
+            Err(Fail::Transient(why)) => {
                 say(&format!("try {attempt} of {TRIES} failed: {why}"));
+                last = why;
                 continue;
             }
         };
         let mut guard = Guard::start()
             .map_err(|e| format!("couldn't start the guard that deletes a fork: {e}"))?;
-        let forked = fork(&warm, lifetime, &mut guard);
+        let forked = fork(&warm, lifetime, ready_limit, &mut guard);
         let ended = forked.as_ref().map(|fork| {
             say(&format!(
                 "runs `cargo xtask {}` at {} in {fork}, a fork of {warm}",
                 arguments.join(" "),
                 commits.head
             ));
-            command(fork, commits, arguments, seconds)
+            command(
+                fork,
+                commits,
+                arguments,
+                seconds,
+                probe_limit,
+                silence_limit,
+            )
         });
-        guard.end(lifetime);
+        guard.end(lifetime, call_limit);
         match ended {
             Ok(ended) => return ended,
-            Err(why) => say(&format!(
-                "try {attempt} of {TRIES} to fork {warm} failed: {why}"
-            )),
+            Err(Fail::Permanent(why)) => return Err(why.clone()),
+            Err(Fail::Transient(why)) => {
+                say(&format!(
+                    "try {attempt} of {TRIES} to fork {warm} failed: {why}"
+                ));
+                last = why.clone();
+            }
         }
     }
-    Err(format!("{TRIES} tries to fork the warm sandbox failed"))
+    Err(format!(
+        "{TRIES} tries to fork the warm sandbox failed: {last}"
+    ))
+}
+
+fn call_timeout() -> u64 {
+    override_u64(CALL_TIMEOUT_OVERRIDE, CALL_TIMEOUT_SECONDS).max(1)
+}
+
+fn ready_timeout() -> u64 {
+    override_u64(READY_TIMEOUT_OVERRIDE, READY_TIMEOUT_SECONDS).max(1)
+}
+
+fn probe_timeout() -> u64 {
+    override_u64(PROBE_TIMEOUT_OVERRIDE, CALL_TIMEOUT_SECONDS).max(1)
+}
+
+fn silence_timeout() -> u64 {
+    override_u64(SILENCE_OVERRIDE, SILENCE_SECONDS).max(1)
+}
+
+fn fallback_seconds() -> i64 {
+    i64::try_from(override_u64(FALLBACK_OVERRIDE, FALLBACK_SECONDS)).unwrap_or(i64::MAX)
+}
+
+fn override_u64(variable: &str, default: u64) -> u64 {
+    env::var(variable)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Whether a `boat` failure may pass on a retry, or should fall back at once.
+enum Fail {
+    Transient(String),
+    Permanent(String),
+}
+
+impl Fail {
+    fn into_reason(self) -> String {
+        match self {
+            Fail::Transient(why) | Fail::Permanent(why) => why,
+        }
+    }
+}
+
+/// Classifies a `boat` error message. When the message is JSON, checks its
+/// `code` field first and searches only its error/message values rather than
+/// JSON keys. Only an error that can pass, such as a busy service, a lost
+/// connection, or a replaced warm sandbox during `fork`, is tried again.
+fn classify(why: String, forking: bool) -> Fail {
+    let permanent_json_codes = [
+        "unauthorized",
+        "unauthenticated",
+        "auth_required",
+        "invalid_token",
+        "token_expired",
+        "session_expired",
+        "payment_required",
+        "billing_error",
+        "subscription_cancelled",
+        "subscription_canceled",
+        "past_due",
+        "plan_limit",
+        "plan_required",
+        "account_closed",
+        "account_suspended",
+        "forbidden",
+        "permission_denied",
+        "access_denied",
+        "bad_request",
+        "invalid_request",
+    ];
+    let transient_json_codes = [
+        "no_ready_machine",
+        "service_unavailable",
+        "temporarily_unavailable",
+        "overloaded",
+        "rate_limit",
+        "rate_limited",
+        "rate_limit_exceeded",
+        "too_many_requests",
+        "timeout",
+        "gateway_timeout",
+        "bad_gateway",
+        "internal_error",
+        "internal_server_error",
+    ];
+
+    let parsed_json = json::parse(&why).ok().or_else(|| {
+        why.find('{')
+            .and_then(|start| json::parse(&why[start..]).ok())
+    });
+    let text = if let Some(parsed) = parsed_json {
+        if let Some(code) = parsed.get("code").and_then(Json::as_str) {
+            let code = code.to_ascii_lowercase();
+            if permanent_json_codes.contains(&code.as_str()) {
+                return Fail::Permanent(why);
+            }
+            if transient_json_codes.contains(&code.as_str()) || (forking && code == "not_found") {
+                return Fail::Transient(why);
+            }
+        }
+        let mut parts = Vec::new();
+        for key in ["error", "message"] {
+            if let Some(val) = parsed.get(key).and_then(Json::as_str) {
+                parts.push(val);
+            }
+        }
+        if parts.is_empty() {
+            return Fail::Permanent(why);
+        }
+        parts.join(" ").to_ascii_lowercase()
+    } else {
+        why.to_ascii_lowercase()
+    };
+
+    let permanent_codes = ["400", "401", "402", "403", "422"];
+    let permanent_phrases = [
+        "unauthorized",
+        "unauthenticated",
+        "not signed in",
+        "not logged in",
+        "sign in",
+        "sign-in",
+        "login required",
+        "please login",
+        "session expired",
+        "token expired",
+        "invalid token",
+        "invalid_token",
+        "auth_required",
+        "authentication",
+        "payment",
+        "billing",
+        "subscription",
+        "past_due",
+        "past due",
+        "insufficient credits",
+        "insufficient credit",
+        "insufficient balance",
+        "insufficient funds",
+        "wallet",
+        "unpaid",
+        "plan",
+        "account closed",
+        "account_closed",
+        "suspended",
+        "disabled",
+        "banned",
+        "forbidden",
+        "permission",
+        "access denied",
+        "access_denied",
+        "not allowed",
+        "not permitted",
+        "bad request",
+        "invalid_request",
+        "unknown flag",
+        "unexpected argument",
+        "unrecognized",
+    ];
+    if permanent_codes.iter().any(|code| has_code(&text, code))
+        || permanent_phrases
+            .iter()
+            .any(|phrase| has_phrase(&text, phrase))
+    {
+        return Fail::Permanent(why);
+    }
+    let transient_codes = ["408", "429", "500", "502", "503", "504"];
+    let transient_phrases = [
+        "no_ready_machine",
+        "no machine is ready",
+        "service unavailable",
+        "temporarily unavailable",
+        "unavailable",
+        "overloaded",
+        "too many requests",
+        "rate limit",
+        "rate_limit",
+        "bad gateway",
+        "gateway timeout",
+        "internal server error",
+        "internal_error",
+        "try again",
+        "busy",
+        "capacity",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "connection aborted",
+        "broken pipe",
+        "unexpected eof",
+        "reset by peer",
+        "timed out",
+        "timeout",
+        "network",
+        "dns",
+        "could not resolve",
+        "failed to connect",
+        "connect error",
+        "unreachable",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "enetunreach",
+        "ehostunreach",
+        "temporary failure",
+        "tls handshake",
+    ];
+    let replaced_warm = forking
+        && (has_code(&text, "404")
+            || has_phrase(&text, "not_found")
+            || has_phrase(&text, "not found"));
+    if transient_codes.iter().any(|code| has_code(&text, code))
+        || transient_phrases
+            .iter()
+            .any(|phrase| has_phrase(&text, phrase))
+        || replaced_warm
+    {
+        Fail::Transient(why)
+    } else {
+        Fail::Permanent(why)
+    }
+}
+
+/// Whether `phrase` appears in `text` on word boundaries, so `"plan"` does
+/// not match `"planned"` and `"balance"` does not match `"balancer"`.
+fn has_phrase(text: &str, phrase: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = text[start..].find(phrase) {
+        let at = start + offset;
+        let end = at + phrase.len();
+        let before = at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        let after = end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if !before && !after {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
+}
+
+/// Whether `code` appears in `text` as a standalone number, not inside a
+/// longer number.
+fn has_code(text: &str, code: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = text[start..].find(code) {
+        let at = start + offset;
+        let end = at + code.len();
+        let before_digit = at > 0 && bytes[at - 1].is_ascii_digit();
+        let after_digit = end < bytes.len() && bytes[end].is_ascii_digit();
+        if !before_digit && !after_digit {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
 }
 
 /// `boat`, with its automatic update off, and no input.
@@ -328,40 +727,101 @@ fn said(output: &Output) -> String {
     format!("{} {}", out.trim(), err.trim()).trim().to_string()
 }
 
-fn signed_in() -> Result<(), String> {
-    let output = boat()
-        .args(["status", "--check"])
-        .output()
-        .map_err(couldnt_run)?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
+fn read_all(mut reader: impl Read) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf);
+    buf
+}
+
+enum Ran {
+    Exited(Output),
+    TimedOut,
+}
+
+/// Starts `boat <arguments>` in a process group of its own, with stdout and
+/// stderr piped.
+fn spawn_boat(
+    arguments: &[&str],
+) -> Result<(Child, ChildStdout, ChildStderr, group::Watcher), String> {
+    let mut command = boat();
+    command
+        .args(arguments)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (mut child, watcher) = group::start(&mut command).map_err(couldnt_run)?;
+    let stdout = child.stdout.take().expect("the output is piped");
+    let stderr = child.stderr.take().expect("the output is piped");
+    Ok((child, stdout, stderr, watcher))
+}
+
+/// Runs `boat <arguments>` in a process group of its own for at most
+/// `timeout`, stopping the whole group if the limit runs out.
+fn run_bounded(arguments: &[&str], timeout: Duration) -> Result<Ran, String> {
+    let (mut child, stdout, stderr, watcher) = spawn_boat(arguments)?;
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let err_thread = thread::spawn(move || read_all(stderr));
+        let out = read_all(stdout);
+        let err = err_thread.join().unwrap_or_default();
+        let status = child.wait();
+        let _ = tx.send((status, out, err));
+    });
+    let outcome = match rx.recv_timeout(timeout) {
+        Ok((Ok(status), stdout, stderr)) => Ok(Ran::Exited(Output {
+            status,
+            stdout,
+            stderr,
+        })),
+        Ok((Err(e), _, _)) => Err(format!("couldn't wait for `boat {}`: {e}", arguments[0])),
+        Err(_) => Ok(Ran::TimedOut),
+    };
+    watcher.stop();
+    let _ = worker.join();
+    outcome
+}
+
+fn signed_in(timeout: u64) -> Result<(), String> {
+    match run_bounded(&["status", "--check"], Duration::from_secs(timeout))? {
+        Ran::Exited(output) if output.status.success() => Ok(()),
+        Ran::Exited(output) => Err(format!(
             "`boat status --check` ended with {}, so boat isn't signed in",
             output.status
-        ))
+        )),
+        Ran::TimedOut => Err(format!(
+            "`boat status --check` timed out after {timeout} seconds"
+        )),
     }
 }
 
-/// Runs `boat <arguments>`, and returns what it printed, or why it failed.
-fn call(arguments: &[&str]) -> Result<String, String> {
-    let output = boat().args(arguments).output().map_err(couldnt_run)?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(format!(
-            "`boat {}` ended with {}: {}",
-            arguments.join(" "),
-            output.status,
-            said(&output)
-        ))
+/// Runs `boat <arguments>` for at most `timeout` seconds, and returns what it
+/// printed, or why it failed.
+fn call(arguments: &[&str], timeout: u64) -> Result<String, Fail> {
+    match run_bounded(arguments, Duration::from_secs(timeout)) {
+        Ok(Ran::Exited(output)) if output.status.success() => {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        Ok(Ran::Exited(output)) => Err(classify(
+            format!(
+                "`boat {}` ended with {}: {}",
+                arguments.join(" "),
+                output.status,
+                said(&output)
+            ),
+            false,
+        )),
+        Ok(Ran::TimedOut) => Err(Fail::Permanent(format!(
+            "`boat {}` timed out after {timeout} seconds",
+            arguments.join(" ")
+        ))),
+        Err(why) => Err(Fail::Permanent(why)),
     }
 }
 
 /// What `boat <arguments>` printed, as JSON.
-fn answer(arguments: &[&str]) -> Result<Json, String> {
-    let printed = call(arguments)?;
-    json::parse(&printed).map_err(|e| format!("`boat {}` printed no JSON: {e}", arguments[0]))
+fn answer(arguments: &[&str], timeout: u64) -> Result<Json, Fail> {
+    let printed = call(arguments, timeout)?;
+    json::parse(&printed)
+        .map_err(|e| Fail::Permanent(format!("`boat {}` printed no JSON: {e}", arguments[0])))
 }
 
 /// A sandbox as `boat list` lists it.
@@ -373,11 +833,11 @@ struct Listed {
 }
 
 /// The sandboxes that `boat list` lists, given `states`, such as `--all`.
-fn listed(states: &[&str]) -> Result<Vec<Listed>, String> {
+fn listed(states: &[&str], timeout: u64) -> Result<Vec<Listed>, Fail> {
     let arguments: Vec<&str> = (["list"].iter().chain(states).chain(&["--json"]))
         .copied()
         .collect();
-    let listing = answer(&arguments)?;
+    let listing = answer(&arguments, timeout)?;
     let text = |sandbox: &Json, key: &str| {
         let text = sandbox.get(key).and_then(Json::as_str);
         text.unwrap_or_default().to_string()
@@ -396,8 +856,8 @@ fn listed(states: &[&str]) -> Result<Vec<Listed>, String> {
 }
 
 /// The id of the warm sandbox, if there is one.
-fn warm() -> Result<Option<String>, String> {
-    let warm = listed(&["--filter", "s"])?
+fn warm(timeout: u64) -> Result<Option<String>, Fail> {
+    let warm = listed(&["--filter", "s"], timeout)?
         .into_iter()
         .filter(|sandbox| sandbox.name == WARM && sandbox.state == "stopped")
         .max_by(|a, b| a.created.cmp(&b.created))
@@ -409,7 +869,7 @@ fn warm() -> Result<Option<String>, String> {
 /// so that it is erased when it stops, at the end of its `lifetime`. Tells
 /// `guard` the fork's id as soon as it is made, and returns the id once the
 /// fork is ready.
-fn fork(warm: &str, lifetime: u64, guard: &mut Guard) -> Result<String, String> {
+fn fork(warm: &str, lifetime: u64, timeout: u64, guard: &mut Guard) -> Result<String, Fail> {
     let lifetime = lifetime.to_string();
     let arguments = [
         "fork",
@@ -421,41 +881,89 @@ fn fork(warm: &str, lifetime: u64, guard: &mut Guard) -> Result<String, String> 
         "--wait",
         "--json",
     ];
-    ready(&arguments, |fork| guard.watch(fork))
+    ready(&arguments, timeout, true, |fork| guard.watch(fork))
 }
 
-/// Runs `boat <arguments>`, which makes a sandbox, waits until it is ready,
-/// and prints a line of JSON for each event. Tells `created` the sandbox's id
-/// as soon as it is made, and returns the id once the sandbox is ready.
-fn ready(arguments: &[&str], mut created: impl FnMut(&str)) -> Result<String, String> {
-    let mut child = boat()
-        .args(arguments)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(couldnt_run)?;
-    let (mut made, mut ready, mut why) = (None, false, None);
-    for line in lines(child.stdout.take().expect("the output is piped")) {
-        let event = json::parse(&line).unwrap_or(Json::Null);
-        match kind(&event) {
-            Some("created") => {
-                if let Some(id) = event.get("id").and_then(Json::as_str) {
-                    created(id);
-                    made = Some(id.to_string());
+enum ReadyEvent {
+    Line(String),
+    Done(io::Result<process::ExitStatus>, Vec<u8>),
+}
+
+/// Runs `boat <arguments>`, which makes a sandbox, waits up to `timeout`
+/// seconds until it is ready, and prints a line of JSON for each event. Tells
+/// `created` the sandbox's id as soon as it is made, and returns the id once
+/// the sandbox is ready.
+fn ready(
+    arguments: &[&str],
+    timeout: u64,
+    forking: bool,
+    mut created: impl FnMut(&str),
+) -> Result<String, Fail> {
+    let (mut child, stdout, stderr, watcher) = spawn_boat(arguments).map_err(Fail::Permanent)?;
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let err_thread = thread::spawn(move || read_all(stderr));
+        for line in lines(stdout) {
+            if tx.send(ReadyEvent::Line(line)).is_err() {
+                break;
+            }
+        }
+        let err = err_thread.join().unwrap_or_default();
+        let status = child.wait();
+        let _ = tx.send(ReadyEvent::Done(status, err));
+    });
+    let call = arguments[0];
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let (mut made, mut is_ready, mut why) = (None, false, None);
+    let result = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(ReadyEvent::Line(line)) => {
+                let event = json::parse(&line).unwrap_or(Json::Null);
+                match kind(&event) {
+                    Some("created") => {
+                        if let Some(id) = event.get("id").and_then(Json::as_str) {
+                            created(id);
+                            made = Some(id.to_string());
+                        }
+                    }
+                    Some("ready") => is_ready = true,
+                    Some("error") => why = Some(line),
+                    _ => {}
                 }
             }
-            Some("ready") => ready = true,
-            Some("error") => why = Some(line),
-            _ => {}
+            Ok(ReadyEvent::Done(Ok(status), err)) => {
+                break match made {
+                    Some(sandbox) if is_ready && status.success() => Ok(sandbox),
+                    _ => {
+                        let err = String::from_utf8_lossy(&err);
+                        let err = err.trim();
+                        let reason = why.unwrap_or_else(|| {
+                            if err.is_empty() {
+                                format!("`boat {call}` ended with {status}")
+                            } else {
+                                format!("`boat {call}` ended with {status}: {err}")
+                            }
+                        });
+                        Err(classify(reason, forking))
+                    }
+                };
+            }
+            Ok(ReadyEvent::Done(Err(e), _)) => {
+                break Err(Fail::Permanent(format!(
+                    "couldn't wait for `boat {call}`: {e}"
+                )));
+            }
+            Err(_) => {
+                break Err(Fail::Permanent(format!(
+                    "`boat {call}` timed out after {timeout} seconds"
+                )));
+            }
         }
-    }
-    let call = arguments[0];
-    let status = child
-        .wait()
-        .map_err(|e| format!("couldn't wait for `boat {call}`: {e}"))?;
-    match made {
-        Some(sandbox) if ready && status.success() => Ok(sandbox),
-        _ => Err(why.unwrap_or_else(|| format!("`boat {call}` ended with {status}"))),
-    }
+    };
+    watcher.stop();
+    let _ = reader.join();
+    result
 }
 
 /// How a command in a fork ended, as its `exit` frame says, or why no frame
@@ -468,9 +976,23 @@ enum Ended {
 /// Checks out `HEAD` in `fork`, then runs `cargo xtask <arguments>` there for
 /// at most `seconds`. Returns its exit status, which is 1 for one stopped at
 /// the timeout, or why no command there gave one.
-fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> Result<i32, String> {
+fn command(
+    fork: &str,
+    commits: &Commits,
+    arguments: &[&str],
+    seconds: u64,
+    probe_limit: u64,
+    silence_limit: u64,
+) -> Result<i32, String> {
     let lost = |why| format!("{fork} was lost before its command ended: {why}");
-    match exec(fork, &checkout(commits), MARGIN_SECONDS, Out::Stderr)? {
+    match exec(
+        fork,
+        &checkout(commits),
+        MARGIN_SECONDS,
+        probe_limit,
+        silence_limit,
+        Out::Stderr,
+    )? {
         Some(Ended::Exited(0)) => {}
         Some(Ended::Exited(code)) => {
             return Err(format!(
@@ -484,7 +1006,14 @@ fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> R
             ));
         }
     }
-    match exec(fork, &xtask(arguments), seconds, Out::Own)? {
+    match exec(
+        fork,
+        &xtask(arguments),
+        seconds,
+        probe_limit,
+        silence_limit,
+        Out::Own,
+    )? {
         Some(Ended::Exited(code)) => Ok(i32::try_from(code).unwrap_or(1)),
         Some(Ended::Lost(why)) => Err(lost(why)),
         None => {
@@ -523,44 +1052,150 @@ enum Out {
     Marked,
 }
 
-/// Runs `argv` in `sandbox`, for at most `seconds`, and prints what it prints
-/// as `to` says. Returns how it ended, or nothing once it is stopped at the
-/// timeout.
-fn exec(sandbox: &str, argv: &[&str], seconds: u64, to: Out) -> Result<Option<Ended>, String> {
-    let mut child = boat()
-        .args([
-            "exec",
-            sandbox,
-            "--timeout",
-            "0",
-            "--stream",
-            "--json",
-            "--",
-        ])
-        .args(argv)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(couldnt_run)?;
-    let out = child.stdout.take().expect("the output is piped");
-    let (sender, ended) = mpsc::channel();
-    thread::spawn(move || sender.send(relay(out, to)));
-    // `relay` doesn't panic, so only the timeout ends the wait with nothing.
-    let ended = ended.recv_timeout(Duration::from_secs(seconds)).ok();
-    if ended.is_none() {
-        let _ = child.kill();
+enum ExecEvent {
+    Activity,
+    Done(Ended),
+}
+
+enum ProbeFail {
+    TimedOut,
+    Failed(String),
+}
+
+impl ProbeFail {
+    fn into_message(self, sandbox: &str) -> String {
+        match self {
+            ProbeFail::TimedOut => format!("boat.dev stopped answering for {sandbox}"),
+            ProbeFail::Failed(why) => why,
+        }
     }
-    let _ = child.wait();
-    Ok(ended)
+}
+
+/// Checks whether boat.dev and `sandbox` still answer by running `true` there
+/// within `timeout`.
+fn probe(sandbox: &str, timeout: Duration) -> Result<(), ProbeFail> {
+    let secs = timeout.as_secs().max(1).to_string();
+    let args = ["exec", sandbox, "--timeout", &secs, "--", "true"];
+    match run_bounded(&args, timeout) {
+        Ok(Ran::Exited(output)) if output.status.success() => Ok(()),
+        Ok(Ran::Exited(output)) => Err(ProbeFail::Failed(format!(
+            "`boat {}` ended with {}: {}",
+            args.join(" "),
+            output.status,
+            said(&output)
+        ))),
+        Ok(Ran::TimedOut) => Err(ProbeFail::TimedOut),
+        Err(why) => Err(ProbeFail::Failed(why)),
+    }
+}
+
+/// Runs `argv` in `sandbox`, for at most `seconds`, and prints what it prints
+/// as `to` says. When no frame arrives for `silence_limit` seconds, probes
+/// `sandbox` within `probe_limit` seconds so a dead service or sandbox is
+/// detected within 5 minutes while a busy command keeps its full timeout.
+fn exec(
+    sandbox: &str,
+    argv: &[&str],
+    seconds: u64,
+    probe_limit: u64,
+    silence_limit: u64,
+    to: Out,
+) -> Result<Option<Ended>, String> {
+    let arguments: Vec<&str> = [
+        "exec",
+        sandbox,
+        "--timeout",
+        "0",
+        "--stream",
+        "--json",
+        "--",
+    ]
+    .iter()
+    .chain(argv)
+    .copied()
+    .collect();
+    let (mut child, stdout, stderr, watcher) = spawn_boat(&arguments)?;
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let err_thread = thread::spawn(move || forward_stderr(stderr, to));
+        let mut ended = relay(stdout, to, &tx);
+        let err = err_thread.join().unwrap_or_default();
+        let _ = child.wait();
+        if let Ended::Lost(why) = &mut ended {
+            let err = err.trim();
+            if !err.is_empty() && why == "`boat exec` ended with no exit status" {
+                *why = err.to_string();
+            }
+        }
+        let _ = tx.send(ExecEvent::Done(ended));
+    });
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let silence = Duration::from_secs(silence_limit);
+    let probe_duration = Duration::from_secs(probe_limit);
+    let mut silent_at = Instant::now() + silence;
+    let result = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break None;
+        }
+        let wait_until = deadline.min(silent_at);
+        match rx.recv_timeout(wait_until.saturating_duration_since(now)) {
+            Ok(ExecEvent::Activity) => {
+                silent_at = Instant::now() + silence;
+            }
+            Ok(ExecEvent::Done(ended)) => break Some(ended),
+            Err(RecvTimeoutError::Disconnected) => {
+                break Some(Ended::Lost(
+                    "`boat exec` ended with no exit status".to_string(),
+                ));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    break None;
+                }
+                let left = deadline.saturating_duration_since(now);
+                let limit = probe_duration.min(left);
+                if limit.is_zero() {
+                    break None;
+                }
+                match probe(sandbox, limit) {
+                    Ok(()) => {
+                        silent_at = Instant::now() + silence;
+                    }
+                    Err(ProbeFail::TimedOut) if Instant::now() >= deadline => {
+                        break None;
+                    }
+                    Err(probe_err) => {
+                        let mut finished = None;
+                        while let Ok(event) = rx.try_recv() {
+                            if let ExecEvent::Done(ended) = event {
+                                finished = Some(ended);
+                            }
+                        }
+                        if let Some(ended) = finished {
+                            break Some(ended);
+                        }
+                        break Some(Ended::Lost(probe_err.into_message(sandbox)));
+                    }
+                }
+            }
+        }
+    };
+    watcher.stop();
+    let _ = worker.join();
+    Ok(result)
 }
 
 /// Prints what each frame of `boat exec` says the command printed, as `to`
 /// says, until the output ends, and returns how the command ended.
-fn relay(out: impl Read, to: Out) -> Ended {
+fn relay(out: impl Read, to: Out, events: &Sender<ExecEvent>) -> Ended {
     let (mut ended, mut why) = (None, None);
     // What each stream printed after its last whole line, when lines are
     // marked.
     let mut unended = [String::new(), String::new()];
     for line in lines(out) {
+        let _ = events.send(ExecEvent::Activity);
         let frame = json::parse(&line).unwrap_or(Json::Null);
         let data = frame.get("data").and_then(Json::as_str).unwrap_or_default();
         match (kind(&frame), to) {
@@ -583,6 +1218,29 @@ fn relay(out: impl Read, to: Out) -> Ended {
     ended.unwrap_or_else(|| {
         Ended::Lost(why.unwrap_or_else(|| "`boat exec` ended with no exit status".to_string()))
     })
+}
+
+/// Forwards `boat exec`'s own stderr line by line (marked in `Out::Marked`)
+/// while capturing a copy for any `Ended::Lost` reason. Reading lines keeps
+/// UTF-8 intact and avoids interleaving mid-line with `relay`.
+fn forward_stderr(reader: impl Read, to: Out) -> String {
+    let mut kept = String::new();
+    for line in lines(reader) {
+        if !kept.is_empty() {
+            kept.push('\n');
+        }
+        kept.push_str(&line);
+        match to {
+            Out::Marked => say(&line),
+            Out::Own | Out::Stderr => {
+                let mut err = io::stderr().lock();
+                let _ = err
+                    .write_all(format!("{line}\n").as_bytes())
+                    .and_then(|()| err.flush());
+            }
+        }
+    }
+    kept
 }
 
 fn pass_on(mut to: impl Write, data: &str) {
@@ -628,6 +1286,7 @@ fn lines(out: impl Read) -> impl Iterator<Item = String> {
 struct Guard {
     process: Child,
     input: Option<ChildStdin>,
+    done: mpsc::Receiver<()>,
     fork: Option<String>,
 }
 
@@ -638,14 +1297,21 @@ impl Guard {
             .args(["sh", "-c", GUARD])
             .env(NO_UPDATE, "1")
             .stdin(Stdio::piped())
-            // A guard whose `xtask` has gone can have no output.
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         let input = process.stdin.take();
+        let mut stdout = process.stdout.take().expect("stdout is piped");
+        let (tx, done) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while matches!(stdout.read(&mut buf), Ok(n) if n > 0) {}
+            let _ = tx.send(());
+        });
         Ok(Guard {
             process,
             input,
+            done,
             fork: None,
         })
     }
@@ -657,16 +1323,96 @@ impl Guard {
         self.fork = Some(fork.to_string());
     }
 
-    /// Deletes the fork, if one was made, and waits until it is deleted.
-    fn end(mut self, lifetime: u64) {
+    /// Deletes the fork, if one was made, and waits up to `timeout` seconds
+    /// for it to finish.
+    fn end(mut self, lifetime: u64, timeout: u64) {
         drop(self.input.take());
-        let deleted = self.process.wait().is_ok_and(|status| status.success());
+        let timed_out = self
+            .done
+            .recv_timeout(Duration::from_secs(timeout))
+            .is_err();
+        if timed_out {
+            group::stop(self.process.id());
+        }
+        let deleted = !timed_out && self.process.wait().is_ok_and(|status| status.success());
+        if timed_out {
+            let _ = self.process.wait();
+        }
         if let Some(fork) = self.fork
             && !deleted
         {
+            let how = if timed_out {
+                format!("timed out after {timeout} seconds")
+            } else {
+                "failed".to_string()
+            };
             say(&format!(
-                "`boat delete {fork}` failed, so if {fork} is still there, its lifetime of {lifetime} seconds ends it"
+                "`boat delete {fork}` {how}, so if {fork} is still there, its lifetime of {lifetime} seconds ends it"
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fail, classify, has_code};
+
+    #[test]
+    fn has_code_matches_only_standalone_numbers() {
+        assert!(has_code("http 503 service unavailable", "503"));
+        assert!(has_code("{\"status\":402}", "402"));
+        assert!(!has_code("bx_14019", "401"));
+        assert!(!has_code("port 54020", "402"));
+    }
+
+    #[test]
+    fn classify_retries_only_transient_errors() {
+        let transient = [
+            "{\"code\":\"no_ready_machine\",\"error\":\"no machine is ready\"}",
+            "{\"code\":\"service_unavailable\",\"plan\":\"pro\",\"error\":\"temporarily busy\"}",
+            "`boat list --filter s --json` ended with exit status: 1: {\"code\":\"service_unavailable\",\"plan\":\"pro\",\"error\":\"temporarily busy\"}",
+            "HTTP 503 Service Unavailable",
+            "HTTP 429 Too Many Requests",
+            "error: connection reset by peer",
+            "connection closed: context canceled",
+            "request timed out",
+            "insufficient capacity",
+            "load balancer 502",
+            "planned maintenance: service unavailable",
+            "login.boat.dev: connection refused",
+            "503 try again or upgrade",
+        ];
+        for msg in transient {
+            assert!(
+                matches!(classify(msg.to_string(), false), Fail::Transient(_)),
+                "expected transient: {msg}"
+            );
+        }
+        let permanent = [
+            "HTTP 401: sign-in expired",
+            "HTTP 402: payment required",
+            "HTTP 403: permission denied",
+            "your plan does not allow more sandboxes",
+            "account closed",
+            "HTTP 401 unauthorized: connection timeout",
+            "{\"code\":\"payment_required\",\"error\":\"try again after updating card\"}",
+            "something completely unexpected",
+        ];
+        for msg in permanent {
+            assert!(
+                matches!(classify(msg.to_string(), true), Fail::Permanent(_)),
+                "expected permanent: {msg}"
+            );
+        }
+        // A 404 is transient only during `fork`, when the warm sandbox may
+        // have been replaced concurrently.
+        assert!(matches!(
+            classify("HTTP 404 not found".to_string(), true),
+            Fail::Transient(_)
+        ));
+        assert!(matches!(
+            classify("HTTP 404 not found".to_string(), false),
+            Fail::Permanent(_)
+        ));
     }
 }

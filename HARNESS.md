@@ -1159,9 +1159,10 @@ figure, plan, or reset time.
 3. Write the check, and record it failing.
 4. Make the smallest change that passes.
 5. Tidy what it changed: one copy of each thing, and nothing left unused.
-6. Run the gate, and the bench if a budget can be affected. When the gate
-   says the spec count is level, add a `Hill: none, <reason>` line to the PR
-   body before `merge`, unless the journey or a budget rises.
+6. Push and run `cargo xtask gate --sandbox`, and run the bench on the Linux
+   machine if a budget can be affected. When the gate says the spec count is
+   level, add a `Hill: none, <reason>` line to the PR body before `merge`,
+   unless the journey or a budget rises.
 7. If a floor failed, or no count rose and the PR has no `Hill: none` line,
    revert and try again, within the attempt limit. Past the limit, park the
    issue.
@@ -1194,14 +1195,13 @@ takes it over, runs the gate, and merges or prepares the PR. That worker keeps
 the Mac's proof, as AGENTS.md says. Only the gate on Linux decides a merge, so
 no merge slot spans machines.
 
-A worker can run its gate, and its focused test runs, in a disposable sandbox
-on boat.dev, so that it doesn't wait for a place. The sandbox belongs to the
-account that `boat`, the service's CLI, is signed in to on the Linux machine.
-`cargo xtask gate --sandbox` runs the gate there, and `cargo xtask run
---sandbox <command>` runs `cargo xtask run <command>` there. Neither takes a
-place, a lock, or a target directory on the Linux machine. The sub-issues of
-#1788 build what this part says, and until they do, a worker runs its gate on
-the Linux machine.
+A worker runs its gate, and its focused test runs, in a disposable sandbox on
+boat.dev, so that it waits for a place on the Linux machine only when no
+sandbox can run its check. The sandbox belongs to the account that `boat`, the
+service's CLI, is signed in to on the Linux machine. `cargo xtask gate
+--sandbox` runs the gate there, and `cargo xtask run --sandbox <command>` runs
+`cargo xtask run <command>` there. Neither takes a place, a lock, or a target
+directory on the Linux machine.
 
 - The sandbox tests the commit at `HEAD`. The command refuses a worktree with
   changes, or a `HEAD` that GitHub doesn't have, with exit 2, so the worker

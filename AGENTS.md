@@ -439,16 +439,22 @@ choice names the measurement and the oracle.
 
 ## Verifying
 
-`cargo xtask gate` is the check to run before you push. A docs change also
-needs working links, prose lines of 80 columns or fewer, and no contradictions
-with SPEC.md.
+On Linux, commit and push, then run `cargo xtask gate --sandbox` before you
+open a PR. It tests `HEAD` in a fork of the warm sandbox, takes no place on
+the Linux machine, and falls back there when no sandbox can run it. Such a
+gate is your own check, never proof for `merge` or `prepare`, and a PR whose
+proof ran in a sandbox says so. A docs change also needs working links, prose
+lines of 80 columns or fewer, and no contradictions with SPEC.md.
 
-Run focused checks while you iterate, through `cargo xtask run`, so a bench
-can get a quiet machine. Run `cargo mutants` only through it, and only on
-Linux, because only there does it limit the memory a runaway mutant can take.
-A real model turn costs money, so use the fake harness, or a real harness with
-no credentials, unless the change depends on the model. If you must use a
-real model, pick the cheapest one.
+Run focused checks while you iterate the same way: commit and push, then run
+`cargo xtask run --sandbox <command>`, so you wait for a place on the Linux
+machine only when no sandbox can run the check. Use `cargo xtask run` without
+`--sandbox` on macOS, or for checks a sandbox can't run, so a bench can get a
+quiet machine. Run `cargo mutants` only through `cargo xtask run` on Linux,
+because only there does it limit the memory a runaway mutant can take. A real
+model turn costs money, so use the fake harness, or a real harness with no
+credentials, unless the change depends on the model. If you must use a real
+model, pick the cheapest one.
 
 ## Ways to hurt yourself
 

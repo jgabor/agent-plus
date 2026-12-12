@@ -460,6 +460,12 @@ the tests run the check again, so a stale pin never passes.
 says that the PR body needs a `Hill: none, <reason>` line unless the journey
 or a budget rises, and still passes.
 
+**Mutated crate tests.** When the tree, with its untracked files, differs from
+its base in non-test code under `src/` of a product crate that nightly mutation
+testing covers (every workspace member except `fuzz`, `t1`, `t2`, `xtask`, and
+`fake-*`), and adds or edits tests in `t1` or `t2` without changing tests in
+that crate itself, the gate prints a warning on stderr and still passes.
+
 **Adapter changes.** A change is an adapter change when the tree, with its
 untracked files, differs from its base under `crates/ap/src/adapter/`,
 `crates/ap/src/lock.rs`, `crates/t2/`, `crates/fake-upstream/`, `guest/os/`,

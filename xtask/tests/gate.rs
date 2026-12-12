@@ -1271,3 +1271,183 @@ fn unguarded_merge_full_proof_helper_fails_and_linux_cfg_passes() {
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(out.contains("pass macos-tests\n"), "{out:?}");
 }
+
+#[track_caller]
+fn git_isolated(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+}
+
+/// A git repository with `origin/main` at the initial commit and a `work`
+/// branch checked out from it, holding product crate `demo`, test crates `t1`
+/// and `t2`, and non-product crate `fake-vm`.
+fn mutation_warning_repo(name: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    common::write(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
+    );
+    common::write(&root, ".gitignore", "/target\n");
+    common::write(&root, "SPEC.md", "# A\n");
+    for pkg in ["demo", "t1", "t2", "fake-vm"] {
+        common::write(
+            &root,
+            &format!("crates/{pkg}/Cargo.toml"),
+            &common::manifest(pkg),
+        );
+        common::write(&root, &format!("crates/{pkg}/src/lib.rs"), GOOD);
+    }
+    common::lockfile(&root);
+    git_isolated(&root, &["init", "-q", "-b", "main"]);
+    git_isolated(&root, &["add", "-A"]);
+    git_isolated(
+        &root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    git_isolated(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_isolated(&root, &["checkout", "-q", "-b", "work"]);
+    root
+}
+
+fn mutation_warnings(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter_map(|line| line.strip_prefix("mutation: "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Editing library code in a mutated product crate paired only with `t1` or
+/// `t2` test edits prints a warning on stderr without failing the gate, while
+/// non-product crates and edits without `t1`/`t2` test changes stay quiet.
+#[test]
+fn warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests() {
+    let root = mutation_warning_repo("mutation-warn");
+    let edited_lib = format!("{GOOD}\npub fn extra() -> u32 {{\n    7\n}}\n");
+    let test_file = "#[test]\nfn checks_extra() {\n    assert_eq!(7, 7);\n}\n";
+
+    // Product crate src/ edit paired only with a t1 test edit warns and passes,
+    // even when committed and when git forces colored diff output.
+    common::write(&root, "crates/demo/src/lib.rs", &edited_lib);
+    common::write(&root, "crates/t1/tests/demo.rs", test_file);
+    git_isolated(&root, &["add", "-A"]);
+    git_isolated(
+        &root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "t1 only",
+        ],
+    );
+    let output = xtask_with(
+        &root,
+        &["gate"],
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "color.diff"),
+            ("GIT_CONFIG_VALUE_0", "always"),
+        ],
+    );
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(
+        stdout(&output).contains("gate: pass\n"),
+        "{}",
+        stdout(&output)
+    );
+    let warnings = mutation_warnings(&output);
+    assert_eq!(warnings.len(), 1, "{err}");
+    assert!(
+        warnings[0].contains("`demo`") && warnings[0].contains("`t1`"),
+        "{warnings:?}"
+    );
+
+    // Product crate src/ edit paired only with a t2 test edit also warns and passes.
+    git_isolated(&root, &["reset", "-q", "--hard", "main"]);
+    common::write(&root, "crates/demo/src/lib.rs", &edited_lib);
+    common::write(&root, "crates/t2/tests/demo.rs", test_file);
+    let output = xtask(&root, &["gate"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(
+        stdout(&output).contains("gate: pass\n"),
+        "{}",
+        stdout(&output)
+    );
+    let warnings = mutation_warnings(&output);
+    assert_eq!(warnings.len(), 1, "{err}");
+    assert!(
+        warnings[0].contains("`demo`") && warnings[0].contains("`t2`"),
+        "{warnings:?}"
+    );
+
+    // Product crate src/ edit with no t1 or t2 test edit stays quiet.
+    fs::remove_file(root.join("crates/t2/tests/demo.rs")).unwrap();
+    let output = xtask(&root, &["gate"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(mutation_warnings(&output).is_empty(), "{err}");
+
+    // Non-product crate (`fake-*`) src/ edit paired with a t1 test edit stays quiet.
+    common::write(&root, "crates/demo/src/lib.rs", GOOD);
+    common::write(&root, "crates/fake-vm/src/lib.rs", &edited_lib);
+    common::write(&root, "crates/t1/tests/demo.rs", test_file);
+    let output = xtask(&root, &["gate"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(mutation_warnings(&output).is_empty(), "{err}");
+}
+
+/// Adding or editing a local test in the mutated package itself, either under
+/// `tests/` or in an inline `#[cfg(test)]` module under `src/`, keeps the
+/// mutation warning quiet.
+#[test]
+fn stays_quiet_when_mutated_crate_own_tests_also_change() {
+    let root = mutation_warning_repo("mutation-quiet");
+    let edited_lib = format!("{GOOD}\npub fn extra() -> u32 {{\n    7\n}}\n");
+    let test_file = "#[test]\nfn checks_extra() {\n    assert_eq!(7, 7);\n}\n";
+
+    // Integration test under the package's own `tests/` directory silences the warning.
+    common::write(&root, "crates/demo/src/lib.rs", &edited_lib);
+    common::write(&root, "crates/demo/tests/extra.rs", test_file);
+    common::write(&root, "crates/t1/tests/demo.rs", test_file);
+    let output = xtask(&root, &["gate"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(mutation_warnings(&output).is_empty(), "{err}");
+
+    // Inline `#[cfg(test)]` unit test inside `src/` also silences the warning.
+    fs::remove_file(root.join("crates/demo/tests/extra.rs")).unwrap();
+    let lib_with_unit_test = format!(
+        "{edited_lib}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn checks_extra() {{\n        assert_eq!(super::extra(), 7);\n    }}\n}}\n"
+    );
+    common::write(&root, "crates/demo/src/lib.rs", &lib_with_unit_test);
+    let output = xtask(&root, &["gate"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert!(mutation_warnings(&output).is_empty(), "{err}");
+}

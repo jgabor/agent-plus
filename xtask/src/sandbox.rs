@@ -533,7 +533,11 @@ fn classify(why: String, forking: bool) -> Fail {
         "internal_server_error",
     ];
 
-    let text = if let Ok(parsed) = json::parse(&why) {
+    let parsed_json = json::parse(&why).ok().or_else(|| {
+        why.find('{')
+            .and_then(|start| json::parse(&why[start..]).ok())
+    });
+    let text = if let Some(parsed) = parsed_json {
         if let Some(code) = parsed.get("code").and_then(Json::as_str) {
             let code = code.to_ascii_lowercase();
             if permanent_json_codes.contains(&code.as_str()) {
@@ -550,10 +554,9 @@ fn classify(why: String, forking: bool) -> Fail {
             }
         }
         if parts.is_empty() {
-            why.to_ascii_lowercase()
-        } else {
-            parts.join(" ").to_ascii_lowercase()
+            return Fail::Permanent(why);
         }
+        parts.join(" ").to_ascii_lowercase()
     } else {
         why.to_ascii_lowercase()
     };
@@ -577,8 +580,6 @@ fn classify(why: String, forking: bool) -> Fail {
         "payment",
         "billing",
         "subscription",
-        "cancelled",
-        "canceled",
         "past_due",
         "past due",
         "insufficient credits",
@@ -984,14 +985,12 @@ fn command(
     silence_limit: u64,
 ) -> Result<i32, String> {
     let lost = |why| format!("{fork} was lost before its command ended: {why}");
-    // Checkout already has the 5-minute `MARGIN_SECONDS` total timeout, so it
-    // doesn't need a shorter silence probe override.
     match exec(
         fork,
         &checkout(commits),
         MARGIN_SECONDS,
         probe_limit,
-        MARGIN_SECONDS,
+        silence_limit,
         Out::Stderr,
     )? {
         Some(Ended::Exited(0)) => {}
@@ -1221,25 +1220,25 @@ fn relay(out: impl Read, to: Out, events: &Sender<ExecEvent>) -> Ended {
     })
 }
 
-/// Forwards `boat exec`'s own stderr as it arrives (marked in `Out::Marked`)
-/// while capturing a copy for any `Ended::Lost` reason.
-fn forward_stderr(mut reader: impl Read, to: Out) -> String {
+/// Forwards `boat exec`'s own stderr line by line (marked in `Out::Marked`)
+/// while capturing a copy for any `Ended::Lost` reason. Reading lines keeps
+/// UTF-8 intact and avoids interleaving mid-line with `relay`.
+fn forward_stderr(reader: impl Read, to: Out) -> String {
     let mut kept = String::new();
-    let mut unended = String::new();
-    let mut buf = [0u8; 1024];
-    while let Ok(n) = reader.read(&mut buf) {
-        if n == 0 {
-            break;
+    for line in lines(reader) {
+        if !kept.is_empty() {
+            kept.push('\n');
         }
-        let chunk = String::from_utf8_lossy(&buf[..n]);
-        kept.push_str(&chunk);
+        kept.push_str(&line);
         match to {
-            Out::Marked => mark(&mut unended, &chunk),
-            Out::Own | Out::Stderr => pass_on(io::stderr(), &chunk),
+            Out::Marked => say(&line),
+            Out::Own | Out::Stderr => {
+                let mut err = io::stderr().lock();
+                let _ = err
+                    .write_all(format!("{line}\n").as_bytes())
+                    .and_then(|()| err.flush());
+            }
         }
-    }
-    if !unended.is_empty() {
-        say(&unended);
     }
     kept
 }
@@ -1371,9 +1370,11 @@ mod tests {
         let transient = [
             "{\"code\":\"no_ready_machine\",\"error\":\"no machine is ready\"}",
             "{\"code\":\"service_unavailable\",\"plan\":\"pro\",\"error\":\"temporarily busy\"}",
+            "`boat list --filter s --json` ended with exit status: 1: {\"code\":\"service_unavailable\",\"plan\":\"pro\",\"error\":\"temporarily busy\"}",
             "HTTP 503 Service Unavailable",
             "HTTP 429 Too Many Requests",
             "error: connection reset by peer",
+            "connection closed: context canceled",
             "request timed out",
             "insufficient capacity",
             "load balancer 502",

@@ -776,12 +776,18 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_merge_time
         assert_eq!(output.status.code(), Some(0), "{said}");
         assert!(stdout(&output).ends_with("here\n"), "{said}");
         assert!(said.contains("lost"), "{said}");
+        let calls = repo.calls();
+        // Both checkout and the command started before the probe fired.
+        let streaming = calls
+            .iter()
+            .filter(|call| call.contains(" --stream "))
+            .count();
+        assert_eq!(streaming, 2, "{calls:?}");
         assert!(
-            repo.calls()
+            calls
                 .iter()
                 .any(|call| call == "1 delete bx_fork --yes --json"),
-            "{:?}",
-            repo.calls()
+            "{calls:?}"
         );
     });
 }

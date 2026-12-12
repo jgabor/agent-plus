@@ -9,6 +9,9 @@ use acp::{
     StopReason, ToolContent, ToolStatus, Value,
 };
 use driven::{answers, path, text, updates};
+use guest::claude::Claude;
+use guest::session::{Drive, Out};
+use std::fs;
 
 fn golden(name: &str) -> Vec<Message> {
     driven::golden("claude", name)
@@ -17,6 +20,16 @@ fn golden(name: &str) -> Vec<Message> {
 /// What the driver sent Claude Code in `golden/claude/<name>.txt`, as JSON.
 fn to_claude(name: &str) -> Vec<Value> {
     driven::to_harness("claude", name)
+}
+
+/// The models that the driver reported in `golden/claude/<name>.txt`.
+fn models(name: &str) -> Vec<String> {
+    let golden = fs::read_to_string(driven::file("claude", name)).unwrap();
+    golden
+        .lines()
+        .filter_map(|line| line.strip_prefix("  model: "))
+        .map(str::to_owned)
+        .collect()
 }
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
@@ -298,5 +311,41 @@ fn prompts_take_turns() {
             Ok(StopReason::EndTurn),
             Ok(StopReason::EndTurn),
         ]
+    );
+}
+
+// spec(AGENT): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
+#[test]
+fn the_first_system_init_event_reports_the_model_once() {
+    let sent = golden("model");
+    assert_eq!(models("model"), ["claude-opus-5-5"]);
+    assert_eq!(
+        answers(&sent),
+        [Ok(StopReason::EndTurn), Ok(StopReason::EndTurn)]
+    );
+
+    // If the first system/init has no string model, a later system/init still
+    // reports nothing.
+    let mut driver = Claude::new();
+    assert_eq!(
+        driver.harness_output(br#"{"type":"system","subtype":"init","model":null}"#),
+        []
+    );
+    assert_eq!(driver.harness_output(b"\n"), []);
+    assert_eq!(
+        driver.harness_output(br#"{"type":"system","subtype":"init","model":"claude-sonnet-5-5"}"#),
+        []
+    );
+    assert_eq!(driver.harness_output(b"\n"), []);
+
+    // Ending the host's input before the first system/init still lets the
+    // model report through.
+    let mut driver = Claude::new();
+    assert_eq!(driver.host_ended(), [Out::End]);
+    assert_eq!(
+        driver.harness_output(
+            b"{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\"}\n"
+        ),
+        [Out::Model("claude-opus-5-5".to_owned())]
     );
 }

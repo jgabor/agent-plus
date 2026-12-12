@@ -29,8 +29,9 @@
 //! Claude Code's question about a tool call becomes a
 //! `session/request_permission`, and the host's answer becomes Claude
 //! Code's allow or deny. A question that wants more than a yes or a no is
-//! denied at once, and an MCP server's form or link is declined. Every
-//! other request from Claude Code gets an error, and the driver drops
+//! denied at once, and an MCP server's form or link is declined. The `model`
+//! of the first `system/init` event becomes [`Out::Model`], once per session.
+//! Every other request from Claude Code gets an error, and the driver drops
 //! everything else that either side sends.
 
 use crate::session::{
@@ -81,6 +82,8 @@ pub struct Claude {
     sent: i64,
     /// The tasks that `TaskCreate` made, with each one's ID, in order.
     tasks: Vec<(String, PlanEntry)>,
+    /// Whether the first `system/init` event of the session has been seen.
+    init_seen: bool,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
@@ -113,6 +116,7 @@ impl Claude {
             asked: BTreeMap::new(),
             sent: 0,
             tasks: Vec::new(),
+            init_seen: false,
             ended: false,
             closing: Closing::default(),
         }
@@ -219,6 +223,7 @@ impl Claude {
             content.and_then(Value::as_array).unwrap_or_default()
         };
         match string(&message, "type") {
+            Some("system") => self.system(&message),
             Some("assistant") => {
                 self.signed_out |= string(&message, "error") == Some("authentication_failed");
                 // A subagent's text and thinking are its own, and only its
@@ -244,6 +249,19 @@ impl Claude {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// What a `system` event sends: the `model` of the first `system/init`
+    /// event, once per session.
+    fn system(&mut self, message: &Value) -> Vec<Out> {
+        if string(message, "subtype") != Some("init") || self.init_seen {
+            return Vec::new();
+        }
+        self.init_seen = true;
+        string(message, "model")
+            .map(|model| Out::Model(model.to_owned()))
+            .into_iter()
+            .collect()
     }
 
     /// What one block of the model's message sends.

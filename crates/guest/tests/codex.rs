@@ -459,3 +459,50 @@ fn a_thread_that_cant_start_fails_the_session() {
         ["initialize", "initialized", "thread/start"]
     );
 }
+
+/// The models that the driver reported in `golden/codex/<name>.txt`, in order.
+fn models(name: &str) -> Vec<String> {
+    let golden = std::fs::read_to_string(driven::file("codex", name)).unwrap();
+    golden
+        .lines()
+        .filter_map(|line| line.strip_prefix("  model: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+// spec(AGENT): | `codex` | The `model` in the result of `thread/start` |
+#[test]
+fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
+    let sent = golden("model");
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+    assert_eq!(models("model"), ["gpt-5.5"]);
+
+    // Missing or non-string `model` in `thread/start` reports no model and
+    // still opens the thread.
+    for result in [
+        r#"{"thread":{"id":"t"}}"#,
+        r#"{"thread":{"id":"t"},"model":null}"#,
+        r#"{"thread":{"id":"t"},"model":42}"#,
+    ] {
+        let (mut driver, _) = session::start(Driver::Codex, "/work");
+        driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
+        let out = driver.harness_output(format!("{{\"id\":1,\"result\":{result}}}\n").as_bytes());
+        assert!(out.is_empty(), "{result}: {out:?}");
+    }
+
+    // A `thread/start` result without a thread ID fails and reports no model.
+    let (mut driver, _) = session::start(Driver::Codex, "/work");
+    driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
+    let out = driver.harness_output(b"{\"id\":1,\"result\":{\"model\":\"gpt-5.5\"}}\n");
+    assert!(matches!(&out[..], [Out::Failed(_)]), "{out:?}");
+
+    // If the host ends input before `thread/start` answers, the model report
+    // still comes before the end of Codex's input.
+    let (mut driver, _) = session::start(Driver::Codex, "/work");
+    assert_eq!(driver.host_ended(), []);
+    driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
+    let out = driver.harness_output(
+        b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"t\"},\"model\":\"gpt-5.5\"}}\n",
+    );
+    assert_eq!(out, [Out::Model("gpt-5.5".to_owned()), Out::End]);
+}

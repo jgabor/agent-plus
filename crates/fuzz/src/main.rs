@@ -1783,6 +1783,7 @@ const TARGETS: [Target; 42] = [
             include_str!("../../acp/tests/messages/initialize.request.json"),
             include_str!("../../acp/tests/messages/initialize.response.json"),
             include_str!("../../acp/tests/messages/session-new.request.json"),
+            include_str!("../../acp/tests/messages/session-new.config_options.json"),
             include_str!("../../acp/tests/messages/session-prompt.request.json"),
             include_str!("../../acp/tests/messages/session-prompt.error.json"),
             include_str!("../../acp/tests/messages/session-update.plan.json"),
@@ -4546,8 +4547,10 @@ fn model_report_input(input: &str) -> bool {
     } else {
         let line = line.unwrap_or_else(|| panic!("invalid model produced no message: {input:?}"));
         assert!(
-            !line.contains('\n') && !line.chars().any(|c| c.is_control()),
-            "control char leaked into stderr line: {line:?}"
+            !line.chars().any(|c| {
+                c.is_control() || (c.is_whitespace() && c != ' ') || agentfile::changes_direction(c)
+            }),
+            "unescaped control, whitespace, or bidi char leaked into stderr line: {line:?}"
         );
     }
     assert_eq!(recorder.report(b"claude-opus-5-5"), None);

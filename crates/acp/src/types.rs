@@ -814,28 +814,19 @@ impl ConfigOption {
 
 impl ConfigSelectOptions {
     fn read(parent: &Object) -> Result<ConfigSelectOptions, Invalid> {
-        let Some(items) = parent.optional_array("options")? else {
-            return Err(Invalid(format!("{} is missing", parent.path("options"))));
-        };
-        let path = parent.path("options");
-        let grouped = items
-            .first()
-            .and_then(|first| Object::new(first, &format!("{path}[0]")).ok())
+        let grouped = parent
+            .optional_array("options")?
+            .and_then(|items| items.first())
+            .and_then(|first| Object::new(first, "").ok())
             .is_some_and(|first| first.get("group").is_some());
         if grouped {
-            let groups = items
-                .iter()
-                .enumerate()
-                .map(|(at, item)| ConfigSelectGroup::read(item, &format!("{path}[{at}]")))
-                .collect::<Result<_, _>>()?;
-            Ok(ConfigSelectOptions::Grouped(groups))
+            Ok(ConfigSelectOptions::Grouped(
+                parent.each("options", ConfigSelectGroup::read)?,
+            ))
         } else {
-            let options = items
-                .iter()
-                .enumerate()
-                .map(|(at, item)| ConfigSelectOption::read(item, &format!("{path}[{at}]")))
-                .collect::<Result<_, _>>()?;
-            Ok(ConfigSelectOptions::Ungrouped(options))
+            Ok(ConfigSelectOptions::Ungrouped(
+                parent.each("options", ConfigSelectOption::read)?,
+            ))
         }
     }
 

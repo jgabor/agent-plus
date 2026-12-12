@@ -410,7 +410,7 @@ impl Closing {
     /// ended.
     pub(crate) fn pass(&mut self, sent: Vec<Out>) -> Vec<Out> {
         let open = |out: &Out| {
-            let kept = !self.closed || matches!(out, Out::Host(_));
+            let kept = !self.closed || matches!(out, Out::Host(_) | Out::Model(_));
             self.closed |= matches!(out, Out::End);
             kept
         };
@@ -536,4 +536,31 @@ pub(crate) fn text(text: &str) -> Value {
 /// The string that `value` holds as `key`, if it is one.
 pub(crate) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_keeps_host_and_model_outputs_after_end_and_drops_harness_writes() {
+        let mut closing = Closing::default();
+        let kept = closing.pass(vec![
+            Out::Harness(b"first\n".to_vec()),
+            Out::End,
+            Out::Harness(b"dropped\n".to_vec()),
+            Out::Model("claude-opus-5-5".to_owned()),
+            Out::Host(b"msg".to_vec()),
+            Out::End,
+        ]);
+        assert_eq!(
+            kept,
+            vec![
+                Out::Harness(b"first\n".to_vec()),
+                Out::End,
+                Out::Model("claude-opus-5-5".to_owned()),
+                Out::Host(b"msg".to_vec()),
+            ]
+        );
+    }
 }

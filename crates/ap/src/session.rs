@@ -963,23 +963,7 @@ mod tests {
         assert_eq!(question.answer(b"not json"), None);
     }
 
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir =
-                std::env::temp_dir().join(format!("ap-session-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Scratch(dir.canonicalize().unwrap())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::lock::tests::Scratch;
 
     fn base_lock(harness: &str) -> String {
         let sha = "a".repeat(64);
@@ -1265,5 +1249,44 @@ mod tests {
             std::fs::read_to_string(&lockfile).unwrap(),
             format!("{base}MODEL opus {max_valid}\n")
         );
+    }
+
+    // spec(MODEL): For a called run, that is the `ap` of the first run in its chain.
+    #[test]
+    fn called_run_started_with_chain_inherits_stderr_from_first_run() {
+        let scratch = Scratch::new("called-stderr");
+        let frame_path = scratch.0.join("started.frame");
+        let mut frame = Vec::new();
+        ToClient::Started("helper-1", &Policy::read(&[]).unwrap(), &[])
+            .send(&mut frame)
+            .unwrap();
+        std::fs::write(&frame_path, &frame).unwrap();
+
+        let (mut err_read, err_write) = std::io::pipe().unwrap();
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "cat \"$FRAME\"; printf 'called %s %s\\n' \"$0\" \"$3\" >&2",
+            ])
+            .env("FRAME", &frame_path)
+            .stderr(err_write);
+        let started = start(
+            command,
+            &Start {
+                agent: "helper".to_owned(),
+                cwd: String::new(),
+                share: false,
+                chain: vec!["ab12cd34".to_owned()],
+                network: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(started.name, "helper-1");
+        drop(started);
+
+        let mut stderr = String::new();
+        err_read.read_to_string(&mut stderr).unwrap();
+        assert_eq!(stderr, "called helper ab12cd34\n");
     }
 }

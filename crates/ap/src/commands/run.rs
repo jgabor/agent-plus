@@ -909,12 +909,8 @@ fn run_agent(
                 Arc::clone(&log),
                 Arc::clone(&client),
             );
-            let models = ModelRecorder::new(
-                run.name.clone(),
-                &model_lock.directory,
-                model_lock.harness,
-                model_lock.configured,
-            );
+            let models = session_model_recorder(args, &run.name, model_lock)
+                .expect("a session run has args.session");
             Some((log, client, models))
         }
     };
@@ -1537,6 +1533,19 @@ pub(super) fn terminal_size() -> Size {
         rows: window.ws_row,
         columns: window.ws_col,
     }
+}
+
+/// The model recorder for a session (including a called run, whose chain is
+/// non-empty), or `None` for an interactive or headless `ap run`.
+fn session_model_recorder(args: &Args, run: &str, model_lock: ModelLock) -> Option<ModelRecorder> {
+    args.session.then(|| {
+        ModelRecorder::new(
+            run.to_owned(),
+            &model_lock.directory,
+            model_lock.harness,
+            model_lock.configured,
+        )
+    })
 }
 
 /// Writes the run's output, filtered, to the run's log and then to this
@@ -4369,62 +4378,78 @@ mod tests {
         let base = format!("HARNESS claude 2.1.3 {sha}\n");
         let acp_msg = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#.to_vec();
 
-        let run_relay = |is_session: bool, frames: &[FromRun]| -> (End, Vec<String>, Vec<u8>) {
-            let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
-            for frame in frames {
-                runs::send_to_exec(&mut run_end, frame).unwrap();
-            }
-            drop(run_end);
-            let sock = root.join("exec.sock");
-            let _ = fs::remove_file(&sock);
-            let listener = UnixListener::bind(&sock).unwrap();
-            let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
-            let execs = runs::Execs::serve(
-                listener,
-                Arc::new(Mutex::new(dummy_a)),
-                None,
-                share_with_attach("helper", Os::Minimal, None),
-            );
-            let mut log_file = File::options()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(root.join("run.log"))
+        let run_relay =
+            |args: &Args, lock_dir: &Path, frames: &[FromRun]| -> (End, Vec<String>, Vec<u8>) {
+                let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
+                for frame in frames {
+                    runs::send_to_exec(&mut run_end, frame).unwrap();
+                }
+                drop(run_end);
+                let sock = root.join("exec.sock");
+                let _ = fs::remove_file(&sock);
+                let listener = UnixListener::bind(&sock).unwrap();
+                let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
+                let execs = runs::Execs::serve(
+                    listener,
+                    Arc::new(Mutex::new(dummy_a)),
+                    None,
+                    share_with_attach("helper", Os::Minimal, None),
+                );
+                let mut log_file = File::options()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(root.join("run.log"))
+                    .unwrap();
+                let session_log = SessionLog {
+                    written: Mutex::new((log_file.try_clone().unwrap(), Transcript::default())),
+                    execs: Arc::clone(&execs),
+                };
+                let sent = Sent::default();
+                let client = AskingClient::new("helper-1", None, sent.clone());
+                let mut recorder = session_model_recorder(
+                    args,
+                    "helper-1",
+                    ModelLock {
+                        directory: lock_dir.to_path_buf(),
+                        harness: Harness::Claude,
+                        configured: Some("opus".to_owned()),
+                    },
+                );
+                let mut calls = Calls {
+                    first: None,
+                    chain: None,
+                };
+                let mut model_lines = Vec::new();
+                let end = relay(
+                    &mut host_end,
+                    &execs,
+                    &mut log_file,
+                    None,
+                    recorder
+                        .as_mut()
+                        .map(|models| (&session_log, &client, models)),
+                    &mut calls,
+                    |line| model_lines.push(line.to_owned()),
+                )
                 .unwrap();
-            let session_log = SessionLog {
-                written: Mutex::new((log_file.try_clone().unwrap(), Transcript::default())),
-                execs: Arc::clone(&execs),
+                (end, model_lines, sent.take_bytes())
             };
-            let sent = Sent::default();
-            let client = AskingClient::new("helper-1", None, sent.clone());
-            let mut recorder = ModelRecorder::new(
-                "helper-1".to_owned(),
-                &root,
-                Harness::Claude,
-                Some("opus".to_owned()),
-            );
-            let mut calls = Calls {
-                first: None,
-                chain: None,
-            };
-            let mut model_lines = Vec::new();
-            let end = relay(
-                &mut host_end,
-                &execs,
-                &mut log_file,
-                None,
-                is_session.then_some((&session_log, &client, &mut recorder)),
-                &mut calls,
-                |line| model_lines.push(line.to_owned()),
-            )
-            .unwrap();
-            (end, model_lines, sent.take_bytes())
-        };
+
+        let non_session_args = parse(&[OsString::from("helper")]).unwrap();
+        let session_args = parse_session(&[
+            OsString::from("helper"),
+            OsString::from(""),
+            OsString::from(ap::session::UNSHARED),
+            OsString::from(ap::session::NO_CHAIN),
+        ])
+        .unwrap();
 
         // Non-session `ap run` ignores FromRun::Model completely.
         fs::write(&lockfile, &base).unwrap();
         let (end, lines, _) = run_relay(
-            false,
+            &non_session_args,
+            &root,
             &[
                 FromRun::Model(b"claude-opus-5-5".to_vec()),
                 FromRun::End(End::Exited(0)),
@@ -4436,7 +4461,8 @@ mod tests {
 
         // Session: records model, forwards subsequent ACP, and exits 0.
         let (end, lines, forwarded) = run_relay(
-            true,
+            &session_args,
+            &root,
             &[
                 FromRun::Model(b"claude-opus-5-5".to_vec()),
                 FromRun::Model(b"claude-haiku-5-5".to_vec()),
@@ -4459,7 +4485,8 @@ mod tests {
 
         // Differing model: run still delivers ACP and exits 0.
         let (end, lines, forwarded) = run_relay(
-            true,
+            &session_args,
+            &root,
             &[
                 FromRun::Model(b"claude-opus-5-6".to_vec()),
                 FromRun::Acp(acp_msg.clone()),
@@ -4483,7 +4510,8 @@ mod tests {
 
         // Invalid model report: says so on stderr, run goes on.
         let (end, lines, forwarded) = run_relay(
-            true,
+            &session_args,
+            &root,
             &[
                 FromRun::Model(b"bad\nmodel".to_vec()),
                 FromRun::Acp(acp_msg.clone()),
@@ -4502,7 +4530,8 @@ mod tests {
         // Unreadable/malformed lockfile: says so on stderr, run goes on.
         fs::write(&lockfile, "corrupt\n").unwrap();
         let (end, lines, forwarded) = run_relay(
-            true,
+            &session_args,
+            &root,
             &[
                 FromRun::Model(b"claude-opus-5-5".to_vec()),
                 FromRun::Acp(acp_msg.clone()),
@@ -4518,10 +4547,9 @@ mod tests {
             Some(FromRun::Acp(acp_msg))
         );
 
-        // A called run is parsed as a session with a non-empty chain, so its
-        // `ap-session` child (started by the first run's `ap` inheriting its
-        // stderr) handles its own `ModelRecorder` and forwards nested calls
-        // back to the first run's `ap`.
+        // A called run is parsed as a session with a non-empty chain, gets its
+        // own `ModelRecorder`, records to the called agent's lockfile, and
+        // emits its stderr notice on the stderr inherited from the first run's `ap`.
         let called = parse_session(&[
             OsString::from("helper"),
             OsString::from(""),
@@ -4531,6 +4559,25 @@ mod tests {
         .unwrap();
         assert!(called.session);
         assert_eq!(called.chain, ["ab12cd34"]);
+        let called_dir = root.join("called-agent");
+        fs::create_dir_all(&called_dir).unwrap();
+        let called_lock = called_dir.join("Agentfile.lock");
+        fs::write(&called_lock, &base).unwrap();
+        let (end, lines, _) = run_relay(
+            &called,
+            &called_dir,
+            &[
+                FromRun::Model(b"claude-opus-5-5".to_vec()),
+                FromRun::End(End::Exited(0)),
+            ],
+        );
+        assert_eq!(end, End::Exited(0));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("claude-opus-5-5"), "{lines:?}");
+        assert_eq!(
+            fs::read_to_string(&called_lock).unwrap(),
+            format!("{base}MODEL opus claude-opus-5-5\n")
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }

@@ -339,6 +339,15 @@ mod harness {
         /// adapter whose harness `driver` drives starts its harness in its
         /// structured mode: Claude Code's, or else Codex's.
         fn start(harness: &Path, directory: &Path, driver: Driver) -> Host {
+            Host::start_with_env(harness, directory, driver, &[])
+        }
+
+        fn start_with_env(
+            harness: &Path,
+            directory: &Path,
+            driver: Driver,
+            env: &[(&str, &std::ffi::OsStr)],
+        ) -> Host {
             let (channel, guest) = UnixStream::pair().unwrap();
             let mut command = Command::new(harness);
             command.current_dir(directory).env_clear();
@@ -350,6 +359,9 @@ mod harness {
                     .args(["app-server", "--"])
                     .env("CODEX_HOME", directory.join("configuration")),
             };
+            for (key, value) in env {
+                command.env(key, value);
+            }
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
             let guest = thread::spawn(move || {
                 agent::session(command, &cwd, driver, &mut Guest(guest), None)
@@ -644,33 +656,12 @@ mod harness {
         let model_file = directory.join("model.txt");
         for expected in ["fake-model-1", "fake-model-2"] {
             fs::write(&model_file, format!("{expected}\n")).unwrap();
-            let (channel, guest) = UnixStream::pair().unwrap();
-            let mut command = Command::new(&harness);
-            command
-                .current_dir(&directory)
-                .env_clear()
-                .args(["app-server", "--"])
-                .env("CODEX_HOME", directory.join("configuration"))
-                .env("FAKE_HARNESS_MODEL_FILE", &model_file);
-            let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
-            let guest = thread::spawn(move || {
-                agent::session(command, &cwd, Driver::PassThrough, &mut Guest(guest), None)
-            });
-            let mut reader = channel.try_clone().unwrap();
-            let (sender, reports) = mpsc::channel();
-            thread::spawn(move || {
-                while let Ok(Some(report)) = ToHost::read(&mut reader) {
-                    if sender.send(report).is_err() {
-                        return;
-                    }
-                }
-            });
-            let mut host = Host {
-                channel,
-                reports,
-                guest: Some(guest),
-                sent: 0,
-            };
+            let mut host = Host::start_with_env(
+                &harness,
+                &directory,
+                Driver::PassThrough,
+                &[("FAKE_HARNESS_MODEL_FILE", model_file.as_os_str())],
+            );
             let prompt = host.prompt("put ok.txt yes");
             assert_eq!(host.next(), ToHost::Model(expected.as_bytes().to_vec()));
             let (_, result) = host.turn(&prompt, || panic!("no question"));

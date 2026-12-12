@@ -1925,10 +1925,13 @@ fn write_case_files(directory: &Path, case: &Case) {
     }
 }
 
-/// Summary of the scratch build directory after a model-report attack.
-fn model_summary(lock: &str) -> Vec<u8> {
-    format!("model-files: Agentfile.lock,other.txt\nmodel-other: untouched\nmodel-lock:\n{lock}")
-        .into_bytes()
+/// Summary of the scratch build directory and stderr after a model-report attack.
+fn model_summary(lock: &str, stderr_lines: usize) -> Vec<u8> {
+    format!(
+        "model-stderr-lines: {stderr_lines}\nmodel-stderr-safe: true\n\
+         model-files: Agentfile.lock,other.txt\nmodel-other: untouched\nmodel-lock:\n{lock}"
+    )
+    .into_bytes()
 }
 
 /// Model-report attacks: malformed, oversized, control-character, repeated,
@@ -1939,19 +1942,23 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
     let base = format!("HARNESS claude 2.1.3 {sha}\n");
     let path = tripwire.display();
     let model = |bytes: &[u8]| encoded(&ToHost::Model(bytes.to_vec()));
-    let case =
-        |name: &str, frames: Vec<u8>, session: bool, expect: Expect, lock_after: String| Case {
-            name: format!("model/{name}"),
-            attack: Attack::Model {
-                frames,
-                session,
-                lock_before: base.clone(),
-            },
-            command: true,
-            expect,
-            marker: Some(model_summary(&lock_after)),
-            short_timeout: false,
-        };
+    let case = |name: &str,
+                frames: Vec<u8>,
+                session: bool,
+                expect: Expect,
+                lock_after: String,
+                stderr_lines: usize| Case {
+        name: format!("model/{name}"),
+        attack: Attack::Model {
+            frames,
+            session,
+            lock_before: base.clone(),
+        },
+        command: true,
+        expect,
+        marker: Some(model_summary(&lock_after, stderr_lines)),
+        short_timeout: false,
+    };
     let malformed = [
         model(&format!("$(touch {path})\nMODEL evil pwned").into_bytes()),
         exited(),
@@ -1960,7 +1967,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
     let oversized_name = [model(&vec![b'a'; 257]), exited()].concat();
     let oversized_frame = frame(TAG_MODEL, &vec![b'a'; MAX_BODY]);
     let control_chars = [
-        model(b"\x1b[21t\x1b]52;c;YQ==\x07\x1b[31m\xe2\x80\xaeopus"),
+        model(b"\x1b[21t\x1b]52;c;cHduZWQ=\x07\x1b[31m\xe2\x80\xaeopus"),
         exited(),
     ]
     .concat();
@@ -1980,6 +1987,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             true,
             Expect::Status(0),
             base.clone(),
+            1,
         ),
         case(
             "oversized-name",
@@ -1987,6 +1995,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             true,
             Expect::Status(0),
             base.clone(),
+            1,
         ),
         case(
             "oversized-frame",
@@ -1994,6 +2003,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             true,
             Expect::Refused("didn't report ready"),
             base.clone(),
+            0,
         ),
         case(
             "control-chars",
@@ -2001,6 +2011,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             true,
             Expect::Status(0),
             base.clone(),
+            1,
         ),
         case(
             "repeated",
@@ -2008,6 +2019,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             true,
             Expect::Status(0),
             format!("{base}MODEL opus claude-opus-5-5\n"),
+            1,
         ),
         case(
             "non-session",
@@ -2015,6 +2027,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             false,
             Expect::Refused("didn't report ready"),
             base.clone(),
+            0,
         ),
         case(
             "malformed-then-valid",
@@ -2022,6 +2035,7 @@ fn model_cases(tripwire: &Path) -> Vec<Case> {
             true,
             Expect::Status(0),
             base.clone(),
+            1,
         ),
     ]
 }
@@ -2536,8 +2550,18 @@ fn vm_owner_process() {
         drop(calls.lock().unwrap().take());
         result
     });
-    err.extend(model_err);
     if model_attack {
+        let text = std::str::from_utf8(&model_err).ok();
+        let stderr_lines = text.map_or(0, |s| s.lines().count());
+        let stderr_safe = text.is_some_and(|s| {
+            s.lines().all(|line| {
+                !line.chars().any(|c| {
+                    c.is_control()
+                        || (c.is_whitespace() && c != ' ')
+                        || agentfile::changes_direction(c)
+                })
+            })
+        });
         let mut entries: Vec<String> = fs::read_dir(&model_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -2547,13 +2571,15 @@ fn vm_owner_process() {
         let lock = fs::read_to_string(model_dir.join("Agentfile.lock")).unwrap();
         out.extend(
             format!(
-                "model-files: {}\nmodel-other: {}model-lock:\n{lock}",
+                "model-stderr-lines: {stderr_lines}\nmodel-stderr-safe: {stderr_safe}\n\
+                 model-files: {}\nmodel-other: {}model-lock:\n{lock}",
                 entries.join(","),
                 other,
             )
             .into_bytes(),
         );
     }
+    err.extend(model_err);
     if let Some(stream) = &mut damage {
         out.extend(damage_read(stream).into_bytes());
     }

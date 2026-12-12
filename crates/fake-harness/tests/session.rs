@@ -42,15 +42,23 @@ impl Harness {
     /// Starts the harness with `arguments`, in a directory of its own, with
     /// nothing of yours in its environment.
     fn start(directory: &Path, arguments: &[&str]) -> Harness {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+        Harness::start_with_env(directory, arguments, &[])
+    }
+
+    /// Starts the harness with `arguments` and extra environment variables.
+    fn start_with_env(directory: &Path, arguments: &[&str], env: &[(&str, &str)]) -> Harness {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
+        command
             .args(arguments)
             .current_dir(directory)
             .env_clear()
             .env("CLAUDE_CONFIG_DIR", directory.join("configuration"))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::piped());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (sender, lines) = mpsc::channel();
         thread::spawn(move || {
@@ -461,34 +469,8 @@ fn session_new_reports_configured_model_from_file_or_env() {
     fs::create_dir(&work).unwrap();
     let model_file = work.join("model.txt");
 
-    let open_with = |env_pair: Option<(&str, &str)>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
-        command
-            .args(["app-server", "--"])
-            .current_dir(&directory)
-            .env_clear()
-            .env("CLAUDE_CONFIG_DIR", directory.join("configuration"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        if let Some((key, value)) = env_pair {
-            command.env(key, value);
-        }
-        let mut child = command.spawn().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        let (sender, lines) = mpsc::channel();
-        thread::spawn(move || {
-            for line in stdout.split(b'\n') {
-                if sender.send(line.unwrap()).is_err() {
-                    return;
-                }
-            }
-        });
-        let mut harness = Harness {
-            stdin: child.stdin.take(),
-            child,
-            lines,
-            sent: 0,
-        };
+    let open_with = |env: &[(&str, &str)]| {
+        let mut harness = Harness::start_with_env(&directory, &["app-server", "--"], env);
         harness
             .result(Request::Initialize {
                 protocol_version: acp::VERSION,
@@ -510,7 +492,7 @@ fn session_new_reports_configured_model_from_file_or_env() {
     };
 
     // Without either variable, no configOptions are sent.
-    let acp::Answer::NewSession { config_options, .. } = open_with(None) else {
+    let acp::Answer::NewSession { config_options, .. } = open_with(&[]) else {
         panic!("expected NewSession");
     };
     assert!(config_options.is_empty(), "{config_options:?}");
@@ -525,7 +507,7 @@ fn session_new_reports_configured_model_from_file_or_env() {
     ] {
         fs::write(&model_file, contents).unwrap();
         let acp::Answer::NewSession { config_options, .. } =
-            open_with(Some(("FAKE_HARNESS_MODEL_FILE", "model.txt")))
+            open_with(&[("FAKE_HARNESS_MODEL_FILE", "model.txt")])
         else {
             panic!("expected NewSession");
         };
@@ -535,7 +517,7 @@ fn session_new_reports_configured_model_from_file_or_env() {
 
     // With FAKE_HARNESS_MODEL and no file variable, the env value is reported.
     let acp::Answer::NewSession { config_options, .. } =
-        open_with(Some(("FAKE_HARNESS_MODEL", "fake-env-1")))
+        open_with(&[("FAKE_HARNESS_MODEL", "fake-env-1")])
     else {
         panic!("expected NewSession");
     };

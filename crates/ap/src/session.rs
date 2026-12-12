@@ -1189,6 +1189,7 @@ mod tests {
         // Restore permissions before asserting so Scratch Drop always cleans up.
         std::fs::set_permissions(&ro.0, std::fs::Permissions::from_mode(0o755)).unwrap();
         // When running as non-root, writing into 0o555 fails and reports on stderr.
+        // SAFETY: geteuid has no preconditions and reads no memory.
         if unsafe { libc::geteuid() } != 0 {
             let err = err.unwrap();
             assert!(!err.contains('\n'), "{err:?}");

@@ -112,10 +112,10 @@ impl Network {
     /// Reads the `NETWORK` lines of the instructions that [`crate::parse`]
     /// returned, and returns every error it finds, in line order.
     pub fn read(instructions: &[Instruction]) -> Result<Network, Vec<Error>> {
-        let (bare, rules) = read_lines(instructions, "NETWORK", rule)?;
+        let read = read_lines(instructions, "NETWORK", rule)?;
         Ok(Network {
-            default: bare.unwrap_or(Sign::Deny),
-            rules,
+            default: read.bare.unwrap_or(Sign::Deny),
+            rules: read.rules,
         })
     }
 
@@ -430,21 +430,20 @@ pub(crate) fn decrypting(
     harness: &str,
     hosts: &[&str],
 ) -> Vec<Error> {
-    let Ok(network) = Network::read(instructions) else {
+    let Ok(read) = read_lines(instructions, "NETWORK", rule) else {
         return Vec::new();
     };
-    // The lines that wrote each rule, in the order `Network::read` keeps.
-    let written: Vec<&Instruction> = (instructions.iter())
-        .filter(|instruction| {
-            instruction.name == "NETWORK" && matches!(line(instruction, rule), Ok(Line::Rule(_)))
-        })
-        .collect();
+    let written = read.written;
+    let network = Network {
+        default: read.bare.unwrap_or(Sign::Deny),
+        rules: read.rules,
+    };
     let shown = |at: usize| written[at].arguments[0].as_str();
     let (ports, _) = network.cases();
     // Each harness host that no URL rule names, each port that a name rule
-    // allows it on, and each `+` host rule it is under, in that order.
-    // `narrows` checks that the `+` rule covers the port. It doesn't depend
-    // on the `-` rule, so it is found once.
+    // allows it on, and each host rule it is under, in that order. `narrows`
+    // checks that the rule is `+` and covers the port. It doesn't depend on
+    // the `-` rule, so it is found once.
     let covered: Vec<(String, u16, usize)> = (hosts.iter())
         .map(|own| own.to_ascii_lowercase())
         .filter(|own| !url_rules(&network.rules, own))
@@ -456,9 +455,8 @@ pub(crate) fn decrypting(
                 .flat_map(|port| {
                     (network.rules.iter().enumerate())
                         .filter(|(_, broad)| {
-                            broad.sign == Sign::Allow
-                                && matches!(&broad.destination, Destination::Host { name: broader, .. }
-                                    if own == *broader || under(&own, broader))
+                            matches!(&broad.destination, Destination::Host { name: broader, .. }
+                                if own == *broader || under(&own, broader))
                         })
                         .map(|(at, _)| (own.clone(), port, at))
                         .collect::<Vec<_>>()
@@ -661,10 +659,10 @@ impl Policy {
     /// Reads the `POLICY` lines of the instructions that [`crate::parse`]
     /// returned, and returns every error it finds, in line order.
     pub fn read(instructions: &[Instruction]) -> Result<Policy, Vec<Error>> {
-        let (bare, rules) = read_lines(instructions, "POLICY", agent_rule)?;
+        let read = read_lines(instructions, "POLICY", agent_rule)?;
         Ok(Policy {
-            default: bare.unwrap_or(Sign::Deny),
-            rules,
+            default: read.bare.unwrap_or(Sign::Deny),
+            rules: read.rules,
         })
     }
 
@@ -695,15 +693,25 @@ pub(crate) enum Line<T> {
     Rule(T),
 }
 
+/// The bare rule, if any, and the other rules with the instructions that
+/// wrote them.
+struct ReadLines<'a, T> {
+    bare: Option<Sign>,
+    written: Vec<&'a Instruction>,
+    rules: Vec<T>,
+}
+
 /// Reads every line named `name`. It returns the bare rule, if any, and the
-/// other rules, or every error, including bare rules that disagree.
-fn read_lines<T>(
-    instructions: &[Instruction],
+/// other rules with their instructions, or every error, including bare rules
+/// that disagree.
+fn read_lines<'a, T>(
+    instructions: &'a [Instruction],
     name: &str,
     read: fn(Sign, &str) -> Result<T, String>,
-) -> Result<(Option<Sign>, Vec<T>), Vec<Error>> {
+) -> Result<ReadLines<'a, T>, Vec<Error>> {
     let mut errors = disagreements(instructions, name);
     let mut bare = None;
+    let mut written = Vec::new();
     let mut rules = Vec::new();
     for instruction in instructions.iter().filter(|i| i.name == name) {
         match line(instruction, read) {
@@ -711,12 +719,19 @@ fn read_lines<T>(
                 line: instruction.line,
                 message,
             }),
-            Ok(Line::Rule(rule)) => rules.push(rule),
+            Ok(Line::Rule(rule)) => {
+                written.push(instruction);
+                rules.push(rule);
+            }
             Ok(Line::Bare(sign)) => bare = Some(sign),
         }
     }
     if errors.is_empty() {
-        Ok((bare, rules))
+        Ok(ReadLines {
+            bare,
+            written,
+            rules,
+        })
     } else {
         errors.sort_by_key(|error| error.line);
         Err(errors)

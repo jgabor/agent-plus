@@ -17,6 +17,7 @@ const SPEC: &str = "SPEC.md";
 const BUDGETS: &str = "harness/budgets.toml";
 const BUILD_SCRIPTS: &str = "harness/build-scripts.txt";
 const GATE_TESTS: &str = "xtask/";
+const GATE_TEST_FIXTURES: &str = "xtask/tests/fixtures/";
 /// A workflow runs with a token that can write, and a leaked token can't be
 /// changed afterwards.
 const WORKFLOWS: &str = ".github/";
@@ -291,11 +292,15 @@ fn loosened(before: &[Budget], after: &[Budget]) -> Vec<String> {
 }
 
 /// How many `#[test]` functions the Rust files under `xtask/` hold at a
-/// commit. Counting them lets a test be renamed or moved.
+/// commit, leaving out standalone fixture files under `xtask/tests/fixtures/`.
+/// Counting them lets a test be renamed or moved.
 fn tests_at(root: &Path, commit: &str) -> Result<usize, Problem> {
     let pattern = r"^[[:space:]]*#\[test\][[:space:]]*$";
     let pathspec = format!("{GATE_TESTS}*.rs");
-    let args = ["grep", "-c", "-E", pattern, commit, "--", &pathspec];
+    let exclude = format!(":(exclude){GATE_TEST_FIXTURES}");
+    let args = [
+        "grep", "-c", "-E", pattern, commit, "--", &pathspec, &exclude,
+    ];
     let output = base::git(root, &args)?;
     match output.status.code() {
         Some(0) => {}

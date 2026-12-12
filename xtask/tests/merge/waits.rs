@@ -385,6 +385,45 @@ fn a_pr_that_changes_xtask_and_keeps_its_tests_merges() {
     assert_merged(&repo, &repo.merge());
 }
 
+/// Standalone fixture files under `xtask/tests/fixtures/` aren't part of the
+/// test suite, so removing a `#[test]` from one doesn't make a PR wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_removes_a_test_from_xtask_fixtures_merges() {
+    let repo = changing(
+        "free-xtask-fixtures",
+        &[
+            ("xtask/tests/a.rs", "#[test]\nfn one() {}\n"),
+            ("xtask/tests/fixtures/gate/a.rs", TWO_GATE_TESTS),
+            ("xtask/tests/fixtures/top.rs", "#[test]\nfn top() {}\n"),
+        ],
+        &[("xtask/tests/fixtures/gate/a.rs", "#[test]\nfn one() {}\n")],
+    );
+    repo.git(&["rm", "-q", "xtask/tests/fixtures/top.rs"]);
+    repo.commit();
+    repo.git(&["push", "-q", "-f", "origin", BRANCH]);
+    assert_merged(&repo, &repo.merge());
+}
+
+/// Adding a `#[test]` under `xtask/tests/fixtures/` doesn't hide a dropped
+/// test from the rest of `xtask/`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fixture_test_doesnt_offset_a_removed_gate_test() {
+    let repo = changing(
+        "waits-gate-tests-fixture",
+        &[("xtask/tests/a.rs", TWO_GATE_TESTS)],
+        &[
+            ("xtask/tests/a.rs", "#[test]\nfn one() {}\n"),
+            (
+                "xtask/tests/fixtures/gate/added.rs",
+                "#[test]\nfn fake() {}\n",
+            ),
+        ],
+    );
+    assert_waits(&repo, "the number of tests under `xtask/` fell from 2 to 1");
+}
+
 /// The title of issue 12, the action that the PR's body names.
 const ACTION: &str = "Turn the timer on, on the Linux machine";
 const ACTION_REASON: &str =

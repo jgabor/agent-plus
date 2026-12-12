@@ -20,6 +20,7 @@ mod commands {
     pub mod apply;
     pub mod attach;
     pub mod build;
+    pub mod check;
     pub mod diff;
     pub mod discard;
     pub mod exec;
@@ -41,6 +42,7 @@ const USAGE: &str = "usage: ap --version
        ap init [dir]
        ap fmt [--check] [dir]
        ap lint [--strict] [dir]
+       ap check [--strict] [dir]
        ap build [--strict] [--replace] [--approve=file] [-t name] [dir]
        ap update [--strict] [--replace] [--approve=file] [-t name] [dir]
        ap ls
@@ -133,6 +135,11 @@ fn main() -> ExitCode {
         && let Some(lint) = commands::lint::parse(&args[1..])
     {
         return ExitCode::from(commands::lint::run(&lint));
+    }
+    if args.first().is_some_and(|command| command == "check")
+        && let Some(check) = commands::check::parse(&args[1..])
+    {
+        return ExitCode::from(commands::check::run(&check));
     }
     if args.first().is_some_and(|command| command == "build")
         && let Some(build) = commands::build::parse(&args[1..])

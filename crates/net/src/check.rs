@@ -290,21 +290,30 @@ fn first(held: &[u8]) -> Result<Option<State>, Refused> {
     // binary protocol's first bytes do.
     let method = line.iter().take_while(|&&byte| token(byte)).count();
     match line.get(method) {
-        // Vertical tab too, which `is_ascii_whitespace` leaves out.
-        Some(byte) if byte.is_ascii_whitespace() || *byte == 0x0b => {}
+        Some(&byte) if whitespace(byte) => {}
         None => return short(),
         Some(_) => return Ok(Some(State::Text)),
     }
     let Some(end) = line.iter().position(|&byte| byte == b'\n') else {
         return short();
     };
-    // A line that a lenient server could read as a request reads as HTTP,
-    // so the strict parser decides it.
-    let version = (line[..end].windows(5)).any(|window| window.eq_ignore_ascii_case(b"http/"));
-    Ok(Some(match version {
+    // A line that a lenient server could read as a request, including an
+    // HTTP/0.9 `GET` with no version, reads as HTTP, so the strict parser
+    // decides it.
+    let line = &line[..end];
+    let version = (line.windows(5)).any(|window| window.eq_ignore_ascii_case(b"http/"));
+    let mut words = (line.split(|&byte| whitespace(byte))).filter(|word| !word.is_empty());
+    let http09 = matches!((words.next(), words.next()), (Some(b"GET"), Some(_)));
+    Ok(Some(match version || http09 {
         true => State::Http(Http::Head),
         false => State::Text,
     }))
+}
+
+/// Whether `byte` is ASCII whitespace a lenient HTTP server skips,
+/// including vertical tab, which `u8::is_ascii_whitespace` leaves out.
+fn whitespace(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte == 0x0b
 }
 
 /// Where the text in `held` ends: at its first control character other

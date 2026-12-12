@@ -3922,6 +3922,9 @@ impl Drove {
         let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
             return;
         };
+        if message.repeated().is_some() {
+            return;
+        }
         match message.get("type").and_then(acp::Value::as_str) {
             Some("result") => self.turn = false,
             Some("control_request") => {
@@ -7996,6 +7999,34 @@ mod tests {
             guest::session::Out::Harness(prompt),
         ];
         drove.check("", sent);
+    }
+
+    #[test]
+    fn a_claude_code_line_with_a_repeated_member_is_ignored() {
+        let repeated_result = concat!(
+            r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+            "\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"done","is_error":true,"stop_reason":"end_turn"}"#,
+            "\n",
+            r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+            "\n>!",
+        );
+        assert_eq!(claude_input(repeated_result), (0, true));
+
+        let nested_repeated_result = concat!(
+            r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+            "\n",
+            r#"{"type":"result","meta":{"a":1,"a":2}}"#,
+            "\n",
+            r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+            "\n>!",
+        );
+        assert_eq!(claude_input(nested_repeated_result), (0, true));
+
+        let mut drove = Drove::default();
+        drove
+            .claude_says(r#"{"type":"control_request","request_id":"r1","request":{"a":1,"a":2}}"#);
+        assert!(drove.asked.is_empty());
     }
 
     #[test]

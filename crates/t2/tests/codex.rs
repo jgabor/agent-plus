@@ -1074,6 +1074,7 @@ impl Driven {
                     input.write_all(&line).unwrap();
                 }
                 Out::Host(message) => to_host.push(acp::read(&message).unwrap()),
+                Out::Model(_) => {}
                 Out::Failed(why) => panic!("the session failed: {why}"),
                 Out::End => drop(self.input.take()),
             }

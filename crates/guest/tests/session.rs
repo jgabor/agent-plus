@@ -65,6 +65,42 @@ fn opened() -> PassThrough {
     driver
 }
 
+// spec(AGENT): | A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, once the adapter has set the session's options, before the first prompt |
+#[test]
+fn pass_through_reports_the_model_config_option_once_before_prompts() {
+    let (mut driver, _) = PassThrough::new("/work");
+    assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    let new_session = r#"{
+        "sessionId": "harness",
+        "configOptions": [
+            {"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"edit","options":[{"value":"edit","name":"Edit"}]},
+            {"id":"flag","name":"Flag","category":"model","type":"boolean","currentValue":true},
+            {"id":"model","name":"Model","category":"model","type":"select","currentValue":"claude-opus-5-5","options":[{"value":"claude-opus-5-5","name":"Opus"}]},
+            {"id":"model2","name":"Model 2","category":"model","type":"select","currentValue":"other","options":[{"value":"other","name":"Other"}]}
+        ]
+    }"#
+    .replace('\n', "");
+    let sent = driver.harness_output(&result(1, &new_session));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0], Out::Model("claude-opus-5-5".to_owned()));
+    assert!(matches!(line(&sent[1]), Message::Request { .. }));
+
+    // A later message never produces a second model report.
+    let update = br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}"#;
+    let sent = driver.harness_output(&[&update[..], b"\n"].concat());
+    assert!(
+        !sent.iter().any(|out| matches!(out, Out::Model(_))),
+        "{sent:?}"
+    );
+
+    // Without a select option in category "model", no model is reported.
+    let (mut driver, _) = PassThrough::new("/work");
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    let no_model = r#"{"sessionId":"harness","configOptions":[{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"edit","options":[{"value":"edit","name":"Edit"}]}]}"#;
+    assert_eq!(driver.harness_output(&result(1, no_model)), []);
+}
+
 #[test]
 fn the_host_s_prompts_wait_for_the_harness_s_session_and_then_name_it() {
     let (mut driver, _) = PassThrough::new("/work");
@@ -303,6 +339,15 @@ mod harness {
         /// adapter whose harness `driver` drives starts its harness in its
         /// structured mode: Claude Code's, or else Codex's.
         fn start(harness: &Path, directory: &Path, driver: Driver) -> Host {
+            Host::start_with_env(harness, directory, driver, &[])
+        }
+
+        fn start_with_env(
+            harness: &Path,
+            directory: &Path,
+            driver: Driver,
+            env: &[(&str, &std::ffi::OsStr)],
+        ) -> Host {
             let (channel, guest) = UnixStream::pair().unwrap();
             let mut command = Command::new(harness);
             command.current_dir(directory).env_clear();
@@ -314,6 +359,9 @@ mod harness {
                     .args(["app-server", "--"])
                     .env("CODEX_HOME", directory.join("configuration")),
             };
+            for (key, value) in env {
+                command.env(key, value);
+            }
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
             let guest = thread::spawn(move || {
                 agent::session(command, &cwd, driver, &mut Guest(guest), None)
@@ -599,5 +647,26 @@ mod harness {
         assert_eq!(stop_reason(&result), "end_turn");
         assert!(directory.join("two.txt").exists());
         assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    #[test]
+    fn pass_through_carries_the_fake_harness_model_to_the_host_and_moves_with_its_file() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("model");
+        let model_file = directory.join("model.txt");
+        for expected in ["fake-model-1", "fake-model-2"] {
+            fs::write(&model_file, format!("{expected}\n")).unwrap();
+            let mut host = Host::start_with_env(
+                &harness,
+                &directory,
+                Driver::PassThrough,
+                &[("FAKE_HARNESS_MODEL_FILE", model_file.as_os_str())],
+            );
+            let prompt = host.prompt("put ok.txt yes");
+            assert_eq!(host.next(), ToHost::Model(expected.as_bytes().to_vec()));
+            let (_, result) = host.turn(&prompt, || panic!("no question"));
+            assert_eq!(stop_reason(&result), "end_turn");
+            assert_eq!(host.end(), [ToHost::Exited(0)]);
+        }
     }
 }

@@ -116,6 +116,7 @@ const CALL: u8 = 38;
 const AGENT: u8 = 39;
 const TEXT: u8 = 40;
 const TURN: u8 = 41;
+const MODEL: u8 = 42;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -385,6 +386,9 @@ pub enum ToHost {
     /// Asks the host to call another agent. The guest chose every byte, so
     /// the host checks each value before it acts.
     Call(Call),
+    /// The model that a session's harness reported as the session started.
+    /// The guest chose every byte, so the host checks it before acting on it.
+    Model(Vec<u8>),
 }
 
 /// A tool of SPEC.md's `Agents calling agents`, and its arguments. Each
@@ -1259,6 +1263,7 @@ impl ToHost {
             (COMPUTER, request) => Ok(Some(ToHost::Computer(Computer::read(request)?))),
             (ACP, message) => Ok(Some(ToHost::Acp(message.to_vec()))),
             (CALL, call) => Ok(Some(ToHost::Call(Call::read(call)?))),
+            (MODEL, model) => Ok(Some(ToHost::Model(model.to_vec()))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
         }
     }
@@ -1274,6 +1279,7 @@ impl ToHost {
             ToHost::Computer(request) => write_frame(writer, COMPUTER, &request.payload()?),
             ToHost::Acp(message) => write_frame(writer, ACP, message),
             ToHost::Call(call) => write_frame(writer, CALL, &call.payload()?),
+            ToHost::Model(model) => write_frame(writer, MODEL, model),
         }
     }
 }

@@ -66,6 +66,10 @@ impl<'a> Object<'a> {
         }
     }
 
+    pub(crate) fn bool(&self, name: &str) -> Result<bool, Invalid> {
+        self.optional_bool(name)?.ok_or_else(|| self.missing(name))
+    }
+
     pub(crate) fn optional_bool(&self, name: &str) -> Result<Option<bool>, Invalid> {
         match self.get(name) {
             None => Ok(None),

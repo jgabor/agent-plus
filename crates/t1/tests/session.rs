@@ -771,3 +771,57 @@ fn what_the_harness_asks_under_its_mode_reaches_the_client_about_its_own_tool_ca
         assert!(ended.contains(&format!("{heard} to run make")), "{ended}");
     }
 }
+
+// spec(MODEL): A recorded model changes nothing that a run passes to the harness.
+// spec(MODEL): An interactive or a headless `ap run` neither records nor compares a model.
+#[test]
+fn a_recorded_model_changes_nothing_passed_to_the_harness_and_headless_run_leaves_lockfile_alone() {
+    let scratch = scratch("model-lock");
+    let agentfile = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nMODEL fast\n";
+    scratch.build("aliased", agentfile);
+    let lockfile = scratch.root.join("aliased/Agentfile.lock");
+    let before = fs::read_to_string(&lockfile).unwrap();
+    assert!(!before.contains("MODEL "), "{before}");
+
+    // A headless `ap run` leaves the lockfile with no `MODEL` line.
+    let first = scratch.ap(&["run", "aliased", "-p", "say hi"]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
+    let args_before = array(&String::from_utf8(first.stdout).unwrap(), &["arguments"]);
+    assert!(
+        args_before.windows(2).any(|w| w == ["--model", "fast"]),
+        "{args_before:?}"
+    );
+
+    // Adding a `MODEL` line to `Agentfile.lock` changes nothing passed to the
+    // harness in either a headless `ap run` or a session, and headless `ap run`
+    // prints nothing about the model.
+    let with_model = format!("{before}MODEL fast claude-opus-5-5\n");
+    fs::write(&lockfile, &with_model).unwrap();
+    let second = scratch.ap(&["run", "aliased", "-p", "say hi"]);
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert!(
+        second.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), with_model);
+    let args_after = array(&String::from_utf8(second.stdout).unwrap(), &["arguments"]);
+    assert_eq!(args_after, args_before);
+
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(&scratch);
+    let session = client.session("aliased", &project);
+    let (updates, stop) = client.turn(&session, "say hi");
+    assert_eq!(stop, "end_turn");
+    let session_args = array(&report(&updates), &["arguments"]);
+    assert!(
+        session_args.windows(2).any(|w| w == ["--model", "fast"]),
+        "{session_args:?}"
+    );
+    assert!(
+        !session_args.iter().any(|arg| arg == "claude-opus-5-5"),
+        "{session_args:?}"
+    );
+}

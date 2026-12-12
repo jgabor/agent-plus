@@ -199,6 +199,8 @@ const CALL: u8 = 27;
 /// The answer to a call of an agent: the call's id, as [`CALL`] has it,
 /// then the frames that answer it.
 pub(crate) const ANSWER: u8 = 28;
+/// The model that a session's harness reported as the session started.
+const MODEL: u8 = 29;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -281,6 +283,9 @@ pub enum FromRun {
     /// whose answer [`send_answer`] sends. The guest chose every byte of
     /// the call.
     Call(u32, Call),
+    /// The model that a session's harness reported as the session started.
+    /// The guest chose every byte.
+    Model(Vec<u8>),
 }
 
 /// What a run's log holds.
@@ -697,6 +702,7 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
         }
         FromRun::Acp(message) => push_frame(&mut frame, ACP, message),
         FromRun::Call(id, call) => push_call_frame(&mut frame, *id, call)?,
+        FromRun::Model(model) => push_frame(&mut frame, MODEL, model),
         FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
@@ -737,6 +743,7 @@ pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         (OPEN, _) => FromRun::Open(body),
         (ATTACHED, [interactive @ (0 | 1)]) => FromRun::Attached(*interactive == 1),
         (ACP, _) => FromRun::Acp(body),
+        (MODEL, _) => FromRun::Model(body),
         (CALL, [a, b, c, d, call @ ..]) => {
             let mut rest = call;
             match ToHost::read(&mut rest) {
@@ -1695,6 +1702,12 @@ fn serve(
                 return;
             }
             FromGuest::Acp(_) => return,
+            FromGuest::Model(model) if session => {
+                push_frame(&mut message, MODEL, model);
+                output.send(&message);
+                return;
+            }
+            FromGuest::Model(_) => return,
         };
         match report {
             Report::Ready(_) => return,
@@ -1721,7 +1734,8 @@ fn serve(
                 | ToHost::Open(_)
                 | ToHost::Computer(_)
                 | ToHost::Acp(_)
-                | ToHost::Call(_),
+                | ToHost::Call(_)
+                | ToHost::Model(_),
             ) => return,
             Report::ExecTook(id) => push_exec_frame(&mut message, id, TOOK, &[]),
             // Passed on as it came. `ap run` checks it.
@@ -2564,6 +2578,7 @@ mod tests {
         push_frame(&mut stream, STDERR, b"");
         push_frame(&mut stream, FAILED, b"\x7cthe guest didn't finish");
         push_frame(&mut stream, OPEN, b"-x\x1b");
+        push_frame(&mut stream, MODEL, b"claude-opus-5-5");
         push_frame(&mut stream, EXITED, &[3]);
         let mut reader = stream.as_slice();
         let mut read = || read_from_run(&mut reader).unwrap();
@@ -2577,6 +2592,7 @@ mod tests {
             )))
         );
         assert_eq!(read(), Some(FromRun::Open(b"-x\x1b".to_vec())));
+        assert_eq!(read(), Some(FromRun::Model(b"claude-opus-5-5".to_vec())));
         assert_eq!(read(), Some(FromRun::End(End::Exited(3))));
         assert_eq!(read(), None);
     }

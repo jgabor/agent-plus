@@ -700,6 +700,189 @@ impl NewSession {
     }
 }
 
+/// A session configuration option, as `session/new` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// Optional semantic category, such as `"model"`, `"mode"`, or
+    /// `"thought_level"`.
+    pub category: Option<String>,
+    pub kind: ConfigOptionKind,
+}
+
+/// The kind and current value of a [`ConfigOption`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigOptionKind {
+    Select {
+        current_value: String,
+        options: ConfigSelectOptions,
+    },
+    Boolean {
+        current_value: bool,
+    },
+}
+
+/// The selectable options of a [`ConfigOptionKind::Select`]: flat or grouped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigSelectOptions {
+    Ungrouped(Vec<ConfigSelectOption>),
+    Grouped(Vec<ConfigSelectGroup>),
+}
+
+/// One selectable value of a [`ConfigOptionKind::Select`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigSelectOption {
+    pub value: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// A group of selectable values of a [`ConfigOptionKind::Select`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigSelectGroup {
+    pub group: String,
+    pub name: String,
+    pub options: Vec<ConfigSelectOption>,
+}
+
+impl ConfigOption {
+    /// The current value of this option if its category is `"model"` and it is
+    /// a `select` option.
+    pub fn model(&self) -> Option<&str> {
+        if self.category.as_deref() != Some("model") {
+            return None;
+        }
+        match &self.kind {
+            ConfigOptionKind::Select { current_value, .. } => Some(current_value.as_str()),
+            ConfigOptionKind::Boolean { .. } => None,
+        }
+    }
+
+    pub(crate) fn read(value: &Value, path: &str) -> Result<ConfigOption, Invalid> {
+        let option = Object::new(value, path)?;
+        let id = option.string("id")?;
+        let name = option.string("name")?;
+        let description = option.optional_string("description")?;
+        let category = option.optional_string("category")?;
+        let kind = match option.string("type")?.as_str() {
+            "select" => ConfigOptionKind::Select {
+                current_value: option.string("currentValue")?,
+                options: ConfigSelectOptions::read(&option)?,
+            },
+            "boolean" => ConfigOptionKind::Boolean {
+                current_value: option.bool("currentValue")?,
+            },
+            other => {
+                return Err(Invalid(format!(
+                    "{} can't be {other:?}",
+                    option.path("type")
+                )));
+            }
+        };
+        Ok(ConfigOption {
+            id,
+            name,
+            description,
+            category,
+            kind,
+        })
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        let members = Members::new()
+            .with("id", string(&self.id))
+            .with("name", string(&self.name))
+            .maybe("description", self.description.as_deref().map(string))
+            .maybe("category", self.category.as_deref().map(string));
+        match &self.kind {
+            ConfigOptionKind::Select {
+                current_value,
+                options,
+            } => members
+                .with("type", string("select"))
+                .with("currentValue", string(current_value))
+                .with("options", options.value()),
+            ConfigOptionKind::Boolean { current_value } => members
+                .with("type", string("boolean"))
+                .with("currentValue", Value::Bool(*current_value)),
+        }
+        .into()
+    }
+}
+
+impl ConfigSelectOptions {
+    fn read(parent: &Object) -> Result<ConfigSelectOptions, Invalid> {
+        let grouped = parent
+            .optional_array("options")?
+            .and_then(|items| items.first())
+            .and_then(|first| Object::new(first, "").ok())
+            .is_some_and(|first| first.get("group").is_some());
+        if grouped {
+            Ok(ConfigSelectOptions::Grouped(
+                parent.each("options", ConfigSelectGroup::read)?,
+            ))
+        } else {
+            Ok(ConfigSelectOptions::Ungrouped(
+                parent.each("options", ConfigSelectOption::read)?,
+            ))
+        }
+    }
+
+    fn value(&self) -> Value {
+        match self {
+            ConfigSelectOptions::Ungrouped(options) => {
+                Value::Array(options.iter().map(ConfigSelectOption::value).collect())
+            }
+            ConfigSelectOptions::Grouped(groups) => {
+                Value::Array(groups.iter().map(ConfigSelectGroup::value).collect())
+            }
+        }
+    }
+}
+
+impl ConfigSelectOption {
+    fn read(value: &Value, path: &str) -> Result<ConfigSelectOption, Invalid> {
+        let option = Object::new(value, path)?;
+        Ok(ConfigSelectOption {
+            value: option.string("value")?,
+            name: option.string("name")?,
+            description: option.optional_string("description")?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        Members::new()
+            .with("value", string(&self.value))
+            .with("name", string(&self.name))
+            .maybe("description", self.description.as_deref().map(string))
+            .into()
+    }
+}
+
+impl ConfigSelectGroup {
+    fn read(value: &Value, path: &str) -> Result<ConfigSelectGroup, Invalid> {
+        let group = Object::new(value, path)?;
+        Ok(ConfigSelectGroup {
+            group: group.string("group")?,
+            name: group.string("name")?,
+            options: group.each("options", ConfigSelectOption::read)?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        Members::new()
+            .with("group", string(&self.group))
+            .with("name", string(&self.name))
+            .with(
+                "options",
+                Value::Array(self.options.iter().map(ConfigSelectOption::value).collect()),
+            )
+            .into()
+    }
+}
+
 /// A session that `session/list` names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {

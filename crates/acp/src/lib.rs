@@ -208,6 +208,7 @@ pub enum Answer {
     },
     NewSession {
         session_id: String,
+        config_options: Vec<ConfigOption>,
     },
     Prompt {
         stop_reason: StopReason,
@@ -442,6 +443,9 @@ impl Answer {
             },
             Method::NewSession => Answer::NewSession {
                 session_id: result.string("sessionId")?,
+                config_options: result
+                    .optional_each("configOptions", ConfigOption::read)?
+                    .unwrap_or_default(),
             },
             Method::Prompt => Answer::Prompt {
                 stop_reason: result.name("stopReason", StopReason::from_name)?,
@@ -484,9 +488,15 @@ impl Answer {
                 .with("protocolVersion", number((*protocol_version).into()))
                 .with("agentCapabilities", capabilities.value())
                 .with("authMethods", Value::Array(Vec::new())),
-            Answer::NewSession { session_id } => {
-                Members::new().with("sessionId", string(session_id))
-            }
+            Answer::NewSession {
+                session_id,
+                config_options,
+            } => Members::new().with("sessionId", string(session_id)).maybe(
+                "configOptions",
+                (!config_options.is_empty()).then(|| {
+                    Value::Array(config_options.iter().map(ConfigOption::value).collect())
+                }),
+            ),
             Answer::Prompt { stop_reason } => Members::new().with("stopReason", *stop_reason),
             Answer::ListSessions { sessions } => list(
                 "sessions",

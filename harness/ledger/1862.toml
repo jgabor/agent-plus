@@ -1,0 +1,36 @@
+issue = 1862
+pr = 2402
+commit = "51d51061fcd49628a5de4c563127224a75f7d89a"
+base = "7ef0d90b8990acc20831fbb020dc1f99d290eca7"
+date = "2026-12-12"
+host = "linux-x86_64"
+spec = { proven = 1409, promises = 1868 }
+journey = { passing = 15, steps = 29, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 11334608
+boot_ms = 117.33
+desktop_idle_mib = 0.15
+idle_mib = 53.42
+kernel_bytes = 15654944
+noop_build_ms = 1.51
+os_bytes = 183574528
+run_ms = 146.12
+version_ms = 0.27
+
+[seconds]
+slot = 1664.0
+place = 0.0
+activity_lock = 0.0
+handoff = 22.7
+start = 5.4
+lint = 31.7
+tests = 411.0
+own_xtask = 317.5
+steps = {  }
+programs = [{ package = "xtask", name = "tests/gate.rs", seconds = 179.6, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 111.8 }, sum = 1431.0 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 114.6, tests = 79, longest = { name = "refresh::a_refresh_keeps_the_merge_slot_from_its_proof_to_its_squash", seconds = 69.0 }, sum = 1689.5 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 113.0, tests = 66, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 73.2 }, sum = 1480.0 }, { package = "xtask", name = "tests/bench.rs", seconds = 108.2, tests = 68, longest = { name = "score_counts_the_budgets_met", seconds = 78.8 }, sum = 750.6 }, { package = "xtask", name = "tests/gaps.rs", seconds = 102.7, tests = 10, longest = { name = "a_step_that_spends_is_a_gap_unless_the_nightly_job_passed_it", seconds = 102.7 }, sum = 300.1 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 101.5, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 78.2 }, sum = 1155.4 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 100.1, tests = 41, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 83.6 }, sum = 1106.3 }, { package = "xtask", name = "tests/base.rs", seconds = 95.9, tests = 34, longest = { name = "a_change_to_an_adapter_path_runs_t2", seconds = 78.0 }, sum = 1292.4 }, { package = "xtask", name = "tests/floors.rs", seconds = 73.0, tests = 32, longest = { name = "a_dependency_only_on_macos_still_fails", seconds = 38.1 }, sum = 921.5 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 68.9, tests = 23, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 68.9 }, sum = 834.0 }]
+
+[downloads]
+layers = 0
+files = 0

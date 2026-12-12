@@ -708,12 +708,19 @@ fn claim(
         .filter(|last| last != thread);
     let earlier = statuses
         .into_iter()
-        .find(|status| !status.is_live(now) && status.lease != Lease::Unreadable);
+        .find(|status| !status.is_live(now) && status.lease != Lease::Unreadable)
+        .map(|status| {
+            issue
+                .comments
+                .iter()
+                .find(|comment| comment.id == status.id)
+                .expect("status came from the issue's comments")
+        });
     let fresh = earlier.is_none();
     let mine = match earlier {
-        Some(status) => {
-            forge.edit_comment(status.id, &body)?;
-            status.id
+        Some(comment) => {
+            forge.edit_comment(comment.id, &body)?;
+            comment.id
         }
         None => forge.post_comment(number, &body)?,
     };
@@ -739,13 +746,16 @@ fn claim(
         Ok((intact, None))
     };
     let retired = body.replace("**State:** working", "**State:** parked");
+    let undo = earlier.map_or(retired.as_str(), |comment| comment.body.as_str());
     let (intact, lost) = match read_again() {
         Ok(found) => found,
         Err(problem) => {
-            // A live comment with no label beats every later claim until its
-            // lease runs out, so retire it if GitHub lets us.
-            if let Err(failed) = forge.edit_comment(mine, &retired) {
-                eprintln!("claim: couldn't park comment {mine}: {}", failed.0);
+            // A live comment beats every later claim until its lease runs out,
+            // and parking a reused comment would leave an abandoned issue
+            // claimed for good, so undo our write if GitHub lets us.
+            if let Err(failed) = forge.edit_comment(mine, undo) {
+                let action = if fresh { "park" } else { "restore" };
+                eprintln!("claim: couldn't {action} comment {mine}: {}", failed.0);
             }
             return Err(problem);
         }
@@ -758,7 +768,7 @@ fn claim(
         });
     };
     if intact {
-        forge.edit_comment(mine, &retired)?;
+        forge.edit_comment(mine, undo)?;
     }
     Ok(Claim::Lost(reason))
 }
@@ -1370,7 +1380,8 @@ mod tests {
                 retired: false,
             },
         ] {
-            let earlier = comment(40, OWNER, &status("parked", NOW + 3600));
+            let earlier_body = status("parked", NOW + 3600);
+            let earlier = comment(40, OWNER, &earlier_body);
             let (comments, mine) = if case.reuses {
                 (vec![earlier], 40)
             } else {
@@ -1406,11 +1417,15 @@ mod tests {
                 case.name
             );
             if case.retired {
-                assert!(
-                    forge.body_of(mine).contains("**State:** parked"),
-                    "{}",
-                    case.name
-                );
+                if case.reuses {
+                    assert_eq!(forge.body_of(mine), earlier_body, "{}", case.name);
+                } else {
+                    assert!(
+                        forge.body_of(mine).contains("**State:** parked"),
+                        "{}",
+                        case.name
+                    );
+                }
             }
         }
     }
@@ -1462,6 +1477,44 @@ mod tests {
                 replaced: None
             }
         );
+    }
+
+    #[test]
+    fn a_failed_or_lost_takeover_leaves_the_issue_abandoned() {
+        let earlier = status_of("working", NOW - 600, "old");
+        let abandoned = || {
+            let mut held = issue(vec![comment(40, OWNER, &earlier)]);
+            held.labels.push("in-progress".to_string());
+            let mut forge = Fake::new(vec![held, overlapping()]);
+            forge.branch_date = Some(stamp(NOW - 1200));
+            forge
+        };
+        let stays_abandoned = |forge: &Fake| {
+            assert_eq!(forge.body_of(40), earlier);
+            let entries = next(forge, NOW, Host::Linux, &HashMap::new()).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].issue, 7);
+            assert_eq!(entries[0].branch.as_deref(), Some("b"));
+            assert_eq!(
+                try_claim_on(forge, "b"),
+                Claim::Won {
+                    comment: 40,
+                    replaced: Some("old".to_string()),
+                }
+            );
+        };
+
+        let forge = abandoned();
+        forge.unreadable.set(Some(8));
+        assert!(claim(&forge, 7, "b", "thread", NOW, Host::Linux, "n").is_err());
+        forge.unreadable.set(None);
+        stays_abandoned(&forge);
+
+        let forge = abandoned();
+        *forge.interfere.borrow_mut() = Some(rival_at(1, 900, OWNER));
+        assert!(matches!(try_claim_on(&forge, "b"), Claim::Lost(_)));
+        forge.issues.borrow_mut()[1].comments.clear();
+        stays_abandoned(&forge);
     }
 
     #[test]

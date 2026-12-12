@@ -22,6 +22,15 @@ search to load any T3 Code tool below that isn't already available.
    proof, except for proof from a Mac, as Proof in AGENTS.md says. Follow the
    loop in AGENTS.md from there.
 
+   On Linux, commit and push before you run `cargo xtask gate --sandbox`, or a
+   focused test run with `cargo xtask run --sandbox <command>`, because a
+   sandbox tests only the commit at `HEAD` and refuses a worktree with
+   uncommitted changes or an unpushed `HEAD`. Neither takes a place on the
+   Linux machine, and both fall back there when no sandbox can run the check.
+   A gate in a sandbox is your own check before you open a PR, never proof for
+   `merge` or `prepare`, which still prove the PR on the Linux machine. When
+   your PR's proof ran in a sandbox, say so in the PR body.
+
    If the change touches `harness/journey/`, run `cargo xtask journey
    <step>` for each step whose script it changes, before the review. It
    runs the step and the steps it needs, and exits 1 unless the step
@@ -29,11 +38,11 @@ search to load any T3 Code tool below that isn't already available.
    needs one that does, is skipped and exits 1, and the merge sequence skips
    it too, so go on.
 
-   A command under `cargo xtask run` that a bench has waited 5 minutes for
-   pauses until the bench ends, which takes about a minute. It prints `note:
-   pauses the command` on stderr, then `note: the command goes on`, and ends
-   as it would have. A pause isn't a failure, but a time limit inside the
-   command counts it.
+   A command under `cargo xtask run` on the Linux machine that a bench has
+   waited 5 minutes for pauses until the bench ends, which takes about a
+   minute. It prints `note: pauses the command` on stderr, then `note: the
+   command goes on`, and ends as it would have. A pause isn't a failure, but a
+   time limit inside the command counts it.
 4. For each status update, pipe the whole comment to `cargo xtask status
    <issue> --thread <id>`. Keep its format. It sets `Thread` and `Lease until`
    itself. If it exits 1, this thread no longer holds the issue, so stop and
@@ -148,9 +157,10 @@ search to load any T3 Code tool below that isn't already available.
 
 6. Open the PR and link it with T3 Code's `link_pull_request` tool.
    `xtask/gate` is the only check, and no bot reviews this repository, so don't
-   wait for either. If `cargo xtask gate` said that the spec count is level,
-   and neither the journey nor a budget rises, add a `Hill: none, <reason>`
-   line to the PR body before you run `merge` or `prepare`.
+   wait for either. If `cargo xtask gate --sandbox` said that the spec count
+   is level, and neither the journey nor a budget rises, add a
+   `Hill: none, <reason>` line to the PR body before you run `merge` or
+   `prepare`.
 
    If the change needs an action that only the owner may take, file its
    `action-needed` issue now, and follow Owner actions in AGENTS.md for the

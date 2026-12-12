@@ -44,10 +44,11 @@ Worker targets:
    `["preparing", "queued", "starting", "running", "waiting"]` (paging with
    `cursor` while `nextCursor` isn't null), then call `t3_thread_read` with
    `limit` set to `1` on each returned thread other than `currentThreadId` to
-   read `thread.worktreePath` and `thread.branch`. Skip any entry with
-   `worktree` set whose `worktree` matches an active thread's `worktreePath`
-   or whose `branch` matches an active thread's `branch`. If no entries
-   remain, report the skipped entries and stop.
+   read `thread.worktreePath` and `thread.branch`. If either call fails, skip
+   every entry with `worktree` set and report the error. Otherwise skip any
+   entry with `worktree` set whose `worktree` matches an active thread's
+   `worktreePath` or whose `branch` matches an active thread's `branch`. If no
+   entries remain, report the skipped entries and stop.
 
    For each remaining entry, call T3 Code's `t3_thread_launch` tool with only
    the fields below. Leaving out the others makes the thread inherit this

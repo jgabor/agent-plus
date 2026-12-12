@@ -1253,7 +1253,8 @@ worker when one is available: a worker reads `inheritedProviderInstanceId`
 from `orchestrator_capabilities` and follows the reviewer chain for its
 provider in `harness/tasks/worker.md` (an Antigravity worker tries
 `claudeAgent`, then the other Antigravity provider with `claude-opus-5-5` and
-then `gemini-4-neon`; a `claudeAgent` worker tries `antigravity_jg`, then
+then `gemini-4-neon`, then its own Antigravity provider with `claude-opus-5-5`
+and then `gemini-4-neon`; a `claudeAgent` worker tries `antigravity_jg`, then
 `antigravity`, then `claudeAgent`). Before it asks a reviewer, a worker on
 Linux checks that target's harness, profile, and scope with `to11y
 rate_limit_status`, as the dispatcher does, and skips it while it is confirmed

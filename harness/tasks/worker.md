@@ -51,8 +51,9 @@ search to load any T3 Code tool below that isn't already available.
    `to11y` profile `t3-4ffd12`, and `antigravity` uses `t3-ac0a3d`.
 
    If `inheritedProviderInstanceId` is `antigravity_jg` or `antigravity`, let
-   `<other_provider>` be the other of those two providers and `<other_profile>`
-   be its `to11y` profile:
+   `<own_provider>` and `<own_profile>` be this worker's provider and `to11y`
+   profile, and let `<other_provider>` and `<other_profile>` be the other of
+   those two providers and its `to11y` profile:
 
    1. Claude Code, `to11y --harness claude-code`, scope `all`:
 
@@ -74,6 +75,22 @@ search to load any T3 Code tool below that isn't already available.
 
       ```json
       {"providerInstanceId": "<other_provider>", "model": "gemini-4-neon",
+       "options": {"thought_level": "high"}}
+      ```
+
+   4. Your own Antigravity provider, `to11y --harness antigravity --profile
+      <own_profile>`, scope `claude-and-gpt`:
+
+      ```json
+      {"providerInstanceId": "<own_provider>", "model": "claude-opus-5-5",
+       "options": {"thought_level": "high"}}
+      ```
+
+   5. Your own Antigravity provider, `to11y --harness antigravity --profile
+      <own_profile>`, scope `gemini`:
+
+      ```json
+      {"providerInstanceId": "<own_provider>", "model": "gemini-4-neon",
        "options": {"thought_level": "high"}}
       ```
 

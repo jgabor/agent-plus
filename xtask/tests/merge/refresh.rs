@@ -2157,3 +2157,46 @@ fn a_refresh_proves_and_squashes_an_armed_revert_pr_behind_main() {
     repo.origin(&["cat-file", "-e", &format!("{main}:harness/ledger/8.toml")]);
     repo.origin(&["cat-file", "-e", &format!("{main}:harness/ledger/7.toml")]);
 }
+
+/// GitHub's combined status can still show an older `pending` a moment after
+/// `prepare` posts a failure. The refresh reads again, so it keeps the reason
+/// `prepare` gave, posts no `Not proven`, and proves nothing on `main`.
+#[test]
+fn a_refresh_keeps_a_failed_prepares_reason_when_github_status_lags() {
+    let repo = Repo::new("refresh-status-lags");
+    repo.prepared(BRANCH, 7, "");
+    // It conflicts with `main`, so `prepare` fails it in words.
+    repo.change_branch("crates/demo/src/lib.rs", "pub fn g() {}\n");
+    repo.advance_main("crates/demo/src/lib.rs", "pub fn h() {}\n");
+    let head = repo.head();
+    repo.set_open_prs(&[listed(9, BRANCH, &head, 7, false)]);
+    repo.set_land_needed(&[7]);
+    // The branch is behind `main`, so the first `/commits/` read comes right
+    // after `prepare` fails. Give it the older `pending` once.
+    let lagging = r#"printf '{"statuses":[{"context":"xtask/gate","state":"pending","description":"Queued, next"}]}\n'; exit 0"#;
+
+    let output = repo.refresh_running("/commits/", lagging);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(repo.bin.join("ran").exists());
+    let out = stdout(&output);
+    assert!(!out.contains("proving `main`"), "{out}");
+    let summary = summed_up(&out);
+    assert!(
+        summary.contains(&format!("| #9 | not proven | {NO_REBASE} | ")),
+        "{summary}"
+    );
+    let calls = repo.calls();
+    assert!(!calls.contains("Not proven"), "{calls}");
+    assert_eq!(last_post(&repo), format!("failure {NO_REBASE}"));
+    assert!(calls.contains(&unlabeled(9)), "{calls}");
+    assert!(calls.contains(&unlabeled(7)), "{calls}");
+    let comments = repo.pr_comments();
+    assert!(comments.contains(NO_REBASE), "{comments}");
+    assert!(!comments.contains("Not proven"), "{comments}");
+}

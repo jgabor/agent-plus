@@ -129,7 +129,11 @@ pub fn run() -> Result<Verdict, Problem> {
                 None => unread = true,
             }
         }
-        let result = gh.described_status(&head, merge::GATE);
+        let result = if stale {
+            read_result(&gh, &head)
+        } else {
+            gh.described_status(&head, merge::GATE)
+        };
         unread |= result.is_err();
         if let Ok(Some((state, said))) = &result {
             row.said.clone_from(said);
@@ -366,6 +370,42 @@ fn hand_back(
 }
 
 const NOT_PROVEN: &str = "Not proven";
+/// How long `refresh` waits before reading a lagging commit status again.
+const STATUS_AGAIN: Duration = Duration::from_secs(2);
+/// How many extra reads `refresh` makes while GitHub's status still lags.
+const STATUS_RETRIES: usize = 3;
+
+/// Reads `xtask/gate` on `head` right after `prepare` ran. GitHub's combined
+/// status can still show an older `pending` or no status for a moment after
+/// `prepare` posts, so this tries again until it sees `success`, `failure`, or
+/// an error.
+fn read_result(gh: &Gh, head: &str) -> Result<Option<(String, String)>, Problem> {
+    read_result_with(
+        || gh.described_status(head, merge::GATE),
+        |delay| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "GitHub's combined status can lag a moment behind a post, so the next read waits that moment"
+            )]
+            thread::sleep(delay);
+        },
+    )
+}
+
+fn read_result_with(
+    mut read: impl FnMut() -> Result<Option<(String, String)>, Problem>,
+    mut wait: impl FnMut(Duration),
+) -> Result<Option<(String, String)>, Problem> {
+    let mut result = read()?;
+    for _ in 0..STATUS_RETRIES {
+        if matches!(&result, Some((state, _)) if state == "success" || state == "failure") {
+            return Ok(result);
+        }
+        wait(STATUS_AGAIN);
+        result = read()?;
+    }
+    Ok(result)
+}
 
 /// Whether a fault of this machine or of `main` could have failed the proof,
 /// by what `xtask/gate` says: a check failed, an error or the timeout stopped
@@ -561,8 +601,12 @@ fn prepare(root: &Path, number: u64, turn: &Hold) -> Result<bool, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOT_PROVEN, Row, machine_could_cause, queued, summary, took};
-    use crate::merge;
+    use super::{
+        NOT_PROVEN, Row, STATUS_AGAIN, STATUS_RETRIES, machine_could_cause, queued,
+        read_result_with, summary, took,
+    };
+    use crate::{Problem, merge};
+    use std::collections::VecDeque;
     use std::time::Duration;
 
     #[test]
@@ -610,5 +654,63 @@ mod tests {
             took: None,
         };
         assert!(summary(&[row]).ends_with("\n| #3 | not proven | a \\| b c | |\n"));
+    }
+
+    #[test]
+    fn a_lagging_status_is_read_again_until_a_final_state_arrives() {
+        let mut answers = VecDeque::from([
+            Ok(Some(("pending".to_string(), "Queued, next".to_string()))),
+            Ok(None),
+            Ok(Some(("failure".to_string(), "no rebase".to_string()))),
+        ]);
+        let mut waits = Vec::new();
+        let result = read_result_with(|| answers.pop_front().unwrap(), |delay| waits.push(delay));
+        assert_eq!(
+            result.unwrap(),
+            Some(("failure".to_string(), "no rebase".to_string()))
+        );
+        assert_eq!(waits, [STATUS_AGAIN, STATUS_AGAIN]);
+    }
+
+    #[test]
+    fn a_final_status_or_error_is_not_retried() {
+        let mut waits = 0;
+        let result = read_result_with(
+            || Ok(Some(("success".to_string(), "green".to_string()))),
+            |_| waits += 1,
+        );
+        assert_eq!(
+            result.unwrap(),
+            Some(("success".to_string(), "green".to_string()))
+        );
+        assert_eq!(waits, 0);
+
+        let mut answers = VecDeque::from([
+            Ok(Some(("pending".to_string(), "Queued, next".to_string()))),
+            Err(Problem("no status".to_string())),
+        ]);
+        let mut waits = 0;
+        let result = read_result_with(|| answers.pop_front().unwrap(), |_| waits += 1);
+        assert_eq!(result.unwrap_err().0, "no status");
+        assert_eq!(waits, 1);
+    }
+
+    #[test]
+    fn a_status_that_stays_pending_stops_after_the_retries() {
+        let mut reads = 0;
+        let mut waits = 0;
+        let result = read_result_with(
+            || {
+                reads += 1;
+                Ok(Some(("pending".to_string(), "Queued, next".to_string())))
+            },
+            |_| waits += 1,
+        );
+        assert_eq!(
+            result.unwrap(),
+            Some(("pending".to_string(), "Queued, next".to_string()))
+        );
+        assert_eq!(reads, STATUS_RETRIES + 1);
+        assert_eq!(waits, STATUS_RETRIES);
     }
 }

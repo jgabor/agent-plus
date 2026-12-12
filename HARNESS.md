@@ -1662,9 +1662,13 @@ the queue, and the `prepare` that it runs leads none.
    `success`, as the [merge sequence](#merge-sequence) does. The PR has the new
    comment, and the owner approves it by arming the PR again.
 5. Try every PR, and exit 1 if any failed. A failed `prepare` posts `failure`
-   and says why. If it ended with neither a `success` nor a `failure` on the
-   PR's head, as when it was killed, `refresh` posts `failure` as `Not
-   proven`. It posts nothing if it can't read the head's status.
+   and says why. GitHub's combined status can still show an older `pending` or
+   no status for a moment after `prepare` posts, so when the first read after
+   `prepare` sees neither `success` nor `failure`, `refresh` reads again up to
+   three times, waiting two seconds between reads. If it still sees neither a
+   `success` nor a `failure` on the PR's head, as when `prepare` was killed,
+   `refresh` posts `failure` as `Not proven`. It posts nothing if it can't read
+   the head's status.
 6. A proof that failed only because `main` moved keeps `land-needed`, and the
    next run proves it again. So does a proof that passed and was then stopped,
    as by a GitHub call that failed twice, which `refresh` doesn't take as the

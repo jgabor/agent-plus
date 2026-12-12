@@ -237,6 +237,16 @@ fn a_request_with_no_host_of_its_own_is_refused() {
     // HTTP/2 with prior knowledge, whose names are in frames.
     refused(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
     refused(b"GET / HTTP/1.1 \r\nHost: host.ap.internal\r\n\r\n");
+    // HTTP/0.9, which has no version or headers.
+    refused(b"GET http://example.com/\r\n");
+    refused(b"GET /\r\n");
+    refused(b"GET  /x \r\n");
+    refused(b"GET /\n");
+    refused(b" GET /\r\n");
+    refused(b"\r\nGET /\r\n");
+    refused(b"GET\t/\r\n");
+    refused(b"GET\x0b/\r\n");
+    refused(b"GET /\r\nHost: host.ap.internal\r\n\r\n");
 }
 
 #[test]
@@ -299,6 +309,9 @@ fn traffic_that_is_neither_tls_nor_http_passes() {
     passes(b"SSH-2.0-OpenSSH_9.9\r\n\x00\x00\x01\x00");
     passes(b"EHLO example.com\r\nMAIL FROM:<a@example.com>\r\n");
     passes(b"ping\n");
+    passes(b"GET\r\n");
+    passes(b"GET \r\n");
+    passes(b"get mykey\r\n");
     passes(b"\x00\x01\x02");
 }
 

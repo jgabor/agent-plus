@@ -90,7 +90,8 @@
 //! before any `--`, it speaks ACP itself, as [`session`] says, and with
 //! Claude Code's `--input-format stream-json`, it speaks Claude Code's
 //! `stream-json`, as [`stream`] says. Of the variables, only
-//! `FAKE_HARNESS_IGNORE_TERM` and `FAKE_HARNESS_WAIT` steer it there.
+//! `FAKE_HARNESS_IGNORE_TERM`, `FAKE_HARNESS_WAIT`, `FAKE_HARNESS_MODEL_FILE`,
+//! and `FAKE_HARNESS_MODEL` steer it there.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -182,6 +183,18 @@ enum Structured {
     Acp,
     /// Claude Code's `--input-format stream-json`.
     StreamJson,
+}
+
+/// The model a session reports, if configured: the contents of
+/// `FAKE_HARNESS_MODEL_FILE` (with one trailing newline stripped, so internal
+/// newlines and spaces stay intact), or else `FAKE_HARNESS_MODEL`.
+pub(crate) fn reported_model() -> Option<String> {
+    if let Some(path) = env::var_os("FAKE_HARNESS_MODEL_FILE") {
+        let text = fs::read_to_string(path).ok()?;
+        let model = text.strip_suffix('\n').unwrap_or(&text);
+        return Some(model.to_owned());
+    }
+    env::var("FAKE_HARNESS_MODEL").ok()
 }
 
 /// The structured mode that `arguments` start the harness it stands in for

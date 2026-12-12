@@ -2317,3 +2317,34 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         );
     }
 }
+
+// spec(AGENT): how the harness reports the model it uses (see [MODEL](#model))
+#[test]
+fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
+    use guest::protocol::Driver;
+    use guest::session::{self, Out};
+
+    // Claude Code's adapter selects the Claude driver, which reports the model
+    // from the first `system/init` event.
+    let claude_driver = ap::adapter::driver(agentfile::Harness::Claude);
+    assert_eq!(claude_driver, Driver::Claude);
+    let (mut claude, _) = session::start(claude_driver, "/work");
+    let out = claude.harness_output(
+        b"{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\"}\n",
+    );
+    assert_eq!(out, [Out::Model("claude-opus-5-5".to_owned())]);
+
+    // Codex's adapter selects the Codex driver, which reports the model from
+    // the result of `thread/start`.
+    let codex_driver = ap::adapter::driver(agentfile::Harness::Codex);
+    assert_eq!(codex_driver, Driver::Codex);
+    let (mut codex, _) = session::start(codex_driver, "/work");
+    let _ = codex.harness_output(b"{\"id\":0,\"result\":{\"userAgent\":\"ap\"}}\n");
+    let out = codex.harness_output(
+        b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"thr_1\"},\"model\":\"gpt-5.5\"}}\n",
+    );
+    assert!(
+        out.contains(&Out::Model("gpt-5.5".to_owned())),
+        "expected Out::Model from Codex thread/start, got {out:?}"
+    );
+}

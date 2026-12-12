@@ -39,9 +39,19 @@ Worker targets:
 3. Run `cargo xtask next`, which prints a JSON array. It names only the
    issues that start on this machine. If it exits with an error, report the
    error and stop. If the array is empty, say so and stop.
-4. For each entry, call T3 Code's `t3_thread_launch` tool with only the fields
-   below. Leaving out the others makes the thread inherit this project and
-   this runtime mode.
+4. If any entry has `worktree` set, inspect this project's active T3 Code
+   threads once before launching: call `t3_thread_list` with `statuses` set to
+   `["preparing", "queued", "starting", "running", "waiting"]` (paging with
+   `cursor` while `nextCursor` isn't null), then call `t3_thread_read` with
+   `limit` set to `1` on each returned thread other than `currentThreadId` to
+   read `thread.worktreePath` and `thread.branch`. Skip any entry with
+   `worktree` set whose `worktree` matches an active thread's `worktreePath`
+   or whose `branch` matches an active thread's `branch`. If no entries
+   remain, report the skipped entries and stop.
+
+   For each remaining entry, call T3 Code's `t3_thread_launch` tool with only
+   the fields below. Leaving out the others makes the thread inherit this
+   project and this runtime mode.
 
    `title` is `Issue <issue>`.
 
@@ -78,10 +88,8 @@ Worker targets:
    If `t3_thread_launch` fails on the chosen target, try the next unblocked
    target in that order before reporting an error for the entry.
 
-   `workspaceStrategy` depends on the entry. If `worktree` is set, run `git
-   worktree remove <worktree>`, which refuses a worktree with changes. If it
-   succeeds, go on as if `worktree` were null, so that the new worker has a
-   directory of its own. If it refuses:
+   `workspaceStrategy` depends on the entry. If `worktree` is set, never run
+   `git worktree remove` on it; reuse it as it is:
 
    ```json
    {"type": "existing_worktree", "worktreePath": "<worktree>"}
@@ -117,7 +125,7 @@ Worker targets:
    If you used the last `workspaceStrategy` above, add the sentence
    `This checkout is new.` to the message.
 
-5. List the threads you launched, then stop.
+5. List the threads you launched and any entries you skipped, then stop.
 
-Launch each entry once. A worker that loses a claim race exits by itself, so
-never check on a worker or wait for one.
+Launch each remaining entry once. A worker that loses a claim race exits by
+itself, so never check on a launched worker or wait for one.

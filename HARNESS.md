@@ -1022,9 +1022,11 @@ Runs every dispatch period.
 2. Stop if every worker target is confirmed blocked by a usage limit.
 3. Run `cargo xtask next`.
 4. For each entry, start one worker with a brief naming the issue: in a new
-   worktree on its `branch`, or from `origin/main` if it has none. A clean
-   `worktree` is removed first. One with changes is reused as it is. Workers
-   run `gemini-4-neon` at `high`, balanced across `antigravity_jg` and
+   worktree on its `branch`, or from `origin/main` if it has none. When
+   `worktree` is set, the dispatcher never removes it: it skips the entry if
+   an active T3 Code thread already holds that worktree or branch, and
+   otherwise reuses the existing worktree as it is. Workers run
+   `gemini-4-neon` at `high`, balanced across `antigravity_jg` and
    `antigravity` at a 5:1 ratio (`issue % 6 == 0` uses `antigravity`, and all
    others use `antigravity_jg`), falling back to the other Antigravity
    provider and then `claudeAgent` (`claude-opus-5-5` at `xhigh`).

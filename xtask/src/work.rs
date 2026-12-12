@@ -1088,7 +1088,7 @@ mod tests {
                     .borrow_mut()
                     .iter_mut()
                     .find(|issue| issue.number == number)
-                    && !issue.labels.iter().any(|have| have == label)
+                    && !super::has(issue, label)
                 {
                     issue.labels.push(label.to_string());
                 }

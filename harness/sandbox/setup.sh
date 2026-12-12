@@ -17,10 +17,11 @@
 set -eu
 
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
-# git agree with. This PPA has git's newest stable release.
+# git agree with. This PPA has git's newest stable release. The gate also
+# checks tracked shell scripts with shellcheck.
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \
-  apt-get install --yes --no-install-recommends git
+  apt-get install --yes --no-install-recommends git shellcheck
 
 # Opens KVM to the user, for the VMM.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |

@@ -1,0 +1,18 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+# Codex reports the session's model in the result of thread/start.
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+  model: gpt-5.5
+# Later model switches and duplicate responses are ignored.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Hi"}]}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Hi","text_elements":[]}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"model/rerouted","params":{"threadId":"thr_1","turnId":"turn_1","fromModel":"gpt-5.5","toModel":"gpt-5.5-mini","reason":"highRiskCyberActivity"}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","model":"gpt-5.5-mini","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5-mini","cwd":"/work","approvalPolicy":"on-request"}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+host>
+  end

@@ -6,9 +6,11 @@
 //! The driver sends `initialize`, then `initialized` and `thread/start` for
 //! a thread in the session's working directory, which runs hooks without
 //! asking you to trust them, as the adapter's other runs of Codex do. The
-//! adapter gives the app server everything else on its command line. What
-//! the host sends waits until the thread has started. If it can't start,
-//! the session fails, and nothing more passes either way.
+//! adapter gives the app server everything else on its command line. The
+//! result of `thread/start` reports the session's model once, and later model
+//! changes are ignored. What the host sends waits until the thread has
+//! started. If it can't start, the session fails, and nothing more passes
+//! either way.
 //!
 //! Each of the host's prompts starts a turn with `turn/start`, once the turn
 //! before it has ended with `turn/completed`, because a `turn/start` during
@@ -343,18 +345,21 @@ impl Codex {
                 }
                 Err(why) => self.fail(format!("Codex refused initialize: {why}")),
             },
-            (Stage::Starting, THREAD_START) => {
-                let thread =
-                    result.map(|result| result.get("thread").and_then(|t| string(t, "id")));
-                match thread {
-                    Ok(Some(thread)) => {
+            (Stage::Starting, THREAD_START) => match result {
+                Ok(result) => match result.get("thread").and_then(|t| string(t, "id")) {
+                    Some(thread) => {
                         self.stage = Stage::Open(thread.to_owned());
-                        self.next_turn()
+                        let mut sent: Vec<Out> = string(result, "model")
+                            .map(|model| Out::Model(model.to_owned()))
+                            .into_iter()
+                            .collect();
+                        sent.extend(self.next_turn());
+                        sent
                     }
-                    Ok(None) => self.fail("Codex's answer to thread/start names no thread".into()),
-                    Err(why) => self.fail(format!("Codex couldn't start a thread: {why}")),
-                }
-            }
+                    None => self.fail("Codex's answer to thread/start names no thread".into()),
+                },
+                Err(why) => self.fail(format!("Codex couldn't start a thread: {why}")),
+            },
             (Stage::Open(_), id) if self.turn.as_ref().is_some_and(|t| t.request == id) => {
                 match result {
                     Ok(started) => {

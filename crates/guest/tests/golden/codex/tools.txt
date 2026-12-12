@@ -3,6 +3,7 @@ codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.
   to codex: {"method":"initialized"}
   to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
 codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+  model: gpt-5.5
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Look around"}]}}
   to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Look around","text_elements":[]}]}}
 codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}

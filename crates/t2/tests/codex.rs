@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -21,6 +21,7 @@ use agentfile::{Effort, Mode};
 use ap::adapter::Taking;
 use guest::protocol::Driver;
 use guest::session::{Drive, Out};
+use t1::client::{Client, at};
 use t1::started::Started;
 
 mod common;
@@ -999,6 +1000,65 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
         panic!("{second:?}");
     };
     assert_eq!(updated(said), done, "{second:?}");
+}
+
+// spec(AGENT): | `codex` | The `model` in the result of `thread/start` |
+#[test]
+fn codex_session_records_its_model_in_the_lockfile() {
+    let scratch = Scratch::new("codex-session-model");
+    let pin = pin("codex");
+    scratch.build(
+        "codex",
+        &format!("AGENT codex:{}\nOS minimal\nNETWORK -\n", pin.version),
+        &pin.lock,
+    );
+    let lockfile = scratch.root.join("codex/Agentfile.lock");
+    let before = fs::read_to_string(&lockfile).unwrap();
+    assert!(!before.contains("MODEL "), "{before}");
+
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let (errors, write_errors) = io::pipe().unwrap();
+    let mut acp = scratch.ap_command(&["acp", "codex"]);
+    acp.stderr(write_errors);
+    let mut client = Client::start(&mut acp);
+    drop(acp);
+    let (lines, received) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(errors).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+
+    let session = client.new_session("codex", &project);
+    let prefix = format!("ap: run {session} recorded model ");
+    let mut seen = Vec::new();
+    let recorded = loop {
+        let line = received
+            .recv_timeout(ANSWERS_WITHIN)
+            .unwrap_or_else(|error| panic!("no model recorded ({error}): {seen:?}"));
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            break rest.to_owned();
+        }
+        seen.push(line);
+    };
+    let (model, _) = recorded
+        .split_once(" in ")
+        .unwrap_or_else(|| panic!("{recorded}"));
+    let answers = app_server(&scratch, &session, Mode::Auto, &[("thread/start", "{}")]);
+    let parsed = extensions::json::parse(&answers[0]).unwrap_or_else(|| panic!("{answers:?}"));
+    let expected = at(&parsed, &["result", "model"]).unwrap_or_else(|| panic!("{answers:?}"));
+    assert_eq!(model, expected);
+
+    client.hang_up();
+    drop(received);
+    let _ = reader.join();
+
+    let after = fs::read_to_string(&lockfile).unwrap();
+    assert_eq!(after, format!("{before}MODEL - {model}\n"));
+    assert!(!model.is_empty() && model != "-", "{model:?}");
 }
 
 /// Codex's driver in this process, as a session's host: real Codex, whose

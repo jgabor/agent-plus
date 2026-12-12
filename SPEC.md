@@ -758,7 +758,7 @@ What it reads:
 - It reads a host path outside the build context only when the Agentfile's
   stored approval covers it, and a source that needs your git credentials
   only when that approval covers them.
-- It reads each file only up to a fixed size.
+- It reads each file only up to a fixed size. The size is 1 MiB.
 - A `SYSTEM` file past that size gets one finding of `system-size`, which
   says that the file is past the size, and no other rule reads the `SYSTEM`
   text.
@@ -804,6 +804,10 @@ Its rules:
 - `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body
   of each skill that the harness takes, because those can be in one context
   together.
+- For `duplicate-text`, a paragraph is a run of lines that aren't blank, and
+  a word is a run of characters between whitespace. Two paragraphs are the
+  same when they have the same words in the same order, however their lines
+  wrap.
 - A line is negative when its first words are `never`, `do not`, `don't`,
   or `must not`. A negative line contradicts another line when the rest of it
   is that line, or that line without a leading `always`, `must`, or `do`.

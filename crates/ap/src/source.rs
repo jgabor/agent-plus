@@ -635,6 +635,9 @@ pub struct Skills {
     found: Vec<(String, Id)>,
     /// The name of each skill the harness lists inside them.
     inner: Vec<String>,
+    /// The name of each skill, those inside the others last, with as much
+    /// of its `SKILL.md` as `ap lint` reads.
+    texts: Vec<(String, Vec<u8>)>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
     /// The harness's skills directory, where the layer puts them.
@@ -715,6 +718,15 @@ impl Skills {
             return Err(too_many());
         }
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
+        // What `ap lint` reads of each `SKILL.md` the skills are found by,
+        // by its path.
+        let read_mds = std::cell::RefCell::new(BTreeMap::new());
+        let read_md = |path: &str, id: &Id| -> io::Result<io::Cursor<Vec<u8>>> {
+            let data = blob(&repository, id)?;
+            let head = lint::head(&data).to_vec();
+            read_mds.borrow_mut().insert(path.to_string(), head);
+            Ok(io::Cursor::new(data))
+        };
         let at = |path: &str| match subdirectory {
             "" => path.to_string(),
             subdirectory => format!("{subdirectory}/{path}"),
@@ -723,16 +735,13 @@ impl Skills {
             extensions::skill::find(root, files.keys().map(String::as_str), &asked, |path| {
                 match files.get(path) {
                     Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
-                    Some((_, id, _)) => blob(&repository, id).map(io::Cursor::new),
+                    Some((_, id, _)) => read_md(path, id),
                     None => Err(io::ErrorKind::NotFound.into()),
                 }
             });
         let shown = commit.to_string();
         let mut found = crate::add::read_skills(found, &shown, at)?;
-        let tree = |directory: &str| match directory {
-            "" => files[SKILL_MD].2,
-            directory => files[&format!("{directory}/{SKILL_MD}")].2,
-        };
+        let tree = |directory: &str| files[&extensions::skill::skill_md(directory)].2;
         let installed = found.len();
         if nested {
             // Codex lists each one as a skill, so each counts toward
@@ -759,12 +768,19 @@ impl Skills {
             for (skill, listed) in &inner {
                 let paths = listed.keys().map(String::as_str);
                 let one = extensions::skill::codex_find(root, paths, skill, 1, |path| {
-                    blob(&repository, &listed[path]).map(io::Cursor::new)
+                    read_md(path, &listed[path])
                 });
                 found.extend(crate::add::read_skills(one, &shown, at)?);
             }
         }
         crate::add::one_name_each(&found, &shown)?;
+        let mut read_mds = read_mds.into_inner();
+        let texts = (found.iter())
+            .filter_map(|one| {
+                let text = read_mds.remove(&extensions::skill::skill_md(&one.directory))?;
+                Some((one.name.clone(), text))
+            })
+            .collect();
         let inner = (found.split_off(installed).into_iter())
             .map(|one| one.name)
             .collect();
@@ -787,6 +803,7 @@ impl Skills {
             repository: remote.repository.clone(),
             found,
             inner,
+            texts,
             fetched: fetched.to_path_buf(),
             skills: skills.to_string(),
             key: key(fields),
@@ -796,6 +813,12 @@ impl Skills {
     /// The layer's key.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The name of each skill, those inside the others last, with as much
+    /// of its `SKILL.md` as `ap lint` reads.
+    pub fn texts(&self) -> &[(String, Vec<u8>)] {
+        &self.texts
     }
 
     /// The name of each skill it installs, in the order of their

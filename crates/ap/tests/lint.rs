@@ -1,0 +1,769 @@
+//! `ap lint`, from SPEC.md's `ap lint` section: how it prints what it
+//! finds, what it reads and what it can't, and the rules `system-size`,
+//! `skill-size`, and `duplicate-text`. The rules' own checks are the `lint`
+//! crate's. Each test runs the real `ap` with a home of its own, a `PATH`
+//! that holds nothing, and no VM.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::str::FromStr;
+
+/// The most bytes of a file that `ap lint` reads.
+const MAX_FILE: usize = 1 << 20;
+
+/// A test's own directory: a home, an empty directory that is the `PATH`,
+/// and the agent's directory, `agent`.
+struct Scratch {
+    root: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("lint")
+            .join(name);
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["home", "bin", "agent"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        Scratch {
+            root: root.canonicalize().unwrap(),
+        }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    fn agent(&self) -> PathBuf {
+        self.root.join("agent")
+    }
+
+    /// Writes each file in `files`, by its path in the agent's directory.
+    fn write(&self, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let path = self.agent().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    /// `ap` with `args`, in `dir`, with only `HOME` and a `PATH` that holds
+    /// nothing in its environment, and nothing on its standard input.
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ap"));
+        command
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .env("HOME", self.home())
+            .env("PATH", self.root.join("bin"))
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn ap_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.command(dir, args).output().unwrap()
+    }
+
+    /// `ap` with `args`, in the agent's directory.
+    fn ap(&self, args: &[&str]) -> Output {
+        self.ap_in(&self.agent(), args)
+    }
+
+    /// Where the store keeps what you approved.
+    fn approvals(&self) -> store::Approvals {
+        store::Approvals::new(self.home().join(".local/share/ap"))
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The lines `output` printed on standard error.
+fn lines(output: &Output) -> Vec<String> {
+    stderr(output).lines().map(str::to_string).collect()
+}
+
+/// The lines `ap lint` printed, once it exited with `status` and printed
+/// nothing on standard output.
+fn printed(output: &Output, status: i32) -> Vec<String> {
+    assert_eq!(output.status.code(), Some(status), "{}", stderr(output));
+    assert!(output.stdout.is_empty(), "{output:?}");
+    lines(output)
+}
+
+/// `count` lines, each different, that start with `word`.
+fn numbered(word: &str, count: usize) -> String {
+    (1..=count).map(|n| format!("{word} {n}.\n")).collect()
+}
+
+/// A paragraph of `words` words on one line, none of them in a paragraph
+/// with another `seed`.
+fn paragraph(seed: &str, words: usize) -> String {
+    let words: Vec<String> = (1..=words).map(|n| format!("{seed}{n}")).collect();
+    words.join(" ")
+}
+
+/// A `SKILL.md` for the skill `name`, with `body` after its front matter,
+/// which takes 4 lines.
+fn skill_md(name: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: Does {name} things.\n---\n{body}")
+}
+
+/// `text`, filled out with `#` to `size` bytes.
+fn padded(mut text: String, size: usize) -> String {
+    text.push_str(&"#".repeat(size - text.len()));
+    text
+}
+
+/// Every file under `dir`, by its path, with its bytes, and every directory,
+/// with none.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                found.insert(path.clone(), None);
+                left.push(path);
+            } else if kind.is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                found.insert(path, Some(target.into_os_string().into_encoded_bytes()));
+            } else {
+                found.insert(path.clone(), Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found
+}
+
+/// Commits each of `versions` in turn to a new repository, each a list of
+/// files by path, and keeps the repository in the download cache under the
+/// home of `scratch` as `ap build` keeps a fetch of the first commit from
+/// `url`, with your git credentials if `credentials`. It returns the
+/// commits.
+fn cached(
+    scratch: &Scratch,
+    url: &str,
+    versions: &[&[(&str, &str)]],
+    credentials: bool,
+) -> Vec<String> {
+    let work = scratch
+        .root
+        .join("work")
+        .join(store::sha256(url.as_bytes()));
+    fs::create_dir_all(&work).unwrap();
+    common::repo::run(&work, &["init", "-q"]);
+    let mut commits = Vec::new();
+    for version in versions {
+        for (path, text) in *version {
+            let file = work.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        common::repo::run(&work, &["add", "."]);
+        common::repo::run(&work, &["commit", "-q", "-m", "version"]);
+        commits.push(common::repo::run(&work, &["rev-parse", "HEAD"]));
+    }
+    let mut name = commits[0].clone();
+    if credentials {
+        name = format!("{name}.{}", store::sha256(url.as_bytes()));
+    }
+    let cache = scratch.home().join(".cache/ap/git");
+    fs::create_dir_all(&cache).unwrap();
+    let work = work.to_str().unwrap();
+    common::repo::run(
+        &cache,
+        &["clone", "-q", "--bare", "--no-local", work, &name],
+    );
+    commits
+}
+
+// spec(ap lint): A finding is an error or a warning, on one line of standard error.
+// spec(ap lint): `<file>` is the Agentfile, as `ap fmt` shows its path.
+// spec(ap lint): | `system-size` | The `SYSTEM` text, as the adapter writes it, has more than 200 lines | [Claude Code's page on memory](https://code.claude.com/docs/en/memory): "target under 200 lines per CLAUDE.md file" |
+#[test]
+fn system_size_flags_a_system_text_of_more_than_200_lines_as_the_adapter_writes_it() {
+    let scratch = Scratch::new("system-size");
+    // The adapter joins the values with a blank line between each two, so
+    // 100, 1, and 99 lines make 202.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "agent claude\nSYSTEM ./a.md\nSYSTEM Be brief.\nSYSTEM ./b.md\n",
+        ),
+        ("a.md", &numbered("A", 100)),
+        ("b.md", &numbered("B", 99)),
+    ]);
+    let output = scratch.ap_in(&scratch.root, &["lint", "agent"]);
+    assert_eq!(
+        printed(&output, 0),
+        ["agent/Agentfile:2: warning: system-size: SYSTEM has 202 lines, over 200"]
+    );
+    // `ap fmt` shows the Agentfile by the same path.
+    let fmt = scratch.ap_in(&scratch.root, &["fmt", "--check", "agent"]);
+    assert_eq!(lines(&fmt), ["ap: agent/Agentfile isn't formatted"]);
+
+    // 200 lines are not too many.
+    scratch.write(&[("b.md", &numbered("B", 97))]);
+    let output = scratch.ap_in(&scratch.root, &["lint", "agent"]);
+    assert_eq!(printed(&output, 0), Vec::<String>::new());
+}
+
+// spec(ap lint): `<file>` is the Agentfile, as `ap fmt` shows its path.
+#[test]
+fn a_linked_agentfile_is_shown_by_the_path_that_fmt_shows() {
+    let scratch = Scratch::new("linked");
+    scratch.write(&[
+        ("real/Agentfile", "agent claude\nSYSTEM ./system.md\n"),
+        ("real/system.md", &numbered("Line", 201)),
+    ]);
+    std::os::unix::fs::symlink("real/Agentfile", scratch.agent().join("Agentfile")).unwrap();
+    let output = scratch.ap_in(&scratch.root, &["lint", "agent"]);
+    assert_eq!(
+        printed(&output, 0),
+        ["agent/Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200"]
+    );
+    let fmt = scratch.ap_in(&scratch.root, &["fmt", "--check", "agent"]);
+    assert_eq!(lines(&fmt), ["ap: agent/Agentfile isn't formatted"]);
+}
+
+/// With no place for the store, which holds the Agentfile's approval, it
+/// stops as `ap build` does.
+#[test]
+fn a_home_that_isnt_absolute_stops_lint_as_it_stops_build() {
+    let scratch = Scratch::new("relative-home");
+    scratch.write(&[("Agentfile", "AGENT claude\nSYSTEM Be brief.\n")]);
+    for command in ["lint", "build"] {
+        let output = scratch
+            .command(&scratch.agent(), &[command])
+            .env("HOME", "home")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            lines(&output),
+            ["ap: HOME isn't an absolute path, so there's no place for the store"]
+        );
+    }
+}
+
+// spec(ap lint): `dir` defaults to the current directory.
+#[test]
+fn lint_defaults_to_the_current_directory() {
+    let scratch = Scratch::new("current");
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nSYSTEM ./system.md\n"),
+        ("system.md", &numbered("Line", 201)),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        ["Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200"]
+    );
+}
+
+// spec(ap lint): | `skill-size` | A skill's `SKILL.md` has more than 500 lines | [The Agent Skills specification](https://agentskills.io/specification): "Keep your main `SKILL.md` under 500 lines" |
+// spec(ap lint): `<line>` is the line of the instruction that brought in what the finding is about.
+// spec(ap lint): It reads a local source from your disk.
+#[test]
+fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
+    let scratch = Scratch::new("skill-size");
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSYSTEM Be brief.\nSKILL ./skills\nPLUGIN ./tools\n",
+        ),
+        (
+            "skills/report/SKILL.md",
+            &skill_md("report", &numbered("R", 497)),
+        ),
+        (
+            "skills/notes/SKILL.md",
+            &skill_md("notes", &numbered("N", 496)),
+        ),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}\n",
+        ),
+        (
+            "tools/skills/deploy/SKILL.md",
+            &skill_md("deploy", &numbered("D", 497)),
+        ),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:3: warning: skill-size: skill report has 501 lines, over 500",
+            "Agentfile:4: warning: skill-size: skill deploy has 501 lines, over 500",
+        ]
+    );
+}
+
+// spec(ap lint): | `duplicate-text` | A paragraph of 20 words or more is twice in the `SYSTEM` text and the skills' bodies | Ours |
+// spec(ap lint): A finding about two things has the line of the later one, and its message names the other.
+// spec(ap lint): It also reads each skill's body.
+// spec(ap lint): A message holds names, line numbers, and counts, and never quotes a file's text.
+// spec(ap lint): For `duplicate-text`, a paragraph is a run of lines that aren't blank, and a word is a run of characters between whitespace.
+// spec(ap lint): Two paragraphs are the same when they have the same words in the same order, however their lines wrap.
+#[test]
+fn duplicate_text_flags_a_paragraph_of_20_words_twice() {
+    let scratch = Scratch::new("duplicate-text");
+    let twenty = paragraph("word", 20);
+    let wrapped = twenty.replacen(' ', "\n", 1).replacen(' ', "\u{a0}", 1);
+    let nineteen = paragraph("short", 19);
+    let changed = twenty.replace("word7", "other7");
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSYSTEM ./system.md\nSKILL ./skills\n",
+        ),
+        (
+            "system.md",
+            &format!("# Rules\n\n{wrapped}\n\n{nineteen}\n"),
+        ),
+        (
+            "skills/review/SKILL.md",
+            &skill_md("review", &format!("# Review\n\n{twenty}\n")),
+        ),
+        (
+            "skills/notes/SKILL.md",
+            &skill_md("notes", &format!("{nineteen}\n\n{changed}\n")),
+        ),
+    ]);
+    let output = scratch.ap(&["lint"]);
+    assert_eq!(
+        printed(&output, 0),
+        [
+            "Agentfile:3: warning: duplicate-text: line 7 of skill review repeats lines 3 to 4 of ./system.md"
+        ]
+    );
+    for seed in ["word", "short", "other"] {
+        assert!(!stderr(&output).contains(seed), "{output:?}");
+    }
+}
+
+// spec(ap lint): A rule's message names what its finding is about: the `SYSTEM` text, a skill, or lines of a file, such as a `SYSTEM` file.
+// spec(ap lint): Every finding of a rule is a warning, and its message starts with the rule's name and a colon.
+// spec(ap lint): Findings come in the order of their lines, then of their messages, so two runs print the same bytes.
+// spec(ap lint): With findings, it prints no summary.
+// spec(ap lint): Without `--cost`, it prints nothing on standard output.
+// spec(ap lint): `ap lint` exits 0 when it found no error, and 1 when it found one, so warnings alone leave it at 0.
+#[test]
+fn findings_come_by_line_then_message_and_warnings_alone_exit_0() {
+    let scratch = Scratch::new("order");
+    let twenty = paragraph("word", 20);
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSKILL ./skills\nSYSTEM ./system.md\n",
+        ),
+        (
+            "system.md",
+            &format!("{twenty}\n\n{}\n{twenty}\n", numbered("Line", 200)),
+        ),
+        (
+            "skills/zeta/SKILL.md",
+            &skill_md("zeta", &numbered("Z", 497)),
+        ),
+        (
+            "skills/alpha/SKILL.md",
+            &skill_md("alpha", &numbered("A", 497)),
+        ),
+    ]);
+    let first = scratch.ap(&["lint"]);
+    assert_eq!(
+        printed(&first, 0),
+        [
+            "Agentfile:2: warning: skill-size: skill alpha has 501 lines, over 500",
+            "Agentfile:2: warning: skill-size: skill zeta has 501 lines, over 500",
+            "Agentfile:3: warning: duplicate-text: line 204 of ./system.md repeats line 1",
+            "Agentfile:3: warning: system-size: SYSTEM has 204 lines, over 200",
+        ]
+    );
+    let second = scratch.ap(&["lint"]);
+    assert_eq!(first.stderr, second.stderr);
+}
+
+// spec(ap lint): `ap lint --strict` prints the same lines, and exits 1 when it printed any.
+// spec(ap lint): Like every warning, it makes `ap lint --strict` exit 1.
+// spec(ap lint): With no finding, `ap lint` prints nothing.
+#[test]
+fn strict_prints_the_same_lines_and_exits_1_when_it_printed_any() {
+    let scratch = Scratch::new("strict");
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nSYSTEM ./system.md\n"),
+        ("system.md", &numbered("Line", 201)),
+    ]);
+    let plain = scratch.ap(&["lint"]);
+    let strict = scratch.ap(&["lint", "--strict"]);
+    assert_eq!(printed(&plain, 0).len(), 1);
+    assert_eq!(printed(&strict, 1), printed(&plain, 0));
+
+    // A `not checked` warning alone fails it too.
+    scratch.write(&[(
+        "Agentfile",
+        "AGENT claude\nSKILL skillful/skills/alpha@main\n",
+    )]);
+    let unread = [
+        "Agentfile:2: warning: not checked: Agentfile.lock doesn't pin \
+         https://github.com/skillful/skills@main. Run `ap build` to fetch it",
+    ];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), unread);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), unread);
+
+    // With nothing to find, neither prints anything.
+    scratch.write(&[("Agentfile", "AGENT claude\nSYSTEM ./system.md\n")]);
+    scratch.write(&[("system.md", &numbered("Line", 200))]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["lint", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+}
+
+// spec(ap lint): A missing Agentfile, or one that `ap fmt` can't read because of an error in it, gets what `ap fmt` prints for it, and `ap lint` exits 1 without running a rule.
+#[test]
+fn a_missing_or_broken_agentfile_gets_what_fmt_prints_and_no_rule_runs() {
+    let scratch = Scratch::new("broken");
+    for args in [["lint"], ["fmt"]] {
+        let output = scratch.ap(&args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            lines(&output),
+            ["ap: no Agentfile in the current directory"]
+        );
+    }
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nSYSTEM ./system.md\nBOGUS x\n"),
+        ("system.md", &numbered("Line", 201)),
+    ]);
+    let lint = scratch.ap(&["lint"]);
+    let fmt = scratch.ap(&["fmt", "--check"]);
+    assert_eq!(fmt.status.code(), Some(1), "{fmt:?}");
+    assert_eq!(printed(&lint, 1), lines(&fmt));
+    assert!(!stderr(&lint).contains("system-size"), "{lint:?}");
+}
+
+// spec(ap lint): A warning reads `<file>:<line>: warning: <message>`, and an error about a line reads `<file>:<line>: <message>`, as `ap build` prints them.
+// spec(ap lint): It prints an error in the Agentfile as `ap fmt` prints it, and one in an extension's file, such as a `SKILL.md` that breaks its format, as `ap build` words it.
+// spec(ap lint): `ap lint` prints an error only when the error stops it from reading what a rule needs.
+// spec(ap lint): `ap lint` exits 0 when it found no error, and 1 when it found one, so warnings alone leave it at 0.
+#[test]
+fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
+    let scratch = Scratch::new("errors");
+    // A `REPO` with a local source fails `ap build`, but no rule reads it.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSYSTEM ./system.md\nSKILL ./broken\nREPO ./code\n",
+        ),
+        ("system.md", &numbered("Line", 201)),
+        ("broken/SKILL.md", "# No front matter\n"),
+        ("code/README.md", "code\n"),
+    ]);
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let built = lines(&build);
+    assert_eq!(built.len(), 2, "{built:?}");
+    assert!(built[0].starts_with("Agentfile:3: "), "{built:?}");
+    assert!(built[1].starts_with("Agentfile:4: "), "{built:?}");
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 1),
+        [
+            "Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200",
+            built[0].as_str(),
+        ]
+    );
+
+    // An error in the Agentfile is as `ap fmt` prints it.
+    scratch.write(&[("Agentfile", "AGENT claude\nSYSTEM\n")]);
+    let fmt = scratch.ap(&["fmt", "--check"]);
+    assert_eq!(fmt.status.code(), Some(1), "{fmt:?}");
+    assert!(stderr(&fmt).starts_with("Agentfile:2: "), "{fmt:?}");
+    assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&fmt));
+
+    // Two readers of the instructions find that two `REPO`s clone into one
+    // directory, and it prints that once, as `ap build` does.
+    scratch.write(&[(
+        "Agentfile",
+        "AGENT claude\nREPO https://localhost:1/a/tools\nREPO https://localhost:1/b/tools\n",
+    )]);
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    assert_eq!(lines(&build).len(), 1, "{build:?}");
+    assert_eq!(printed(&scratch.ap(&["lint"]), 1), lines(&build));
+}
+
+// spec(ap lint): `ap lint` prints none of `ap build`'s warnings, and no rule flags what `ap build` reports, such as a name used twice, or a component that the harness doesn't take.
+#[test]
+fn lint_prints_none_of_what_build_reports() {
+    let scratch = Scratch::new("build-reports");
+    // Claude Code doesn't take a skill named `synced`, and two lines bring
+    // in the skill `review`, whose body would otherwise repeat.
+    let body = format!("{}\n", paragraph("review", 20));
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSKILL ./kept\nSKILL ./one\nSKILL ./two\n",
+        ),
+        (
+            "kept/synced/SKILL.md",
+            &skill_md("synced", &numbered("S", 600)),
+        ),
+        ("one/review/SKILL.md", &skill_md("review", &body)),
+        ("two/review/SKILL.md", &skill_md("review", &body)),
+    ]);
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    assert!(
+        stderr(&build).contains("Agentfile:4: a skill named `review` comes from line 3 too"),
+        "{build:?}"
+    );
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    // Alone, the skill that Claude Code doesn't take is a warning of `ap
+    // build`'s, and not a rule's finding.
+    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./kept\n")]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+}
+
+// spec(ap lint): It reads a remote source at the commit that `Agentfile.lock` records, from the download cache, where `ap build` keeps what it fetched.
+// spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
+// spec(ap lint): A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't in the download cache, gets one.
+// spec(ap lint): A `not checked` warning names `ap build` when a build would supply what is missing.
+#[test]
+fn a_remote_source_is_read_from_the_download_cache_at_the_locked_commit() {
+    let scratch = Scratch::new("remote");
+    let long = skill_md("report", &numbered("R", 497));
+    let short = skill_md("report", "Report it.\n");
+    let url = "https://github.com/skillful/skills";
+    let commits = cached(
+        &scratch,
+        url,
+        &[
+            &[("report/SKILL.md", &long)],
+            &[("report/SKILL.md", &short)],
+        ],
+        false,
+    );
+    let gone = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSKILL skillful/skills/report@main\nSKILL skillful/other/x@main\n\
+             SKILL skillful/gone/y@main\n",
+        ),
+        (
+            "Agentfile.lock",
+            &format!(
+                "SOURCE {url} main refs/heads/main {}\n\
+                 SOURCE https://github.com/skillful/gone main refs/heads/main {gone}\n",
+                commits[0]
+            ),
+        ),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
+            "Agentfile:3: warning: not checked: Agentfile.lock doesn't pin \
+             https://github.com/skillful/other@main. Run `ap build` to fetch it"
+                .to_string(),
+            format!(
+                "Agentfile:4: warning: not checked: the download cache doesn't hold \
+                 https://github.com/skillful/gone at {gone}. Run `ap build` to fetch it"
+            ),
+        ]
+    );
+}
+
+// spec(ap lint): One thing gets one `not checked` warning, however many rules needed it.
+#[test]
+fn one_source_gets_one_not_checked_warning() {
+    let scratch = Scratch::new("once");
+    scratch.write(&[(
+        "Agentfile",
+        "AGENT claude\nSKILL skillful/skills/alpha@main\nSKILL skillful/skills/beta@main\n",
+    )]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: not checked: Agentfile.lock doesn't pin \
+             https://github.com/skillful/skills@main. Run `ap build` to fetch it"
+        ]
+    );
+}
+
+// spec(ap lint): It reads a host path outside the build context only when the Agentfile's stored approval covers it, and a source that needs your git credentials only when that approval covers them.
+// spec(ap lint): So does a host path, or a source that needs your git credentials, that the stored approval doesn't cover.
+#[test]
+fn outside_the_build_context_lint_reads_only_what_you_approved() {
+    let scratch = Scratch::new("approved");
+    let outside = scratch.root.join("outside.md");
+    fs::write(&outside, numbered("Line", 201)).unwrap();
+    let url = "https://github.com/skillful/private";
+    let long = skill_md("report", &numbered("R", 497));
+    let commits = cached(&scratch, url, &[&[("report/SKILL.md", &long)]], true);
+    let o = outside.display();
+    scratch.write(&[
+        (
+            "Agentfile",
+            &format!("AGENT claude\nSYSTEM {o}\nSKILL skillful/private/report@main\n"),
+        ),
+        (
+            "Agentfile.lock",
+            &format!(
+                "SOURCE {url} main refs/heads/main {} credentials\n",
+                commits[0]
+            ),
+        ),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            format!(
+                "Agentfile:2: warning: not checked: {o} is outside the build context, and the \
+                 Agentfile's approval doesn't cover it. Run `ap build` to approve it"
+            ),
+            format!(
+                "Agentfile:3: warning: not checked: {url} needs your git credentials, and the \
+                 Agentfile's approval doesn't cover them. Run `ap build` to approve them"
+            ),
+        ]
+    );
+
+    let grants = format!("PATH {o}\nCREDENTIALS {url}\nNETWORK +\nPOLICY +\n");
+    let grants = agentfile::Grants::from_str(&grants).unwrap();
+    let agentfile = scratch.agent().join("Agentfile");
+    scratch.approvals().put(&agentfile, &grants).unwrap();
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200",
+            "Agentfile:3: warning: skill-size: skill report has 501 lines, over 500",
+        ]
+    );
+}
+
+// spec(ap lint): A `SYSTEM` file past that size gets one finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text.
+// spec(ap lint): A `SKILL.md` past that size gets one finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill.
+// spec(ap lint): The size is 1 MiB.
+#[test]
+fn a_file_past_the_size_gets_its_size_finding_and_no_other() {
+    let scratch = Scratch::new("past");
+    let twenty = paragraph("word", 20);
+    let repeated = format!("{twenty}\n\n{twenty}\n\n");
+    // Each of these repeats its paragraph, and is one byte past the size.
+    let big = padded(repeated.clone(), MAX_FILE + 1);
+    let big_skill = padded(skill_md("big", &repeated), MAX_FILE + 1);
+    // A `SKILL.md` at the size is read.
+    let at = padded(skill_md("at", &repeated), MAX_FILE);
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSYSTEM ./big.md\nSYSTEM ./small.md\nSKILL ./skills\nSKILL ./read\n",
+        ),
+        ("big.md", &big),
+        ("small.md", &format!("{twenty}\n")),
+        ("skills/big/SKILL.md", &big_skill),
+        (
+            "skills/other/SKILL.md",
+            &skill_md("other", &format!("{twenty}\n")),
+        ),
+        ("read/at/SKILL.md", &at),
+    ]);
+    // Neither `./small.md` nor skill `big` is the first place of the
+    // paragraph, because no rule reads them.
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: system-size: ./big.md is over 1 MiB, the most that `ap lint` reads",
+            "Agentfile:4: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads",
+            "Agentfile:5: warning: duplicate-text: line 5 of skill at repeats line 5 of skill other",
+            "Agentfile:5: warning: duplicate-text: line 7 of skill at repeats line 5 of skill other",
+        ]
+    );
+}
+
+// spec(ap lint): It writes nothing, so the directory, `Agentfile.lock`, the store, and the download cache stay as they were.
+// spec(ap lint): It never asks for approval, fetches, resolves a ref, starts `git` or a VM, or connects to a host.
+#[test]
+fn lint_starts_nothing_connects_nowhere_reads_no_secret_and_writes_nothing() {
+    let scratch = Scratch::new("nothing");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // The secret's command leaves a mark if anything runs it.
+    let marker = scratch.root.join("secret-read");
+    let command = scratch.root.join("secret.sh");
+    let script = format!("#!/bin/sh\n: > '{}'\necho value\n", marker.display());
+    fs::write(&command, script).unwrap();
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+    let set = scratch.ap(&[
+        "secret",
+        "set",
+        "TOKEN",
+        "--command",
+        command.to_str().unwrap(),
+    ]);
+    assert_eq!(set.status.code(), Some(0), "{set:?}");
+
+    let url = "https://github.com/skillful/skills";
+    let long = skill_md("report", &numbered("R", 497));
+    let commits = cached(&scratch, url, &[&[("report/SKILL.md", &long)]], false);
+    let agentfile = format!(
+        "AGENT claude\nAUTH key\nSECRET TOKEN visible\nENV REGION $REGION\nSYSTEM ./system.md\n\
+         SKILL skillful/skills/report@main\nSKILL https://127.0.0.1:{port}/skills.git\n"
+    );
+    scratch.write(&[
+        ("Agentfile", &agentfile),
+        ("system.md", &numbered("Line", 201)),
+        (
+            "Agentfile.lock",
+            &format!("SOURCE {url} main refs/heads/main {}\n", commits[0]),
+        ),
+    ]);
+    let grants = agentfile::Grants::from_str("NETWORK +\nPOLICY +\n").unwrap();
+    let path = scratch.agent().join("Agentfile");
+    scratch.approvals().put(&path, &grants).unwrap();
+    fs::remove_dir_all(scratch.root.join("work")).unwrap();
+    let before = snapshot(&scratch.root);
+
+    let proxy = format!("http://127.0.0.1:{port}");
+    let output = scratch
+        .command(&scratch.agent(), &["lint"])
+        .env("HTTPS_PROXY", &proxy)
+        .env("https_proxy", &proxy)
+        .env("REGION", "eu")
+        .output()
+        .unwrap();
+    assert_eq!(
+        printed(&output, 0),
+        [
+            "Agentfile:5: warning: system-size: SYSTEM has 201 lines, over 200".to_string(),
+            "Agentfile:6: warning: skill-size: skill report has 501 lines, over 500".to_string(),
+            format!(
+                "Agentfile:7: warning: not checked: Agentfile.lock doesn't pin \
+                 https://127.0.0.1:{port}/skills.git. Run `ap build` to fetch it"
+            ),
+        ]
+    );
+    assert_eq!(snapshot(&scratch.root), before);
+    assert!(!marker.exists());
+    let accepted = listener.accept().map(|_| ());
+    assert_eq!(
+        accepted.map_err(|error| error.kind()),
+        Err(io::ErrorKind::WouldBlock)
+    );
+}

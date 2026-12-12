@@ -703,3 +703,14 @@ fn an_endless_file_is_too_long() {
     );
     assert_eq!(u64::MAX - file.limit(), MAX_FRONT_MATTER as u64 + 1);
 }
+
+#[test]
+fn the_body_starts_after_the_line_that_ends_the_front_matter() {
+    let text = "---\r\nname: pdf\ndescription: d\n--- \t\r\n# pdf\n";
+    assert_eq!(&text[skill::body(text.as_bytes())..], "# pdf\n");
+    let at_end = "---\nname: pdf\ndescription: d\n---";
+    assert_eq!(skill::body(at_end.as_bytes()), at_end.len());
+    for unread in ["# pdf\n", "---\nname: pdf\n", ""] {
+        assert_eq!(skill::body(unread.as_bytes()), 0, "{unread:?}");
+    }
+}

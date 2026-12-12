@@ -44,16 +44,19 @@ pub fn run(args: &Args) -> u8 {
     }
 }
 
+/// The path that `ap fmt` shows for the Agentfile in `dir`, or in the
+/// current directory.
+pub fn shown(dir: Option<&Path>) -> PathBuf {
+    dir.map_or_else(|| PathBuf::from("Agentfile"), |dir| dir.join("Agentfile"))
+}
+
 fn format(args: &Args) -> Result<(), String> {
-    let path = match &args.dir {
-        Some(dir) => {
-            if !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(format!("ap: {} isn't a directory", dir.display()));
-            }
-            dir.join("Agentfile")
-        }
-        None => PathBuf::from("Agentfile"),
-    };
+    if let Some(dir) = &args.dir
+        && !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(format!("ap: {} isn't a directory", dir.display()));
+    }
+    let path = shown(args.dir.as_deref());
     let shown = path.display();
     let bytes = fs::read(&path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => match &args.dir {

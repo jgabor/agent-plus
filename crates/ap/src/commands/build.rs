@@ -367,7 +367,9 @@ pub enum Reach {
     /// Only what the grants you approved for the Agentfile cover, if you
     /// approved any: a host path outside the build context, by its canonical
     /// path, and what your git credentials fetched, by its repository. Every
-    /// file is read only up to [`lint::MAX_FILE`] bytes.
+    /// file is read only up to [`lint::MAX_FILE`] bytes; a `SKILL.md` past
+    /// that size produces no contract finding, and is still kept in
+    /// [`Reading::texts`].
     Approved(Option<Grants>),
 }
 
@@ -2651,10 +2653,10 @@ mod tests {
         dir.canonicalize().unwrap()
     }
 
-    /// What [`read`] finds in the agent in `root/agent`, whose Agentfile is
+    /// What [`read`] returns for the agent in `root/agent`, whose Agentfile is
     /// `agentfile`, and whose lockfile is `lockfile` if there is one, with
     /// its home and its download cache in `root`, as far as `reach` goes.
-    fn found(root: &Path, agentfile: &str, lockfile: Option<&str>, reach: Reach) -> Vec<Finding> {
+    fn reading(root: &Path, agentfile: &str, lockfile: Option<&str>, reach: Reach) -> Reading {
         let context = root.join("agent");
         fs::create_dir_all(&context).unwrap();
         fs::write(context.join("Agentfile"), agentfile).unwrap();
@@ -2663,9 +2665,14 @@ mod tests {
         }
         let located = locate(Some(&context)).unwrap();
         let cache = root.join("cache");
-        read(&located, &root.join("home"), Some(&cache), reach, false)
-            .unwrap()
-            .findings
+        read(&located, &root.join("home"), Some(&cache), reach, false).unwrap()
+    }
+
+    /// What [`read`] finds in the agent in `root/agent`, whose Agentfile is
+    /// `agentfile`, and whose lockfile is `lockfile` if there is one, with
+    /// its home and its download cache in `root`, as far as `reach` goes.
+    fn found(root: &Path, agentfile: &str, lockfile: Option<&str>, reach: Reach) -> Vec<Finding> {
+        reading(root, agentfile, lockfile, reach).findings
     }
 
     /// The grants in their text form, `listed`, as you approved them.
@@ -2974,5 +2981,398 @@ mod tests {
                 "{path:?} in {opened_covered:?}"
             );
         }
+    }
+
+    /// A valid `SKILL.md` for `name`, padded to at least `min_bytes`.
+    fn skill_bytes(name: &str, min_bytes: usize) -> Vec<u8> {
+        let mut out =
+            format!("---\nname: {name}\ndescription: Skill {name}.\n---\nBody.\n").into_bytes();
+        if out.len() < min_bytes {
+            out.resize(min_bytes - 1, b'x');
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// Writes `files` (relative to `root/agent`) onto disk.
+    fn write_agent_files(root: &Path, files: &[(&str, &[u8])]) {
+        let agent = root.join("agent");
+        for (rel, bytes) in files {
+            let path = agent.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+    }
+
+    /// Builds a bare git repository in `cache/git/<commit>` holding `files`,
+    /// without starting `git`, and returns its commit id.
+    fn cached_repo(root: &Path, files: &[(&str, Vec<u8>)]) -> git::Id {
+        enum Node {
+            File(Vec<u8>),
+            Dir(BTreeMap<String, Node>),
+        }
+        fn insert(dir: &mut BTreeMap<String, Node>, parts: &[&str], data: Vec<u8>) {
+            match parts {
+                [name] => {
+                    dir.insert((*name).to_string(), Node::File(data));
+                }
+                [head, tail @ ..] => {
+                    let child = dir
+                        .entry((*head).to_string())
+                        .or_insert_with(|| Node::Dir(BTreeMap::new()));
+                    let Node::Dir(map) = child else {
+                        panic!("file and directory collide at {head}");
+                    };
+                    insert(map, tail, data);
+                }
+                [] => panic!("empty path"),
+            }
+        }
+        fn write_tree(repo: &git::Repository, dir: BTreeMap<String, Node>) -> git::Id {
+            let mut entries = Vec::new();
+            for (name, node) in dir {
+                let (mode, id) = match node {
+                    Node::File(data) => {
+                        let id = repo
+                            .write(&git::Object {
+                                kind: git::Kind::Blob,
+                                data,
+                            })
+                            .unwrap();
+                        (0o100644, id)
+                    }
+                    Node::Dir(sub) => (0o40000, write_tree(repo, sub)),
+                };
+                entries.push(git::TreeEntry {
+                    mode,
+                    name: name.into_bytes(),
+                    id,
+                });
+            }
+            repo.write(&git::Object::tree(entries)).unwrap()
+        }
+
+        let mut tree = BTreeMap::new();
+        for (path, data) in files {
+            let parts: Vec<&str> = path.split('/').collect();
+            insert(&mut tree, &parts, data.clone());
+        }
+        let git_cache = root.join("cache/git");
+        fs::create_dir_all(&git_cache).unwrap();
+        let staging = git_cache.join("staging");
+        let _ = fs::remove_dir_all(&staging);
+        fs::create_dir_all(&staging).unwrap();
+        let repo = git::Repository::at(&staging);
+        let root_tree = write_tree(&repo, tree);
+        let commit = git::Object::new_commit(root_tree, &[], "Test <t@example.com>", 0, "init\n");
+        let id = repo.write(&commit).unwrap();
+        let dest = git_cache.join(id.to_string());
+        let _ = fs::remove_dir_all(&dest);
+        fs::rename(&staging, &dest).unwrap();
+        id
+    }
+
+    /// Under `Reach::Approved(_)`, a local or remote `SKILL.md` longer than
+    /// `lint::MAX_FILE` with `name: synced` under `AGENT claude` emits no
+    /// `unloaded` contract warning in `Reading::findings`, while `Reach::All`
+    /// still emits both warnings.
+    #[test]
+    fn oversized_synced_skill_emits_no_unloaded_warning_when_bounded() {
+        let root = scratch("oversized-synced");
+        let big_synced = skill_bytes("synced", lint::MAX_FILE + 1);
+        write_agent_files(&root, &[("skills/synced/SKILL.md", &big_synced)]);
+        let commit = cached_repo(&root, &[("synced/SKILL.md", big_synced)]);
+        let url = "https://github.com/skillful/synced";
+        let lockfile = format!("SOURCE {url} main refs/heads/main {commit}\n");
+
+        let local_agentfile = "AGENT claude\nSKILL ./skills\n";
+        let local_bounded = reading(&root, local_agentfile, None, Reach::Approved(None));
+        let local_all = reading(&root, local_agentfile, None, Reach::All);
+
+        let remote_agentfile = "AGENT claude\nSKILL skillful/synced@main\n";
+        let remote_bounded = reading(
+            &root,
+            remote_agentfile,
+            Some(&lockfile),
+            Reach::Approved(None),
+        );
+        let remote_all = reading(&root, remote_agentfile, Some(&lockfile), Reach::All);
+
+        // At exactly `lint::MAX_FILE`, both local and remote still emit the warning.
+        let at_synced = skill_bytes("synced", lint::MAX_FILE);
+        write_agent_files(&root, &[("at/synced/SKILL.md", &at_synced)]);
+        let at_commit = cached_repo(&root, &[("synced/SKILL.md", at_synced)]);
+        let at_url = "https://github.com/skillful/synced-at";
+        let at_lock = format!("SOURCE {at_url} main refs/heads/main {at_commit}\n");
+        let local_at = reading(
+            &root,
+            "AGENT claude\nSKILL ./at\n",
+            None,
+            Reach::Approved(None),
+        );
+        let remote_at = reading(
+            &root,
+            "AGENT claude\nSKILL skillful/synced-at@main\n",
+            Some(&at_lock),
+            Reach::Approved(None),
+        );
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(local_bounded.findings, [], "{:?}", local_bounded.findings);
+        assert_eq!(local_all.findings.len(), 1, "{:?}", local_all.findings);
+        assert_eq!(local_all.findings[0].line, 2);
+        assert_eq!(local_all.findings[0].level, Level::Warning);
+        assert!(
+            local_all.findings[0].message.contains("`synced`"),
+            "{:?}",
+            local_all.findings[0]
+        );
+
+        assert_eq!(remote_bounded.findings, [], "{:?}", remote_bounded.findings);
+        assert_eq!(remote_all.findings.len(), 1, "{:?}", remote_all.findings);
+        assert_eq!(remote_all.findings[0].line, 2);
+        assert_eq!(remote_all.findings[0].level, Level::Warning);
+        assert!(
+            remote_all.findings[0].message.contains("`synced`"),
+            "{:?}",
+            remote_all.findings[0]
+        );
+
+        assert_eq!(local_at.findings.len(), 1, "{:?}", local_at.findings);
+        assert_eq!(local_at.findings[0].level, Level::Warning);
+        assert!(local_at.findings[0].message.contains("`synced`"));
+        assert_eq!(remote_at.findings.len(), 1, "{:?}", remote_at.findings);
+        assert_eq!(remote_at.findings[0].level, Level::Warning);
+        assert!(remote_at.findings[0].message.contains("`synced`"));
+    }
+
+    /// Under `Reach::Approved(_)`, a `SKILL.md` longer than `lint::MAX_FILE`
+    /// whose name matches another skill (in the same local or remote `SKILL`
+    /// directory, across two `SKILL` lines, or across `SKILL` and `PLUGIN`
+    /// lines) emits no duplicate-name error in `Reading::findings`, keeps
+    /// warnings from other lines, and still passes the oversized skill text to
+    /// `Reading::texts`, while `Reach::All` still reports the errors.
+    #[test]
+    fn oversized_duplicate_skill_emits_no_error_and_keeps_other_warnings_when_bounded() {
+        let root = scratch("oversized-dup");
+        let big = |name: &str| skill_bytes(name, lint::MAX_FILE + 1);
+        let small = |name: &str| skill_bytes(name, 0);
+
+        // 1. Same local `SKILL` directory (`one_name_each`) + warning on another line.
+        write_agent_files(
+            &root,
+            &[
+                ("both/a/dup/SKILL.md", &big("dup")),
+                ("both/b/dup/SKILL.md", &small("dup")),
+                ("warn/synced/SKILL.md", &small("synced")),
+            ],
+        );
+        let agentfile = "AGENT claude\nSKILL ./both\nSKILL ./warn\n";
+        let bounded = reading(&root, agentfile, None, Reach::Approved(None));
+        let all = reading(&root, agentfile, None, Reach::All);
+        assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
+        assert_eq!(bounded.findings[0].line, 3);
+        assert_eq!(bounded.findings[0].level, Level::Warning);
+        assert!(
+            bounded.findings[0].message.contains("`synced`"),
+            "{:?}",
+            bounded.findings[0]
+        );
+        assert!(
+            bounded
+                .texts
+                .skills
+                .iter()
+                .any(|s| s.line == 2 && s.name == "dup" && s.text.len() > lint::MAX_FILE),
+            "oversized skill text missing from Reading::texts"
+        );
+        assert_eq!(all.findings.len(), 1, "{:?}", all.findings);
+        assert_eq!(all.findings[0].line, 2);
+        assert_eq!(all.findings[0].level, Level::Error);
+        assert!(
+            all.findings[0]
+                .message
+                .contains("two skills are named `dup`"),
+            "{:?}",
+            all.findings[0]
+        );
+
+        // 2. Same remote `SKILL` directory (`one_name_each`) + warning on another line.
+        let commit_both = cached_repo(
+            &root,
+            &[
+                ("a/dup/SKILL.md", big("dup")),
+                ("b/dup/SKILL.md", small("dup")),
+            ],
+        );
+        let url_both = "https://github.com/skillful/both";
+        let lockfile = format!("SOURCE {url_both} main refs/heads/main {commit_both}\n");
+        let agentfile = "AGENT claude\nSKILL skillful/both@main\nSKILL ./warn\n";
+        let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
+        let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
+        assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
+        assert_eq!(bounded.findings[0].line, 3);
+        assert_eq!(bounded.findings[0].level, Level::Warning);
+        assert!(
+            bounded
+                .texts
+                .skills
+                .iter()
+                .any(|s| s.line == 2 && s.name == "dup" && s.text.len() > lint::MAX_FILE),
+            "oversized remote skill text missing from Reading::texts"
+        );
+        assert_eq!(all.findings.len(), 1, "{:?}", all.findings);
+        assert_eq!(all.findings[0].line, 2);
+        assert_eq!(all.findings[0].level, Level::Error);
+        assert!(
+            all.findings[0]
+                .message
+                .contains("two skills are named `dup`"),
+            "{:?}",
+            all.findings[0]
+        );
+
+        // 3. Across two `SKILL` lines (local + local and remote + local) and across
+        //    `SKILL` and `PLUGIN` lines in both directions + warning on another line.
+        write_agent_files(
+            &root,
+            &[
+                ("s-big/dup/SKILL.md", &big("dup")),
+                ("s-small/dup/SKILL.md", &small("dup")),
+                (
+                    "p-big/.claude-plugin/plugin.json",
+                    b"{\"name\":\"p-big\"}\n",
+                ),
+                ("p-big/skills/deploy/SKILL.md", &big("deploy")),
+                ("s-deploy/deploy/SKILL.md", &small("deploy")),
+                ("s-check/check/SKILL.md", &big("check")),
+                (
+                    "p-small/.claude-plugin/plugin.json",
+                    b"{\"name\":\"p-small\"}\n",
+                ),
+                ("p-small/skills/check/SKILL.md", &small("check")),
+            ],
+        );
+        let commit_one = cached_repo(&root, &[("dup/SKILL.md", big("dup"))]);
+        let url_one = "https://github.com/skillful/one";
+        let lockfile = format!("SOURCE {url_one} main refs/heads/main {commit_one}\n");
+        let agentfile = "\
+AGENT claude
+SKILL ./s-big
+SKILL ./s-small
+SKILL skillful/one@main
+PLUGIN ./p-big
+SKILL ./s-deploy
+SKILL ./s-check
+PLUGIN ./p-small
+SKILL ./warn
+";
+        let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
+        let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
+        assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
+        assert_eq!(bounded.findings[0].line, 9);
+        assert_eq!(bounded.findings[0].level, Level::Warning);
+        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy"), (7, "check")] {
+            assert!(
+                bounded
+                    .texts
+                    .skills
+                    .iter()
+                    .any(|s| s.line == line && s.name == name && s.text.len() > lint::MAX_FILE),
+                "missing oversized text for {name} on line {line}"
+            );
+        }
+        assert!(
+            all.findings
+                .iter()
+                .all(|finding| finding.level == Level::Error),
+            "{:?}",
+            all.findings
+        );
+        assert_eq!(all.findings.len(), 4, "{:?}", all.findings);
+
+        // 4. Translated `PLUGIN` with nested skills (`rendering.nested = true`
+        //    under `AGENT codex`) and nested `SKILL` (local and remote): an
+        //    oversized skill emits no duplicate error, keeps plugin warnings,
+        //    and stays in `Reading::texts`.
+        write_agent_files(
+            &root,
+            &[
+                (
+                    "p-codex/.claude-plugin/plugin.json",
+                    b"{\"name\":\"p-codex\"}\n",
+                ),
+                (
+                    "p-codex/hooks/hooks.json",
+                    b"{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo hi\"}]}],\"Notification\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo note\"}]}]}}\n",
+                ),
+                ("p-codex/skills/outer/SKILL.md", &small("outer")),
+                ("p-codex/skills/outer/sub/inner/SKILL.md", &big("inner")),
+                ("s-inner/inner/SKILL.md", &small("inner")),
+                ("codex-local/parent/SKILL.md", &big("parent")),
+                ("codex-local/parent/sub/child/SKILL.md", &small("child")),
+            ],
+        );
+        let commit_codex = cached_repo(
+            &root,
+            &[
+                ("parent/SKILL.md", big("parent")),
+                ("parent/sub/rchild/SKILL.md", small("rchild")),
+            ],
+        );
+        let url_codex = "https://github.com/skillful/codex-nested";
+        let lockfile = format!("SOURCE {url_codex} main refs/heads/main {commit_codex}\n");
+        let agentfile = "\
+AGENT codex:0.171.0
+PLUGIN ./p-codex
+SKILL ./s-inner
+SKILL ./codex-local
+SKILL skillful/codex-nested@main
+";
+        let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
+        let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+            !bounded.findings.is_empty()
+                && bounded
+                    .findings
+                    .iter()
+                    .all(|finding| finding.level == Level::Warning),
+            "{:?}",
+            bounded.findings
+        );
+        for (line, name) in [(2, "inner"), (4, "parent"), (5, "parent")] {
+            assert!(
+                bounded
+                    .texts
+                    .skills
+                    .iter()
+                    .any(|s| s.line == line && s.name == name && s.text.len() > lint::MAX_FILE),
+                "missing oversized nested skill text for {name} on line {line}"
+            );
+        }
+        assert!(
+            all.findings
+                .iter()
+                .all(|finding| finding.level == Level::Error),
+            "{:?}",
+            all.findings
+        );
+        assert_eq!(all.findings.len(), 2, "{:?}", all.findings);
+        assert!(
+            all.findings.iter().any(|f| f.line == 3
+                && f.message
+                    .contains("a skill named `inner` comes from line 2 too")),
+            "{:?}",
+            all.findings
+        );
+        assert!(
+            all.findings.iter().any(|f| f.line == 5
+                && f.message
+                    .contains("a skill named `parent` comes from line 4 too")),
+            "{:?}",
+            all.findings
+        );
     }
 }

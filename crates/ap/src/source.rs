@@ -711,8 +711,9 @@ impl Skills {
 
     /// As [`Skills::read`], except that with `limit` set, no object or pack
     /// index larger than `limit` bytes is read. A `SKILL.md` blob past `limit`
-    /// is recorded as past the size for `ap lint` without inflating it; any
-    /// other object or pack index past `limit` fails with
+    /// is recorded as past the size in [`Skills::texts`] for `ap lint` without
+    /// inflating it, and left out of [`Skills::names`] and the duplicate-name
+    /// check; any other object or pack index past `limit` fails with
     /// [`crate::add::past_size`].
     pub fn read_limited(
         remote: &agentfile::Remote,
@@ -843,18 +844,28 @@ impl Skills {
                 found.extend(crate::add::read_skills(one, &shown, at)?);
             }
         }
-        crate::add::one_name_each(&found, &shown)?;
         let mut read_mds = read_mds.into_inner();
-        let texts = (found.iter())
-            .filter_map(|one| {
-                let text = read_mds.remove(&extensions::skill::skill_md(&one.directory))?;
-                Some((one.name.clone(), text))
-            })
-            .collect();
-        let inner = (found.split_off(installed).into_iter())
+        let mut texts = Vec::with_capacity(found.len());
+        let mut kept = Vec::with_capacity(found.len());
+        let mut kept_installed = 0;
+        for (index, one) in found.into_iter().enumerate() {
+            let text = read_mds.remove(&extensions::skill::skill_md(&one.directory));
+            let past = limit.is_some_and(|max| text.as_ref().is_some_and(|data| data.len() > max));
+            if let Some(text) = text {
+                texts.push((one.name.clone(), text));
+            }
+            if !past {
+                if index < installed {
+                    kept_installed += 1;
+                }
+                kept.push(one);
+            }
+        }
+        crate::add::one_name_each(&kept, &shown)?;
+        let inner = (kept.split_off(kept_installed).into_iter())
             .map(|one| one.name)
             .collect();
-        let found = (found.into_iter())
+        let found = (kept.into_iter())
             .map(|one| (one.name, tree(&one.directory)))
             .collect();
         let credentials = [u8::from(credentials)];

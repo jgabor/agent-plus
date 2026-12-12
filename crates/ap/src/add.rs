@@ -173,7 +173,9 @@ impl Layer {
 
     /// As [`Layer::skills`], except that with `limit` set, only `.gitignore`
     /// files and `SKILL.md` files are read, each up to `limit + 1` bytes. A
-    /// `.gitignore` longer than `limit` fails with [`past_size`].
+    /// `.gitignore` longer than `limit` fails with [`past_size`]. A `SKILL.md`
+    /// longer than `limit` is kept in `layer.texts` for `ap lint`, and left
+    /// out of the returned skills and the duplicate-name check.
     pub fn skills_limited(
         source: &str,
         names: &[String],
@@ -211,9 +213,19 @@ impl Layer {
                     )?);
                 }
             }
-            one_name_each(&found, &shown)?;
             let texts = texts(&found, |path| reader.bytes(path, true));
-            (found, installed, texts)
+            let mut kept = Vec::with_capacity(found.len());
+            let mut kept_installed = 0;
+            for (index, one) in found.into_iter().enumerate() {
+                if !reader.past_size(&extensions::skill::skill_md(&one.directory)) {
+                    if index < installed {
+                        kept_installed += 1;
+                    }
+                    kept.push(one);
+                }
+            }
+            one_name_each(&kept, &shown)?;
+            (kept, kept_installed, texts)
         };
         let mut placed = BTreeMap::new();
         for one in &found[..installed] {
@@ -307,7 +319,9 @@ impl Layer {
     /// As [`Layer::plugins`], except that with `limit` set, only `.gitignore`
     /// files and the files the plugin and marketplace readers ask for are read,
     /// each up to `limit + 1` bytes. Any file other than a `SKILL.md` longer
-    /// than `limit` fails with [`past_size`].
+    /// than `limit` fails with [`past_size`]. A `SKILL.md` longer than `limit`
+    /// is kept in `layer.texts` for `ap lint`, and left out of the returned
+    /// plugin's `skills`.
     pub fn plugins_limited(
         source: &str,
         names: &[String],
@@ -444,6 +458,9 @@ impl Layer {
                 })
                 .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
                 let as_written = |path: &str| reader.bytes(&inside(path), true);
+                let within = |one: &extensions::skill::Skill| {
+                    !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
+                };
                 let mut plugin_texts = texts(&plugin.skills, as_written);
                 if crate::adapter::plugin::own(harness, plugin.format) {
                     // The plugin goes in as it is, so the harness could read a
@@ -465,6 +482,7 @@ impl Layer {
                         put(&mut tree, path, Entry::File(0o644, manifest));
                     }
                     warnings.extend(crate::adapter::plugin::own_warnings(harness, &plugin));
+                    plugin.skills.retain(within);
                 } else {
                     let rendering =
                         crate::adapter::plugin::translate(harness, &plugin).map_err(fail)?;
@@ -498,6 +516,7 @@ impl Layer {
                             .skills
                             .retain(|one| skills.iter().any(|(from, _)| *from == one.directory));
                         plugin_texts = texts(&plugin.skills, as_written);
+                        plugin.skills.retain(within);
                         for (from, to) in &skills {
                             let origin = |path: &str| match path.strip_prefix(to.as_str()) {
                                 Some(rest) if from.is_empty() => inside(&rest[1..]),
@@ -510,7 +529,7 @@ impl Layer {
                                 Some(None) => Err(io::Error::other("it is a symlink")),
                                 None => Err(io::ErrorKind::NotFound.into()),
                             };
-                            let nested = nested_skills(
+                            let mut nested = nested_skills(
                                 &plugin.name,
                                 &rendered,
                                 to,
@@ -519,8 +538,15 @@ impl Layer {
                                 |path| read_nested(path).map(Cursor::new),
                             )?;
                             plugin_texts.extend(texts(&nested, read_nested));
+                            nested.retain(|one| {
+                                !reader.past_size(&origin(&extensions::skill::skill_md(
+                                    &one.directory,
+                                )))
+                            });
                             plugin.skills.extend(nested);
                         }
+                    } else {
+                        plugin.skills.retain(within);
                     }
                 }
                 let place = crate::adapter::plugin_dir(harness, first + index, &plugin.name);
@@ -677,6 +703,17 @@ impl<'a> Reader<'a> {
 
     fn open(&self, path: &str, allow_past_size: bool) -> io::Result<Cursor<Cow<'a, [u8]>>> {
         self.bytes(path, allow_past_size).map(Cursor::new)
+    }
+
+    /// Whether the file at `path` is longer than `self.limit`.
+    fn past_size(&self, path: &str) -> bool {
+        let Some(max) = self.limit else {
+            return false;
+        };
+        if let Some(data) = self.cache.borrow().get(path) {
+            return data.len() > max;
+        }
+        self.bytes(path, true).is_ok_and(|bytes| bytes.len() > max)
     }
 }
 

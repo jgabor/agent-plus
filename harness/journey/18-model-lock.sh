@@ -66,21 +66,22 @@ await_socket() {
 }
 
 # Checks that a fake-client transcript in `$1` opened a session, finished its
-# prompt with `end_turn`, and closed cleanly. Sets `session` to its ID.
+# prompt with `end_turn`, and closed cleanly. Shows each file after `$1` on
+# failure. Sets `session` to its ID.
 check_session() {
   out=$1
-  err=$2
+  shift
   session=$(grep '^{"jsonrpc":"2.0","id":2,"result":' "$out" |
     sed -n 's/.*"sessionId":"\([0-9a-z]*\)".*/\1/p')
   if [ -z "$session" ]; then
-    fail "session/new started no session:" "$out" "$err"
+    fail "session/new started no session:" "$out" "$@"
   fi
   if ! grep -qxF '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' \
     "$out"; then
-    fail "session/prompt didn't end with end_turn:" "$out" "$err"
+    fail "session/prompt didn't end with end_turn:" "$out" "$@"
   fi
   if ! grep -qxF '{"jsonrpc":"2.0","id":4,"result":{}}' "$out"; then
-    fail "session/close didn't answer with an empty result:" "$out" "$err"
+    fail "session/close didn't answer with an empty result:" "$out" "$@"
   fi
 }
 
@@ -101,7 +102,7 @@ EOF
   then
     fail "fake-client against ap api for $agent failed:" "$out" "$out.err" api.err
   fi
-  check_session "$out" "$out.err"
+  check_session "$out" "$out.err" api.err
 }
 
 # Runs one session of `$1` through `ap acp`, saving stdout to `$2` and

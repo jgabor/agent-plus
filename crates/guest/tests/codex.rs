@@ -488,6 +488,7 @@ fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
         driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
         let out = driver.harness_output(format!("{{\"id\":1,\"result\":{result}}}\n").as_bytes());
         assert!(out.is_empty(), "{result}: {out:?}");
+        assert_eq!(driver.host_ended(), [Out::End], "{result}");
     }
 
     // A `thread/start` result without a thread ID fails and reports no model.

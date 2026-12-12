@@ -21,7 +21,7 @@ use agentfile::{Effort, Mode};
 use ap::adapter::Taking;
 use guest::protocol::Driver;
 use guest::session::{Drive, Out};
-use t1::client::Client;
+use t1::client::{Client, at};
 use t1::started::Started;
 
 mod common;
@@ -1047,13 +1047,9 @@ fn codex_session_records_its_model_in_the_lockfile() {
     let (model, _) = recorded
         .split_once(" in ")
         .unwrap_or_else(|| panic!("{recorded}"));
-    let answers = app_server(&scratch, &session, Mode::Edit, &[("thread/start", "{}")]);
+    let answers = app_server(&scratch, &session, Mode::Auto, &[("thread/start", "{}")]);
     let parsed = extensions::json::parse(&answers[0]).unwrap_or_else(|| panic!("{answers:?}"));
-    let expected = parsed
-        .get("result")
-        .and_then(|result| result.get("model"))
-        .and_then(extensions::json::Value::as_str)
-        .unwrap_or_else(|| panic!("{answers:?}"));
+    let expected = at(&parsed, &["result", "model"]).unwrap_or_else(|| panic!("{answers:?}"));
     assert_eq!(model, expected);
 
     client.hang_up();

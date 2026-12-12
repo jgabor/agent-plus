@@ -32,7 +32,17 @@
 //! or `HEAD` for none, the full name of the ref it resolved through, or `-`
 //! for a commit, and the commit, and then `credentials` if fetching it
 //! needed your git credentials. Each repository and ref has one line, in the
-//! order the Agentfile first names them. Any other line is an error.
+//! order the Agentfile first names them.
+//!
+//! ```text
+//! MODEL opus claude-opus-5-5
+//! MODEL - gpt-5.5
+//! ```
+//!
+//! `MODEL` holds the name the Agentfile's `MODEL` gives, or `-` for an
+//! Agentfile with none, and then the model that a session's harness reported
+//! (1 to 256 bytes of printable ASCII, with no space). A lockfile holds one
+//! `MODEL` line at most. Any other line is an error.
 //!
 //! [`settle`] resolves what `AGENT` names, downloads the harness into the
 //! download cache, and writes the lockfile, from the [`ORIGINS`] each
@@ -118,6 +128,9 @@ pub const ORIGINS: Origins<'static> = Origins {
 /// The most a version or a manifest may hold. Both are far smaller.
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
 
+/// The longest model name a harness may report, in bytes.
+pub const MAX_MODEL_BYTES: usize = 256;
+
 /// What a lockfile pins.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lock {
@@ -125,6 +138,41 @@ pub struct Lock {
     /// The OS image's layers, lowest first.
     pub os: Vec<Image>,
     pub sources: Vec<Source>,
+    /// The resolved model recorded by a session, if any.
+    pub model: Option<Model>,
+}
+
+/// The model a session recorded for the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// The name that the Agentfile's `MODEL` gives, or `None` for an
+    /// Agentfile with none, written as `-`.
+    pub name: Option<String>,
+    /// The resolved model that the agent's harness reported.
+    pub resolved: String,
+}
+
+/// What [`record_model`] did with the model a session's harness reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelRecord {
+    /// The directory has no lockfile, so nothing was written.
+    Missing,
+    /// The lockfile doesn't name the agent's harness, or its `MODEL` line
+    /// doesn't hold the name the agent was built with (or `-` for none), so
+    /// nothing was recorded or compared.
+    Unmatched,
+    /// The lockfile had no `MODEL` line, and one was written atomically.
+    Recorded,
+    /// The lockfile already recorded the same model.
+    Unchanged,
+    /// The lockfile records another model, and was left unchanged.
+    Differs { locked: String },
+}
+
+/// Whether `model` is a valid reported model name: 1 to 256 bytes of
+/// printable ASCII, with no space.
+pub fn is_valid_model(model: &str) -> bool {
+    (1..=MAX_MODEL_BYTES).contains(&model.len()) && model.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// A layer of an OS image. The guest stacks them in this order.
@@ -324,7 +372,7 @@ impl Lock {
                     };
                     match (arguments.as_slice(), companions) {
                         ([harness, version, sha256, ..], Some((code_mode_host, bwrap)))
-                            if is_digest(sha256) && !version.is_empty() =>
+                            if check_version(version).is_ok() && is_digest(sha256) =>
                         {
                             let harness = match harness.as_str() {
                                 "claude" => Harness::Claude,
@@ -416,6 +464,24 @@ impl Lock {
                     }
                     lock.sources.push(source);
                 }
+                "MODEL" if lock.model.is_some() => {
+                    return Err(fail("a second `MODEL`".to_string()));
+                }
+                "MODEL" => match arguments.as_slice() {
+                    [name, resolved] if !name.is_empty() && is_valid_model(resolved) => {
+                        lock.model = Some(Model {
+                            name: (name != "-").then(|| name.clone()),
+                            resolved: resolved.clone(),
+                        });
+                    }
+                    _ => {
+                        return Err(fail(
+                            "`MODEL` takes a model name or `-`, and a resolved model of 1 to 256 \
+                             bytes of printable ASCII with no space"
+                                .to_string(),
+                        ));
+                    }
+                },
                 _ => return Err(fail(format!("unknown line `{word}`"))),
             }
         }
@@ -440,12 +506,32 @@ impl Lock {
         }
     }
 
-    /// Forgets what `ap update` resolves again: every source, and the
-    /// harness when `agent` names a channel. An exact version keeps the
-    /// digest its lock records. The OS image stays until the build replaces
-    /// it.
+    /// Keeps the recorded `MODEL` line while the lockfile's harness is
+    /// `harness` (at any version) and its name is `configured` (`None` for
+    /// `-`). Otherwise drops it. Returns whether a `MODEL` line was dropped.
+    pub fn retain_model(&mut self, harness: Harness, configured: Option<&str>) -> bool {
+        let keep = self
+            .harness
+            .as_ref()
+            .is_some_and(|locked| locked.harness == harness)
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.name.as_deref() == configured);
+        if !keep && self.model.is_some() {
+            self.model = None;
+            return true;
+        }
+        false
+    }
+
+    /// Forgets what `ap update` resolves again: every source, the recorded
+    /// model, and the harness when `agent` names a channel. An exact version
+    /// keeps the digest its lock records. The OS image stays until the build
+    /// replaces it.
     pub fn forget(&mut self, agent: &Agent) {
         self.sources.clear();
+        self.model = None;
         if !is_exact(&agent.version) {
             self.harness = None;
         }
@@ -480,6 +566,14 @@ impl Lock {
                 } else {
                     ""
                 }
+            ));
+        }
+        if let Some(model) = &self.model {
+            let name = model.name.as_deref().unwrap_or("-");
+            text.push_str(&format!(
+                "MODEL {} {}\n",
+                print_argument(name),
+                print_argument(&model.resolved),
             ));
         }
         text
@@ -605,9 +699,83 @@ pub fn settle(
     if !changed {
         return Ok(false);
     }
+    if lock.harness.as_ref().map(|earlier| earlier.harness) != Some(locked.harness) {
+        lock.model = None;
+    }
     lock.harness = Some(locked);
     write(path, &lock.text())?;
     Ok(true)
+}
+
+/// Records or compares the model `reported` by a session's harness against
+/// the lockfile at `path`, for an agent built with `harness` and `configured`
+/// (`None` when the Agentfile has no `MODEL`).
+///
+/// Refuses a `reported` model that fails [`is_valid_model`], or a `configured`
+/// name that is empty or `-`. Reads `path` non-blockingly as a regular file,
+/// and writes any new `MODEL` line atomically without following a symlink at
+/// `path`.
+pub fn record_model(
+    path: &Path,
+    harness: Harness,
+    configured: Option<&str>,
+    reported: &str,
+) -> io::Result<ModelRecord> {
+    if !is_valid_model(reported) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a reported model must be 1 to 256 bytes of printable ASCII with no space",
+        ));
+    }
+    if configured.is_some_and(|name| name.is_empty() || name == "-") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a configured model name can't be empty or `-`",
+        ));
+    }
+    let shown = path.display();
+    let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ModelRecord::Missing),
+        Err(error) => return Err(failed(error)),
+    };
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{shown} isn't a file"),
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(failed)?;
+    let mut lock = Lock::read(&text).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{shown}:{}: {}", error.line, error.message),
+        )
+    })?;
+    if lock.harness.as_ref().map(|locked| locked.harness) != Some(harness) {
+        return Ok(ModelRecord::Unmatched);
+    }
+    match &lock.model {
+        None => {
+            lock.model = Some(Model {
+                name: configured.map(str::to_string),
+                resolved: reported.to_string(),
+            });
+            lock.write(path)?;
+            Ok(ModelRecord::Recorded)
+        }
+        Some(existing) if existing.name.as_deref() != configured => Ok(ModelRecord::Unmatched),
+        Some(existing) if existing.resolved == reported => Ok(ModelRecord::Unchanged),
+        Some(existing) => Ok(ModelRecord::Differs {
+            locked: existing.resolved.clone(),
+        }),
+    }
 }
 
 /// The files `locked` is installed from: what each is, its digest, and the
@@ -943,5 +1111,300 @@ mod tests {
                 "{manifest}"
             );
         }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("ap-lock-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn model_line_reads_writes_and_round_trips() {
+        let sha = "a".repeat(64);
+        let max_resolved = "m".repeat(MAX_MODEL_BYTES);
+        for (input, expected_name, expected_resolved, canonical_model) in [
+            (
+                "MODEL opus claude-opus-5-5\n",
+                Some("opus"),
+                "claude-opus-5-5",
+                "MODEL opus claude-opus-5-5\n",
+            ),
+            ("model - gpt-5.5\n", None, "gpt-5.5", "MODEL - gpt-5.5\n"),
+            (
+                "MODEL \"my model\" \"weird\\\"name\\\\\\\\x\"\n",
+                Some("my model"),
+                "weird\"name\\x",
+                "MODEL \"my model\" \"weird\\\"name\\\\\\\\x\"\n",
+            ),
+            (
+                &format!("MODEL fast {max_resolved}\n"),
+                Some("fast"),
+                max_resolved.as_str(),
+                &format!("MODEL fast {max_resolved}\n"),
+            ),
+        ] {
+            let full = format!("{input}HARNESS claude 2.1.3 {sha}\n");
+            let lock = Lock::read(&full).unwrap_or_else(|e| panic!("{input:?}: {e:?}"));
+            assert_eq!(
+                lock.model,
+                Some(Model {
+                    name: expected_name.map(str::to_string),
+                    resolved: expected_resolved.to_string(),
+                }),
+                "{input:?}"
+            );
+            let printed = lock.text();
+            assert_eq!(
+                printed,
+                format!("HARNESS claude 2.1.3 {sha}\n{canonical_model}"),
+                "{input:?}"
+            );
+            assert_eq!(Lock::read(&printed).unwrap(), lock, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn is_valid_model_enforces_printable_ascii_without_space_and_length() {
+        assert!(is_valid_model("a"));
+        assert!(is_valid_model("!~"));
+        assert!(is_valid_model("claude-opus-5-5"));
+        assert!(is_valid_model("anthropic/claude-haiku-5-5"));
+        assert!(is_valid_model(&"x".repeat(MAX_MODEL_BYTES)));
+
+        assert!(!is_valid_model(""));
+        assert!(!is_valid_model(&"x".repeat(MAX_MODEL_BYTES + 1)));
+        assert!(!is_valid_model("claude opus"));
+        assert!(!is_valid_model("claude\topus"));
+        assert!(!is_valid_model("claude\nopus"));
+        assert!(!is_valid_model("claude\ropus"));
+        assert!(!is_valid_model("\x1f"));
+        assert!(!is_valid_model("\x7f"));
+        assert!(!is_valid_model("café"));
+        assert!(!is_valid_model("\u{202e}opus"));
+    }
+
+    #[test]
+    fn model_line_refuses_duplicates_and_malformed_lines() {
+        let too_long = "a".repeat(MAX_MODEL_BYTES + 1);
+        for bad in [
+            "MODEL\n".to_string(),
+            "MODEL opus\n".to_string(),
+            "MODEL opus claude-opus-5-5 extra\n".to_string(),
+            "MODEL \"\" claude-opus-5-5\n".to_string(),
+            "MODEL opus \"\"\n".to_string(),
+            "MODEL opus \"claude opus\"\n".to_string(),
+            "MODEL opus \\u{9}\n".to_string(),
+            "MODEL opus \\u{a}\n".to_string(),
+            "MODEL opus \\u{7f}\n".to_string(),
+            "MODEL opus café\n".to_string(),
+            "MODEL \"unterminated claude-opus-5-5\n".to_string(),
+            format!("MODEL opus {too_long}\n"),
+        ] {
+            let error = Lock::read(&bad).unwrap_err();
+            assert_eq!(error.line, 1, "{bad:?}: {error:?}");
+        }
+
+        for duplicate in [
+            "MODEL opus claude-opus-5-5\nMODEL opus claude-opus-5-5\n",
+            "MODEL - gpt-5.5\nmodel sonnet claude-sonnet-5-5\n",
+        ] {
+            let error = Lock::read(duplicate).unwrap_err();
+            assert_eq!(error.line, 2, "{duplicate:?}: {error:?}");
+            assert_eq!(error.message, "a second `MODEL`");
+        }
+    }
+
+    #[test]
+    fn retain_model_keeps_matching_and_drops_mismatched_lines() {
+        let sha = "b".repeat(64);
+        let with_claude = |model_line: &str| {
+            Lock::read(&format!("HARNESS claude 2.1.3 {sha}\n{model_line}\n")).unwrap()
+        };
+
+        // Matching harness and name (named or `-`): kept.
+        let mut lock = with_claude("MODEL opus claude-opus-5-5");
+        assert!(!lock.retain_model(Harness::Claude, Some("opus")));
+        assert!(lock.model.is_some());
+
+        let mut lock = with_claude("MODEL - claude-opus-5-5");
+        assert!(!lock.retain_model(Harness::Claude, None));
+        assert!(lock.model.is_some());
+
+        // No MODEL line at all: nothing dropped.
+        let mut lock = Lock::read(&format!("HARNESS claude 2.1.3 {sha}\n")).unwrap();
+        assert!(!lock.retain_model(Harness::Claude, Some("opus")));
+        assert!(lock.model.is_none());
+
+        // Changed name, added/removed MODEL, wrong harness, or missing HARNESS: dropped.
+        let mut lock = with_claude("MODEL opus claude-opus-5-5");
+        assert!(lock.retain_model(Harness::Claude, Some("sonnet")));
+        assert!(lock.model.is_none());
+
+        let mut lock = with_claude("MODEL opus claude-opus-5-5");
+        assert!(lock.retain_model(Harness::Claude, None));
+        assert!(lock.model.is_none());
+
+        let mut lock = with_claude("MODEL - claude-opus-5-5");
+        assert!(lock.retain_model(Harness::Claude, Some("opus")));
+        assert!(lock.model.is_none());
+
+        let mut lock = with_claude("MODEL opus claude-opus-5-5");
+        assert!(lock.retain_model(Harness::Codex, Some("opus")));
+        assert!(lock.model.is_none());
+
+        let mut lock = Lock::read("MODEL opus claude-opus-5-5\n").unwrap();
+        assert!(lock.retain_model(Harness::Claude, Some("opus")));
+        assert!(lock.model.is_none());
+    }
+
+    #[test]
+    fn forget_drops_model_for_exact_and_channel_versions() {
+        let sha = "c".repeat(64);
+        for version in ["2.1.3", "latest"] {
+            let mut lock = Lock::read(&format!(
+                "HARNESS claude 2.1.3 {sha}\nMODEL opus claude-opus-5-5\n"
+            ))
+            .unwrap();
+            lock.forget(&Agent {
+                harness: Harness::Claude,
+                version: version.to_string(),
+            });
+            assert!(lock.model.is_none(), "{version}");
+            assert_eq!(lock.harness.is_some(), version == "2.1.3", "{version}");
+        }
+    }
+
+    #[test]
+    fn record_model_validates_compares_and_updates_atomically() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        let scratch = Scratch::new("record-model");
+        let path = scratch.0.join("Agentfile.lock");
+        let sha = "d".repeat(64);
+        let os_sha = "e".repeat(64);
+        let commit = "1".repeat(40);
+        let base = format!(
+            "HARNESS claude 2.1.3 {sha}\n\
+             OS minimal 13-ap.2 {os_sha}\n\
+             SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 {commit}\n"
+        );
+
+        // Missing lockfile writes nothing.
+        assert_eq!(
+            record_model(&path, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap(),
+            ModelRecord::Missing
+        );
+        assert!(!path.exists());
+
+        // Invalid reported model and invalid configured name are refused.
+        fs::write(&path, &base).unwrap();
+        for bad in ["", "bad model", "bad\nmodel", "café", &"x".repeat(257)] {
+            let err = record_model(&path, Harness::Claude, Some("opus"), bad).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        for bad_cfg in ["", "-"] {
+            let err =
+                record_model(&path, Harness::Claude, Some(bad_cfg), "claude-opus-5-5").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad_cfg:?}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), base);
+
+        // Wrong harness in lockfile leaves file untouched.
+        assert_eq!(
+            record_model(&path, Harness::Codex, Some("opus"), "gpt-5.5").unwrap(),
+            ModelRecord::Unmatched
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), base);
+
+        // First session records MODEL line atomically, leaving no temp file.
+        assert_eq!(
+            record_model(&path, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap(),
+            ModelRecord::Recorded
+        );
+        let expected = format!("{base}MODEL opus claude-opus-5-5\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        let entries: Vec<_> = fs::read_dir(&scratch.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["Agentfile.lock"]);
+
+        // Same model leaves the file untouched (same inode).
+        let inode = fs::symlink_metadata(&path).unwrap().ino();
+        assert_eq!(
+            record_model(&path, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap(),
+            ModelRecord::Unchanged
+        );
+        assert_eq!(fs::symlink_metadata(&path).unwrap().ino(), inode);
+
+        // Different model reports Differs and leaves the file untouched.
+        assert_eq!(
+            record_model(&path, Harness::Claude, Some("opus"), "claude-opus-5-6").unwrap(),
+            ModelRecord::Differs {
+                locked: "claude-opus-5-5".to_string(),
+            }
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(fs::symlink_metadata(&path).unwrap().ino(), inode);
+
+        // Mismatched configured name returns Unmatched without modifying.
+        assert_eq!(
+            record_model(&path, Harness::Claude, Some("sonnet"), "claude-sonnet-5-5").unwrap(),
+            ModelRecord::Unmatched
+        );
+        assert_eq!(
+            record_model(&path, Harness::Claude, None, "claude-opus-5-5").unwrap(),
+            ModelRecord::Unmatched
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+
+        // Recording for no MODEL writes `-`, and replaces a symlink without touching its target.
+        let target = scratch.0.join("target.lock");
+        fs::write(&target, &base).unwrap();
+        let linked = scratch.0.join("linked.lock");
+        symlink(&target, &linked).unwrap();
+        assert_eq!(
+            record_model(&linked, Harness::Claude, None, "claude-opus-5-5").unwrap(),
+            ModelRecord::Recorded
+        );
+        assert!(
+            !fs::symlink_metadata(&linked)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(&linked).unwrap(),
+            format!("{base}MODEL - claude-opus-5-5\n")
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), base);
+
+        // Malformed lockfile or directory returns InvalidData.
+        let bad_lock = scratch.0.join("bad.lock");
+        fs::write(&bad_lock, "NOPE x\n").unwrap();
+        assert_eq!(
+            record_model(&bad_lock, Harness::Claude, Some("opus"), "claude-opus-5-5")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            record_model(&scratch.0, Harness::Claude, Some("opus"), "claude-opus-5-5")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

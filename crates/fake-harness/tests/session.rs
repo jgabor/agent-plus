@@ -524,3 +524,98 @@ fn session_new_reports_configured_model_from_file_or_env() {
     let model = config_options.iter().find_map(acp::ConfigOption::model);
     assert_eq!(model, Some("fake-env-1"));
 }
+
+#[test]
+fn stream_json_reports_configured_model_once_on_first_turn() {
+    use extensions::json;
+
+    let directory = empty_directory("stream-model");
+    let model_file = directory.join("model.txt");
+
+    let run_turns = |env: &[(&str, &str)], prompts: &[&str]| -> Vec<Value> {
+        let mut harness = Harness::start_with_env(
+            &directory,
+            &[
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ],
+            env,
+        );
+        let mut events = Vec::new();
+        for text in prompts {
+            let prompt = format!(
+                "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}},\"parent_tool_use_id\":null,\"session_id\":\"\"}}\n"
+            );
+            harness
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(prompt.as_bytes())
+                .unwrap();
+            loop {
+                let line = harness
+                    .lines
+                    .recv_timeout(HANG)
+                    .expect("the harness should write a stream-json line");
+                let value = json::parse(std::str::from_utf8(&line).unwrap()).unwrap();
+                let done = value.get("type").and_then(Value::as_str) == Some("result");
+                events.push(value);
+                if done {
+                    break;
+                }
+            }
+        }
+        assert!(harness.close().success());
+        events
+    };
+
+    let init_models = |events: &[Value]| -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| {
+                event.get("type").and_then(Value::as_str) == Some("system")
+                    && event.get("subtype").and_then(Value::as_str) == Some("init")
+            })
+            .filter_map(|event| {
+                event
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+
+    // Without either variable, no system/init event is emitted.
+    let events = run_turns(&[], &["hi"]);
+    assert!(init_models(&events).is_empty(), "{events:?}");
+
+    // With FAKE_HARNESS_MODEL_FILE, the first turn emits system/init once with
+    // one trailing newline stripped, keeping internal spaces and newlines, and
+    // a second turn emits no second system/init.
+    for (contents, expected) in [
+        ("fake-model-1\n", "fake-model-1"),
+        ("fake-model-2\n", "fake-model-2"),
+        ("bad model\n", "bad model"),
+        ("bad\nmodel\n", "bad\nmodel"),
+    ] {
+        fs::write(&model_file, contents).unwrap();
+        let events = run_turns(&[("FAKE_HARNESS_MODEL_FILE", "model.txt")], &["one", "two"]);
+        assert_eq!(
+            init_models(&events),
+            [expected],
+            "{contents:?} -> {events:?}"
+        );
+        assert_eq!(
+            events[0].get("type").and_then(Value::as_str),
+            Some("system"),
+            "system/init should come before the turn's assistant message: {events:?}"
+        );
+    }
+
+    // With FAKE_HARNESS_MODEL and no file variable, the env value is reported.
+    let events = run_turns(&[("FAKE_HARNESS_MODEL", "fake-env-1")], &["hi"]);
+    assert_eq!(init_models(&events), ["fake-env-1"], "{events:?}");
+}

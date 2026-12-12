@@ -3,7 +3,9 @@
 //! line, as Claude Code does with `-p --input-format stream-json`.
 //!
 //! It takes the text of each user message as a prompt, and takes the steps
-//! in it, as [`steps`] says. The turn's first message is the report it
+//! in it, as [`steps`] says. When `FAKE_HARNESS_MODEL_FILE` or
+//! `FAKE_HARNESS_MODEL` is set, the first turn starts with a `system/init`
+//! event holding that model. The turn's first message is the report it
 //! prints outside a session, as the model's text. Each step is a call to the
 //! `Bash` tool, whose command is the step's line: a `tool_use` once the step
 //! says something, asks something, or ends, then a `tool_result` that holds
@@ -43,7 +45,11 @@ pub fn serve(arguments: &[String]) {
             }
         }
     });
-    let mut harness = Harness { received, calls: 0 };
+    let mut harness = Harness {
+        received,
+        calls: 0,
+        started: false,
+    };
     while let Ok(line) = harness.received.recv() {
         let Some(message) = read(&line) else {
             continue;
@@ -61,11 +67,23 @@ struct Harness {
     received: Receiver<Vec<u8>>,
     /// How many tool calls and questions it has started.
     calls: u64,
+    /// Whether the first turn has started.
+    started: bool,
 }
 
 impl Harness {
     /// Takes the steps in `prompt`, and ends the turn with a `result`.
     fn turn(&mut self, prompt: &str, arguments: &[String]) {
+        if !self.started {
+            self.started = true;
+            if let Some(model) = crate::reported_model() {
+                write(&object(vec![
+                    ("type", text("system")),
+                    ("subtype", text("init")),
+                    ("model", text(&model)),
+                ]));
+            }
+        }
         let report = object(vec![
             ("type", text("text")),
             ("text", text(&crate::report(arguments, Some(prompt)))),

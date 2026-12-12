@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use ap::filter::Filter;
 use ap::output;
 use ap::pending::{self, Share};
 use store::Runs;
@@ -62,6 +63,7 @@ fn diff(name: &str) -> Result<(), String> {
     if let Some(line) = pending::ignored_line(ignored) {
         out.extend(line.bytes());
     }
+    let out = filter(&out);
     let mut stdout = output::stdout().lock();
     match stdout.write_all(&out).and_then(|()| stdout.flush()) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
@@ -115,5 +117,42 @@ pub fn resolve(name: &str) -> Result<(PathBuf, Option<String>), String> {
                 names.join("\n")
             ))
         }
+    }
+}
+
+/// Filters each line on its own, so an unfinished or removed sequence in
+/// one file can't swallow the lines or files that follow.
+fn filter(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        let filtered = Filter::default().push(line);
+        out.extend_from_slice(&filtered);
+        if line.ends_with(b"\n") && !filtered.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_removes_sequences_per_line_and_keeps_line_breaks() {
+        assert_eq!(
+            filter(b"+before\x1b]52;c;aGk=\x07after\n+ask\x1bP$qm\x1b\\done\n"),
+            b"+beforeafter\n+askdone\n"
+        );
+        // An unterminated sequence or unfinished introducer drops its own
+        // trailing bytes without swallowing the next line.
+        assert_eq!(
+            filter(b"+cut\x1b]52;c;aGk=\n+esc\x1b\n+next\n"),
+            b"+cut\n+esc\n+next\n"
+        );
+        // A truncated UTF-8 character before a newline still becomes U+FFFD.
+        assert_eq!(filter(b"+hi\xc3\n"), "+hi\u{fffd}\n".as_bytes());
+        // A final line without a newline gets none added.
+        assert_eq!(filter(b"+tail\x1b"), b"+tail");
     }
 }

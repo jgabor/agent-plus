@@ -1015,6 +1015,56 @@ fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     );
 }
 
+// spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
+#[cfg(target_os = "linux")]
+#[test]
+fn file_contents_the_agent_wrote_are_filtered_before_stdout() {
+    let scratch = Scratch::new("contents-filtered");
+    let (run, pending) = scratch.run("notes", 1);
+    write(
+        &pending,
+        "README.md",
+        0o644,
+        concat!(
+            "before\x1b]52;c;aGk=\x07after\n",
+            "ask\x1bP$qm\x1b\\done\n",
+            "title\x1b[21tend\n",
+            "unterminated\x1b]52;c;aGk=\n",
+        )
+        .as_bytes(),
+    );
+    // An unterminated removed sequence in an earlier file must not swallow
+    // the files that follow.
+    write(&pending, "next.txt", 0o644, b"still shown\n");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let shown = stdout(&output);
+    assert_eq!(
+        shown,
+        concat!(
+            "diff --git a/README.md b/README.md\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ b/README.md\n",
+            "@@ -0,0 +1,4 @@\n",
+            "+beforeafter\n",
+            "+askdone\n",
+            "+titleend\n",
+            "+unterminated\n",
+            "diff --git a/next.txt b/next.txt\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ b/next.txt\n",
+            "@@ -0,0 +1 @@\n",
+            "+still shown\n",
+        )
+    );
+    assert!(!shown.contains("\x1b]52;"), "{shown:?}");
+    assert!(!shown.contains("\x1bP$q"), "{shown:?}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_deleted_directory_shows_each_of_your_files_in_it() {

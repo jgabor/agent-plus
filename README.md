@@ -316,10 +316,10 @@ starts on later runs.
 - **Lazy everything.** The guest reads only the blocks it touches, memory is
   committed only when the guest uses it, and the desktop starts only when
   something needs it.
-- **No codec locally.** The native window draws the guest's framebuffer
-  directly. The remote viewer, in the next release, gets lossless tiles for
-  still content and [PyroWave](https://github.com/Themaister/pyrowave) for
-  motion.
+- **No codec for the local window.** The native window draws the guest's
+  framebuffer directly. Desktop session recordings (`--record=<path>`) and
+  the remote viewer's motion use our own pure-Rust AV1 encoder, paired with
+  lossless tiles for still content in the remote viewer.
 
 > [!NOTE]
 > These budgets are targets, not measurements. Every change will be
@@ -386,10 +386,10 @@ far v0.1.0 is, and it updates every night.
   Antigravity, and OpenCode. The store, grant approval, copy-on-write
   shares, network rules, secrets, `AUTH`, `PERSIST`, `PERMISSIONS`,
   `POLICY`, the desktop (our Wayland compositor, Chromium, and computer-use
-  tools) with a native window, the control API with its ACP bridge, the
-  built-in MCP server for agents calling agents, and run transcripts with
-  their tokens and cost. `ap lint` and `ap check` find wasted context and
-  mistakes before a build.
+  tools) with a native window and AV1 video recordings (`--record=<path>`),
+  the control API with its ACP bridge, the built-in MCP server for agents
+  calling agents, and run transcripts with their tokens and cost. `ap lint`
+  and `ap check` find wasted context and mistakes before a build.
 - **Next:** Windows, Claude Desktop as a harness, running inside the
   agent's VM, the remote viewer, registries (`ap push` and `ap pull`), and
   approval on first run for pulled images.

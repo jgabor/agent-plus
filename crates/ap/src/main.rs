@@ -50,7 +50,7 @@ const USAGE: &str = "usage: ap --version
        ap rm [--force] agent
        ap reset [--force] agent
        ap run [-i] [-p|--prompt prompt] [--share dir] [--network=rule]...
-              [--resume] [--gui] [--approve=file] agent | [-t name] ./dir
+              [--resume] [--gui] [--record=path] [--approve=file] agent | [-t name] ./dir
        ap ps [-a]
        ap logs run
        ap attach [--gui] run

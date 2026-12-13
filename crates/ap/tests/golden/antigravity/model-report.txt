@@ -1,0 +1,11 @@
+=== configured model and effort ===
+harness: {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}
+harness: {"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"gemini-api-key"}}
+harness: {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/home/agent/work","mcpServers":[]}}
+harness: {"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"conv-1","modeId":"accept-edits"}}
+harness: {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"conv-1","configId":"model","value":"gemini-3.8-flash-medium"}}
+harness: {"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"conv-1","configId":"thought_level","value":"low"}}
+model: gemini-3.8-flash
+=== read mode refusal ===
+model: gemini-3.1-pro
+harness: {"jsonrpc":"2.0","id":"1","result":{"outcome":{"outcome":"selected","optionId":"deny"}}}

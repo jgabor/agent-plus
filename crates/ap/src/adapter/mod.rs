@@ -81,13 +81,21 @@ pub enum Taking {
     Session,
 }
 
-/// The driver that runs a session of `harness` in the guest: Claude Code's
-/// translates its `stream-json`, and Codex's its app server's messages.
-pub fn driver(harness: Harness) -> Driver {
-    match harness {
+/// The driver that runs a session of `settings`'s harness at `version` with
+/// `auth` in the guest: Claude Code's translates its `stream-json`, Codex's
+/// its app server's messages, and Antigravity's passes ACP through with the
+/// adapter's sign-in method, mode, options, and read-mode refusal.
+pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>) -> Driver {
+    match settings.agent.harness {
         Harness::Claude => Driver::Claude,
         Harness::Codex => Driver::Codex,
-        Harness::Antigravity => Driver::PassThrough(Default::default()),
+        Harness::Antigravity => Driver::PassThrough(antigravity::session_driver(
+            version,
+            settings.model.as_deref(),
+            settings.effort,
+            settings.mode,
+            auth,
+        )),
     }
 }
 

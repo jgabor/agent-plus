@@ -35,7 +35,6 @@ const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
 const MS_MOVE: c_ulong = 8192;
 const MS_NOSUID: c_ulong = 2;
-const MS_NOEXEC: c_ulong = 8;
 const MS_NODEV: c_ulong = 4;
 const MS_REMOUNT: c_ulong = 32;
 const MS_BIND: c_ulong = 4096;
@@ -56,8 +55,6 @@ const TIOCSWINSZ: c_ulong = 0x5414;
 const TIOCSPTLCK: c_ulong = 0x4004_5431;
 // _IO('T', 0x41)
 const TIOCGPTPEER: c_ulong = 0x5441;
-/// Where terminals live. The guest mounts them on first use.
-const TERMINALS: &str = "/dev/pts";
 const COMMAND_LINE: &str = "/proc/cmdline";
 /// Where the kernel lists the guest's memory, a block at a time, and takes a
 /// new block's address.
@@ -265,7 +262,8 @@ impl System for Linux {
         let options = root::overlay_options(&lower, &upper, &work);
         mount_with("overlay", STACK, "overlay", 0, &options)?;
         // Unmount the initramfs tmpfs mounts before moving `/dev`, which
-        // would carry `/dev/shm` along with it.
+        // would carry `/dev/shm` along with it. `/dev/pts` stays mounted under
+        // `/dev` and moves into `/stack/dev/pts` with it.
         for mount in MOUNTS.iter().rev() {
             if shared_tmpfs_dir(path(mount.target)).is_some() {
                 // SAFETY: the path is a `&'static CStr`.
@@ -274,27 +272,35 @@ impl System for Linux {
         }
         for mount in &MOUNTS {
             let target = path(mount.target);
+            let action = stack_mount(target);
+            if action == StackMount::MovedWithParent {
+                continue;
+            }
             let moved = Path::new(STACK).join(target.strip_prefix("/").unwrap_or(target));
             match fs::create_dir(&moved) {
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
                 _ => {}
             }
-            if let Some(dir) = shared_tmpfs_dir(target) {
-                let source = format!("{UPPER}/{dir}");
-                let moved = moved.to_string_lossy();
-                mount_with(&source, &moved, "", MS_BIND, "")?;
-                // A bind ignores the flags given with it, so a remount sets
-                // them.
-                mount_with("", &moved, "", MS_REMOUNT | MS_BIND | mount.flags, "")?;
-                continue;
+            match action {
+                StackMount::SharedTmpfs(dir) => {
+                    let source = format!("{UPPER}/{dir}");
+                    let moved = moved.to_string_lossy();
+                    mount_with(&source, &moved, "", MS_BIND, "")?;
+                    // A bind ignores the flags given with it, so a remount sets
+                    // them.
+                    mount_with("", &moved, "", MS_REMOUNT | MS_BIND | mount.flags, "")?;
+                }
+                StackMount::Move => {
+                    mount_with(
+                        &target.to_string_lossy(),
+                        &moved.to_string_lossy(),
+                        "",
+                        MS_MOVE,
+                        "",
+                    )?;
+                }
+                StackMount::MovedWithParent => unreachable!(),
             }
-            mount_with(
-                &target.to_string_lossy(),
-                &moved.to_string_lossy(),
-                "",
-                MS_MOVE,
-                "",
-            )?;
         }
         // The initramfs is the kernel's first root, which can't be pivoted
         // away from, so the stack is moved over it instead.
@@ -699,16 +705,6 @@ pub fn connect_to_host(port: u32) -> io::Result<File> {
 /// stands in for the screen and the keyboard, and the side a program runs
 /// in.
 pub fn open_terminal(size: Size) -> io::Result<(File, File)> {
-    if !Path::new(TERMINALS).join("ptmx").exists() {
-        fs::create_dir_all(TERMINALS)?;
-        mount_with(
-            "devpts",
-            TERMINALS,
-            "devpts",
-            MS_NOSUID | MS_NOEXEC,
-            "mode=0620,ptmxmode=0666",
-        )?;
-    }
     let controller = OpenOptions::new()
         .read(true)
         .write(true)
@@ -979,6 +975,34 @@ fn shared_tmpfs_dir(target: &Path) -> Option<&'static str> {
     }
 }
 
+/// How [`Linux::stack_layers`] carries a mount in [`MOUNTS`] into [`STACK`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StackMount {
+    /// Move the mount into [`STACK`] with `MS_MOVE`.
+    Move,
+    /// Already carried into [`STACK`] when an earlier parent mount moved.
+    MovedWithParent,
+    /// Replaced with a bind mount from [`UPPER`] so it shares the writable
+    /// tmpfs limit.
+    SharedTmpfs(&'static str),
+}
+
+fn stack_mount(target: &Path) -> StackMount {
+    if let Some(dir) = shared_tmpfs_dir(target) {
+        return StackMount::SharedTmpfs(dir);
+    }
+    for earlier in &MOUNTS {
+        let ancestor = path(earlier.target);
+        if ancestor == target {
+            break;
+        }
+        if shared_tmpfs_dir(ancestor).is_none() && target.starts_with(ancestor) {
+            return StackMount::MovedWithParent;
+        }
+    }
+    StackMount::Move
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,6 +1011,7 @@ mod tests {
     fn shared_tmpfs_dirs_map_tmp_and_dev_shm_alone() {
         assert_eq!(shared_tmpfs_dir(Path::new("/tmp")), Some("tmp"));
         assert_eq!(shared_tmpfs_dir(Path::new("/dev/shm")), Some("shm"));
+        assert_eq!(shared_tmpfs_dir(Path::new("/dev/pts")), None);
         assert_eq!(shared_tmpfs_dir(Path::new("/dev")), None);
         assert_eq!(shared_tmpfs_dir(Path::new("/proc")), None);
         assert_eq!(shared_tmpfs_dir(Path::new("/sys")), None);
@@ -1008,5 +1033,35 @@ mod tests {
             assert_eq!(mount.flags, MS_NOSUID | MS_NODEV);
             assert_eq!(mount.data, c"mode=1777");
         }
+    }
+
+    #[test]
+    fn dev_pts_follows_dev_and_moves_with_it() {
+        const MS_NOEXEC: c_ulong = 8;
+        let dev = MOUNTS.iter().position(|m| m.target == c"/dev").unwrap();
+        let pts = MOUNTS.iter().position(|m| m.target == c"/dev/pts").unwrap();
+        assert!(pts > dev, "/dev must mount before /dev/pts");
+        assert_eq!(MOUNTS[pts].source, c"devpts");
+        assert_eq!(MOUNTS[pts].fstype, c"devpts");
+        assert_eq!(MOUNTS[pts].flags, MS_NOSUID | MS_NOEXEC);
+        assert_eq!(MOUNTS[pts].data, c"mode=0620,ptmxmode=0666");
+
+        assert_eq!(stack_mount(Path::new("/proc")), StackMount::Move);
+        assert_eq!(stack_mount(Path::new("/sys")), StackMount::Move);
+        assert_eq!(stack_mount(Path::new("/dev")), StackMount::Move);
+        assert_eq!(
+            stack_mount(Path::new("/dev/pts")),
+            StackMount::MovedWithParent
+        );
+        assert_eq!(
+            stack_mount(Path::new("/dev/shm")),
+            StackMount::SharedTmpfs("shm")
+        );
+        assert_eq!(
+            stack_mount(Path::new("/tmp")),
+            StackMount::SharedTmpfs("tmp")
+        );
+        assert_eq!(stack_mount(Path::new("/dev2")), StackMount::Move);
+        assert_eq!(stack_mount(Path::new("/tmp/sub")), StackMount::Move);
     }
 }

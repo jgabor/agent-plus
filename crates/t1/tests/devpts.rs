@@ -28,16 +28,7 @@ impl PtyCheck {
         let user = scratch.ap(&["exec", run, "id", "-un"]);
         let mounts = scratch.ap(&["exec", run, "cat", "/proc/mounts"]);
         let ptmx = scratch.ap(&["exec", run, "sh", "-c", "exec 3<>/dev/ptmx"]);
-        let pty = scratch.ap(&[
-            "exec",
-            run,
-            "script",
-            "-q",
-            "-e",
-            "-c",
-            "tty",
-            "/dev/null",
-        ]);
+        let pty = scratch.ap(&["exec", run, "script", "-q", "-e", "-c", "tty", "/dev/null"]);
         PtyCheck {
             user,
             mounts,

@@ -29,7 +29,7 @@ pub struct Mount {
 }
 
 /// What the guest mounts, in order.
-pub const MOUNTS: [Mount; 5] = [
+pub const MOUNTS: [Mount; 6] = [
     Mount {
         source: c"proc",
         target: c"/proc",
@@ -50,6 +50,13 @@ pub const MOUNTS: [Mount; 5] = [
         fstype: c"devtmpfs",
         flags: MS_NOSUID,
         data: c"mode=0755",
+    },
+    Mount {
+        source: c"devpts",
+        target: c"/dev/pts",
+        fstype: c"devpts",
+        flags: MS_NOSUID | MS_NOEXEC,
+        data: c"mode=0620,ptmxmode=0666",
     },
     Mount {
         source: c"tmpfs",

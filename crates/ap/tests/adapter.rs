@@ -2800,7 +2800,7 @@ fn antigravity_session_start_and_driver_match_golden() {
             let args = antigravity::session_arguments("1.5.30", mode, auth, &dirs);
             let config = antigravity::session_driver(
                 "1.5.30",
-                Some("gemini-3.8-flash-medium"),
+                Some("gemini-3.8-flash"),
                 Some(Effort::Low),
                 mode,
                 auth,
@@ -2837,7 +2837,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
 
     let mut transcript = String::new();
 
-    // 1. AUTH key with MODEL alias/level-suffixed name + EFFORT + MODE auto (falls back to edit).
+    // 1. AUTH key with level-suffixed MODEL + matching EFFORT + MODE auto (falls back to edit).
     let settings = Settings {
         agent: Agent {
             harness: Harness::Antigravity,
@@ -2845,7 +2845,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         },
         os: Os::Minimal,
         model: Some("gemini-3.8-flash-medium".to_owned()),
-        effort: Some(Effort::Low),
+        effort: Some(Effort::Medium),
         mode: Mode::Auto,
         compression: agentfile::Compression::default(),
     };
@@ -2861,7 +2861,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         br#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"accept-edits","name":"Accept edits"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.1-pro","options":[{"value":"gemini-3.1-pro","name":"Gemini 3.1 Pro"},{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}"#,
         br#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
         br#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
-        br#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+        br#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
     ];
     let mut reported = None;
     for reply in steps {

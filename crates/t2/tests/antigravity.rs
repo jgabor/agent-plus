@@ -809,12 +809,32 @@ fn start_recording_session(
     (client, session, model.to_owned(), received, reader)
 }
 
-/// The update kind or JSON-RPC method of each message emitted during a turn.
+/// Sends `text` to `session` via `session/prompt`, asserts `stopReason` is
+/// `end_turn`, and returns the events emitted before the answer.
+fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Value> {
+    let prompt = format!(
+        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
+        json::string(session),
+        json::string(text),
+    );
+    let (events, answer) = client.request("session/prompt", &prompt);
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{events:?}\nanswer={answer:?}"
+    );
+    events
+}
+
+/// The update kind or JSON-RPC method of each message emitted during a turn,
+/// keeping 1-to-1 indices with `messages`.
 fn event_kinds(messages: &[Value]) -> Vec<String> {
     messages
         .iter()
-        .filter_map(|message| {
-            at(message, &["params", "update", "sessionUpdate"]).or_else(|| at(message, &["method"]))
+        .map(|message| {
+            at(message, &["params", "update", "sessionUpdate"])
+                .or_else(|| at(message, &["method"]))
+                .unwrap_or_default()
         })
         .collect()
 }
@@ -825,9 +845,10 @@ fn agy_peak_kib(scratch: &Scratch, run: &str) -> u64 {
 peak=0
 for st in /proc/[0-9]*/status; do
   dir=${st%/status}
-  cmd=$(tr '\0' ' ' < "$dir/cmdline" 2>/dev/null || true)
-  case "$cmd" in
-    *agy*)
+  [ "$dir" = "/proc/$$" ] && continue
+  arg0=$(tr '\0' '\n' < "$dir/cmdline" 2>/dev/null | head -n 1 || true)
+  case "$arg0" in
+    agy|*/agy)
       hwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p' "$st" 2>/dev/null || true)
       if [ -n "$hwm" ] && [ "$hwm" -gt "$peak" ]; then
         peak=$hwm
@@ -943,16 +964,7 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     );
 
     // Second turn: history already has tool output, so it answers directly without asking.
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say that it's done."}}]}}"#,
-        json::string(&session)
-    );
-    let (second, second_answer) = client.request("session/prompt", &prompt);
-    assert_eq!(
-        at(&second_answer, &["result", "stopReason"]).as_deref(),
-        Some("end_turn"),
-        "{second:?}\nanswer={second_answer:?}"
-    );
+    let second = prompt_end_turn(&mut client, &session, "Say that it's done.");
     let second_kinds = event_kinds(&second);
     assert!(
         !second_kinds
@@ -960,9 +972,11 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
             .any(|k| k == "session/request_permission"),
         "unexpected permission prompt on second turn: {second:?}"
     );
-    let second_text = second
-        .iter()
-        .find_map(|msg| at(msg, &["params", "update", "content", "text"]));
+    let second_text = second.iter().find_map(|msg| {
+        (at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("agent_message_chunk"))
+            .then(|| at(msg, &["params", "update", "content", "text"]))
+            .flatten()
+    });
     assert_eq!(second_text.as_deref(), Some("done"), "{second:?}");
 
     client.hang_up();
@@ -977,13 +991,13 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
 
-    // 1. Level-suffixed model + EFFORT: agy resolves `gemini-3.8-flash-medium`
-    // to `gemini-3.8-flash` and applies `thought_level=low` before the first turn.
+    // 1. Level-suffixed model: agy resolves `gemini-3.8-flash-medium` to
+    // `gemini-3.8-flash` and records the resolved model in Agentfile.lock.
     build_antigravity(
         &scratch,
         port,
         "agy-aliased",
-        "MODE full\nMODEL gemini-3.8-flash-medium\nEFFORT low\n",
+        "MODE full\nMODEL gemini-3.8-flash-medium\n",
     );
     let aliased_lock = scratch.root.join("agy-aliased/Agentfile.lock");
     let before_aliased = fs::read_to_string(&aliased_lock).unwrap();
@@ -996,20 +1010,43 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         "expected resolved model, got {model}"
     );
 
-    // Confirm the configured model and thinking level reach the upstream on a prompt.
     forget_requests(&upstream);
     set_tool(&upstream, None);
     fs::write(upstream.join("command"), "echo ok").unwrap();
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
-        json::string(&session)
+    let _ = prompt_end_turn(&mut client, &session, "Say hi.");
+    let reqs = requests(&upstream).concat();
+    assert!(
+        reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
+        "expected gemini-3.8-flash request: {reqs}"
     );
-    let (_events, answer) = client.request("session/prompt", &prompt);
+
+    client.hang_up();
+    drop(received);
+    let _ = reader.join();
+
+    let after_aliased = fs::read_to_string(&aliased_lock).unwrap();
     assert_eq!(
-        at(&answer, &["result", "stopReason"]).as_deref(),
-        Some("end_turn"),
-        "{answer:?}"
+        after_aliased,
+        format!("{before_aliased}MODEL gemini-3.8-flash-medium gemini-3.8-flash\n")
     );
+
+    // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt.
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-effort",
+        "MODE full\nMODEL gemini-3.8-flash\nEFFORT low\n",
+    );
+    let effort_lock = scratch.root.join("agy-effort/Agentfile.lock");
+    let before_effort = fs::read_to_string(&effort_lock).unwrap();
+    assert!(!before_effort.contains("MODEL "), "{before_effort}");
+
+    let (mut client, session, model, received, reader) =
+        start_recording_session(&scratch, &upstream, "agy-effort", &project);
+    assert_eq!(model, "gemini-3.8-flash", "expected model, got {model}");
+
+    forget_requests(&upstream);
+    let _ = prompt_end_turn(&mut client, &session, "Say hi.");
     let reqs = requests(&upstream).concat();
     assert!(
         reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
@@ -1024,13 +1061,13 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     drop(received);
     let _ = reader.join();
 
-    let after_aliased = fs::read_to_string(&aliased_lock).unwrap();
+    let after_effort = fs::read_to_string(&effort_lock).unwrap();
     assert_eq!(
-        after_aliased,
-        format!("{before_aliased}MODEL gemini-3.8-flash-medium gemini-3.8-flash\n")
+        after_effort,
+        format!("{before_effort}MODEL gemini-3.8-flash gemini-3.8-flash\n")
     );
 
-    // 2. Default model (no MODEL line): Agentfile.lock records `MODEL - <resolved>`.
+    // 3. Default model (no MODEL line): Agentfile.lock records `MODEL - <resolved>`.
     build_antigravity(&scratch, port, "agy-default", "MODE full\n");
     let default_lock = scratch.root.join("agy-default/Agentfile.lock");
     let before_default = fs::read_to_string(&default_lock).unwrap();
@@ -1075,16 +1112,7 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
     let mut acp = acp_command(&scratch, &upstream, "agy-read");
     let mut client = Client::start(&mut acp);
     let session = client.new_session("agy-read", &project);
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Edit the file."}}]}}"#,
-        json::string(&session)
-    );
-    let (events, answer) = client.request("session/prompt", &prompt);
-    assert_eq!(
-        at(&answer, &["result", "stopReason"]).as_deref(),
-        Some("end_turn"),
-        "{events:?}\nanswer={answer:?}"
-    );
+    let events = prompt_end_turn(&mut client, &session, "Edit the file.");
     assert!(
         !event_kinds(&events)
             .iter()
@@ -1098,7 +1126,11 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
         "-e",
         "/home/agent/project/denied.txt",
     ]);
-    assert_eq!(denied.status.code(), Some(1), "MODE read must not write");
+    assert_eq!(
+        denied.status.code(),
+        Some(1),
+        "MODE read must not write: {denied:?}"
+    );
     client.hang_up();
 
     // 2. MODE edit: edits in the workspace run without asking, while commands still ask.
@@ -1113,16 +1145,7 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
     let mut acp = acp_command(&scratch, &upstream, "agy-edit");
     let mut client = Client::start(&mut acp);
     let session = client.new_session("agy-edit", &project);
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Edit the file."}}]}}"#,
-        json::string(&session)
-    );
-    let (events, answer) = client.request("session/prompt", &prompt);
-    assert_eq!(
-        at(&answer, &["result", "stopReason"]).as_deref(),
-        Some("end_turn"),
-        "{events:?}\nanswer={answer:?}"
-    );
+    let events = prompt_end_turn(&mut client, &session, "Edit the file.");
     assert!(
         !event_kinds(&events)
             .iter()
@@ -1162,16 +1185,7 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
     let mut acp = acp_command(&scratch, &upstream, "agy-full");
     let mut client = Client::start(&mut acp);
     let session = client.new_session("agy-full", &project);
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Run the command."}}]}}"#,
-        json::string(&session)
-    );
-    let (events, answer) = client.request("session/prompt", &prompt);
-    assert_eq!(
-        at(&answer, &["result", "stopReason"]).as_deref(),
-        Some("end_turn"),
-        "{events:?}\nanswer={answer:?}"
-    );
+    let events = prompt_end_turn(&mut client, &session, "Run the command.");
     assert!(
         !event_kinds(&events)
             .iter()

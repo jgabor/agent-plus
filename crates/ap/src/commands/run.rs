@@ -4806,7 +4806,7 @@ mod tests {
                     version: "1.5.30".to_owned(),
                 },
                 os: Os::Minimal,
-                model: Some("gemini-3.8-flash-medium".to_owned()),
+                model: Some("gemini-3.8-flash".to_owned()),
                 effort: Some(agentfile::Effort::Low),
                 mode,
                 compression: agentfile::Compression::default(),

@@ -14,7 +14,8 @@ use extensions::json;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, listed, pin, requests, start_upstream,
+    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, forget_requests, listed, pin, plain_text,
+    requests, start_upstream,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -22,56 +23,6 @@ const FAKE_KEY: &str = "AIzaSyNotARealKeyForT2Tests000000000000";
 
 /// How long Antigravity may take to start or answer in a guest.
 const WITHIN: Duration = Duration::from_secs(600);
-
-/// Strips ANSI escape sequences from `screen`, replacing control sequences
-/// with spaces so table columns stay readable.
-fn plain_text(screen: &str) -> String {
-    let mut text = String::new();
-    let mut chars = screen.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                Some(' '..='/') => {
-                    for next in chars.by_ref() {
-                        if !(' '..='/').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some('[') => {
-                    text.push(' ');
-                    for next in chars.by_ref() {
-                        if ('\x40'..='\x7e').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | '_' | '^') => {
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' {
-                            break;
-                        }
-                        if next == '\x1b' {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            c if c.is_control() && c != '\n' => text.push(' '),
-            c => text.push(c),
-        }
-    }
-    text
-}
-
-/// Removes the requests that the fake upstream in `upstream` kept.
-fn forget_requests(upstream: &Path) {
-    for request in fs::read_dir(upstream.join("requests")).unwrap() {
-        fs::remove_file(request.unwrap().path()).unwrap();
-    }
-}
 
 /// Sets the raw `functionCall` JSON that the fake Gemini model returns, or
 /// removes it so the fake model falls back to `run_command`.
@@ -713,7 +664,11 @@ fn antigravity_offline_config_probe_shows_mode_settings() {
         });
         run.send(b"/config\r");
         run.wait_until(&format!("{name} /config"), WITHIN, |shown| {
-            plain_text(shown).contains("Clear Search/Exit")
+            let text = plain_text(shown);
+            text.contains("Clear Search/Exit")
+                && text.contains("Agent Mode")
+                && text.contains("Sandbox Mode")
+                && text.contains("Tool Permission")
         });
         let text = plain_text(&run.shown());
         let has_line = |key: &str, value: &str| {

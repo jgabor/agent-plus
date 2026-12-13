@@ -416,3 +416,53 @@ pub fn requests(upstream: &Path) -> Vec<String> {
         .filter_map(|request| fs::read_to_string(request.path()).ok())
         .collect()
 }
+
+/// Removes the requests that the fake upstream in `upstream` kept.
+pub fn forget_requests(upstream: &Path) {
+    for request in fs::read_dir(upstream.join("requests")).unwrap() {
+        fs::remove_file(request.unwrap().path()).unwrap();
+    }
+}
+
+/// Strips ANSI escape sequences from `screen`, replacing control sequences
+/// with spaces so table columns stay readable.
+pub fn plain_text(screen: &str) -> String {
+    let mut text = String::new();
+    let mut chars = screen.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                Some(' '..='/') => {
+                    for next in chars.by_ref() {
+                        if !(' '..='/').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some('[') => {
+                    text.push(' ');
+                    for next in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            c if c.is_control() && c != '\n' => text.push(' '),
+            c => text.push(c),
+        }
+    }
+    text
+}

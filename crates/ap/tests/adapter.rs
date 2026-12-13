@@ -2674,3 +2674,86 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
     let text = format!("directories: {directories:?}\narguments: {arguments:?}\n");
     golden_in("antigravity", "workspace.txt", text.as_bytes());
 }
+
+// spec(EFFORT): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(MODE): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
+// spec(MODE): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
+// spec(Run): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
+#[test]
+fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbox_and_project_hooks_to_agy()
+ {
+    // Real Antigravity proves each runtime behavior in T2. This checks the
+    // adapter's part: model and effort pass through unchanged, non-full modes
+    // keep approvals and sandbox settings instead of skipping permissions, and
+    // neither settings file disables project hooks or project MCP servers.
+    let (level, warning) = antigravity::effort("1.5.30", Effort::Low);
+    assert_eq!((level, warning), ("low", None));
+    let conflict = antigravity::arguments(
+        "1.5.30",
+        Some("gemini-3.8-flash-medium"),
+        Some(Effort::Low),
+        Mode::Full,
+        Some(Auth::Key),
+    );
+    assert!(
+        conflict
+            .windows(2)
+            .any(|pair| pair == ["--model", "gemini-3.8-flash-medium"])
+            && conflict.windows(2).any(|pair| pair == ["--effort", "low"]),
+        "{conflict:?}"
+    );
+
+    let dirs = ["/home/agent/work"];
+    for auth in [None, Some(Auth::Login), Some(Auth::Key)] {
+        for mode in [Mode::Read, Mode::Ask, Mode::Edit, Mode::Auto] {
+            let args = antigravity::arguments("1.5.30", None, None, mode, auth);
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions"),
+                "{auth:?} {mode:?}: {args:?}"
+            );
+            let settings = String::from_utf8(antigravity::mode_settings(
+                "1.5.30",
+                mode,
+                auth,
+                "/home/agent/work",
+                &dirs,
+            ))
+            .unwrap();
+            assert!(
+                settings.contains("\"toolPermission\": \"request-review\"")
+                    || settings.contains("\"toolPermission\": \"proceed-in-sandbox\""),
+                "{auth:?} {mode:?}: {settings}"
+            );
+            assert!(
+                !settings.contains("hooks") && !settings.contains("mcp"),
+                "{auth:?} {mode:?}: {settings}"
+            );
+            let uses_explicit_sandbox = matches!(mode, Mode::Read | Mode::Edit)
+                || (mode == Mode::Auto && auth == Some(Auth::Key));
+            if uses_explicit_sandbox {
+                assert!(
+                    args.iter().any(|arg| arg == "--sandbox"),
+                    "{auth:?} {mode:?}: {args:?}"
+                );
+                assert!(
+                    settings.contains("\"enableTerminalSandbox\": true"),
+                    "{auth:?} {mode:?}: {settings}"
+                );
+            } else if mode == Mode::Auto {
+                assert!(
+                    args.windows(2).any(|pair| pair == ["--mode", "auto"]),
+                    "{auth:?} {mode:?}: {args:?}"
+                );
+            }
+        }
+    }
+
+    let user_settings =
+        String::from_utf8(antigravity::settings("/home/agent/work", false)).unwrap();
+    assert!(
+        !user_settings.contains("hooks") && !user_settings.contains("mcp"),
+        "{user_settings}"
+    );
+}

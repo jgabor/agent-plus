@@ -342,7 +342,10 @@ fn sequence(
         again(|| hold_back(&gh, number, command, &accepted))?;
     }
     // The score comes first too.
-    write_score(&gh, number, &score)?;
+    if let Some(why) = write_score(&gh, number, &pr.body, &score)? {
+        status.failed(&why);
+        return refuse(&why);
+    }
     status.passed(&green(&record))?;
     if mode == Mode::Prepare {
         println!("prepare: PR {number} is ready to merge at {recorded}");
@@ -1617,7 +1620,8 @@ pub fn remote_commit(root: &Path, name: &str) -> Result<Option<String>, Problem>
 
 /// The proof takes minutes, and meanwhile the PR or a review can change, or
 /// an earlier merge that was killed can land. Nothing on GitHub enforces these
-/// rules afterwards, so this is the last place to stop. Says why, if it must.
+/// rules afterwards, so this checks before the push, and `write_score` checks
+/// the body again before the green. Says why, if it must.
 fn changed_during_proof(
     gh: &Gh,
     root: &Path,
@@ -1639,9 +1643,7 @@ fn changed_during_proof(
                 || pr.body != was.body
                 || actions != scoring.actions
             {
-                return Ok(Some(format!(
-                    "PR {number} changed during the merge, and the checks read what it said before. Run it again"
-                )));
+                return Ok(Some(pr_changed(number)));
             }
         }
     }
@@ -1649,6 +1651,12 @@ fn changed_during_proof(
         return Ok(Some(MAIN_MOVED.to_string()));
     }
     Ok(None)
+}
+
+fn pr_changed(number: u64) -> String {
+    format!(
+        "PR {number} changed during the merge, and the checks read what it said before. Run it again"
+    )
 }
 
 /// What the `## Score` section of the PR's body says: the proven promises of
@@ -1665,17 +1673,21 @@ fn score(tree: &Path, main: &str, record: &ledger::Record) -> Result<String, Pro
 
 const SCORE: &str = "## Score";
 
-/// Writes `score` in the `## Score` section of PR `number`'s body. It goes in
-/// the body as it is now, so that an edit since `changed_during_proof` read it
-/// stays.
-fn write_score(gh: &Gh, number: u64, score: &str) -> Result<(), Problem> {
+/// Writes `score` in the `## Score` section of PR `number`'s body, unless the
+/// body changed after the proof read `was`, apart from the Score this writes.
+/// Says why, if it refuses the PR.
+fn write_score(gh: &Gh, number: u64, was: &str, score: &str) -> Result<Option<String>, Problem> {
+    let expected = with_score(was, score);
     again(|| {
         let body = gh.pull_request(number)?.body;
-        let scored = with_score(&body, score);
-        if scored == body {
-            return Ok(());
+        if body != was && body != expected {
+            return Ok(Some(pr_changed(number)));
         }
-        gh.edit_pr(number, &scored)
+        if body == expected {
+            return Ok(None);
+        }
+        gh.edit_pr(number, &expected)?;
+        Ok(None)
     })
 }
 
@@ -2826,7 +2838,9 @@ mod batch {
                 bench::keep_candidate(self.tree, &batch.top, self.main, &recorded);
             }
             // The score comes first, as it does alone.
-            write_score(self.gh, scoring.number, &score)?;
+            if let Some(why) = write_score(self.gh, scoring.number, &scoring.pr.body, &score)? {
+                return Ok(Err(why));
+            }
             let said = green(&record);
             match joiner {
                 None => self.status.passed(&said)?,

@@ -1,0 +1,38 @@
+issue = 2427
+pr = 2442
+commit = "892785ccbe996446e03eb41ba4240e2f751e95d9"
+base = "5aec32403d1351887cdf9b4e855d7e0b376cd293"
+date = "2026-12-13"
+host = "linux-x86_64"
+spec = { proven = 1464, promises = 1870 }
+journey = { passing = 16, steps = 29 }
+reason = ""
+
+[budgets]
+binary_bytes = 11457488
+boot_ms = 121.21
+desktop_idle_mib = 0.21
+idle_mib = 53.55
+kernel_bytes = 15654944
+noop_build_ms = 1.26
+os_bytes = 183574528
+run_ms = 149.82
+version_ms = 0.26
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 4.5
+lint = 17.4
+tests = 242.1
+t2 = 56.8
+journey = 399.5
+bench = 58.0
+own_xtask = 696.4
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.2, 6 = 0.1, 7 = 0.4, 8 = 39.3, 9 = 0.8, 10 = 5.0, 11 = 6.7, 14 = 14.6, 15 = 2.9, 16 = 265.1, 17 = 13.4, 18 = 2.6, 19 = 17.4, 22 = 0.0, 24 = 0.0, 26 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 79.0, tests = 82, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 39.9 }, sum = 1165.3 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 76.9, tests = 70, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 42.4 }, sum = 990.7 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 71.8, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 52.4 }, sum = 715.9 }, { package = "xtask", name = "tests/gate.rs", seconds = 67.7, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 41.0 }, sum = 528.5 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 67.3, tests = 41, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 49.9 }, sum = 666.1 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 60.9, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 59.9 }, sum = 742.0 }, { package = "t2", name = "tests/codex.rs", seconds = 51.3, tests = 14, longest = { name = "codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox", seconds = 51.3 }, sum = 687.6 }, { package = "xtask", name = "tests/nightly.rs", seconds = 43.2, tests = 107, longest = { name = "a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before", seconds = 15.1 }, sum = 643.6 }, { package = "t2", name = "tests/claude.rs", seconds = 41.1, tests = 14, longest = { name = "claude_code_loads_a_project_agents_mcp_server_and_hook_through_a_symlink", seconds = 41.1 }, sum = 392.0 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 36.3, tests = 9, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 36.3 }, sum = 313.6 }]
+
+[downloads]
+layers = 5
+files = 7

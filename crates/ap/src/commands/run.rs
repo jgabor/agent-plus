@@ -182,12 +182,12 @@ const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 #[cfg(target_os = "linux")]
-const FLAGS_NOT_BUILT: &[&str] = &[];
+const FLAGS_NOT_BUILT: &[&str] = &["--record"];
 
 /// The flags SPEC.md gives `ap run` that aren't built yet. No window opens
 /// on macOS yet.
 #[cfg(not(target_os = "linux"))]
-const FLAGS_NOT_BUILT: &[&str] = &["--gui"];
+const FLAGS_NOT_BUILT: &[&str] = &["--gui", "--record"];
 
 /// The arguments of `ap run`.
 pub struct Args {

@@ -113,6 +113,85 @@ fn a_squash_that_fails_leaves_the_proof_green() {
     );
 }
 
+/// GitHub can reject a squash right after the push and the green status, while
+/// it is still working out that the PR can merge. The next try squashes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_squash_that_github_is_not_ready_for_is_tried_again() {
+    for (name, why) in [
+        (
+            "squash-not-mergeable",
+            "GraphQL: Pull Request is not mergeable (mergePullRequest)\n",
+        ),
+        (
+            "squash-base-modified",
+            "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)\n",
+        ),
+    ] {
+        let repo = Repo::new(name);
+        fs::write(repo.bin.join("merge-fails-once-9"), why).unwrap();
+        let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+        assert_merged(&repo, &output);
+        let head = repo.head();
+        let squash =
+            format!("gh pr merge 9 -R o/r --squash --delete-branch --match-head-commit {head}");
+        let calls = repo.calls();
+        assert_eq!(calls.matches(&squash).count(), 2, "{name}:\n{calls}");
+        assert_eq!(
+            calls.matches("gh repo view --json nameWithOwner").count(),
+            1,
+            "{name}:\n{calls}"
+        );
+        assert!(
+            stderr(&output).contains("so it is tried again"),
+            "{name}: {}",
+            stderr(&output)
+        );
+        assert_eq!(repo.tree("refs/heads/main"), repo.tree(&head), "{name}");
+    }
+}
+
+/// Any other squash error stops on the first try and leaves the proof green.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_squash_with_another_error_is_not_tried_again() {
+    for (name, why) in [
+        (
+            "squash-head-modified",
+            "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n",
+        ),
+        (
+            "squash-behind-main",
+            "X Pull request o/r#9 is not mergeable: the head branch is not up to date with the base branch.\n",
+        ),
+    ] {
+        let repo = Repo::new(name);
+        fs::write(repo.bin.join("merge-fails-once-9"), why).unwrap();
+        let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+        assert_eq!(output.status.code(), Some(2), "{name}: {}", stdout(&output));
+        assert!(
+            stderr(&output).contains(why.trim()),
+            "{name}: {}",
+            stderr(&output)
+        );
+        let calls = repo.calls();
+        assert_eq!(
+            calls.matches("gh pr merge 9 ").count(),
+            1,
+            "{name}:\n{calls}"
+        );
+        assert!(!repo.bin.join("merged").exists(), "{name}");
+        assert_eq!(
+            posts(&repo).pop().unwrap(),
+            (
+                repo.head(),
+                "success spec 0 of 2, journey 1 of 1".to_string()
+            ),
+            "{name}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_status_links_to_its_run_only_inside_one() {

@@ -9,6 +9,8 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
 
 const FIELDS: &str = "number,state,body,labels,comments,parent,url";
 const ISSUE_LIMIT: usize = 2000;
@@ -506,16 +508,21 @@ impl Gh {
     /// repository keeps `gh` away from the local branches. `gh` keeps the merge
     /// slot until it exits, because a squash that lands after the next merge
     /// took the slot would put that merge on a `main` it wasn't tested on.
+    ///
+    /// GitHub can reject the squash right after the push and the green status,
+    /// before it has worked out that the PR can merge, so those rejections are
+    /// tried again.
     pub fn merge_pr(&self, number: u64, head: &str, slot: &Hold) -> Result<(), Problem> {
         let value = self.json(&["repo", "view", "--json", "nameWithOwner"])?;
         let name = value
             .get("nameWithOwner")
             .and_then(Json::as_str)
             .ok_or_else(|| unexpected("gh repo view"))?;
+        let number = number.to_string();
         let args = [
             "pr",
             "merge",
-            &number.to_string(),
+            &number,
             "-R",
             name,
             "--squash",
@@ -523,16 +530,27 @@ impl Gh {
             "--match-head-commit",
             head,
         ];
-        // A group of its own, so that stopping the merge's group spares it.
-        let output = Command::new("gh")
-            .args(args)
-            .current_dir(&self.root)
-            .stdin(slot.as_stdin()?)
-            .process_group(0)
-            .output()
-            .map_err(|e| Problem(format!("couldn't run `gh`: {e}")))?;
-        self.checked(&args, output)?;
-        Ok(())
+        retry_squash(
+            || {
+                // A group of its own, so that stopping the merge's group spares it.
+                let output = Command::new("gh")
+                    .args(args)
+                    .current_dir(&self.root)
+                    .stdin(slot.as_stdin()?)
+                    .process_group(0)
+                    .output()
+                    .map_err(|e| Problem(format!("couldn't run `gh`: {e}")))?;
+                self.checked(&args, output)?;
+                Ok(())
+            },
+            |delay| {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "GitHub can reject a squash right after the push and status before it finds the PR mergeable, so the next try waits a moment"
+                )]
+                thread::sleep(delay);
+            },
+        )
     }
 }
 
@@ -736,4 +754,129 @@ fn read_comment(value: &Json) -> Option<Comment> {
             .to_string(),
         body: value.get("body")?.as_str()?.to_string(),
     })
+}
+
+/// How long `merge_pr` waits before each extra try when GitHub hasn't yet
+/// found the PR mergeable.
+const SQUASH_WAITS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+
+/// GitHub can reject a squash right after the push and the status, before it
+/// has finished working out that the PR can merge.
+fn squash_can_pass_later(problem: &Problem) -> bool {
+    problem.0.contains("Pull Request is not mergeable")
+        || problem.0.contains("Base branch was modified")
+}
+
+/// Tries a squash again while GitHub rejects it with a message that can pass
+/// once it catches up with the push and the status.
+fn retry_squash<T>(
+    mut call: impl FnMut() -> Result<T, Problem>,
+    mut wait: impl FnMut(Duration),
+) -> Result<T, Problem> {
+    let mut waits = SQUASH_WAITS.into_iter();
+    loop {
+        match call() {
+            Ok(value) => return Ok(value),
+            Err(problem) => {
+                let Some(delay) = waits.next().filter(|_| squash_can_pass_later(&problem)) else {
+                    return Err(problem);
+                };
+                eprintln!("merge: {}, so it is tried again", problem.0);
+                wait(delay);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Problem, SQUASH_WAITS, retry_squash};
+    use std::time::Duration;
+
+    #[test]
+    fn a_squash_is_tried_again_when_github_is_not_ready() {
+        let cases: &[(&[&str], &[Duration])] = &[
+            (
+                &["GraphQL: Pull Request is not mergeable (mergePullRequest)"],
+                &[SQUASH_WAITS[0]],
+            ),
+            (
+                &[
+                    "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)",
+                    "GraphQL: Pull Request is not mergeable (mergePullRequest)",
+                ],
+                &[SQUASH_WAITS[0], SQUASH_WAITS[1]],
+            ),
+        ];
+        for (errors, expected_waits) in cases {
+            let mut left = errors.iter().copied();
+            let mut calls = 0;
+            let mut waits = Vec::new();
+            let result = retry_squash(
+                || {
+                    calls += 1;
+                    match left.next() {
+                        Some(why) => Err(Problem(format!("`gh pr merge` failed: {why}"))),
+                        None => Ok(()),
+                    }
+                },
+                |delay| waits.push(delay),
+            );
+            assert!(result.is_ok(), "{errors:?}: {result:?}");
+            assert_eq!(calls, errors.len() + 1, "{errors:?}");
+            assert_eq!(waits, *expected_waits, "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn a_squash_stops_after_all_retries_and_keeps_the_last_error() {
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let result: Result<(), Problem> = retry_squash(
+            || {
+                calls += 1;
+                let why = if calls % 2 == 1 {
+                    "GraphQL: Pull Request is not mergeable (mergePullRequest)"
+                } else {
+                    "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)"
+                };
+                Err(Problem(format!("try {calls}: {why}")))
+            },
+            |delay| waits.push(delay),
+        );
+        let Problem(message) = result.unwrap_err();
+        assert!(message.starts_with("try 5: "), "{message}");
+        assert_eq!(calls, SQUASH_WAITS.len() + 1);
+        assert_eq!(waits, SQUASH_WAITS);
+    }
+
+    #[test]
+    fn a_squash_does_not_retry_other_errors() {
+        let errors = [
+            "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+            "X Pull request o/r#9 is not mergeable: the head branch is not up to date with the base branch.",
+            "no branch to delete",
+            "no merge",
+        ];
+        for why in errors {
+            let mut calls = 0;
+            let mut waits = Vec::new();
+            let result: Result<(), Problem> = retry_squash(
+                || {
+                    calls += 1;
+                    Err(Problem(format!("`gh pr merge` failed: {why}")))
+                },
+                |delay| waits.push(delay),
+            );
+            let Problem(message) = result.unwrap_err();
+            assert!(message.contains(why), "{message}");
+            assert_eq!(calls, 1, "{why}");
+            assert!(waits.is_empty(), "{why}: {waits:?}");
+        }
+    }
 }

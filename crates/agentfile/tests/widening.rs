@@ -355,8 +355,14 @@ fn another_harness_leaves_out_a_host_that_approved_rules_allow() {
     );
     assert_eq!(
         widened_with(
-            ("claude", "NETWORK -\nNETWORK +generativelanguage.googleapis.com\n"),
-            ("antigravity", "NETWORK -\nNETWORK +generativelanguage.googleapis.com\n"),
+            (
+                "claude",
+                "NETWORK -\nNETWORK +generativelanguage.googleapis.com\n"
+            ),
+            (
+                "antigravity",
+                "NETWORK -\nNETWORK +generativelanguage.googleapis.com\n"
+            ),
         ),
         []
     );

@@ -2600,7 +2600,8 @@ fn unpacked_targz(
     let (offset, size) = find_tar_member(GzipReader::new(&archive[..]).map_err(unpacking)?, member)
         .map_err(unpacking)?;
     let mut reader = GzipReader::new(Cursor::new(archive)).map_err(unpacking)?;
-    let skipped = io::copy(&mut reader.by_ref().take(offset), &mut io::sink()).map_err(unpacking)?;
+    let skipped =
+        io::copy(&mut reader.by_ref().take(offset), &mut io::sink()).map_err(unpacking)?;
     if skipped != offset {
         return Err(unpacking(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -2852,7 +2853,9 @@ fn find_tar_member(mut reader: impl Read, wanted: &str) -> io::Result<(u64, u64)
         }
         if normalized == wanted {
             if typeflag != b'0' && typeflag != 0 {
-                return Err(invalid(format!("tar entry `{wanted}` isn't a regular file")));
+                return Err(invalid(format!(
+                    "tar entry `{wanted}` isn't a regular file"
+                )));
             }
             if found.is_some() {
                 return Err(invalid(format!(

@@ -447,7 +447,11 @@ fn well_known_names_have_default_hosts() {
             secret("ANTHROPIC_API_KEY", &["api.anthropic.com"], false),
             secret("OPENAI_API_KEY", &["api.openai.com"], false),
             secret("CODEX_API_KEY", &["api.openai.com"], false),
-            secret("GEMINI_API_KEY", &["generativelanguage.googleapis.com"], false),
+            secret(
+                "GEMINI_API_KEY",
+                &["generativelanguage.googleapis.com"],
+                false
+            ),
             secret("GITHUB_TOKEN", &github, false),
             secret("GH_TOKEN", &github, false),
         ]
@@ -678,10 +682,16 @@ fn any_other_auth_method_is_an_error() {
 // spec(AUTH): With any harness but Claude Code, it is a build error.
 #[test]
 fn auth_token_needs_claude_code() {
-    for source in ["AGENT codex\nAUTH token\n", "AGENT antigravity\nAUTH token\n"] {
+    for source in [
+        "AGENT codex\nAUTH token\n",
+        "AGENT antigravity\nAUTH token\n",
+    ] {
         let errors = errors(source);
         assert_eq!(lines_of(&errors), [2], "{source:?}: {errors:?}");
-        assert!(errors[0].message.contains("`token`"), "{source:?}: {errors:?}");
+        assert!(
+            errors[0].message.contains("`token`"),
+            "{source:?}: {errors:?}"
+        );
     }
     for source in [
         "AGENT codex\nAUTH key\n",

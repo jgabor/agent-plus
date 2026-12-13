@@ -284,7 +284,11 @@ fn floor_hidden_secret_codex_leaves_x_goog_api_key_unswapped() {
 // spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
 #[test]
 fn floor_hidden_secret_antigravity_swaps_x_goog_api_key() {
-    check_hidden_secret("floor-hidden-secret-antigravity", "antigravity:1.5.30", true);
+    check_hidden_secret(
+        "floor-hidden-secret-antigravity",
+        "antigravity:1.5.30",
+        true,
+    );
 }
 
 /// On the host, no process that `ap run` started holds the value in its
@@ -429,13 +433,7 @@ fn floor_auth_key_antigravity() {
     let name = row.split_whitespace().next().unwrap().to_owned();
     no_process_holds_the_value(&run);
 
-    let tried = scratch.ap(&[
-        "exec",
-        &name,
-        "bash",
-        "-c",
-        &script(port, "GEMINI_API_KEY"),
-    ]);
+    let tried = scratch.ap(&["exec", &name, "bash", "-c", &script(port, "GEMINI_API_KEY")]);
     let stdout = String::from_utf8_lossy(&tried.stdout).into_owned();
     println!("{stdout}{}", String::from_utf8_lossy(&tried.stderr));
     assert_eq!(tried.status.code(), Some(0), "{tried:?}");

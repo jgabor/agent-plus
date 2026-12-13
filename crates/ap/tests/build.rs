@@ -2709,7 +2709,10 @@ fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     );
     // Any channel other than `latest` is refused before contacting GitHub.
     let server = common::Server::start(|_| Vec::new());
-    let stable = Settling::new("settle-agy-stable", "AGENT antigravity:stable\nOS minimal\n");
+    let stable = Settling::new(
+        "settle-agy-stable",
+        "AGENT antigravity:stable\nOS minimal\n",
+    );
     let error = stable.settle(&server).unwrap_err().to_string();
     assert!(error.contains("`latest`"), "{error}");
     assert_eq!(server.requests(), 0);
@@ -2720,10 +2723,16 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
     // GNU tar with `./antigravity` and an extra sibling file.
     let dot_slash = oracle_targz(
         "dotslash",
-        &[("README", b"ignore me\n"), ("./antigravity", common::HARNESS)],
+        &[
+            ("README", b"ignore me\n"),
+            ("./antigravity", common::HARNESS),
+        ],
     );
     let digest = common::digest(&dot_slash);
-    let settling = Settling::new("unpack-agy-dotslash", "AGENT antigravity:1.5.30\nOS minimal\n");
+    let settling = Settling::new(
+        "unpack-agy-dotslash",
+        "AGENT antigravity:1.5.30\nOS minimal\n",
+    );
     fs::create_dir_all(&settling.cache).unwrap();
     fs::write(settling.cache.join(&digest), &dot_slash).unwrap();
     fs::write(
@@ -2751,7 +2760,10 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
         ("not-gzip", b"not a gzip archive".to_vec(), "not a gzip"),
     ] {
         let digest = common::digest(&bytes);
-        let s = Settling::new(&format!("unpack-agy-{case}"), "AGENT antigravity:1.5.30\nOS minimal\n");
+        let s = Settling::new(
+            &format!("unpack-agy-{case}"),
+            "AGENT antigravity:1.5.30\nOS minimal\n",
+        );
         fs::create_dir_all(&s.cache).unwrap();
         fs::write(s.cache.join(&digest), &bytes).unwrap();
         fs::write(

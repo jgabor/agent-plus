@@ -2412,10 +2412,7 @@ fn system_goes_to_antigravity_agents_md() {
 fn antigravity_disables_auto_updates_and_reserves_its_variable() {
     assert_eq!(
         antigravity::environment(),
-        [(
-            "AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(),
-            "true".to_owned()
-        )]
+        [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())]
     );
     for line in [
         "ENV AGY_CLI_DISABLE_AUTO_UPDATE false",
@@ -2470,8 +2467,14 @@ fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
     let added = ap::adapter::resolved_file(path, given, given, b"/home/agent/real/app")
         .expect("resolved path should be added");
     let added_text = String::from_utf8(added.clone()).unwrap();
-    assert!(added_text.contains("\"/home/agent/work/app\""), "{added_text}");
-    assert!(added_text.contains("\"/home/agent/real/app\""), "{added_text}");
+    assert!(
+        added_text.contains("\"/home/agent/work/app\""),
+        "{added_text}"
+    );
+    assert!(
+        added_text.contains("\"/home/agent/real/app\""),
+        "{added_text}"
+    );
     assert_eq!(
         ap::adapter::resolved_file(path, given, &added, b"/home/agent/real/app"),
         None
@@ -2480,9 +2483,18 @@ fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
     let kept = br#"{"colorScheme": "dark"}"#;
     let merged = ap::adapter::resolved_file(path, given, kept, b"/home/agent/real/app").unwrap();
     let merged_text = String::from_utf8(merged).unwrap();
-    assert!(merged_text.contains("\"colorScheme\": \"dark\""), "{merged_text}");
-    assert!(merged_text.contains("\"modelProvider\": \"gemini\""), "{merged_text}");
-    assert!(merged_text.contains("\"onboardingComplete\": true"), "{merged_text}");
+    assert!(
+        merged_text.contains("\"colorScheme\": \"dark\""),
+        "{merged_text}"
+    );
+    assert!(
+        merged_text.contains("\"modelProvider\": \"gemini\""),
+        "{merged_text}"
+    );
+    assert!(
+        merged_text.contains("\"onboardingComplete\": true"),
+        "{merged_text}"
+    );
     assert_eq!(
         ap::adapter::resolved_file(path, given, b"not json", b"/home/agent/real/app"),
         None

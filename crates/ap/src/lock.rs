@@ -100,8 +100,7 @@ pub const CODEX_BWRAP_ASSET: &str = "bwrap-x86_64-unknown-linux-musl.zst";
 /// `<api>/releases/latest` is the newest release, and
 /// `<api>/releases/tags/<version>` a version's. Each lists its assets, with
 /// the SHA-256 digest of each.
-pub const ANTIGRAVITY_API: &str =
-    "https://api.github.com/repos/google-antigravity/antigravity-cli";
+pub const ANTIGRAVITY_API: &str = "https://api.github.com/repos/google-antigravity/antigravity-cli";
 
 /// Where Google publishes Antigravity's files.
 /// `<base>/releases/download/<version>/<asset>` is a release's asset.
@@ -933,14 +932,7 @@ fn resolve(agent: &Agent, client: &Client, base: &str) -> io::Result<Locked> {
 /// the Codex that `asked` names, an exact version or a channel. Codex publishes
 /// one channel, `latest`, its newest release.
 fn resolve_codex(asked: &str, client: &Client, api: &str) -> io::Result<Locked> {
-    let release = resolve_github_release(
-        Harness::Codex,
-        "Codex",
-        CODEX_TAG,
-        asked,
-        client,
-        api,
-    )?;
+    let release = resolve_github_release(Harness::Codex, "Codex", CODEX_TAG, asked, client, api)?;
     let sha256 = release.digest(CODEX_ASSET)?;
     let companion = |name: &str| match release.asset(name) {
         Some(_) => release.digest(name).map(Companion::Digest),
@@ -960,14 +952,8 @@ fn resolve_codex(asked: &str, client: &Client, api: &str) -> io::Result<Locked> 
 /// Antigravity that `asked` names, an exact version or a channel. Antigravity
 /// publishes one channel, `latest`, its newest release.
 fn resolve_antigravity(asked: &str, client: &Client, api: &str) -> io::Result<Locked> {
-    let release = resolve_github_release(
-        Harness::Antigravity,
-        "Antigravity",
-        "",
-        asked,
-        client,
-        api,
-    )?;
+    let release =
+        resolve_github_release(Harness::Antigravity, "Antigravity", "", asked, client, api)?;
     let sha256 = release.digest(ANTIGRAVITY_ASSET)?;
     Ok(Locked {
         harness: Harness::Antigravity,

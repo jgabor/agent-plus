@@ -458,6 +458,61 @@ fn pass_through_reports_auth_required_to_held_or_later_prompt_and_ends_session()
     assert_eq!(driver.harness_output(&auth_line), []);
     let sent = driver.host_ended();
     assert!(matches!(&sent[..], [Out::Failed(why)] if why.contains("Authentication required")));
+
+    // Harness exits while waiting for the first prompt after AUTH_REQUIRED.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(&auth_line), []);
+    let sent = driver.harness_ended();
+    assert!(matches!(&sent[..], [Out::Failed(why)] if why.contains("Authentication required")));
+    assert_eq!(driver.harness_ended(), []);
+
+    // An oversized AUTH_REQUIRED error message still delivers AUTH_REQUIRED
+    // (with a short fallback message) and fails the session.
+    let long = "a".repeat(acp::MAX_MESSAGE - 80);
+    let long_auth = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{{\"code\":-32000,\"message\":\"{long}\"}}}}\n"
+    );
+    let long_prompt = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":\"{}\",\"method\":\"session/prompt\",\"params\":{{\"sessionId\":\"ap\",\"prompt\":[]}}}}",
+        "p".repeat(120)
+    );
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.host_message(long_prompt.as_bytes()), []);
+    let sent = driver.harness_output(long_auth.as_bytes());
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(answer) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        result: Err(error), ..
+    } = acp::read(answer).unwrap()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "authentication required");
+    assert!(matches!(&sent[1], Out::Failed(_)));
+
+    // Same fallback when the prompt arrives after AUTH_REQUIRED.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(long_auth.as_bytes()), []);
+    let sent = driver.host_message(long_prompt.as_bytes());
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(answer) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        result: Err(error), ..
+    } = acp::read(answer).unwrap()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "authentication required");
+    assert!(matches!(&sent[1], Out::Failed(_)));
 }
 
 #[test]

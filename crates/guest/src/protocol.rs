@@ -294,12 +294,10 @@ impl Driver {
                         ConfigKey::Id(key) => (CONFIG_KEY_ID, key),
                         ConfigKey::Category(key) => (CONFIG_KEY_CATEGORY, key),
                     };
-                    if !is_name(key.as_bytes())
-                        || setting.value.len() > MAX_TEXT
-                        || setting.value.contains('\0')
-                    {
+                    if !is_name(key.as_bytes()) {
                         return Err(ProtocolError::Malformed);
                     }
+                    check_texts([&setting.value])?;
                     out.push(kind);
                     out.extend_from_slice(key.as_bytes());
                     out.push(0);

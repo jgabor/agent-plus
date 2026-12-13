@@ -9,18 +9,24 @@
 //!
 //! [`PassThrough`] drives a harness that speaks ACP itself, on its standard
 //! input and output, one message to a line. It is that harness's ACP
-//! client: it sends `initialize` and `session/new` itself, with the run's
-//! working directory as `cwd`, and offers the harness no files and no
-//! terminals, which an `initialize` without the client's capabilities says.
-//! What the host sends waits until the harness's session is open.
+//! client: it sends `initialize`, optional `authenticate`, `session/new`
+//! (with the run's working directory as `cwd`), and any adapter-configured
+//! `session/set_mode` and `session/set_config_option` requests that the
+//! harness offers. It offers the harness no files and no terminals, which
+//! an `initialize` without the client's capabilities says. Before the first
+//! prompt, it reports the current value of the `model`-category
+//! configuration option when present. What the host sends waits until the
+//! harness's session is open; if setup fails with `AUTH_REQUIRED`, prompts
+//! receive that error before the session fails.
 //!
 //! Then it passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
-//! harness's permission requests. When the host's input ends, so does the
-//! harness's, once what the host sent has reached it. It passes to the
-//! host only a session's update, a permission request, and the answer to
-//! one of the host's prompts, each as the harness wrote it. It answers
-//! every other request from the harness with an error, and drops
+//! harness's permission requests (unless configured to answer permission
+//! requests with `reject_once` inside the driver). When the host's input
+//! ends, so does the harness's, once what the host sent has reached it. It
+//! passes to the host only a session's update, a permission request, and
+//! the answer to one of the host's prompts, each as the harness wrote it.
+//! It answers every other request from the harness with an error, and drops
 //! everything else that either side sends.
 //!
 //! [`ToGuest::Acp`]: crate::protocol::ToGuest::Acp
@@ -30,10 +36,10 @@ use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::protocol::{ConfigKey, Driver, PassThroughConfig};
 use acp::{
-    Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Error, Id, MAX_MESSAGE,
-    Message, Method, NewSession, Notification, OptionKind, Outcome, PermissionOption, Refusal,
-    Request, RequestPermission, Resource, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
-    VERSION, Value,
+    Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Error, Id, Invalid,
+    MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind, Outcome, PermissionOption,
+    Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason, ToolCall,
+    ToolCallUpdate, VERSION, Value,
 };
 use extensions::json;
 
@@ -45,6 +51,11 @@ pub trait Drive {
     fn host_ended(&mut self) -> Vec<Out>;
     /// What the harness's output sends, in whatever parts it comes.
     fn harness_output(&mut self, output: &[u8]) -> Vec<Out>;
+    /// What the end of the harness's process sends, once all of its output
+    /// has been read.
+    fn harness_ended(&mut self) -> Vec<Out> {
+        Vec::new()
+    }
 }
 
 /// The driver that `driver` names, for a session whose working directory
@@ -190,9 +201,7 @@ impl Drive for PassThrough {
                     else {
                         unreachable!();
                     };
-                    let mut sent: Vec<Out> = to_host(&refusal(id, Error::AUTH_REQUIRED, &message))
-                        .into_iter()
-                        .collect();
+                    let mut sent: Vec<Out> = auth_refusal(id, &message).into_iter().collect();
                     sent.push(Out::Failed(why));
                     return sent;
                 }
@@ -271,6 +280,26 @@ impl Drive for PassThrough {
         let lines = self.lines.split(output);
         lines.iter().flat_map(|line| self.message(line)).collect()
     }
+
+    fn harness_ended(&mut self) -> Vec<Out> {
+        match &self.stage {
+            Stage::SignedOut { .. } => {
+                let Stage::SignedOut { why, .. } =
+                    std::mem::replace(&mut self.stage, Stage::Failed)
+                else {
+                    unreachable!();
+                };
+                vec![Out::Failed(why)]
+            }
+            Stage::Initializing { .. }
+            | Stage::Authenticating { .. }
+            | Stage::Opening { .. }
+            | Stage::SettingMode { .. }
+            | Stage::SettingOption { .. }
+            | Stage::Open(_)
+            | Stage::Failed => Vec::new(),
+        }
+    }
 }
 
 impl PassThrough {
@@ -301,8 +330,14 @@ impl PassThrough {
                         Outcome::Selected(option.id.clone())
                     });
                     to_harness(&Message::Response {
-                        id,
+                        id: id.clone(),
                         result: Ok(Answer::RequestPermission(outcome).value()),
+                    })
+                    .or_else(|| {
+                        to_harness(&Message::Response {
+                            id,
+                            result: Ok(Answer::RequestPermission(Outcome::Cancelled).value()),
+                        })
                     })
                 } else {
                     self.asked.push(id);
@@ -360,24 +395,14 @@ impl PassThrough {
                     })) => self.fail(format!(
                         "the harness speaks ACP version {protocol_version}, not {VERSION}"
                     )),
-                    Ok(answer) => {
-                        let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!(
-                            "the harness's answer to initialize isn't ACP's: {why}"
-                        ))
-                    }
+                    Ok(answer) => self.bad_answer("initialize", answer),
                     Err(error) => self.setup_error(error, "the harness refused initialize"),
                 }
             }
             (Stage::Authenticating { id: expected }, Id::Number(got)) if got == *expected => {
                 match result.map(|result| Answer::read(Method::Authenticate, &result)) {
                     Ok(Ok(Answer::Authenticate)) => self.open(),
-                    Ok(answer) => {
-                        let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!(
-                            "the harness's answer to authenticate isn't ACP's: {why}"
-                        ))
-                    }
+                    Ok(answer) => self.bad_answer("authenticate", answer),
                     Err(error) => self.setup_error(error, "the harness refused authenticate"),
                 }
             }
@@ -398,12 +423,7 @@ impl PassThrough {
                             self.set_next_option(session_id, 0, config_options)
                         }
                     }
-                    Ok(answer) => {
-                        let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!(
-                            "the harness's answer to session/new isn't ACP's: {why}"
-                        ))
-                    }
+                    Ok(answer) => self.bad_answer("session/new", answer),
                     Err(error) if error.code == Error::AUTH_REQUIRED && !self.authenticated => {
                         if let Some(method_id) = self.config.auth_method.clone()
                             && !self.terminal_auth.iter().any(|id| id == &method_id)
@@ -427,12 +447,7 @@ impl PassThrough {
                 };
                 match result.map(|result| Answer::read(Method::SetMode, &result)) {
                     Ok(Ok(Answer::SetMode)) => self.set_next_option(session_id, 0, config_options),
-                    Ok(answer) => {
-                        let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!(
-                            "the harness's answer to session/set_mode isn't ACP's: {why}"
-                        ))
-                    }
+                    Ok(answer) => self.bad_answer("session/set_mode", answer),
                     Err(error) => self.setup_error(error, "the harness refused session/set_mode"),
                 }
             }
@@ -449,12 +464,7 @@ impl PassThrough {
                     Ok(Ok(Answer::SetConfigOption { config_options })) => {
                         self.set_next_option(session_id, next_option, config_options)
                     }
-                    Ok(answer) => {
-                        let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!(
-                            "the harness's answer to session/set_config_option isn't ACP's: {why}"
-                        ))
-                    }
+                    Ok(answer) => self.bad_answer("session/set_config_option", answer),
                     Err(error) => {
                         self.setup_error(error, "the harness refused session/set_config_option")
                     }
@@ -613,23 +623,32 @@ impl PassThrough {
         }
     }
 
+    fn bad_answer(&mut self, method: &str, answer: Result<Answer, Invalid>) -> Vec<Out> {
+        let why = answer.err().map(|why| why.0).unwrap_or_default();
+        self.fail(format!(
+            "the harness's answer to {method} isn't ACP's: {why}"
+        ))
+    }
+
     /// Reports an `AUTH_REQUIRED` setup refusal: any held prompts immediately
     /// receive `Error::AUTH_REQUIRED` and the session fails; if no prompt has
     /// arrived yet (and the host hasn't ended), waits in `Stage::SignedOut` so
     /// the first prompt receives `Error::AUTH_REQUIRED`.
     fn signed_out(&mut self, message: String, why: String) -> Vec<Out> {
         let held = std::mem::take(&mut self.held);
-        let mut sent: Vec<Out> = held
-            .into_iter()
-            .filter_map(|bytes| match acp::read(&bytes) {
-                Ok(Message::Request {
-                    id,
-                    request: Request::Prompt { .. },
-                }) => to_host(&refusal(id, Error::AUTH_REQUIRED, &message)),
-                _ => None,
-            })
-            .collect();
-        if !sent.is_empty() || self.ended {
+        let mut saw_prompt = false;
+        let mut sent = Vec::new();
+        for bytes in held {
+            if let Ok(Message::Request {
+                id,
+                request: Request::Prompt { .. },
+            }) = acp::read(&bytes)
+            {
+                saw_prompt = true;
+                sent.extend(auth_refusal(id, &message));
+            }
+        }
+        if saw_prompt || self.ended {
             self.stage = Stage::Failed;
             sent.push(Out::Failed(why));
             return sent;
@@ -643,6 +662,18 @@ impl PassThrough {
         self.held.clear();
         vec![Out::Failed(why)]
     }
+}
+
+/// Encodes an `AUTH_REQUIRED` refusal for the host, falling back to a short
+/// message if `message` would push the response past [`MAX_MESSAGE`].
+fn auth_refusal(id: Id, message: &str) -> Option<Out> {
+    to_host(&refusal(id.clone(), Error::AUTH_REQUIRED, message)).or_else(|| {
+        to_host(&refusal(
+            id,
+            Error::AUTH_REQUIRED,
+            "authentication required",
+        ))
+    })
 }
 
 /// Whether `option` is a `select` option matching `key` by ID or category.

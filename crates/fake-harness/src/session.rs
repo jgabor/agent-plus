@@ -183,14 +183,7 @@ impl Client {
                 session_id,
                 mode_id,
             } => {
-                let Some(session) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|session| session.id == session_id)
-                else {
-                    let why = format!("{session_id} isn't a session of the harness's");
-                    return Err(error(Error::INVALID_PARAMS, why));
-                };
+                let _ = self.session_mut(&session_id)?;
                 if self.refuse_modes.iter().any(|id| id == &mode_id) {
                     return Err(error(
                         Error::INVALID_PARAMS,
@@ -203,7 +196,7 @@ impl Client {
                         format!("unknown mode: {mode_id}"),
                     ));
                 }
-                session.mode = Some(mode_id);
+                self.session_mut(&session_id)?.mode = Some(mode_id);
                 Answer::SetMode
             }
             Request::SetConfigOption {
@@ -211,14 +204,7 @@ impl Client {
                 config_id,
                 value,
             } => {
-                let Some(session) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|session| session.id == session_id)
-                else {
-                    let why = format!("{session_id} isn't a session of the harness's");
-                    return Err(error(Error::INVALID_PARAMS, why));
-                };
+                let session = self.session_mut(&session_id)?;
                 let Some(entry) = session
                     .config_options
                     .iter_mut()
@@ -279,6 +265,18 @@ impl Client {
             }
         };
         Ok(answer.value())
+    }
+
+    fn session_mut(&mut self, session_id: &str) -> Result<&mut Session, Error> {
+        self.sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+            .ok_or_else(|| {
+                error(
+                    Error::INVALID_PARAMS,
+                    format!("{session_id} isn't a session of the harness's"),
+                )
+            })
     }
 
     /// Takes the steps in `prompt`'s text, and answers how the turn ended.

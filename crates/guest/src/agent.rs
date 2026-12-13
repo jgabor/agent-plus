@@ -1644,6 +1644,15 @@ fn converse(
         };
     }
     let status = status.ok_or_else(|| io::Error::other("the program's waiter stopped"))?;
+    for out in driver.harness_ended() {
+        match out {
+            Out::Host(message) => ToHost::Acp(message).write(channel)?,
+            Out::Failed(reason) => {
+                failed.get_or_insert(reason);
+            }
+            Out::Harness(_) | Out::Model(_) | Out::End => {}
+        }
+    }
     if let Some(relays) = relays {
         relays.end();
     }

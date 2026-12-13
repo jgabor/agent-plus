@@ -3889,6 +3889,7 @@ impl PassedThrough {
                     assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
                     match acp::read(&message) {
                         Ok(acp::Message::Notification(acp::Notification::Update { .. })) => {
+                            assert!(self.new_sessions > 0, "{input:?}");
                             self.opened = true;
                             self.host_activity = true;
                         }
@@ -3896,7 +3897,10 @@ impl PassedThrough {
                             request: acp::Request::RequestPermission(_),
                             ..
                         }) => {
-                            assert!(!self.reject_permissions, "{input:?}");
+                            assert!(
+                                self.new_sessions > 0 && !self.reject_permissions,
+                                "{input:?}"
+                            );
                             self.opened = true;
                             self.host_activity = true;
                         }
@@ -3952,12 +3956,19 @@ impl PassedThrough {
                         Ok(acp::Message::Request {
                             request: acp::Request::Prompt { .. },
                             ..
-                        }) if !self.failed && !self.ended && self.unsent.0 > 0 => {
+                        }) if !self.failed
+                            && !self.ended
+                            && self.new_sessions > 0
+                            && self.unsent.0 > 0 =>
+                        {
                             self.opened = true;
                             self.unsent.0 -= 1;
                         }
                         Ok(acp::Message::Notification(acp::Notification::Cancel { .. }))
-                            if !self.failed && !self.ended && self.unsent.1 > 0 =>
+                            if !self.failed
+                                && !self.ended
+                                && self.new_sessions > 0
+                                && self.unsent.1 > 0 =>
                         {
                             self.opened = true;
                             self.unsent.1 -= 1;
@@ -3969,12 +3980,18 @@ impl PassedThrough {
                     }
                 }
                 guest::session::Out::Model(_) => {
-                    assert!(!self.failed && !self.model_reported, "{input:?}");
+                    assert!(
+                        !self.failed && !self.model_reported && self.new_sessions > 0,
+                        "{input:?}"
+                    );
                     self.opened = true;
                     self.model_reported = true;
                 }
                 guest::session::Out::End => {
-                    assert!(self.host_ended && !self.ended && !self.failed, "{input:?}");
+                    assert!(
+                        self.host_ended && !self.ended && !self.failed && self.new_sessions > 0,
+                        "{input:?}"
+                    );
                     self.opened = true;
                     self.ended = true;
                 }
@@ -8260,6 +8277,7 @@ mod tests {
     fn a_prompt_that_reaches_the_harness_after_its_input_ends_is_found() {
         let prompt = br#"{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#;
         let mut passed = PassedThrough {
+            new_sessions: 1,
             unsent: (1, 0),
             opened: true,
             host_ended: true,

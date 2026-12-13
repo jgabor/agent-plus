@@ -135,6 +135,23 @@ fn any_other_request_is_method_not_found_and_any_other_notification_is_ignored()
         let answer = client.request(id, method, params);
         assert_eq!(error_code(&answer, json!(id)), METHOD_NOT_FOUND, "{method}");
     }
+    // Valid params for methods ACP defines and `ap` leaves out still get
+    // `Method not found`.
+    for (id, method, params) in [
+        (
+            24,
+            "session/set_mode",
+            json!({"sessionId": session_id, "modeId": "auto"}),
+        ),
+        (
+            25,
+            "session/set_config_option",
+            json!({"sessionId": session_id, "configId": "model", "value": "x"}),
+        ),
+    ] {
+        let answer = client.request(id, method, params);
+        assert_eq!(error_code(&answer, json!(id)), METHOD_NOT_FOUND, "{method}");
+    }
     // A client can't ask `ap` what `ap` asks a client.
     let asked = question(json!(20), &session_id, json!({"toolCallId": "c"}));
     client.send(asked);

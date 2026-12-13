@@ -35,7 +35,7 @@ const LOWER_CASE_EXTENSIONS: [&str; 3] = ["a", "o", "so"];
 
 const AUDIT_FILE: &str = "harness/build-scripts.txt";
 
-/// The crate that ships outside `ap`, and the one exception to the C floor.
+/// The crate that ships outside `ap`, and the one exception that may link C.
 const COMPOSITOR: &str = "compositor";
 
 /// The packages that only the compositor may reach, as HARNESS.md's C floor
@@ -62,6 +62,12 @@ const COMPOSITOR_C_FILES: [(&str, &[&str]); 3] = [
 /// The packages that make a program link C, which `ap`, a static binary,
 /// can't.
 const NOT_IN_AP: [&str; 2] = ["smithay", "xkbcommon"];
+
+/// The packages that only dev-dependencies may reach, and the assembly
+/// extensions they may hold, as HARNESS.md's C floor names them.
+/// `nanocodec-dsp` includes its `.s` and `.S` files with `global_asm!`, so
+/// rustc's integrated assembler compiles them with no C toolchain.
+const DEV_ONLY_ASM_FILES: [(&str, &[&str]); 1] = [("nanocodec-dsp", &["s", "S"])];
 
 /// Set when Cargo runs this program in place of rustc, to the host it stands
 /// in for.
@@ -357,7 +363,7 @@ fn inspect(
     for member in list(metadata, "workspace_members")? {
         members.insert(member.as_str().ok_or("a member isn't a string")?);
     }
-    let mut edges: HashMap<&str, Vec<(&str, bool)>> = HashMap::new();
+    let mut edges: HashMap<&str, Vec<(&str, DepKind)>> = HashMap::new();
     for node in list(field(metadata, "resolve")?, "nodes")? {
         let mut deps = Vec::new();
         for dep in list(node, "deps")? {
@@ -367,7 +373,14 @@ fn inspect(
                 return Err(format!("`{pkg}` has no `dep_kinds`"));
             }
             for kind in kinds {
-                deps.push((pkg, field(kind, "kind")?.as_str() == Some("build")));
+                let dep_kind = match field(kind, "kind")? {
+                    Json::Null => DepKind::Normal,
+                    Json::Str(s) if s == "build" => DepKind::Build,
+                    Json::Str(s) if s == "dev" => DepKind::Dev,
+                    Json::Str(s) => return Err(format!("unknown dep kind `{s}`")),
+                    _ => return Err("`kind` isn't a string or null".to_string()),
+                };
+                deps.push((pkg, dep_kind));
             }
         }
         edges.insert(text(node, "id")?, deps);
@@ -376,9 +389,11 @@ fn inspect(
     let mut seen = HashSet::new();
     let mut reached: HashMap<&str, Reach> = HashMap::new();
     let start = Walk {
+        at_root: true,
         on_host: false,
         in_compositor: false,
         in_ap: false,
+        in_dev: false,
     };
     let mut stack: Vec<(&str, Walk)> = members.iter().map(|id| (*id, start)).collect();
     while let Some((id, mut walk)) = stack.pop() {
@@ -405,11 +420,22 @@ fn inspect(
         let reach = reached.entry(id).or_default();
         reach.outside_compositor = reach.outside_compositor || !walk.in_compositor;
         reach.in_ap = reach.in_ap || walk.in_ap;
+        reach.outside_dev = reach.outside_dev || !walk.in_dev;
         if let Some(deps) = edges.get(id) {
-            stack.extend(deps.iter().map(|(dep, build)| {
-                let on_host = walk.on_host || *build;
-                (*dep, Walk { on_host, ..walk })
-            }));
+            for &(dep, kind) in deps {
+                // Cargo builds dev-dependencies only for the workspace member
+                // being tested, never transitively through another crate.
+                if kind == DepKind::Dev && !walk.at_root {
+                    continue;
+                }
+                let next = Walk {
+                    at_root: false,
+                    on_host: walk.on_host || kind == DepKind::Build,
+                    in_dev: walk.in_dev || kind == DepKind::Dev,
+                    ..walk
+                };
+                stack.push((dep, next));
+            }
         }
     }
     for (id, reach) in reached {
@@ -421,12 +447,22 @@ fn inspect(
     Ok(())
 }
 
+/// The kind of a dependency edge in `cargo metadata`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepKind {
+    Normal,
+    Build,
+    Dev,
+}
+
 /// Where a walk from a workspace member has come through.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Walk {
+    at_root: bool,
     on_host: bool,
     in_compositor: bool,
     in_ap: bool,
+    in_dev: bool,
 }
 
 /// How the walks reached a package.
@@ -436,6 +472,8 @@ struct Reach {
     outside_compositor: bool,
     /// Some path to it comes through `ap`.
     in_ap: bool,
+    /// Some path to it doesn't come through a dev-dependency.
+    outside_dev: bool,
 }
 
 fn has_target_kind(package: &Json, wanted: &str) -> Result<bool, String> {
@@ -461,6 +499,10 @@ fn inspect_package(
     let label = format!("{name} {version}");
     let compositor_only = COMPOSITOR_ONLY.contains(&name);
     let excepted = compositor_only && !reach.outside_compositor;
+    let dev_only_asm = DEV_ONLY_ASM_FILES
+        .iter()
+        .find(|(package, _)| *package == name)
+        .map(|(_, extensions)| *extensions);
 
     if reach.in_ap && NOT_IN_AP.contains(&name) {
         findings.insert(format!(
@@ -469,6 +511,11 @@ fn inspect_package(
     } else if compositor_only && reach.outside_compositor {
         findings.insert(format!(
             "{label}: only crates/{COMPOSITOR} may depend on it. Remove what else does"
+        ));
+    }
+    if dev_only_asm.is_some() && reach.outside_dev {
+        findings.insert(format!(
+            "{label}: only dev-dependencies may depend on it. Remove what else does"
         ));
     }
     if C_BUILDERS.contains(&name) && !excepted {
@@ -495,10 +542,15 @@ fn inspect_package(
 
     let manifest = Path::new(text(package, "manifest_path")?);
     let directory = manifest.parent().ok_or("a manifest has no parent")?;
-    let allowed = COMPOSITOR_C_FILES
-        .iter()
-        .find(|(package, _)| excepted && *package == name)
-        .map_or(&[][..], |(_, extensions)| extensions);
+    let allowed = dev_only_asm
+        .filter(|_| !reach.outside_dev)
+        .or_else(|| {
+            COMPOSITOR_C_FILES
+                .iter()
+                .find(|(package, _)| excepted && *package == name)
+                .map(|(_, extensions)| *extensions)
+        })
+        .unwrap_or(&[]);
     let mut visited = HashSet::new();
     find_foreign_files(directory, true, &label, allowed, findings, &mut visited)
         .map_err(|e| e.to_string())
@@ -592,20 +644,21 @@ mod tests {
         }
     }
 
-    /// A made-up workspace of `ap` and the compositor, with `edges` as
-    /// `(from, to, kind)`, where kind is `normal` or `build`. Each package
-    /// has a directory of its own under the system's temporary directory, and
-    /// `files` are paths in those directories, such as `smithay/probe.c`.
+    /// A made-up workspace of `ap`, the compositor, `vmm`, and `av1`, with
+    /// `edges` as `(from, to, kind)`, where kind is `normal`, `build`, or
+    /// `dev`. Each package has a directory of its own under the system's
+    /// temporary directory, and `files` are paths in those directories, such
+    /// as `smithay/probe.c`.
     fn findings_for(name: &str, edges: &[(&str, &str, &str)], files: &[&str]) -> Vec<String> {
         let root = env::temp_dir().join(format!("xtask-floors-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm"];
+        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm", "av1"];
         for (from, to, _) in edges {
             names.extend([*from, *to]);
         }
         names.sort_unstable();
         names.dedup();
-        let members = ["ap", COMPOSITOR, "vmm"];
+        let members = ["ap", COMPOSITOR, "vmm", "av1"];
         let mut packages = Vec::new();
         let mut built = HashSet::new();
         for name in &names {
@@ -630,10 +683,11 @@ mod tests {
                     .iter()
                     .filter(|(from, _, _)| from == name)
                     .map(|(_, to, kind)| {
-                        let kind = if *kind == "build" {
-                            r#""build""#
-                        } else {
-                            "null"
+                        let kind = match *kind {
+                            "normal" => "null",
+                            "build" => r#""build""#,
+                            "dev" => r#""dev""#,
+                            other => panic!("unknown dep kind `{other}`"),
                         };
                         format!(r#"{{"pkg":"{to}","dep_kinds":[{{"kind":{kind}}}]}}"#)
                     })
@@ -642,12 +696,16 @@ mod tests {
             })
             .collect();
         let metadata = format!(
-            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm"],"resolve":{{"nodes":[{}]}}}}"#,
+            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm","av1"],"resolve":{{"nodes":[{}]}}}}"#,
             packages.join(","),
             nodes.join(",")
         );
         for file in files {
-            fs::write(root.join(file), "").unwrap();
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, "").unwrap();
         }
         let built = Built {
             target_side: &built,
@@ -829,6 +887,136 @@ mod tests {
                     "{name}: {findings:?}"
                 );
             }
+        }
+    }
+
+    /// The assembly files that `nanocodec-dsp` includes with `global_asm!`.
+    const NANOCODEC_DSP_FILES: [&str; 4] = [
+        "nanocodec-dsp/src/av1_film_grain/kernels/high_sve2.S",
+        "nanocodec-dsp/src/av1_inverse/dav1d_itx_neon.s",
+        "nanocodec-dsp/src/av1_inverse/dav1d_itx_neon_macho.s",
+        "nanocodec-dsp/src/sao/sve2_high.S",
+    ];
+
+    #[test]
+    fn nanocodec_dsp_may_hold_assembly_only_as_a_dev_dependency() {
+        let tree = [
+            ("av1", "nanocodec", "dev"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let findings = findings_for("nanocodec-dev", &tree, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        // Other crates under dev-dependencies still can't hold assembly files.
+        let other = [("av1", "other", "dev")];
+        let findings = findings_for("other-dev-asm", &other, &["other/a.s", "other/b.S"]);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+    }
+
+    #[test]
+    fn ap_depending_normally_on_av1_keeps_nanocodec_dsp_dev_only() {
+        let tree = [
+            ("ap", "av1", "normal"),
+            ("av1", "nanocodec", "dev"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let findings = findings_for("ap-av1-nanocodec", &tree, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn nanocodec_dsp_fails_under_normal_or_build_dependencies() {
+        let cases: &[(&str, &[(&str, &str, &str)])] = &[
+            (
+                "av1-normal",
+                &[
+                    ("av1", "nanocodec", "normal"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            (
+                "av1-build",
+                &[
+                    ("av1", "nanocodec", "build"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            ("direct-normal", &[("vmm", "nanocodec-dsp", "normal")]),
+            ("direct-build", &[("vmm", "nanocodec-dsp", "build")]),
+            (
+                "mixed-dev-and-normal",
+                &[
+                    ("av1", "nanocodec", "dev"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                    ("ap", "nanocodec", "normal"),
+                ],
+            ),
+            (
+                "ap-via-av1-normal",
+                &[
+                    ("ap", "av1", "normal"),
+                    ("av1", "nanocodec", "normal"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            (
+                "compositor-normal",
+                &[(COMPOSITOR, "nanocodec-dsp", "normal")],
+            ),
+        ];
+        for (name, tree) in cases {
+            let findings =
+                findings_for(&format!("nanocodec-bad-{name}"), tree, &NANOCODEC_DSP_FILES);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.starts_with("nanocodec-dsp 1.0.0: only dev-dependencies")),
+                "{name}: {findings:?}"
+            );
+            let contains = findings
+                .iter()
+                .filter(|f| f.starts_with("nanocodec-dsp 1.0.0: contains "))
+                .count();
+            assert_eq!(contains, NANOCODEC_DSP_FILES.len(), "{name}: {findings:?}");
+        }
+        // Even with no foreign files, a normal dependency on `nanocodec-dsp` fails.
+        let findings = findings_for(
+            "nanocodec-bad-no-files",
+            &[("vmm", "nanocodec-dsp", "normal")],
+            &[],
+        );
+        assert_eq!(
+            findings,
+            ["nanocodec-dsp 1.0.0: only dev-dependencies may depend on it. Remove what else does"]
+        );
+    }
+
+    #[test]
+    fn nanocodec_dsp_may_hold_no_other_foreign_file() {
+        let tree = [
+            ("av1", "nanocodec", "dev"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let bad = [
+            "nanocodec-dsp/probe.c",
+            "nanocodec-dsp/probe.h",
+            "nanocodec-dsp/probe.asm",
+            "nanocodec-dsp/libdsp.a",
+            "nanocodec-dsp/libdsp.so",
+            "nanocodec-dsp/libdsp.so.1",
+            "nanocodec-dsp/libdsp.so.s",
+            "nanocodec-dsp/libdsp.dylib",
+        ];
+        let mut files = NANOCODEC_DSP_FILES.to_vec();
+        files.extend(bad);
+        let findings = findings_for("nanocodec-other-foreign", &tree, &files);
+        assert_eq!(findings.len(), bad.len(), "{findings:?}");
+        for file in bad {
+            let end = format!("/{file}, which is C, assembly, or a prebuilt library");
+            assert!(
+                findings.iter().any(|f| f.ends_with(&end)),
+                "{file}: {findings:?}"
+            );
         }
     }
 }

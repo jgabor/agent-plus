@@ -4368,6 +4368,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ap-run-model-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
         let lockfile = root.join("Agentfile.lock");
         let sha = "a".repeat(64);
         let base = format!("HARNESS claude 2.1.3 {sha}\n");
@@ -4380,9 +4381,17 @@ mod tests {
                     runs::send_to_exec(&mut run_end, frame).unwrap();
                 }
                 drop(run_end);
+                // Bind through a short link in `/tmp`, because a socket's
+                // address holds about 104 bytes, fewer than a long `TMPDIR`
+                // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
                 let sock = root.join("exec.sock");
                 let _ = fs::remove_file(&sock);
-                let listener = UnixListener::bind(&sock).unwrap();
+                let link = PathBuf::from(format!("/tmp/ap-run-model-{}", std::process::id()));
+                let _ = fs::remove_file(&link);
+                std::os::unix::fs::symlink(&root, &link).unwrap();
+                let listener = UnixListener::bind(link.join("exec.sock"));
+                fs::remove_file(&link).unwrap();
+                let listener = listener.unwrap();
                 let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
                 let execs = runs::Execs::serve(
                     listener,

@@ -42,10 +42,12 @@ fn main() {
     );
 
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
-    let line = mounts
+    let shm_mounts: Vec<&str> = mounts
         .lines()
-        .find(|line| line.split(' ').nth(1) == Some("/dev/shm"))
-        .unwrap_or_default();
+        .filter(|line| line.split(' ').nth(1) == Some("/dev/shm"))
+        .collect();
+    let line = shm_mounts.first().copied().unwrap_or_default();
+    println!("shm_mounts={}", shm_mounts.len());
     println!(
         "shm_mount_fstype={}",
         line.split(' ').nth(2).unwrap_or_default()
@@ -111,11 +113,8 @@ fn shm_fstype() -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn check_shm() -> Result<String, String> {
-    const PAYLOAD: &[u8] = b"hello shared memory";
-    let name = c"/ap-shm-probe";
-
-    // SAFETY: `name` is a static NUL-terminated string.
+fn create_shm(name: &CStr) -> io::Result<File> {
+    // SAFETY: `name` is a NUL-terminated string.
     let fd = unsafe {
         libc::shm_open(
             name.as_ptr(),
@@ -124,10 +123,18 @@ fn check_shm() -> Result<String, String> {
         )
     };
     if fd < 0 {
-        return Err(format!("create: {}", io::Error::last_os_error()));
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: `shm_open` returned a fresh file descriptor owned here.
-    let file = unsafe { File::from_raw_fd(fd) };
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "linux")]
+fn check_shm() -> Result<String, String> {
+    const PAYLOAD: &[u8] = b"hello shared memory";
+    let name = c"/ap-shm-probe";
+
+    let file = create_shm(name).map_err(|error| format!("create: {error}"))?;
 
     if !Path::new("/dev/shm/ap-shm-probe").exists() {
         return Err("missing /dev/shm/ap-shm-probe".to_owned());
@@ -212,6 +219,14 @@ fn check_sem() -> Result<String, String> {
         return Err(format!("create: {}", io::Error::last_os_error()));
     }
 
+    let cleanup_first = || {
+        // SAFETY: `first` is an open semaphore handle; `name` is static.
+        unsafe {
+            libc::sem_close(first);
+            libc::sem_unlink(name.as_ptr());
+        }
+    };
+
     let backed = fs::read_dir("/dev/shm")
         .ok()
         .into_iter()
@@ -219,11 +234,7 @@ fn check_sem() -> Result<String, String> {
         .filter_map(Result::ok)
         .any(|entry| entry.file_name().to_string_lossy().contains("ap-sem-probe"));
     if !backed {
-        // SAFETY: `first` is an open semaphore handle; `name` is static.
-        unsafe {
-            libc::sem_close(first);
-            libc::sem_unlink(name.as_ptr());
-        }
+        cleanup_first();
         return Err("no /dev/shm entry for ap-sem-probe".to_owned());
     }
 
@@ -232,11 +243,7 @@ fn check_sem() -> Result<String, String> {
     let second = unsafe { libc::sem_open(name.as_ptr(), 0) };
     if second == libc::SEM_FAILED {
         let error = io::Error::last_os_error();
-        // SAFETY: `first` is an open semaphore handle; `name` is static.
-        unsafe {
-            libc::sem_close(first);
-            libc::sem_unlink(name.as_ptr());
-        }
+        cleanup_first();
         return Err(format!("open: {error}"));
     }
 
@@ -269,18 +276,18 @@ fn check_sem() -> Result<String, String> {
     })();
 
     // SAFETY: `second` is an open semaphore handle.
-    let closed_second = unsafe { libc::sem_close(second) };
+    let close_second = (unsafe { libc::sem_close(second) } != 0).then(io::Error::last_os_error);
     // SAFETY: `first` is an open semaphore handle.
-    let closed_first = unsafe { libc::sem_close(first) };
+    let close_first = (unsafe { libc::sem_close(first) } != 0).then(io::Error::last_os_error);
     // SAFETY: `name` is a static NUL-terminated string.
-    let unlinked = unsafe { libc::sem_unlink(name.as_ptr()) };
+    let unlink = (unsafe { libc::sem_unlink(name.as_ptr()) } != 0).then(io::Error::last_os_error);
 
     step?;
-    if closed_second != 0 || closed_first != 0 {
-        return Err(format!("close: {}", io::Error::last_os_error()));
+    if let Some(error) = close_second.or(close_first) {
+        return Err(format!("close: {error}"));
     }
-    if unlinked != 0 {
-        return Err(format!("unlink: {}", io::Error::last_os_error()));
+    if let Some(error) = unlink {
+        return Err(format!("unlink: {error}"));
     }
 
     // SAFETY: `name` is a static NUL-terminated string.
@@ -300,19 +307,10 @@ fn check_sem() -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 fn fill_shm(name: &CStr, limit: usize, mib: usize) -> (usize, String) {
-    // SAFETY: `name` is a NUL-terminated string.
-    let fd = unsafe {
-        libc::shm_open(
-            name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-            0o600,
-        )
+    let file = match create_shm(name) {
+        Ok(file) => file,
+        Err(error) => return (0, error.to_string()),
     };
-    if fd < 0 {
-        return (0, io::Error::last_os_error().to_string());
-    }
-    // SAFETY: `shm_open` returned a fresh file descriptor owned here.
-    let file = unsafe { File::from_raw_fd(fd) };
     write_mib(file, limit, mib)
 }
 

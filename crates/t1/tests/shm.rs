@@ -67,6 +67,7 @@ fn agent_uses_posix_shared_memory_and_named_semaphores_within_the_shared_limit()
     assert_ne!(euid, 0, "probe ran as root: {seen:?}");
     assert_eq!(seen["shm_fstype"], "tmpfs", "{seen:?}");
     assert_eq!(seen["shm_mode"], "1777", "{seen:?}");
+    assert_eq!(seen["shm_mounts"], "1", "{seen:?}");
     assert_eq!(seen["shm_mount_fstype"], "tmpfs", "{seen:?}");
     let options: Vec<&str> = seen["shm_options"].split(',').collect();
     assert!(options.contains(&"nosuid"), "{seen:?}");

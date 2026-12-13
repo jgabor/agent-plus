@@ -644,12 +644,16 @@ mod tests {
         }
     }
 
+    /// A dependency edge `(from, to, kind)` for `findings_for`, where `kind` is
+    /// `normal`, `build`, or `dev`.
+    type Edge<'a> = (&'a str, &'a str, &'a str);
+
     /// A made-up workspace of `ap`, the compositor, `vmm`, and `av1`, with
     /// `edges` as `(from, to, kind)`, where kind is `normal`, `build`, or
     /// `dev`. Each package has a directory of its own under the system's
     /// temporary directory, and `files` are paths in those directories, such
     /// as `smithay/probe.c`.
-    fn findings_for(name: &str, edges: &[(&str, &str, &str)], files: &[&str]) -> Vec<String> {
+    fn findings_for(name: &str, edges: &[Edge<'_>], files: &[&str]) -> Vec<String> {
         let root = env::temp_dir().join(format!("xtask-floors-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm", "av1"];
@@ -724,7 +728,7 @@ mod tests {
     }
 
     /// Smithay's tree as the compositor builds it.
-    const COMPOSITOR_TREE: [(&str, &str, &str); 5] = [
+    const COMPOSITOR_TREE: [Edge<'static>; 5] = [
         (COMPOSITOR, "smithay", "normal"),
         ("smithay", "xkbcommon", "normal"),
         ("smithay", "wayland-backend", "normal"),
@@ -926,7 +930,7 @@ mod tests {
 
     #[test]
     fn nanocodec_dsp_fails_under_normal_or_build_dependencies() {
-        let cases: &[(&str, &[(&str, &str, &str)])] = &[
+        let cases: &[(&str, &[Edge<'_>])] = &[
             (
                 "av1-normal",
                 &[

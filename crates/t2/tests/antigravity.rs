@@ -924,7 +924,10 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     );
 
     let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
-    assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
+    assert_eq!(
+        wrote.stdout, b"the tool ran\n",
+        "completed={completed:?}\nwrote={wrote:?}"
+    );
 
     // Measure peak memory of `agy acp` inside the 512 MiB VM.
     let peak_kib = agy_peak_kib(&scratch, &session);

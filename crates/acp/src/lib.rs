@@ -45,7 +45,10 @@ names! {
     /// The methods that `ap` uses: ACP's own, and two of `ap`'s.
     Method {
         Initialize = "initialize",
+        Authenticate = "authenticate",
         NewSession = "session/new",
+        SetMode = "session/set_mode",
+        SetConfigOption = "session/set_config_option",
         Prompt = "session/prompt",
         Cancel = "session/cancel",
         ListSessions = "session/list",
@@ -170,7 +173,19 @@ pub enum Request {
     Initialize {
         protocol_version: u16,
     },
+    Authenticate {
+        method_id: String,
+    },
     NewSession(NewSession),
+    SetMode {
+        session_id: String,
+        mode_id: String,
+    },
+    SetConfigOption {
+        session_id: String,
+        config_id: String,
+        value: ConfigOptionValue,
+    },
     Prompt {
         session_id: String,
         prompt: Vec<Content>,
@@ -205,9 +220,16 @@ pub enum Answer {
     Initialize {
         protocol_version: u16,
         capabilities: AgentCapabilities,
+        auth_methods: Vec<AuthMethod>,
     },
+    Authenticate,
     NewSession {
         session_id: String,
+        modes: Option<SessionModeState>,
+        config_options: Vec<ConfigOption>,
+    },
+    SetMode,
+    SetConfigOption {
         config_options: Vec<ConfigOption>,
     },
     Prompt {
@@ -337,7 +359,19 @@ fn request(method: Method, params: &Object) -> Result<Request, Invalid> {
         Method::Initialize => Request::Initialize {
             protocol_version: params.integer("protocolVersion", 0, u16::MAX.into())? as u16,
         },
+        Method::Authenticate => Request::Authenticate {
+            method_id: params.string("methodId")?,
+        },
         Method::NewSession => Request::NewSession(NewSession::read(params)?),
+        Method::SetMode => Request::SetMode {
+            session_id: session_id()?,
+            mode_id: params.string("modeId")?,
+        },
+        Method::SetConfigOption => Request::SetConfigOption {
+            session_id: session_id()?,
+            config_id: params.string("configId")?,
+            value: ConfigOptionValue::read(params)?,
+        },
         Method::Prompt => Request::Prompt {
             session_id: session_id()?,
             prompt: params.each("prompt", Content::read)?,
@@ -375,7 +409,10 @@ impl Request {
     pub fn method(&self) -> Method {
         match self {
             Request::Initialize { .. } => Method::Initialize,
+            Request::Authenticate { .. } => Method::Authenticate,
             Request::NewSession(_) => Method::NewSession,
+            Request::SetMode { .. } => Method::SetMode,
+            Request::SetConfigOption { .. } => Method::SetConfigOption,
             Request::Prompt { .. } => Method::Prompt,
             Request::ListSessions { .. } => Method::ListSessions,
             Request::CloseSession { .. } => Method::CloseSession,
@@ -391,7 +428,22 @@ impl Request {
             Request::Initialize { protocol_version } => Members::new()
                 .with("protocolVersion", number((*protocol_version).into()))
                 .into(),
+            Request::Authenticate { method_id } => {
+                Members::new().with("methodId", string(method_id)).into()
+            }
             Request::NewSession(new) => new.value(),
+            Request::SetMode {
+                session_id,
+                mode_id,
+            } => session(session_id).with("modeId", string(mode_id)).into(),
+            Request::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            } => session(session_id)
+                .with("configId", string(config_id))
+                .extend(value.members())
+                .into(),
             Request::Prompt { session_id, prompt } => session(session_id)
                 .with(
                     "prompt",
@@ -440,12 +492,24 @@ impl Answer {
                 capabilities: AgentCapabilities::read(
                     result.optional_object("agentCapabilities")?,
                 )?,
+                auth_methods: result
+                    .optional_each("authMethods", AuthMethod::read)?
+                    .unwrap_or_default(),
             },
+            Method::Authenticate => Answer::Authenticate,
             Method::NewSession => Answer::NewSession {
                 session_id: result.string("sessionId")?,
+                modes: result
+                    .optional_object("modes")?
+                    .map(|modes| SessionModeState::read(&modes))
+                    .transpose()?,
                 config_options: result
                     .optional_each("configOptions", ConfigOption::read)?
                     .unwrap_or_default(),
+            },
+            Method::SetMode => Answer::SetMode,
+            Method::SetConfigOption => Answer::SetConfigOption {
+                config_options: result.each("configOptions", ConfigOption::read)?,
             },
             Method::Prompt => Answer::Prompt {
                 stop_reason: result.name("stopReason", StopReason::from_name)?,
@@ -466,7 +530,10 @@ impl Answer {
     pub fn method(&self) -> Method {
         match self {
             Answer::Initialize { .. } => Method::Initialize,
+            Answer::Authenticate => Method::Authenticate,
             Answer::NewSession { .. } => Method::NewSession,
+            Answer::SetMode => Method::SetMode,
+            Answer::SetConfigOption { .. } => Method::SetConfigOption,
             Answer::Prompt { .. } => Method::Prompt,
             Answer::ListSessions { .. } => Method::ListSessions,
             Answer::CloseSession => Method::CloseSession,
@@ -476,26 +543,39 @@ impl Answer {
         }
     }
 
-    /// The result, as a [`Message::Response`] holds it. The answer to
-    /// `initialize` offers no sign-in method.
+    /// The result, as a [`Message::Response`] holds it.
     pub fn value(&self) -> Value {
         let list = |name, items: Vec<Value>| Members::new().with(name, Value::Array(items));
         match self {
             Answer::Initialize {
                 protocol_version,
                 capabilities,
+                auth_methods,
             } => Members::new()
                 .with("protocolVersion", number((*protocol_version).into()))
                 .with("agentCapabilities", capabilities.value())
-                .with("authMethods", Value::Array(Vec::new())),
+                .with(
+                    "authMethods",
+                    Value::Array(auth_methods.iter().map(AuthMethod::value).collect()),
+                ),
+            Answer::Authenticate => Members::new(),
             Answer::NewSession {
                 session_id,
+                modes,
                 config_options,
-            } => Members::new().with("sessionId", string(session_id)).maybe(
+            } => Members::new()
+                .with("sessionId", string(session_id))
+                .maybe("modes", modes.as_ref().map(SessionModeState::value))
+                .maybe(
+                    "configOptions",
+                    (!config_options.is_empty()).then(|| {
+                        Value::Array(config_options.iter().map(ConfigOption::value).collect())
+                    }),
+                ),
+            Answer::SetMode => Members::new(),
+            Answer::SetConfigOption { config_options } => list(
                 "configOptions",
-                (!config_options.is_empty()).then(|| {
-                    Value::Array(config_options.iter().map(ConfigOption::value).collect())
-                }),
+                config_options.iter().map(ConfigOption::value).collect(),
             ),
             Answer::Prompt { stop_reason } => Members::new().with("stopReason", *stop_reason),
             Answer::ListSessions { sessions } => list(

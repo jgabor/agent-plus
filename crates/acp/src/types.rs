@@ -700,6 +700,127 @@ impl NewSession {
     }
 }
 
+/// An authentication method advertised in `initialize`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthMethod {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// Whether the harness marks this method as `type: "terminal"`, which ACP
+    /// says a client must not pass to `authenticate`.
+    pub terminal: bool,
+}
+
+impl AuthMethod {
+    pub(crate) fn read(value: &Value, path: &str) -> Result<AuthMethod, Invalid> {
+        let method = Object::new(value, path)?;
+        let id = method.string("id")?;
+        let name = method.string("name")?;
+        let description = method.optional_string("description")?;
+        let terminal = method.optional_string("type")?.as_deref() == Some("terminal");
+        Ok(AuthMethod {
+            id,
+            name,
+            description,
+            terminal,
+        })
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        Members::new()
+            .with("id", string(&self.id))
+            .with("name", string(&self.name))
+            .maybe("description", self.description.as_deref().map(string))
+            .maybe("type", self.terminal.then(|| string("terminal")))
+            .into()
+    }
+}
+
+/// The modes a session supports and the one currently active, as
+/// `session/new` reports them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionModeState {
+    pub current_mode_id: String,
+    pub available_modes: Vec<SessionMode>,
+}
+
+/// One mode a session can operate in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionMode {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+impl SessionModeState {
+    pub(crate) fn read(state: &Object) -> Result<SessionModeState, Invalid> {
+        Ok(SessionModeState {
+            current_mode_id: state.string("currentModeId")?,
+            available_modes: state.each("availableModes", SessionMode::read)?,
+        })
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        Members::new()
+            .with("currentModeId", string(&self.current_mode_id))
+            .with(
+                "availableModes",
+                Value::Array(
+                    self.available_modes
+                        .iter()
+                        .map(SessionMode::value)
+                        .collect(),
+                ),
+            )
+            .into()
+    }
+}
+
+impl SessionMode {
+    fn read(value: &Value, path: &str) -> Result<SessionMode, Invalid> {
+        let mode = Object::new(value, path)?;
+        Ok(SessionMode {
+            id: mode.string("id")?,
+            name: mode.string("name")?,
+            description: mode.optional_string("description")?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        Members::new()
+            .with("id", string(&self.id))
+            .with("name", string(&self.name))
+            .maybe("description", self.description.as_deref().map(string))
+            .into()
+    }
+}
+
+/// The value sent in `session/set_config_option`: a select option's value ID
+/// or a boolean toggle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigOptionValue {
+    Select(String),
+    Boolean(bool),
+}
+
+impl ConfigOptionValue {
+    pub(crate) fn read(params: &Object) -> Result<ConfigOptionValue, Invalid> {
+        match params.optional_string("type")?.as_deref() {
+            Some("boolean") => Ok(ConfigOptionValue::Boolean(params.bool("value")?)),
+            _ => Ok(ConfigOptionValue::Select(params.string("value")?)),
+        }
+    }
+
+    pub(crate) fn members(&self) -> Members {
+        match self {
+            ConfigOptionValue::Select(value) => Members::new().with("value", string(value)),
+            ConfigOptionValue::Boolean(value) => Members::new()
+                .with("type", string("boolean"))
+                .with("value", Value::Bool(*value)),
+        }
+    }
+}
+
 /// A session configuration option, as `session/new` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigOption {

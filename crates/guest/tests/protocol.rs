@@ -1,9 +1,9 @@
 //! The frames, and what the guest and the host refuse to read.
 
 use guest::protocol::{
-    Button, Call, Computer, Driver, Exec, FromCompositor, GuestFile, MAX_ACP, MAX_BODY, MAX_OUTPUT,
-    MAX_PROMPT, MAX_TEXT, Point, ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost,
-    Window,
+    Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
+    MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
+    Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -267,7 +267,7 @@ fn calls() -> Vec<Call> {
 }
 
 fn session(message: ToGuest) -> ToGuest {
-    driven(message, Driver::PassThrough)
+    driven(message, Driver::PassThrough(PassThroughConfig::default()))
 }
 
 fn driven(message: ToGuest, driver: Driver) -> ToGuest {
@@ -335,6 +335,24 @@ fn every_message_survives_the_wire() {
         ToGuest::Layout(u32::MAX),
         session(start(None)),
         session(without_files(without_authority(start(None)))),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                auth_method: Some("gemini-api-key".to_owned()),
+                mode: Some("auto".to_owned()),
+                config_options: vec![
+                    ConfigSetting {
+                        key: ConfigKey::Category("model".to_owned()),
+                        value: "gemini-4-neon".to_owned(),
+                    },
+                    ConfigSetting {
+                        key: ConfigKey::Id("effort".to_owned()),
+                        value: String::new(),
+                    },
+                ],
+                reject_permissions: true,
+            }),
+        ),
         driven(start(None), Driver::Claude),
         driven(start(None), Driver::Codex),
         ToGuest::Acp(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#.to_vec()),
@@ -1557,12 +1575,20 @@ fn a_session_is_its_driver_then_what_a_start_holds() {
     start(None).write(&mut started).unwrap();
     let mut wire = Vec::new();
     session(start(None)).write(&mut wire).unwrap();
-    assert_eq!(wire[4..6], [SESSION, 1]);
-    assert_eq!(wire[6..], started[5..]);
+    // Driver 1 (PassThrough): flags=0, auth_method="", mode="", config_count=0.
+    assert_eq!(wire[4..13], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(wire[13..], started[5..]);
     assert_eq!(
         u32::from_le_bytes(wire[..4].try_into().unwrap()) as usize,
         wire.len() - 4
     );
+
+    let mut claude_wire = Vec::new();
+    driven(start(None), Driver::Claude)
+        .write(&mut claude_wire)
+        .unwrap();
+    assert_eq!(claude_wire[4..6], [SESSION, 2]);
+    assert_eq!(claude_wire[6..], started[5..]);
 }
 
 /// A session's harness takes ACP on its standard input, and its prompts as
@@ -1574,21 +1600,85 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
         session(in_terminal(start(None), 24, 80)),
         session(start(Some(b"Hi"))),
         session(start(Some(b""))),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                auth_method: Some(String::new()),
+                ..PassThroughConfig::default()
+            }),
+        ),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                auth_method: Some("a\0b".to_owned()),
+                ..PassThroughConfig::default()
+            }),
+        ),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                mode: Some(String::new()),
+                ..PassThroughConfig::default()
+            }),
+        ),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                config_options: vec![ConfigSetting {
+                    key: ConfigKey::Id(String::new()),
+                    value: "v".to_owned(),
+                }],
+                ..PassThroughConfig::default()
+            }),
+        ),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                config_options: vec![ConfigSetting {
+                    key: ConfigKey::Category("model".to_owned()),
+                    value: "a\0b".to_owned(),
+                }],
+                ..PassThroughConfig::default()
+            }),
+        ),
     ] {
-        assert!(matches!(
-            message.write(&mut wire),
-            Err(ProtocolError::Malformed)
-        ));
+        assert!(
+            matches!(message.write(&mut wire), Err(ProtocolError::Malformed)),
+            "{message:?}"
+        );
     }
     assert!(wire.is_empty());
     let mut prompted = Vec::new();
     start(Some(b"Hi")).write(&mut prompted).unwrap();
+    let default_prefix = [SESSION, 1, 0, 0, 0, 0, 0, 0, 0];
+    let start_body = &wire_of(start(None))[5..];
     for body in [
-        [&[SESSION, 1][..], &prompted[5..]].concat(),
-        [&[SESSION, 0][..], &wire_of(start(None))[5..]].concat(),
-        [&[SESSION, 4][..], &wire_of(start(None))[5..]].concat(),
+        [&default_prefix[..], &prompted[5..]].concat(),
+        [&[SESSION, 0][..], start_body].concat(),
+        [&[SESSION, 4][..], start_body].concat(),
+        // Bad flags byte (2 instead of 0/1).
+        [&[SESSION, 1, 2, 0, 0, 0, 0, 0, 0][..], start_body].concat(),
+        // Bad config key kind (2 instead of 0/1).
+        [
+            &[SESSION, 1, 0, 0, 0, 1, 0, 0, 0, 2, b'k', 0, b'v', 0][..],
+            start_body,
+        ]
+        .concat(),
+        // Empty config key.
+        [
+            &[SESSION, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, b'v', 0][..],
+            start_body,
+        ]
+        .concat(),
+        // Huge config count with no entries.
+        [
+            &[SESSION, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff][..],
+            start_body,
+        ]
+        .concat(),
         vec![SESSION],
         vec![SESSION, 1],
+        vec![SESSION, 1, 0],
     ] {
         assert!(
             matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),

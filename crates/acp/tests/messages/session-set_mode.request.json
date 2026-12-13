@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":14,"method":"session/set_mode","params":{"sessionId":"quietotter","modeId":"auto"}}

@@ -87,7 +87,7 @@ pub fn driver(harness: Harness) -> Driver {
     match harness {
         Harness::Claude => Driver::Claude,
         Harness::Codex => Driver::Codex,
-        Harness::Antigravity => Driver::PassThrough,
+        Harness::Antigravity => Driver::PassThrough(Default::default()),
     }
 }
 

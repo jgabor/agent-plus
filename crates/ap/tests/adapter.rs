@@ -2380,7 +2380,7 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
     );
     assert_eq!(
         ap::adapter::driver(agentfile::Harness::Antigravity),
-        Driver::PassThrough
+        Driver::PassThrough(Default::default())
     );
 }
 

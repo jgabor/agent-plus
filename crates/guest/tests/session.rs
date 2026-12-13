@@ -3,6 +3,7 @@
 //! fake host, with no VM.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
+use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig};
 use guest::session::{Drive, Out, PassThrough};
 
 /// The driver's line for the harness.
@@ -33,7 +34,7 @@ fn prompt(id: i64, session: &str, text: &str) -> Vec<u8> {
 
 /// A driver whose harness's session is open, with the ID `harness`.
 fn opened() -> PassThrough {
-    let (mut driver, sent) = PassThrough::new("/work");
+    let (mut driver, sent) = PassThrough::new("/work", PassThroughConfig::default());
     let [initialize] = &sent[..] else {
         panic!("{sent:?}");
     };
@@ -68,7 +69,7 @@ fn opened() -> PassThrough {
 // spec(AGENT): | A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, once the adapter has set the session's options, before the first prompt |
 #[test]
 fn pass_through_reports_the_model_config_option_once_before_prompts() {
-    let (mut driver, _) = PassThrough::new("/work");
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
     assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
     driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
     let new_session = r#"{
@@ -95,15 +96,70 @@ fn pass_through_reports_the_model_config_option_once_before_prompts() {
     );
 
     // Without a select option in category "model", no model is reported.
-    let (mut driver, _) = PassThrough::new("/work");
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
     driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
     let no_model = r#"{"sessionId":"harness","configOptions":[{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"edit","options":[{"value":"edit","name":"Edit"}]}]}"#;
     assert_eq!(driver.harness_output(&result(1, no_model)), []);
+
+    // When the adapter sets options, the reported model is the final value
+    // after all options are set, before the first prompt.
+    let config = PassThroughConfig {
+        config_options: vec![
+            ConfigSetting {
+                key: ConfigKey::Category("model".to_owned()),
+                value: "alias".to_owned(),
+            },
+            ConfigSetting {
+                key: ConfigKey::Category("thought_level".to_owned()),
+                value: "high".to_owned(),
+            },
+        ],
+        ..PassThroughConfig::default()
+    };
+    let (mut driver, _) = PassThrough::new("/work", config);
+    assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    let initial = r#"{"sessionId":"harness","configOptions":[{"id":"m","name":"Model","category":"model","type":"select","currentValue":"default-model","options":[{"value":"default-model","name":"Default"},{"value":"alias","name":"Alias"}]},{"id":"t","name":"Thinking","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}"#;
+    let sent = driver.harness_output(&result(1, initial));
+    assert_eq!(
+        sent.iter().map(line).collect::<Vec<_>>(),
+        [Message::Request {
+            id: Id::Number(2),
+            request: Request::SetConfigOption {
+                session_id: "harness".to_owned(),
+                config_id: "m".to_owned(),
+                value: acp::ConfigOptionValue::Select("alias".to_owned()),
+            },
+        }]
+    );
+    let after_model = r#"{"configOptions":[{"id":"m","name":"Model","category":"model","type":"select","currentValue":"resolved-model-2","options":[{"value":"resolved-model-2","name":"Resolved"}]},{"id":"t","name":"Thinking","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}"#;
+    let sent = driver.harness_output(&result(2, after_model));
+    // Model isn't reported until all adapter options have been set.
+    assert!(
+        !sent.iter().any(|out| matches!(out, Out::Model(_))),
+        "{sent:?}"
+    );
+    assert_eq!(
+        sent.iter().map(line).collect::<Vec<_>>(),
+        [Message::Request {
+            id: Id::Number(3),
+            request: Request::SetConfigOption {
+                session_id: "harness".to_owned(),
+                config_id: "t".to_owned(),
+                value: acp::ConfigOptionValue::Select("high".to_owned()),
+            },
+        }]
+    );
+    let after_effort = r#"{"configOptions":[{"id":"m","name":"Model","category":"model","type":"select","currentValue":"resolved-model-2","options":[{"value":"resolved-model-2","name":"Resolved"}]},{"id":"t","name":"Thinking","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}"#;
+    let sent = driver.harness_output(&result(3, after_effort));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0], Out::Model("resolved-model-2".to_owned()));
+    assert!(matches!(line(&sent[1]), Message::Request { .. }));
 }
 
 #[test]
 fn the_host_s_prompts_wait_for_the_harness_s_session_and_then_name_it() {
-    let (mut driver, _) = PassThrough::new("/work");
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
     assert_eq!(driver.host_message(&prompt(7, "run", "first")), []);
     let cancel = br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#;
     assert_eq!(driver.host_message(cancel), []);
@@ -135,7 +191,7 @@ fn the_host_s_prompts_wait_for_the_harness_s_session_and_then_name_it() {
 #[test]
 fn the_end_of_the_host_s_input_reaches_the_harness_after_what_the_host_sent() {
     // Before the session opens, the end waits for it.
-    let (mut driver, _) = PassThrough::new("/work");
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
     assert_eq!(driver.host_message(&prompt(7, "run", "first")), []);
     assert_eq!(driver.host_ended(), []);
     driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
@@ -150,7 +206,7 @@ fn the_end_of_the_host_s_input_reaches_the_harness_after_what_the_host_sent() {
     // Once it is open, the end comes at once.
     assert_eq!(opened().host_ended(), [Out::End]);
     // A session that couldn't open has ended the harness's input already.
-    let (mut driver, _) = PassThrough::new("/work");
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
     let sent = driver.harness_output(&result(0, r#"{"protocolVersion":2}"#));
     assert!(matches!(&sent[..], [Out::Failed(_)]), "{sent:?}");
     assert_eq!(driver.host_ended(), []);
@@ -180,7 +236,7 @@ fn a_session_that_can_t_open_fails_and_drops_what_the_host_sent() {
             "the harness couldn't start a session: no",
         ),
     ] {
-        let (mut driver, _) = PassThrough::new("/work");
+        let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
         assert_eq!(driver.host_message(&prompt(7, "run", "first")), []);
         let sent: Vec<_> = answers
             .iter()
@@ -260,6 +316,231 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
     assert_eq!(sent, [Out::Host(answer[..answer.len() - 1].to_vec())]);
 }
 
+#[test]
+fn pass_through_authenticates_only_when_offered_or_requested_and_skips_unoffered_mode_or_options() {
+    // Unoffered mode and unoffered config options are skipped, and a terminal
+    // auth method is never sent to `authenticate`.
+    let config = PassThroughConfig {
+        auth_method: Some("terminal-login".to_owned()),
+        mode: Some("auto".to_owned()),
+        config_options: vec![
+            ConfigSetting {
+                key: ConfigKey::Id("missing".to_owned()),
+                value: "x".to_owned(),
+            },
+            ConfigSetting {
+                key: ConfigKey::Category("thought_level".to_owned()),
+                value: "high".to_owned(),
+            },
+        ],
+        reject_permissions: false,
+    };
+    let (mut driver, _) = PassThrough::new("/work", config);
+    let sent = driver.harness_output(&result(
+        0,
+        r#"{"protocolVersion":1,"authMethods":[{"id":"terminal-login","name":"Login","type":"terminal"}]}"#,
+    ));
+    assert_eq!(
+        sent.iter().map(line).collect::<Vec<_>>(),
+        [Message::Request {
+            id: Id::Number(1),
+            request: Request::NewSession(acp::NewSession {
+                cwd: "/work".to_owned(),
+                mcp_servers: Vec::new(),
+                additional_directories: Vec::new(),
+                system_prompt: None,
+                agent: None,
+                network: Vec::new(),
+                share: true,
+            }),
+        }]
+    );
+    // `modes` lacks `"auto"` and `configOptions` lacks both requested options,
+    // so the session opens immediately without sending `set_mode` or
+    // `set_config_option`.
+    let sent = driver.harness_output(&result(
+        1,
+        r#"{"sessionId":"s","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}"#,
+    ));
+    assert_eq!(sent, []);
+    assert_eq!(driver.host_ended(), [Out::End]);
+
+    // When `initialize` advertises no auth methods, a `-32000` on `session/new`
+    // triggers a single reactive `authenticate` and retries `session/new`.
+    let config = PassThroughConfig {
+        auth_method: Some("gemini-api-key".to_owned()),
+        ..PassThroughConfig::default()
+    };
+    let (mut driver, _) = PassThrough::new("/work", config);
+    let sent = driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert!(matches!(
+        line(&sent[0]),
+        Message::Request {
+            id: Id::Number(1),
+            request: Request::NewSession(_),
+        }
+    ));
+    let auth_err =
+        br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#;
+    let sent = driver.harness_output(&[&auth_err[..], b"\n"].concat());
+    assert_eq!(
+        sent.iter().map(line).collect::<Vec<_>>(),
+        [Message::Request {
+            id: Id::Number(2),
+            request: Request::Authenticate {
+                method_id: "gemini-api-key".to_owned(),
+            },
+        }]
+    );
+    let sent = driver.harness_output(&result(2, "{}"));
+    assert!(matches!(
+        line(&sent[0]),
+        Message::Request {
+            id: Id::Number(3),
+            request: Request::NewSession(_),
+        }
+    ));
+    assert_eq!(
+        driver.harness_output(&result(3, r#"{"sessionId":"s"}"#)),
+        []
+    );
+}
+
+#[test]
+fn pass_through_reports_auth_required_to_held_or_later_prompt_and_ends_session() {
+    let auth_err =
+        br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#;
+    let auth_line = [&auth_err[..], b"\n"].concat();
+
+    // Prompt arrives before the AUTH_REQUIRED refusal.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    let sent = driver.harness_output(&auth_line);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(response) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(7),
+        result: Err(error),
+    } = acp::read(response).unwrap()
+    else {
+        panic!("{response:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "Authentication required");
+    assert!(matches!(&sent[1], Out::Failed(why) if why.contains("Authentication required")));
+
+    // Prompt arrives after the AUTH_REQUIRED refusal.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(&auth_line), []);
+    let sent = driver.host_message(&prompt(9, "run", "hi"));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(response) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(9),
+        result: Err(error),
+    } = acp::read(response).unwrap()
+    else {
+        panic!("{response:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "Authentication required");
+    assert!(matches!(&sent[1], Out::Failed(why) if why.contains("Authentication required")));
+
+    // Host closes without prompting after AUTH_REQUIRED.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(&auth_line), []);
+    let sent = driver.host_ended();
+    assert!(matches!(&sent[..], [Out::Failed(why)] if why.contains("Authentication required")));
+
+    // Harness exits while waiting for the first prompt after AUTH_REQUIRED.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(&auth_line), []);
+    let sent = driver.harness_ended();
+    assert!(matches!(&sent[..], [Out::Failed(why)] if why.contains("Authentication required")));
+    assert_eq!(driver.harness_ended(), []);
+
+    // An oversized AUTH_REQUIRED error message still delivers AUTH_REQUIRED
+    // (with a short fallback message) and fails the session.
+    let long = "a".repeat(acp::MAX_MESSAGE - 80);
+    let long_auth = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{{\"code\":-32000,\"message\":\"{long}\"}}}}\n"
+    );
+    let long_prompt = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":\"{}\",\"method\":\"session/prompt\",\"params\":{{\"sessionId\":\"ap\",\"prompt\":[]}}}}",
+        "p".repeat(120)
+    );
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.host_message(long_prompt.as_bytes()), []);
+    let sent = driver.harness_output(long_auth.as_bytes());
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(answer) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        result: Err(error), ..
+    } = acp::read(answer).unwrap()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "authentication required");
+    assert!(matches!(&sent[1], Out::Failed(_)));
+
+    // Same fallback when the prompt arrives after AUTH_REQUIRED.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(long_auth.as_bytes()), []);
+    let sent = driver.host_message(long_prompt.as_bytes());
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(answer) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        result: Err(error), ..
+    } = acp::read(answer).unwrap()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "authentication required");
+    assert!(matches!(&sent[1], Out::Failed(_)));
+}
+
+#[test]
+fn pass_through_rejects_permissions_internally_when_configured() {
+    let config = PassThroughConfig {
+        reject_permissions: true,
+        ..PassThroughConfig::default()
+    };
+    let (mut driver, _) = PassThrough::new("/work", config);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    driver.harness_output(&result(1, r#"{"sessionId":"harness"}"#));
+    let ask = r#"{"jsonrpc":"2.0","id":"q1","method":"session/request_permission","params":{"sessionId":"harness","toolCall":{"toolCallId":"c1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"deny-once","name":"Reject","kind":"reject_once"}]}}"#;
+    let sent = driver.harness_output(format!("{ask}\n").as_bytes());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let Message::Response {
+        id: Id::String(id),
+        result: Ok(result),
+    } = line(&sent[0])
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(id, "q1");
+    assert_eq!(
+        acp::Answer::read(acp::Method::RequestPermission, &result).unwrap(),
+        acp::Answer::RequestPermission(acp::Outcome::Selected("deny-once".to_owned()))
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[path = "../../t1/src/guest_binary.rs"]
 #[allow(dead_code, reason = "the checks here build only the fake harness")]
@@ -275,7 +556,9 @@ mod harness {
         Value,
     };
     use guest::agent::{self, Split};
-    use guest::protocol::{Driver, ProtocolError, ToGuest, ToHost};
+    use guest::protocol::{
+        ConfigKey, ConfigSetting, Driver, PassThroughConfig, ProtocolError, ToGuest, ToHost,
+    };
     use std::fs;
     use std::io::{self, Read, Write};
     use std::net::Shutdown;
@@ -351,11 +634,11 @@ mod harness {
             let (channel, guest) = UnixStream::pair().unwrap();
             let mut command = Command::new(harness);
             command.current_dir(directory).env_clear();
-            match driver {
+            match &driver {
                 Driver::Claude => command
                     .args(["-p", "--input-format", "stream-json", "--"])
                     .env("CLAUDE_CONFIG_DIR", directory.join("configuration")),
-                Driver::PassThrough | Driver::Codex => command
+                Driver::PassThrough(_) | Driver::Codex => command
                     .args(["app-server", "--"])
                     .env("CODEX_HOME", directory.join("configuration")),
             };
@@ -523,7 +806,11 @@ mod harness {
     fn the_host_gets_a_turn_s_updates_questions_and_answer_and_the_harness_s_exit() {
         let (_turn, harness) = turn();
         let directory = empty_directory("turn");
-        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
+        let mut host = Host::start(
+            &harness,
+            &directory,
+            Driver::PassThrough(Default::default()),
+        );
         // The prompt may come before the harness's session opens, and then
         // waits for it.
         let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
@@ -557,7 +844,11 @@ mod harness {
     fn a_prompt_sent_with_the_end_of_the_host_s_input_is_answered_before_the_harness_ends() {
         let (_turn, harness) = turn();
         let directory = empty_directory("end");
-        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
+        let mut host = Host::start(
+            &harness,
+            &directory,
+            Driver::PassThrough(Default::default()),
+        );
         // The end may come before the harness's session opens, and then
         // waits for the prompt to reach it.
         let prompt = host.prompt("put it.txt yes");
@@ -585,7 +876,11 @@ mod harness {
     fn the_harness_s_requests_for_files_terminals_and_anything_else_never_reach_the_host() {
         let (_turn, harness) = turn();
         let directory = empty_directory("refused");
-        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
+        let mut host = Host::start(
+            &harness,
+            &directory,
+            Driver::PassThrough(Default::default()),
+        );
         let requests = [
             r#"fs/read_text_file {"sessionId":"fake-1","path":"/etc/hostname"}"#,
             r#"fs/write_text_file {"sessionId":"fake-1","path":"it.txt","content":"no"}"#,
@@ -659,7 +954,7 @@ mod harness {
             let mut host = Host::start_with_env(
                 &harness,
                 &directory,
-                Driver::PassThrough,
+                Driver::PassThrough(Default::default()),
                 &[("FAKE_HARNESS_MODEL_FILE", model_file.as_os_str())],
             );
             let prompt = host.prompt("put ok.txt yes");
@@ -668,5 +963,174 @@ mod harness {
             assert_eq!(stop_reason(&result), "end_turn");
             assert_eq!(host.end(), [ToHost::Exited(0)]);
         }
+    }
+
+    #[test]
+    fn pass_through_sets_auth_mode_and_options_and_reports_final_model_before_first_prompt() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("pass-through-setup");
+        let config = PassThroughConfig {
+            auth_method: Some("api-key".to_owned()),
+            mode: Some("auto".to_owned()),
+            config_options: vec![
+                ConfigSetting {
+                    key: ConfigKey::Category("model".to_owned()),
+                    value: "alias".to_owned(),
+                },
+                ConfigSetting {
+                    key: ConfigKey::Id("effort".to_owned()),
+                    value: "high".to_owned(),
+                },
+                // An option the harness does not offer is skipped.
+                ConfigSetting {
+                    key: ConfigKey::Category("unoffered".to_owned()),
+                    value: "ignored".to_owned(),
+                },
+            ],
+            reject_permissions: false,
+        };
+        let mut host = Host::start_with_env(
+            &harness,
+            &directory,
+            Driver::PassThrough(config),
+            &[
+                ("FAKE_HARNESS_AUTH_METHODS", "api-key".as_ref()),
+                ("FAKE_HARNESS_AUTH_REQUIRED", "api-key".as_ref()),
+                ("FAKE_HARNESS_MODES", "default,auto".as_ref()),
+                (
+                    "FAKE_HARNESS_CONFIG_OPTIONS",
+                    "model:model=default-model,alias=>resolved-model;effort:thought_level=medium,high"
+                        .as_ref(),
+                ),
+            ],
+        );
+        let prompt = host.prompt("put ok.txt yes");
+        // Model report arrives before any turn update, with the resolved model
+        // after all adapter options were set.
+        assert_eq!(host.next(), ToHost::Model(b"resolved-model".to_vec()));
+        let (updates, result) = host.turn(&prompt, || panic!("no question"));
+        assert_eq!(stop_reason(&result), "end_turn");
+        let Some(SessionUpdate::AgentMessage(Content::Text(report))) = updates.first() else {
+            panic!("{updates:?}");
+        };
+        assert!(
+            report.contains(
+                r#""session":{"auth":"api-key","mode":"auto","config":{"model":"resolved-model","effort":"high"}}"#
+            ),
+            "{report}"
+        );
+        assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    #[test]
+    fn pass_through_ends_with_harness_error_when_auth_mode_or_option_is_refused() {
+        let (_turn, harness) = turn();
+        for (name, config, env, expected_error) in [
+            (
+                "refused-auth",
+                PassThroughConfig {
+                    auth_method: Some("bad-auth".to_owned()),
+                    ..PassThroughConfig::default()
+                },
+                vec![
+                    ("FAKE_HARNESS_AUTH_METHODS", "bad-auth"),
+                    ("FAKE_HARNESS_AUTH_REQUIRED", "good-auth"),
+                ],
+                "unsupported auth method: bad-auth",
+            ),
+            (
+                "refused-mode",
+                PassThroughConfig {
+                    mode: Some("auto".to_owned()),
+                    ..PassThroughConfig::default()
+                },
+                vec![
+                    ("FAKE_HARNESS_MODES", "default,auto"),
+                    ("FAKE_HARNESS_REFUSE_MODES", "auto"),
+                ],
+                "mode auto is not available",
+            ),
+            (
+                "refused-option",
+                PassThroughConfig {
+                    config_options: vec![ConfigSetting {
+                        key: ConfigKey::Category("model".to_owned()),
+                        value: "missing-model".to_owned(),
+                    }],
+                    ..PassThroughConfig::default()
+                },
+                vec![("FAKE_HARNESS_CONFIG_OPTIONS", "model:model=base")],
+                "unsupported value missing-model for model",
+            ),
+        ] {
+            let directory = empty_directory(name);
+            let env_os: Vec<(&str, &std::ffi::OsStr)> = env
+                .iter()
+                .map(|(k, v)| (*k, std::ffi::OsStr::new(v)))
+                .collect();
+            let mut host =
+                Host::start_with_env(&harness, &directory, Driver::PassThrough(config), &env_os);
+            let _ = host.prompt("put never.txt no");
+            let reports = host.end();
+            let Some(ToHost::Failed(reason)) = reports.last() else {
+                panic!("{name}: {reports:?}");
+            };
+            let reason = String::from_utf8_lossy(reason);
+            assert!(
+                reason.contains(expected_error),
+                "{name}: expected {expected_error:?} in {reason:?}"
+            );
+            assert!(
+                !reports.iter().any(|r| matches!(r, ToHost::Model(_))),
+                "{name}: model should not be reported on failed setup: {reports:?}"
+            );
+            assert!(!directory.join("never.txt").exists());
+        }
+    }
+
+    #[test]
+    fn pass_through_reports_auth_required_as_not_signed_in_against_fake_harness() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("auth-required");
+        let mut host = Host::start_with_env(
+            &harness,
+            &directory,
+            Driver::PassThrough(PassThroughConfig::default()),
+            &[("FAKE_HARNESS_AUTH_REQUIRED", "api-key".as_ref())],
+        );
+        let prompt = host.prompt("put never.txt no");
+        let (updates, result) = host.ended(&prompt, || panic!("no question"));
+        assert!(updates.is_empty(), "{updates:?}");
+        let err = result.unwrap_err();
+        assert_eq!(err.code, acp::Error::AUTH_REQUIRED);
+        assert!(err.message.contains("Authentication required"), "{err:?}");
+        let reports = host.end();
+        assert!(
+            matches!(reports.last(), Some(ToHost::Failed(_))),
+            "{reports:?}"
+        );
+        assert!(!directory.join("never.txt").exists());
+    }
+
+    #[test]
+    fn pass_through_rejects_permissions_with_reject_once_without_forwarding_to_host() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("reject-permissions");
+        let config = PassThroughConfig {
+            reject_permissions: true,
+            ..PassThroughConfig::default()
+        };
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough(config));
+        let prompt = host.prompt("ask to write it\nask again");
+        // `turn` panics if any permission request reaches the host.
+        let (updates, result) = host.turn(&prompt, || {
+            panic!("permission request must not reach the host")
+        });
+        assert_eq!(stop_reason(&result), "end_turn");
+        assert_eq!(
+            said(&updates),
+            ["rejected to write it\n", "rejected again\n"]
+        );
+        assert_eq!(host.end(), [ToHost::Exited(0)]);
     }
 }

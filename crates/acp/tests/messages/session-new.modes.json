@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":13,"result":{"sessionId":"quietotter","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask before actions"},{"id":"auto","name":"Auto"}]}}}

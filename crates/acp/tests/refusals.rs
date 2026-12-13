@@ -272,3 +272,66 @@ fn config_options_refuse_invalid_kinds_and_values() {
         assert_eq!(error.0, expected, "{result}");
     }
 }
+
+#[test]
+fn auth_mode_and_config_option_messages_refuse_invalid_members() {
+    for (params, why) in [
+        (
+            r#""authenticate","params":{}"#,
+            "params.methodId is missing",
+        ),
+        (
+            r#""authenticate","params":{"methodId":1}"#,
+            "params.methodId is not a string",
+        ),
+        (
+            r#""session/set_mode","params":{"sessionId":"s"}"#,
+            "params.modeId is missing",
+        ),
+        (
+            r#""session/set_config_option","params":{"sessionId":"s","configId":"m","value":true}"#,
+            "params.value is not a string",
+        ),
+        (
+            r#""session/set_config_option","params":{"sessionId":"s","configId":"m","type":"boolean","value":"yes"}"#,
+            "params.value is not true or false",
+        ),
+    ] {
+        let message = format!(r#"{{"jsonrpc":"2.0","id":1,"method":{params}}}"#);
+        match read(message.as_bytes()) {
+            Err(Refusal::Invalid { why: found, .. }) => assert_eq!(found.0, why, "{message}"),
+            other => panic!("{message} read as {other:?}"),
+        }
+    }
+    for (method, result, expected) in [
+        (
+            Method::Initialize,
+            r#"{"protocolVersion":1,"authMethods":[{"id":"a"}]}"#,
+            "result.authMethods[0].name is missing",
+        ),
+        (
+            Method::Initialize,
+            r#"{"protocolVersion":1,"authMethods":[{"id":"a","name":"A","type":1}]}"#,
+            "result.authMethods[0].type is not a string",
+        ),
+        (
+            Method::NewSession,
+            r#"{"sessionId":"s","modes":{"currentModeId":"default"}}"#,
+            "result.modes.availableModes is missing",
+        ),
+        (
+            Method::NewSession,
+            r#"{"sessionId":"s","modes":{"currentModeId":"default","availableModes":[{"id":"default"}]}}"#,
+            "result.modes.availableModes[0].name is missing",
+        ),
+        (
+            Method::SetConfigOption,
+            r#"{}"#,
+            "result.configOptions is missing",
+        ),
+    ] {
+        let value = extensions::json::parse(result).unwrap();
+        let error = acp::Answer::read(method, &value).unwrap_err();
+        assert_eq!(error.0, expected, "{result}");
+    }
+}

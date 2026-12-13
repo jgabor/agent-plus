@@ -22,10 +22,11 @@
 
 use crate::steps::{self, Turn};
 use acp::{
-    AgentCapabilities, Answer, ConfigOption, ConfigOptionKind, ConfigSelectOption,
-    ConfigSelectOptions, Content, Error, Id, Message, Method, Notification, OptionKind, Outcome,
-    PermissionOption, Refusal, Request, RequestPermission, SessionUpdate, StopReason, ToolCall,
-    ToolCallUpdate, ToolContent, ToolKind, ToolStatus, VERSION, Value,
+    AgentCapabilities, Answer, AuthMethod, ConfigOption, ConfigOptionKind, ConfigOptionValue,
+    ConfigSelectOption, ConfigSelectOptions, Content, Error, Id, Message, Method, Notification,
+    OptionKind, Outcome, PermissionOption, Refusal, Request, RequestPermission, SessionMode,
+    SessionModeState, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
+    ToolStatus, VERSION, Value,
 };
 use extensions::json;
 use std::env;
@@ -54,6 +55,11 @@ pub fn serve(arguments: &[String]) {
     let mut client = Client {
         received,
         sent: 0,
+        auth_methods: env_auth_methods(),
+        auth_required: env_list("FAKE_HARNESS_AUTH_REQUIRED"),
+        authenticated: None,
+        modes: env_list("FAKE_HARNESS_MODES").unwrap_or_default(),
+        refuse_modes: env_list("FAKE_HARNESS_REFUSE_MODES").unwrap_or_default(),
         sessions: Vec::new(),
         calls: 0,
     };
@@ -70,13 +76,38 @@ pub fn serve(arguments: &[String]) {
     }
 }
 
+/// One open session of the fake harness.
+struct Session {
+    id: String,
+    mode: Option<String>,
+    config_options: Vec<ConfiguredOption>,
+}
+
+/// A session configuration option and how each accepted value resolves.
+struct ConfiguredOption {
+    option: ConfigOption,
+    /// `(offered_value, resolved_current_value)` pairs for `select` options.
+    values: Vec<(String, String)>,
+}
+
 /// What the harness knows of its client.
 struct Client {
     received: Receiver<Vec<u8>>,
     /// The ID of the last request that the harness sent.
     sent: i64,
-    /// The IDs of the sessions it started.
-    sessions: Vec<String>,
+    /// Authentication methods advertised in `initialize`.
+    auth_methods: Vec<AuthMethod>,
+    /// When `Some`, `session/new` requires `authenticate` first with one of
+    /// these method IDs.
+    auth_required: Option<Vec<String>>,
+    /// The authentication method accepted by `authenticate`, if any.
+    authenticated: Option<String>,
+    /// Mode IDs advertised in `session/new`, first being the initial mode.
+    modes: Vec<String>,
+    /// Mode IDs that `session/set_mode` refuses even when advertised.
+    refuse_modes: Vec<String>,
+    /// The sessions it started.
+    sessions: Vec<Session>,
     /// How many tool calls it has started.
     calls: u64,
 }
@@ -87,8 +118,32 @@ impl Client {
             Request::Initialize { .. } => Answer::Initialize {
                 protocol_version: VERSION,
                 capabilities: AgentCapabilities::default(),
+                auth_methods: self.auth_methods.clone(),
             },
+            Request::Authenticate { method_id } => {
+                let allowed = match &self.auth_required {
+                    Some(accepted) => accepted.iter().any(|id| id == &method_id),
+                    None => self
+                        .auth_methods
+                        .iter()
+                        .any(|method| !method.terminal && method.id == method_id),
+                };
+                if !allowed {
+                    return Err(error(
+                        Error::INVALID_PARAMS,
+                        format!("unsupported auth method: {method_id}"),
+                    ));
+                }
+                self.authenticated = Some(method_id);
+                Answer::Authenticate
+            }
             Request::NewSession(new) => {
+                if self.auth_required.is_some() && self.authenticated.is_none() {
+                    return Err(error(
+                        Error::AUTH_REQUIRED,
+                        "Authentication required".to_owned(),
+                    ));
+                }
                 env::set_current_dir(&new.cwd).map_err(|e| {
                     error(
                         Error::INVALID_PARAMS,
@@ -96,31 +151,108 @@ impl Client {
                     )
                 })?;
                 let session_id = format!("fake-{}", self.sessions.len() + 1);
-                self.sessions.push(session_id.clone());
-                let config_options = crate::reported_model()
-                    .map(|model| {
-                        vec![ConfigOption {
-                            id: "model".to_owned(),
-                            name: "Model".to_owned(),
+                let modes = (!self.modes.is_empty()).then(|| SessionModeState {
+                    current_mode_id: self.modes[0].clone(),
+                    available_modes: self
+                        .modes
+                        .iter()
+                        .map(|id| SessionMode {
+                            id: id.clone(),
+                            name: id.clone(),
                             description: None,
-                            category: Some("model".to_owned()),
-                            kind: ConfigOptionKind::Select {
-                                current_value: model.clone(),
-                                options: ConfigSelectOptions::Ungrouped(vec![ConfigSelectOption {
-                                    value: model.clone(),
-                                    name: model,
-                                    description: None,
-                                }]),
-                            },
-                        }]
-                    })
-                    .unwrap_or_default();
+                        })
+                        .collect(),
+                });
+                let configured = env_config_options();
+                let config_options: Vec<ConfigOption> = configured
+                    .iter()
+                    .map(|entry| entry.option.clone())
+                    .collect();
+                self.sessions.push(Session {
+                    id: session_id.clone(),
+                    mode: self.modes.first().cloned(),
+                    config_options: configured,
+                });
                 Answer::NewSession {
                     session_id,
+                    modes,
                     config_options,
                 }
             }
-            Request::Prompt { session_id, prompt } if self.sessions.contains(&session_id) => {
+            Request::SetMode {
+                session_id,
+                mode_id,
+            } => {
+                let _ = self.session_mut(&session_id)?;
+                if self.refuse_modes.iter().any(|id| id == &mode_id) {
+                    return Err(error(
+                        Error::INVALID_PARAMS,
+                        format!("mode {mode_id} is not available"),
+                    ));
+                }
+                if !self.modes.iter().any(|id| id == &mode_id) {
+                    return Err(error(
+                        Error::INVALID_PARAMS,
+                        format!("unknown mode: {mode_id}"),
+                    ));
+                }
+                self.session_mut(&session_id)?.mode = Some(mode_id);
+                Answer::SetMode
+            }
+            Request::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            } => {
+                let session = self.session_mut(&session_id)?;
+                let Some(entry) = session
+                    .config_options
+                    .iter_mut()
+                    .find(|entry| entry.option.id == config_id)
+                else {
+                    return Err(error(
+                        Error::INVALID_PARAMS,
+                        format!("unknown config option: {config_id}"),
+                    ));
+                };
+                match (&mut entry.option.kind, value) {
+                    (
+                        ConfigOptionKind::Select { current_value, .. },
+                        ConfigOptionValue::Select(wanted),
+                    ) => {
+                        let Some((_, resolved)) =
+                            entry.values.iter().find(|(offered, _)| *offered == wanted)
+                        else {
+                            return Err(error(
+                                Error::INVALID_PARAMS,
+                                format!("unsupported value {wanted} for {config_id}"),
+                            ));
+                        };
+                        *current_value = resolved.clone();
+                    }
+                    (
+                        ConfigOptionKind::Boolean { current_value },
+                        ConfigOptionValue::Boolean(wanted),
+                    ) => {
+                        *current_value = wanted;
+                    }
+                    _ => {
+                        return Err(error(
+                            Error::INVALID_PARAMS,
+                            format!("wrong value type for {config_id}"),
+                        ));
+                    }
+                }
+                let config_options = session
+                    .config_options
+                    .iter()
+                    .map(|entry| entry.option.clone())
+                    .collect();
+                Answer::SetConfigOption { config_options }
+            }
+            Request::Prompt { session_id, prompt }
+                if self.sessions.iter().any(|s| s.id == session_id) =>
+            {
                 return self.turn(&session_id, &prompt, arguments);
             }
             Request::Prompt { session_id, .. } => {
@@ -133,6 +265,18 @@ impl Client {
             }
         };
         Ok(answer.value())
+    }
+
+    fn session_mut(&mut self, session_id: &str) -> Result<&mut Session, Error> {
+        self.sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+            .ok_or_else(|| {
+                error(
+                    Error::INVALID_PARAMS,
+                    format!("{session_id} isn't a session of the harness's"),
+                )
+            })
     }
 
     /// Takes the steps in `prompt`'s text, and answers how the turn ended.
@@ -149,7 +293,7 @@ impl Client {
             })
             .collect();
         let text = text.join("\n");
-        let report = Content::Text(crate::report(arguments, Some(&text)));
+        let report = Content::Text(self.session_report(session, arguments, &text));
         self.update(session, SessionUpdate::AgentMessage(report));
         let mut turn = Taking {
             client: self,
@@ -164,6 +308,43 @@ impl Client {
             (false, Err(why)) => return Err(error(Error::INTERNAL, why)),
         };
         Ok(Answer::Prompt { stop_reason }.value())
+    }
+
+    /// The regular report JSON with the session's active auth method, mode, and
+    /// configuration options attached under `"session"`.
+    fn session_report(&self, session_id: &str, arguments: &[String], prompt: &str) -> String {
+        let base = crate::report(arguments, Some(prompt));
+        let auth = self
+            .authenticated
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), crate::quote);
+        let session = self.sessions.iter().find(|s| s.id == session_id);
+        let mode = session
+            .and_then(|s| s.mode.as_deref())
+            .map_or_else(|| "null".to_owned(), crate::quote);
+        let config: Vec<String> = session
+            .map(|s| {
+                s.config_options
+                    .iter()
+                    .map(|entry| {
+                        let value = match &entry.option.kind {
+                            ConfigOptionKind::Select { current_value, .. } => {
+                                crate::quote(current_value)
+                            }
+                            ConfigOptionKind::Boolean { current_value } => {
+                                current_value.to_string()
+                            }
+                        };
+                        format!("{}:{value}", crate::quote(&entry.option.id))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let prefix = base.strip_suffix('}').unwrap_or(&base);
+        format!(
+            "{prefix},\"session\":{{\"auth\":{auth},\"mode\":{mode},\"config\":{{{}}}}}}}",
+            config.join(",")
+        )
     }
 
     fn update(&mut self, session: &str, update: SessionUpdate) {
@@ -203,6 +384,113 @@ impl Client {
 fn write_line(line: &str) {
     let mut stdout = io::stdout().lock();
     let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+}
+
+/// Comma-separated non-empty items from `name`, or `None` if the variable is
+/// unset.
+fn env_list(name: &str) -> Option<Vec<String>> {
+    let raw = env::var(name).ok()?;
+    Some(
+        raw.split(',')
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Parses `FAKE_HARNESS_AUTH_METHODS`, where an entry ending in `@terminal` is
+/// advertised as a terminal auth method.
+fn env_auth_methods() -> Vec<AuthMethod> {
+    env_list("FAKE_HARNESS_AUTH_METHODS")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| {
+            let (id, terminal) = match entry.strip_suffix("@terminal") {
+                Some(id) => (id.to_owned(), true),
+                None => (entry, false),
+            };
+            AuthMethod {
+                name: id.clone(),
+                id,
+                description: None,
+                terminal,
+            }
+        })
+        .collect()
+}
+
+/// Parses `FAKE_HARNESS_CONFIG_OPTIONS` (`<id>[:<category>]=<val>[=><resolved>],...`
+/// separated by `;`) and appends the `FAKE_HARNESS_MODEL[_FILE]` option if no
+/// `model` option was configured.
+fn env_config_options() -> Vec<ConfiguredOption> {
+    let mut options = Vec::new();
+    if let Ok(raw) = env::var("FAKE_HARNESS_CONFIG_OPTIONS") {
+        for spec in raw.split(';').filter(|spec| !spec.is_empty()) {
+            let Some((left, right)) = spec.split_once('=') else {
+                continue;
+            };
+            let (id, category) = match left.split_once(':') {
+                Some((id, category)) if !category.is_empty() => {
+                    (id.to_owned(), Some(category.to_owned()))
+                }
+                _ => (left.to_owned(), None),
+            };
+            let values: Vec<(String, String)> = right
+                .split(',')
+                .filter(|item| !item.is_empty())
+                .map(|item| match item.split_once("=>") {
+                    Some((offered, resolved)) => (offered.to_owned(), resolved.to_owned()),
+                    None => (item.to_owned(), item.to_owned()),
+                })
+                .collect();
+            let Some((_, initial)) = values.first() else {
+                continue;
+            };
+            let select = values
+                .iter()
+                .map(|(offered, _)| ConfigSelectOption {
+                    value: offered.clone(),
+                    name: offered.clone(),
+                    description: None,
+                })
+                .collect();
+            options.push(ConfiguredOption {
+                option: ConfigOption {
+                    name: id.clone(),
+                    id,
+                    description: None,
+                    category,
+                    kind: ConfigOptionKind::Select {
+                        current_value: initial.clone(),
+                        options: ConfigSelectOptions::Ungrouped(select),
+                    },
+                },
+                values,
+            });
+        }
+    }
+    if !options.iter().any(|entry| entry.option.id == "model")
+        && let Some(model) = crate::reported_model()
+    {
+        options.push(ConfiguredOption {
+            option: ConfigOption {
+                id: "model".to_owned(),
+                name: "Model".to_owned(),
+                description: None,
+                category: Some("model".to_owned()),
+                kind: ConfigOptionKind::Select {
+                    current_value: model.clone(),
+                    options: ConfigSelectOptions::Ungrouped(vec![ConfigSelectOption {
+                        value: model.clone(),
+                        name: model.clone(),
+                        description: None,
+                    }]),
+                },
+            },
+            values: vec![(model.clone(), model)],
+        });
+    }
+    options
 }
 
 fn error(code: i32, message: String) -> Error {

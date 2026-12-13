@@ -220,11 +220,11 @@ pub enum ToGuest {
 }
 
 /// How the guest agent talks with a session's harness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Driver {
     /// The harness speaks ACP itself, and the driver passes the session's
     /// messages through, as [`crate::session`] says.
-    PassThrough,
+    PassThrough(PassThroughConfig),
     /// The harness is Claude Code, and the driver translates its
     /// `stream-json` into ACP, as [`crate::claude`] says.
     Claude,
@@ -233,24 +233,141 @@ pub enum Driver {
     Codex,
 }
 
+/// Optional configuration that an adapter supplies to
+/// [`crate::session::PassThrough`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassThroughConfig {
+    /// The ACP sign-in method ID to send in `authenticate`, if any.
+    pub auth_method: Option<String>,
+    /// The ACP session mode ID to send in `session/set_mode` after
+    /// `session/new`, when the harness offers it.
+    pub mode: Option<String>,
+    /// Configuration options to send in `session/set_config_option` after
+    /// `session/new`, in order, each only when the harness offers a matching
+    /// option.
+    pub config_options: Vec<ConfigSetting>,
+    /// When true, answer every harness `session/request_permission` with
+    /// `reject_once` inside the driver so none reaches the host.
+    pub reject_permissions: bool,
+}
+
+/// How [`crate::session::PassThrough`] matches a harness configuration option.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigKey {
+    /// Match an option whose `id` equals this value.
+    Id(String),
+    /// Match an option whose `category` equals this value.
+    Category(String),
+}
+
+/// One configuration option value that an adapter asks
+/// [`crate::session::PassThrough`] to set after `session/new`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigSetting {
+    pub key: ConfigKey,
+    pub value: String,
+}
+
+const CONFIG_KEY_ID: u8 = 0;
+const CONFIG_KEY_CATEGORY: u8 = 1;
+
 impl Driver {
-    /// The byte that names the driver on the wire.
-    fn byte(self) -> u8 {
+    /// Encodes the driver prefix that precedes a session's [`Start`] payload.
+    fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
         match self {
-            Driver::PassThrough => 1,
-            Driver::Claude => 2,
-            Driver::Codex => 3,
+            Driver::PassThrough(config) => {
+                let mut out = vec![1, u8::from(config.reject_permissions)];
+                for optional in [&config.auth_method, &config.mode] {
+                    if let Some(text) = optional {
+                        if !is_name(text.as_bytes()) {
+                            return Err(ProtocolError::Malformed);
+                        }
+                        out.extend_from_slice(text.as_bytes());
+                    }
+                    out.push(0);
+                }
+                let count = u32::try_from(config.config_options.len())
+                    .map_err(|_| ProtocolError::Malformed)?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for setting in &config.config_options {
+                    let (kind, key) = match &setting.key {
+                        ConfigKey::Id(key) => (CONFIG_KEY_ID, key),
+                        ConfigKey::Category(key) => (CONFIG_KEY_CATEGORY, key),
+                    };
+                    if !is_name(key.as_bytes()) {
+                        return Err(ProtocolError::Malformed);
+                    }
+                    check_texts([&setting.value])?;
+                    out.push(kind);
+                    out.extend_from_slice(key.as_bytes());
+                    out.push(0);
+                    out.extend_from_slice(setting.value.as_bytes());
+                    out.push(0);
+                }
+                Ok(out)
+            }
+            Driver::Claude => Ok(vec![2]),
+            Driver::Codex => Ok(vec![3]),
         }
     }
 
-    fn from_byte(byte: u8) -> Result<Driver, ProtocolError> {
-        match byte {
-            1 => Ok(Driver::PassThrough),
-            2 => Ok(Driver::Claude),
-            3 => Ok(Driver::Codex),
+    fn read(payload: &[u8]) -> Result<(Driver, &[u8]), ProtocolError> {
+        let (tag, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
+        match *tag {
+            1 => {
+                let (flags, rest) = rest.split_first().ok_or(ProtocolError::Malformed)?;
+                let reject_permissions = match *flags {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(ProtocolError::Malformed),
+                };
+                let (auth, rest) = split_nul(rest)?;
+                let auth_method = (!auth.is_empty()).then(|| read_name(auth)).transpose()?;
+                let (mode, rest) = split_nul(rest)?;
+                let mode = (!mode.is_empty()).then(|| read_name(mode)).transpose()?;
+                let (count, mut rest) = rest
+                    .split_first_chunk::<4>()
+                    .ok_or(ProtocolError::Malformed)?;
+                let count = u32::from_le_bytes(*count);
+                let mut config_options = Vec::new();
+                for _ in 0..count {
+                    let (kind, after_kind) = rest.split_first().ok_or(ProtocolError::Malformed)?;
+                    let (key, after_key) = split_nul(after_kind)?;
+                    let (value, after_value) = split_nul(after_key)?;
+                    let key = read_name(key)?;
+                    let key = match *kind {
+                        CONFIG_KEY_ID => ConfigKey::Id(key),
+                        CONFIG_KEY_CATEGORY => ConfigKey::Category(key),
+                        _ => return Err(ProtocolError::Malformed),
+                    };
+                    let value = read_text(value)?;
+                    config_options.push(ConfigSetting { key, value });
+                    rest = after_value;
+                }
+                Ok((
+                    Driver::PassThrough(PassThroughConfig {
+                        auth_method,
+                        mode,
+                        config_options,
+                        reject_permissions,
+                    }),
+                    rest,
+                ))
+            }
+            2 => Ok((Driver::Claude, rest)),
+            3 => Ok((Driver::Codex, rest)),
             _ => Err(ProtocolError::Malformed),
         }
     }
+}
+
+/// Splits `bytes` at its first NUL, returning what precedes it and what follows.
+fn split_nul(bytes: &[u8]) -> Result<(&[u8], &[u8]), ProtocolError> {
+    let at = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or(ProtocolError::Malformed)?;
+    Ok((&bytes[..at], &bytes[at + 1..]))
 }
 
 /// A command to run beside the harness. Arguments can't contain a NUL.
@@ -963,8 +1080,7 @@ impl ToGuest {
                 Ok(Some(ToGuest::Start(start)))
             }
             SESSION => {
-                let (driver, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
-                let driver = Driver::from_byte(*driver)?;
+                let (driver, rest) = Driver::read(payload)?;
                 match read_start(rest, None)? {
                     Start {
                         prompt: Some(_), ..
@@ -1022,7 +1138,7 @@ impl ToGuest {
                 if start.terminal.is_some() || start.prompt.is_some() {
                     return Err(ProtocolError::Malformed);
                 }
-                let payload = [&[driver.byte()][..], &start_payload(start)?].concat();
+                let payload = [&driver.payload()?[..], &start_payload(start)?].concat();
                 write_frame(writer, SESSION, &payload)
             }
             ToGuest::Acp(message) => write_frame(writer, ACP, message),

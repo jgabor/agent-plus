@@ -502,9 +502,10 @@ directory) and writes an image into the local store.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
-  `--network`, `--resume`, `--gui`, and `--approve=<file>`. Of these, only
-  `-p`, `--share`, and `--network` change what the Agentfile says, and only
-  for that run. Nothing else in an Agentfile can be overridden at run time.
+  `--network`, `--resume`, `--gui`, `--record=<path>`, and
+  `--approve=<file>`. Of these, only `-p`, `--share`, and `--network` change
+  what the Agentfile says, and only for that run. Nothing else in an
+  Agentfile can be overridden at run time.
 - **Headless or interactive.** A run is headless when it has a non-empty
   prompt, either `PROMPT` or `-p`/`--prompt` on the command line. A headless
   run streams the harness's output and exits with the harness's status. A
@@ -650,6 +651,28 @@ directory) and writes an image into the local store.
   the window has none. Closing the window leaves the run running, and the run's
   end closes the window. Nothing is copied between your clipboard and the
   guest's.
+- **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records
+  the agent's desktop to `<path>` as AV1 video in a WebM container. `ap`
+  reads the guest's framebuffer and encodes the video on your host, outside
+  the guest. With any tier but `desktop`, `--record=<path>` fails with status
+  125 before the run starts, and names the agent's tier. `<path>` resolves
+  against your current directory, with no `~` expansion. An empty `<path>`,
+  or a second `--record=<path>`, is bad usage. If `<path>` already exists,
+  including as a symlink, or can't be created, `--record=<path>` fails with
+  status 125 before the run starts. Recording starts when the desktop starts,
+  and not before, so `--record=<path>` alone doesn't start the desktop. If
+  the desktop never starts during the run, no file is left at `<path>`. If
+  the compositor ends and starts again during the run, recording continues in
+  the same file, and its clock runs through the gap. A recording writes a
+  frame when the screen first draws and at variable frame rate as it changes,
+  with each frame's time from the start of the recording, and writes none
+  while the screen is settled (see [OS](#os)). `--record=<path>` works on
+  headless and interactive runs, with or without `--gui`, and needs no
+  Wayland session on your host. A recording holds at most 256 MiB, and `ap`
+  writes no frame that would take it past that, keeping what it recorded
+  while the run goes on. Once recording has started, ending the run,
+  including with `ap stop` or a signal, leaves a valid WebM video at `<path>`
+  up to the last completed frame.
 
 ## Commands
 

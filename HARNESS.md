@@ -1449,11 +1449,13 @@ to be staged: teach the reader first, and change the file in a later PR.
    heading, the `<details>` fold, or a line that a program reads: a `Hill:`,
    `Budget reason:`, or `Owner action:` line, or one with a word that makes
    GitHub close the issue after it, as in `Closes #123`. The score replaces
-   what is there, in the body as GitHub has it then. A body without the
-   section gets it after the `## Change` section, or at its end, and no other
-   line changes. A proof that fails leaves the body as it was. Post
-   `xtask/gate` on the new head. `prepare` stops here, and so does `land` if
-   merging would accept something, so the owner reads it.
+   what is there, and a body without the section gets it after the `## Change`
+   section, or at its end, and no other line changes. If the body on GitHub
+   was edited after the proof read it, apart from the Score the merge writes,
+   the merge refuses the PR without editing the body or posting green. A proof
+   that fails leaves the body as it was. Post `xtask/gate` on the new head.
+   `prepare` stops here, and so does `land` if merging would accept something,
+   so the owner reads it.
 7. Squash-merge with `--match-head-commit`, delete the branch, and release the
    slot.
 

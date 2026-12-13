@@ -94,3 +94,59 @@ fn a_failed_proof_leaves_the_body_as_it_was() {
     );
     assert_eq!(repo.edited_body(9), None, "{}", repo.calls());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_whose_body_changed_during_the_ledger_push_is_refused() {
+    for command in ["merge", "prepare"] {
+        let repo = Repo::new(&format!("body-changed-during-push-{command}"));
+        repo.set_next_pr(&Pr {
+            body: "Closes #7.\n\nHill: none, something else.\n",
+            ..Pr::default()
+        });
+        let swap = format!("cp '{0}/pr-next.json' '{0}/pr.json'", repo.bin.display());
+        let output = repo.output(
+            repo.command(env!("CARGO_BIN_EXE_xtask"))
+                .args([command, "9"])
+                .env("RUN_ON", "git push")
+                .env("RUN_COMMAND", &swap),
+        );
+        let calls = repo.calls();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "stdout: {}\nstderr: {}",
+            stdout(&output),
+            stderr(&output)
+        );
+        let why =
+            "PR 9 changed during the merge, and the checks read what it said before. Run it again";
+        assert!(stderr(&output).contains(why), "{}", stderr(&output));
+        assert!(calls.contains("git push"), "{calls}");
+        assert!(!calls.contains("state=success"), "{calls}");
+        assert!(!calls.contains("gh pr merge"), "{calls}");
+        assert_eq!(repo.edited_body(9), None, "{calls}");
+        assert_eq!(
+            posts(&repo).pop().unwrap(),
+            (repo.head(), format!("failure {why}"))
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_body_that_already_has_the_score_the_merge_writes_is_accepted() {
+    let repo = Repo::new("body-has-score-on-retry");
+    let scored = format!(
+        "{}\n## Score\nspec 0 -> 0 of 2, journey 1 of 1, budgets 0 of 0\n",
+        Pr::default().body
+    );
+    repo.set_next_pr(&Pr {
+        body: &scored,
+        ..Pr::default()
+    });
+    let swap = format!("cp '{0}/pr-next.json' '{0}/pr.json'", repo.bin.display());
+    let output = repo.merge_running("git push", &swap);
+    assert_merged(&repo, &output);
+    assert_eq!(repo.edited_body(9), None, "{}", repo.calls());
+}

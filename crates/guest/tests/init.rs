@@ -84,16 +84,17 @@ impl Channel for FakeChannel {
     }
 }
 
-const MOUNTED: [&str; 5] = [
+const MOUNTED: [&str; 6] = [
     "mount /proc",
     "mount /sys",
     "mount /dev",
+    "mount /dev/pts",
     "mount /dev/shm",
     "mount /tmp",
 ];
 
 #[test]
-fn the_five_filesystems_are_mounted() {
+fn the_six_filesystems_are_mounted() {
     let mut system = FakeSystem::default();
     let mut channel = FakeChannel::new(vec![Ok(Event::PowerOff)]);
 
@@ -105,7 +106,10 @@ fn the_five_filesystems_are_mounted() {
 #[test]
 fn each_filesystem_has_its_kernel_type() {
     let types: Vec<_> = MOUNTS.iter().map(|m| m.fstype.to_str().unwrap()).collect();
-    assert_eq!(types, ["proc", "sysfs", "devtmpfs", "tmpfs", "tmpfs"]);
+    assert_eq!(
+        types,
+        ["proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "tmpfs"]
+    );
 }
 
 #[test]
@@ -120,6 +124,7 @@ fn each_filesystem_has_its_flags() {
             NOSUID | NODEV | NOEXEC,
             NOSUID | NODEV | NOEXEC,
             NOSUID,
+            NOSUID | NOEXEC,
             NOSUID | NODEV,
             NOSUID | NODEV,
         ]
@@ -129,7 +134,17 @@ fn each_filesystem_has_its_flags() {
 #[test]
 fn each_filesystem_has_its_mount_options() {
     let data: Vec<_> = MOUNTS.iter().map(|m| m.data.to_str().unwrap()).collect();
-    assert_eq!(data, ["", "", "mode=0755", "mode=1777", "mode=1777"]);
+    assert_eq!(
+        data,
+        [
+            "",
+            "",
+            "mode=0755",
+            "mode=0620,ptmxmode=0666",
+            "mode=1777",
+            "mode=1777",
+        ]
+    );
 }
 
 #[test]

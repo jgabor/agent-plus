@@ -6827,11 +6827,11 @@ fn targz_input(input: &str) {
     let src = root.join("src");
     let out = root.join("archive.tar.gz");
     fs::write(src.join("antigravity"), &raw).expect("the fuzz targz member");
-    let format = match raw.len() % 3 {
-        0 => "--format=posix",
-        1 => "--format=gnu",
-        _ => "--format=ustar",
-    };
+    #[cfg(target_os = "linux")]
+    let formats = ["--format=posix", "--format=gnu", "--format=ustar"];
+    #[cfg(not(target_os = "linux"))]
+    let formats = ["--format=pax", "--format=gnutar", "--format=ustar"];
+    let format = formats[raw.len() % formats.len()];
     let status = Command::new("tar")
         .args([format, "-czf"])
         .arg(&out)

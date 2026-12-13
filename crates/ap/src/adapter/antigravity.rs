@@ -119,11 +119,12 @@ pub fn added(state: &[u8], run: &[u8], directory: &str) -> Option<Vec<u8>> {
         let wanted = Value::String(provider);
         changed |= *current != wanted;
         *current = wanted;
-    } else if let Some(index) = members
+    } else if members
         .iter()
-        .position(|(k, v)| k == "modelProvider" && v.as_str() == Some("gemini"))
+        .rposition(|(k, _)| k == "modelProvider")
+        .is_some_and(|i| members[i].1.as_str() == Some("gemini"))
     {
-        members.remove(index);
+        members.retain(|(k, _)| k != "modelProvider");
         changed = true;
     }
     let onboarding = super::json_member(members, "onboardingComplete", Value::Null);

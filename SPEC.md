@@ -502,9 +502,10 @@ directory) and writes an image into the local store.
 - **Time limit.** A run ends once it has run for 24 hours. A suspension of
   more than two seconds doesn't count toward them.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
-  `--network`, `--resume`, `--gui`, and `--approve=<file>`. Of these, only
-  `-p`, `--share`, and `--network` change what the Agentfile says, and only
-  for that run. Nothing else in an Agentfile can be overridden at run time.
+  `--network`, `--resume`, `--gui`, `--record=<path>`, and `--approve=<file>`.
+  Of these, only `-p`, `--share`, and `--network` change what the Agentfile
+  says, and only for that run. Nothing else in an Agentfile can be overridden
+  at run time.
 - **Headless or interactive.** A run is headless when it has a non-empty
   prompt, either `PROMPT` or `-p`/`--prompt` on the command line. A headless
   run streams the harness's output and exits with the harness's status. A
@@ -649,6 +650,21 @@ directory) and writes an image into the local store.
   the window has none. Closing the window leaves the run running, and the run's
   end closes the window. Nothing is copied between your clipboard and the
   guest's.
+- **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records
+  the agent's desktop as AV1 video in a WebM file at `<path>`. `--record` works
+  in headless and interactive runs, with or without `--gui`, and needs no
+  Wayland session. With any tier but `desktop`, `--record` fails with status
+  125 before the run starts, and names the agent's tier. If `<path>` already
+  exists or is a symlink, `--record` fails with status 125 before the run
+  starts and leaves it unchanged. `--record` doesn't start the desktop on its
+  own: recording begins when the desktop first starts. If the desktop never
+  starts during the run, `ap` leaves no file at `<path>`. The video has a
+  variable frame rate: `ap` records frames as the desktop updates, and writes
+  no frames once the desktop has settled. A recording is at most 256 MiB. Once
+  a frame would push it past that, `ap` stops recording, finishes the WebM
+  file, says so on standard error, and lets the run go on. The file is a valid
+  WebM video when the run exits normally, when `ap stop` stops it, or when a
+  signal ends it.
 
 ## Commands
 

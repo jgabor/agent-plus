@@ -241,7 +241,7 @@ fn run_takes_no_flag_beyond_the_ones_it_lists() {
     }
 }
 
-// spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, and `--approve=<file>`.
+// spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, `--record=<path>`, and `--approve=<file>`.
 #[test]
 fn usage_shows_each_flag_that_run_takes() {
     let scratch = Scratch::new("usage-flags");
@@ -445,14 +445,19 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
     }
 }
 
-// No window opens on macOS yet.
-#[cfg(not(target_os = "linux"))]
 #[test]
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
-    let output = scratch.ap(&["run", "runnable", "--gui", "-p", "hi"], &[]);
-    refused(&output, "`ap run --gui` is not built yet");
+    #[cfg(target_os = "linux")]
+    let flags = ["--record=out.webm"];
+    #[cfg(not(target_os = "linux"))]
+    let flags = ["--gui", "--record=out.webm"];
+    for flag in flags {
+        let output = scratch.ap(&["run", "runnable", flag, "-p", "hi"], &[]);
+        let name = flag.split('=').next().unwrap();
+        refused(&output, &format!("`ap run {name}` is not built yet"));
+    }
 }
 
 // spec(Grants): `--approve=<file>`, on `ap build` and `ap run`, approves exactly the grants listed in `<file>`, in the format that `ap inspect --grants` prints, and fails if the Agentfile asks for more.
@@ -1486,7 +1491,7 @@ fn approvals(home: &Path) -> Vec<(String, Vec<u8>)> {
 
 // spec(SHARE): `ap run --share <directory>` adds a copy-on-write share for a single run.
 // spec(Grants): Options you type on the command line (for example, `ap run --share .`) are already your decision and need no approval.
-// spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, and `--approve=<file>`.
+// spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, `--record=<path>`, and `--approve=<file>`.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_share_asks_nothing_and_keeps_its_changes_pending() {

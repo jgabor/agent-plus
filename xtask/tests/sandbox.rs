@@ -57,6 +57,7 @@ case "$1" in
       *" --stream "*)
         count exec
         echo $$ > "$d/exec-$n.pid"
+        printf '%s\n' "$@" > "$d/exec-$n.argv"
         answer exec
         if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi
         exit "$(answer exec.status)" ;;
@@ -66,6 +67,17 @@ case "$1" in
         maybe probe.err >&2
         exit "$(maybe probe.status || echo 0)" ;;
     esac ;;
+  new)
+    echo '{"event":"created","id":"bx_new"}'
+    echo '{"event":"ready","id":"bx_new","state":"ready"}' ;;
+  stop)
+    if [ "$3" = --status ]; then
+      echo "{\"id\":\"$2\",\"stop\":{\"id\":\"$4\",\"status\":\"completed\"}}"
+    else
+      echo "{\"id\":\"$2\",\"operation\":{\"id\":\"stop_1\",\"status\":\"pending\"},\"status\":\"stopping\"}"
+    fi ;;
+  rename)
+    exit 0 ;;
   delete)
     if [ -p "$d/hold-delete" ]; then read _ < "$d/hold-delete"; fi
     exit "$(cat "$d/delete.status" 2>/dev/null || echo 0)" ;;
@@ -228,10 +240,12 @@ impl Repo {
         pid.trim().to_string()
     }
 
-    /// Whether this run took a place, a lock, or a target directory here,
-    /// each of which lives in one of these.
+    /// Whether this run took a place, a lock, or a target directory here, or
+    /// left any file behind in `.git/xtask`.
     fn took_anything_here(&self) -> bool {
-        self.root.join(".git/xtask").exists() || self.root.join("target").exists()
+        let xtask_nonempty = fs::read_dir(self.root.join(".git/xtask"))
+            .is_ok_and(|mut entries| entries.next().is_some());
+        xtask_nonempty || self.root.join("target").exists()
     }
 }
 
@@ -817,5 +831,298 @@ fn a_command_that_the_gate_keeps_busy_still_gets_the_merge_timeout() {
                 && call.ends_with(" -- true")),
         "{:?}",
         repo.calls()
+    );
+}
+
+fn fork_metadata_path(repo: &Repo, pid: u32) -> PathBuf {
+    repo.root
+        .join(".git/xtask")
+        .join(format!("sandbox-fork-{pid}.json"))
+}
+
+fn fork_metadata_files(repo: &Repo) -> Vec<PathBuf> {
+    fs::read_dir(repo.root.join(".git/xtask"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("sandbox-fork-"))
+        })
+        .collect()
+}
+
+fn wait_for_exec(repo: &Repo, n: u32) -> common::Killed {
+    let pid_file = repo.bin.join(format!("exec-{n}.pid"));
+    common::wait_until("fork command never started", || {
+        pid_file.is_file()
+            && !fs::read_to_string(&pid_file)
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+    });
+    common::Killed(repo.exec_pid(n))
+}
+
+#[test]
+fn active_fork_metadata_is_written_while_running_and_removed_on_success() {
+    let repo = Repo::new("active-fork-ok");
+    common::fifo(&repo.bin.join("hold-2"));
+    let child = repo
+        .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut xtask = common::Ends(child);
+    let _exec = wait_for_exec(&repo, 2);
+    let path = fork_metadata_path(&repo, pid);
+    assert!(
+        path.is_file(),
+        "active fork metadata was not written before command started: {}",
+        path.display()
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    assert!(text.contains("\"fork\":\"bx_fork\""), "{text}");
+    assert!(
+        text.contains("\"command\":[\"run\",\"cargo\",\"test\",\"--workspace\"]"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("\"commit\":\"{head}\"")), "{text}");
+    assert!(text.contains(&format!("\"pid\":{pid}")), "{text}");
+    assert!(text.contains("\"started\":\"20"), "{text}");
+
+    common::meet(&repo.bin.join("hold-2"), true);
+    let status = xtask.0.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert!(
+        !path.exists(),
+        "active fork metadata remained after success: {}",
+        path.display()
+    );
+    assert!(fork_metadata_files(&repo).is_empty());
+}
+
+#[test]
+fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
+    // 1. Command exits non-zero inside the fork.
+    let repo = Repo::new("active-fork-fail");
+    repo.answer("exec", &format!("{PRINTED}{}", common::exited(1)));
+    common::fifo(&repo.bin.join("hold-2"));
+    let child = repo
+        .xtask(&["gate", "--sandbox"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut xtask = common::Ends(child);
+    let _exec = wait_for_exec(&repo, 2);
+    let path = fork_metadata_path(&repo, pid);
+    assert!(path.is_file(), "active fork metadata was not written");
+    common::meet(&repo.bin.join("hold-2"), true);
+    let status = xtask.0.wait().unwrap();
+    assert_eq!(status.code(), Some(1));
+    assert!(!path.exists(), "metadata remained after failed command");
+
+    // 2. Fork is lost and falls back to running locally.
+    let repo = Repo::new("active-fork-lost");
+    repo.answer("exec", &format!("{PRINTED}{LOST}"));
+    repo.answer("exec.status", "1\n");
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        fork_metadata_files(&repo).is_empty(),
+        "metadata remained after fallback: {:?}",
+        fork_metadata_files(&repo)
+    );
+
+    // 3. `xtask` is killed with SIGKILL while the fork command runs.
+    let repo = Repo::new("active-fork-kill");
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
+    let xtask = repo
+        .xtask(&["gate", "--sandbox"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = xtask.id();
+    let path = fork_metadata_path(&repo, pid);
+    let _xtask = common::Ends(xtask);
+    let _exec = wait_for_exec(&repo, 2);
+    assert!(path.is_file(), "active fork metadata was not written");
+    let killed = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    common::wait_until("guard did not delete the fork and metadata", || {
+        !path.exists()
+            && repo
+                .calls()
+                .last()
+                .is_some_and(|call| call == "1 delete bx_fork --yes --json")
+    });
+}
+
+fn setup_warm_up_repo(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.git(&["switch", "-q", "main"]);
+    common::workspace(
+        &repo.root,
+        "fn main() {}\n",
+        &[
+            ("SPEC.md", "# A\n\nOne.\n"),
+            ("harness/budgets.toml", ""),
+            ("harness/journey.toml", ""),
+            ("harness/sandbox/setup.sh", "#!/bin/sh\n"),
+        ],
+    );
+    repo.git(&["add", "-A"]);
+    let old = "2020-01-01T00:00:00Z";
+    let output = repo
+        .command("git")
+        .args(["commit", "-q", "-m", "Warm up workspace"])
+        .env("GIT_AUTHOR_DATE", old)
+        .env("GIT_COMMITTER_DATE", old)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    // Fake `gh` and `cargo-mutants` so `cargo xtask nightly` runs `warm_up`.
+    common::write_tool(
+        &repo.bin.join("gh"),
+        r#"#!/bin/sh
+case "$1 $2" in
+  "repo view") echo '{"owner":{"login":"o"},"url":"https://github.com/o/r"}' ;;
+  "issue list"|"pr list") echo '[]' ;;
+  "api repos/"*) echo '{"statuses":[]}' ;;
+  "issue create") echo "https://github.com/o/r/issues/12" ;;
+  "issue comment") echo "https://github.com/o/r/issues/$3#issuecomment-1" ;;
+  "issue pin"|"api -X") ;;
+  *) exit 0 ;;
+esac
+"#,
+    );
+    common::write_tool(&repo.bin.join("cargo-mutants"), "#!/bin/sh\nexit 0\n");
+    repo.answer("exec", &common::exited(0));
+    repo
+}
+
+#[test]
+fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = setup_warm_up_repo("warm-up-clean");
+    let output = repo
+        .xtask(&["nightly"])
+        .env_remove("XTASK_NIGHTLY_SECONDS")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    let calls = repo.calls();
+    let gate_pos = calls
+        .iter()
+        .position(|call| call.contains("exec bx_new ") && call.ends_with(" sh gate"))
+        .unwrap_or_else(|| panic!("no gate exec in {calls:#?}"));
+    let stop_pos = calls
+        .iter()
+        .position(|call| call == "1 stop bx_new --json")
+        .unwrap_or_else(|| panic!("no stop call in {calls:#?}"));
+    assert!(
+        stop_pos == gate_pos + 2 && calls[gate_pos + 1].starts_with("1 exec bx_new "),
+        "expected cleanup exec between gate and stop: {calls:#?}"
+    );
+
+    // Run the recorded cleanup command against a synthetic `target/` tree to
+    // prove it trims disposable scratch while keeping build artifacts and caches.
+    let argv = fs::read_to_string(repo.bin.join("exec-4.argv")).unwrap();
+    let args: Vec<&str> = argv.lines().collect();
+    let script_pos = args
+        .iter()
+        .position(|arg| *arg == "-c")
+        .expect("cleanup exec runs `sh -c <script>`");
+    let clean_script = args[script_pos + 1];
+
+    let fake_home = repo.temp.join("clean-home");
+    let target = fake_home.join("agent-plus/target");
+    let kept = [
+        "debug/.cargo-lock",
+        "debug/deps/libap.rlib",
+        "aarch64-apple-darwin/debug/.cargo-lock",
+        "aarch64-apple-darwin/debug/ap",
+        "t1-guest/debug/.cargo-lock",
+        "t1-guest/x86_64-unknown-linux-musl/ap",
+        "guest/vmlinux",
+        "guest/os-abc/plain-layers/abc",
+        "tmp/t2-cache/ap/digest",
+        "CACHEDIR.TAG",
+        ".rustc_info.json",
+    ];
+    let removed = [
+        "tmp/merge/scratch",
+        "tmp/diff/sparse",
+        "tmp/.hidden/file",
+        "tmp/readonly/file",
+        "unit/case/data",
+        "floor-guest-host/planted",
+        "fuzz-git/seed",
+        "tests.lock",
+    ];
+    for rel in kept.iter().chain(&removed) {
+        common::write(&target, rel, "x\n");
+    }
+    // Make one scratch directory read-only to prove cleanup still removes it.
+    let readonly_dir = target.join("tmp/readonly");
+    fs::set_permissions(&readonly_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let cleaned = Command::new("sh")
+        .args(["-c", clean_script])
+        .env("HOME", &fake_home)
+        .output()
+        .unwrap();
+    assert!(
+        cleaned.status.success(),
+        "cleanup script failed: {}",
+        stderr(&cleaned)
+    );
+    for rel in kept {
+        assert!(target.join(rel).exists(), "cleanup removed kept path {rel}");
+    }
+    for rel in removed {
+        assert!(
+            !target.join(rel).exists(),
+            "cleanup left disposable path {rel}"
+        );
+    }
+
+    // When cleanup exits non-zero, warm_up does not stop or rename the sandbox
+    // and deletes it instead.
+    let fail_repo = setup_warm_up_repo("warm-up-clean-fails");
+    fail_repo.answer("exec-4", &common::exited(1));
+    let output = fail_repo.xtask(&["nightly"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let calls = fail_repo.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.contains("stop bx_new") || call.contains("rename bx_new")),
+        "failed cleanup still stopped or renamed sandbox: {calls:#?}"
+    );
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("1 delete bx_new --yes --json"),
+        "{calls:#?}"
     );
 }

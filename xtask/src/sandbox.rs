@@ -63,19 +63,27 @@ const FALLBACK_SECONDS: u64 = 30 * 60;
 const FALLBACK_OVERRIDE: &str = "XTASK_SANDBOX_FALLBACK_SECONDS";
 /// The file in the shared `xtask` directory that records an active fallback.
 const FALLBACK_FILE: &str = "sandbox-fallback";
+/// Prefix of the per-PID file in the shared `xtask` directory that records an
+/// active fork while a `--sandbox` command runs.
+const FORK_FILE_PREFIX: &str = "sandbox-fork-";
 /// Checks out the commit to test in the fork's clone, with `origin/main` at
 /// the one to compare it with, both from GitHub. The repository is public, so
-/// the fetch needs no secret. This and [`XTASK`] are one line each, so that
-/// each reads as one in the fake `boat`'s record of its calls.
+/// the fetch needs no secret. This, [`XTASK`], and [`CLEAN`] are one line
+/// each, so that each reads as one in the fake `boat`'s record of its calls.
 const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\"";
 /// Runs `cargo xtask` in the clone, with the arguments given.
 const XTASK: &str = "cd \"$HOME/agent-plus\" && exec cargo xtask \"$@\"";
-/// What a guard runs: it reads the id of a fork, if one is made, and deletes
-/// it once its input ends. Redirecting `boat`'s output lets `xtask` wait on
-/// the shell's stdout pipe for EOF with a timeout, without causing `SIGPIPE`
-/// if `xtask` dies first.
-const GUARD: &str =
-    "read fork || exit 0; cat > /dev/null; boat delete \"$fork\" --yes --json >/dev/null 2>&1";
+/// Trims disposable test scratch directories and non-cache leftovers from
+/// `target/` before `boat stop` snapshots the warm sandbox, keeping compiled
+/// Cargo directories (marked by `.cargo-lock` within depth 2),
+/// `target/guest/`, and `target/tmp/t2-cache/`.
+const CLEAN: &str = "set -e; t=\"$HOME/agent-plus/target\"; [ -d \"$t\" ] || exit 0; rm_any() { rm -rf -- \"$1\" 2>/dev/null || { chmod -R u+w -- \"$1\" 2>/dev/null || true; rm -rf -- \"$1\"; }; }; if [ -d \"$t/tmp\" ]; then for p in \"$t/tmp\"/* \"$t/tmp\"/.[!.]* \"$t/tmp\"/..?*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; if [ \"${p##*/}\" = t2-cache ]; then continue; fi; rm_any \"$p\"; done; fi; for p in \"$t\"/*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; case \"${p##*/}\" in guest|tmp|CACHEDIR.TAG) continue ;; esac; if [ -d \"$p\" ] && [ -n \"$(find \"$p\" -maxdepth 2 -name .cargo-lock -print -quit)\" ]; then continue; fi; rm_any \"$p\"; done";
+/// What a guard runs: it reads the id of a fork, if one is made, deletes it
+/// once its input ends, and removes the active fork metadata file in `$1` if
+/// one was given. Redirecting `boat`'s output lets `xtask` wait on the
+/// shell's stdout pipe for EOF with a timeout, without causing `SIGPIPE` if
+/// `xtask` dies first.
+const GUARD: &str = "read fork || exit 0; cat > /dev/null; boat delete \"$fork\" --yes --json >/dev/null 2>&1; status=$?; [ -n \"$1\" ] && rm -f -- \"$1\"; exit $status";
 
 pub fn gate() -> Result<Verdict, Problem> {
     sandboxed(&["gate"], gate::run)
@@ -198,6 +206,12 @@ fn warm_up(
     if there("the gate on main", &xtask(&["gate"]))? != 0 {
         return Ok(false);
     }
+    let code = there("the cleanup", &clean())?;
+    if code != 0 {
+        return Err(format!(
+            "the cleanup in {sandbox} ended with exit status {code}"
+        ));
+    }
     stop(&sandbox, deadline, call_limit)?;
     call(&["rename", &sandbox, WARM, "--json"], left(call_limit)?)
         .map_err(|fail| fail.into_reason())?;
@@ -287,7 +301,7 @@ fn sandboxed(
         ));
         return here();
     }
-    match in_a_fork(&commits, arguments) {
+    match in_a_fork(&root, &commits, arguments) {
         Ok(code) => {
             clear_fallback(&root);
             process::exit(code);
@@ -298,6 +312,60 @@ fn sandboxed(
             here()
         }
     }
+}
+
+/// Records an active fork in a per-PID JSON file under `lock::directory` while
+/// a `--sandbox` command runs, and removes the file when dropped.
+struct ActiveFork {
+    path: PathBuf,
+}
+
+impl ActiveFork {
+    fn record(root: &Path, fork: &str, arguments: &[&str], commit: &str) -> Option<ActiveFork> {
+        let dir = lock::directory(root).ok()?;
+        let pid = process::id();
+        let now = work::now_seconds().unwrap_or(0);
+        let started = format!(
+            "{}:{:02}Z",
+            work::stamp(now).trim_end_matches('Z'),
+            now.rem_euclid(60)
+        );
+        let command: Vec<String> = arguments.iter().map(|arg| quoted(arg)).collect();
+        let body = format!(
+            "{{\"fork\":{},\"command\":[{}],\"commit\":{},\"pid\":{pid},\"started\":{}}}\n",
+            quoted(fork),
+            command.join(","),
+            quoted(commit),
+            quoted(&started),
+        );
+        let path = dir.join(fork_file_name(pid));
+        let tmp = dir.join(format!("{FORK_FILE_PREFIX}{pid}.json.tmp"));
+        if fs::write(&tmp, body).is_ok() {
+            if fs::rename(&tmp, &path).is_ok() {
+                return Some(ActiveFork { path });
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+        None
+    }
+}
+
+impl Drop for ActiveFork {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn fork_file_name(pid: u32) -> String {
+    format!("{FORK_FILE_PREFIX}{pid}.json")
+}
+
+/// The active fork metadata file path without creating the shared `xtask`
+/// directory.
+fn active_fork_path(root: &Path) -> Option<PathBuf> {
+    lock::directory_path(root)
+        .ok()
+        .map(|dir| dir.join(fork_file_name(process::id())))
 }
 
 /// A recorded fallback from boat.dev, active for [`FALLBACK_SECONDS`].
@@ -394,7 +462,7 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
 /// `commits`. Returns its exit status, or why no fork gave one. Only a
 /// transient error is tried again, and each try looks for the warm sandbox
 /// again, because the nightly job may have replaced it.
-fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
+fn in_a_fork(root: &Path, commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
     let call_limit = call_timeout();
     let ready_limit = ready_timeout();
     let probe_limit = probe_timeout();
@@ -402,6 +470,7 @@ fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
     signed_in(call_limit)?;
     let seconds = merge::timeout_seconds();
     let lifetime = seconds.saturating_add(MARGIN_SECONDS);
+    let fork_path = active_fork_path(root);
     let mut last = String::new();
     for attempt in 1..=TRIES {
         let warm = match warm(call_limit) {
@@ -414,9 +483,13 @@ fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
                 continue;
             }
         };
-        let mut guard = Guard::start()
+        let mut guard = Guard::start(fork_path.as_deref())
             .map_err(|e| format!("couldn't start the guard that deletes a fork: {e}"))?;
-        let forked = fork(&warm, lifetime, ready_limit, &mut guard);
+        let mut active_fork = None;
+        let forked = fork(&warm, lifetime, ready_limit, &mut guard, |id| {
+            active_fork = None;
+            active_fork = ActiveFork::record(root, id, arguments, &commits.head);
+        });
         let ended = forked.as_ref().map(|fork| {
             say(&format!(
                 "runs `cargo xtask {}` at {} in {fork}, a fork of {warm}",
@@ -433,6 +506,7 @@ fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
             )
         });
         guard.end(lifetime, call_limit);
+        drop(active_fork);
         match ended {
             Ok(ended) => return ended,
             Err(Fail::Permanent(why)) => return Err(why.clone()),
@@ -869,7 +943,13 @@ fn warm(timeout: u64) -> Result<Option<String>, Fail> {
 /// so that it is erased when it stops, at the end of its `lifetime`. Tells
 /// `guard` the fork's id as soon as it is made, and returns the id once the
 /// fork is ready.
-fn fork(warm: &str, lifetime: u64, timeout: u64, guard: &mut Guard) -> Result<String, Fail> {
+fn fork(
+    warm: &str,
+    lifetime: u64,
+    timeout: u64,
+    guard: &mut Guard,
+    mut on_created: impl FnMut(&str),
+) -> Result<String, Fail> {
     let lifetime = lifetime.to_string();
     let arguments = [
         "fork",
@@ -881,7 +961,10 @@ fn fork(warm: &str, lifetime: u64, timeout: u64, guard: &mut Guard) -> Result<St
         "--wait",
         "--json",
     ];
-    ready(&arguments, timeout, true, |fork| guard.watch(fork))
+    ready(&arguments, timeout, true, |fork| {
+        guard.watch(fork);
+        on_created(fork);
+    })
 }
 
 enum ReadyEvent {
@@ -1039,6 +1122,12 @@ fn xtask<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
         .chain(arguments)
         .copied()
         .collect()
+}
+
+/// The arguments that trim disposable scratch artifacts from `target/` in a
+/// sandbox's clone before snapshotting it.
+fn clean() -> [&'static str; 3] {
+    ["sh", "-c", CLEAN]
 }
 
 /// Where what a command in a sandbox prints goes.
@@ -1292,9 +1381,10 @@ struct Guard {
 
 impl Guard {
     /// Starts before the fork, so that no fork is made unguarded.
-    fn start() -> io::Result<Guard> {
+    fn start(fork_file: Option<&Path>) -> io::Result<Guard> {
         let mut process = Command::new("setsid")
-            .args(["sh", "-c", GUARD])
+            .args(["sh", "-c", GUARD, "sh"])
+            .arg(fork_file.unwrap_or(Path::new("")))
             .env(NO_UPDATE, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

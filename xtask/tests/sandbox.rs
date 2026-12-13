@@ -188,6 +188,7 @@ impl Repo {
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
             .env_remove("BOAT_NO_UPDATE")
             .env_remove("XTASK_MERGE_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_READY_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
@@ -284,7 +285,7 @@ fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
             &[
                 "status --check",
                 "list --filter s --json",
-                "fork bx_warm --no-env --no-snapshots --ttl 2100 --wait --json",
+                "fork bx_warm --no-env --no-snapshots --ttl 3000 --wait --json",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "delete bx_fork --yes --json",
@@ -360,14 +361,14 @@ fn a_head_that_github_doesnt_have_is_refused_before_any_fork() {
 }
 
 #[test]
-fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
+fn a_command_that_runs_out_of_the_sandbox_timeout_fails_and_doesnt_run_here() {
     let repo = Repo::new("timeout");
     // The command prints, and runs on.
     repo.answer("exec", PRINTED);
     common::fifo(&repo.bin.join("hold-2"));
     let output = repo
         .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-        .env("XTASK_MERGE_TIMEOUT_SECONDS", "1")
+        .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "1")
         .output()
         .unwrap();
     let said = stderr(&output);
@@ -395,6 +396,45 @@ fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
         let exec = exec.trim();
         assert!(!common::running(exec), "`boat exec` outlived its timeout");
     }
+}
+
+#[test]
+fn sandbox_timeout_is_independent_of_merge_timeout_and_clamps_zero() {
+    let repo = Repo::new("timeout-independent");
+    let output = repo
+        .xtask(&["gate", "--sandbox"])
+        .env("XTASK_MERGE_TIMEOUT_SECONDS", "1")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(
+        repo.calls().iter().any(|call| {
+            call == "1 fork bx_warm --no-env --no-snapshots --ttl 3000 --wait --json"
+        }),
+        "{:?}",
+        repo.calls()
+    );
+
+    let repo = Repo::new("timeout-clamp-zero");
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "0")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("1 second timeout"), "{said}");
+    assert!(!stdout(&output).contains("here"), "{said}");
+    assert!(
+        repo.calls().iter().any(|call| {
+            call == "1 fork bx_warm --no-env --no-snapshots --ttl 301 --wait --json"
+        }),
+        "{:?}",
+        repo.calls()
+    );
 }
 
 #[test]
@@ -772,14 +812,14 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
 }
 
 #[test]
-fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_merge_timeout() {
+fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_sandbox_timeout() {
     common::each(&["fails", "hangs"], |&mode| {
         let repo = Repo::new(&format!("silent-{mode}"));
         repo.answer("exec", PRINTED);
         common::fifo(&repo.bin.join("hold-2"));
         let mut command = repo.xtask(&["run", "--sandbox", "sh", "-c", "echo here"]);
         command
-            .env("XTASK_MERGE_TIMEOUT_SECONDS", "60")
+            .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "60")
             .env("XTASK_SANDBOX_SILENCE_SECONDS", "1");
         if mode == "fails" {
             repo.answer("probe.status", "1\n");
@@ -810,7 +850,7 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_merge_time
 }
 
 #[test]
-fn a_command_that_the_gate_keeps_busy_still_gets_the_merge_timeout() {
+fn a_command_that_the_gate_keeps_busy_still_gets_the_sandbox_timeout() {
     let repo = Repo::new("busy-gate");
     repo.answer("exec", PRINTED);
     common::fifo(&repo.bin.join("hold-2"));
@@ -819,7 +859,7 @@ fn a_command_that_the_gate_keeps_busy_still_gets_the_merge_timeout() {
     repo.answer("probe.status", "0\n");
     let output = repo
         .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-        .env("XTASK_MERGE_TIMEOUT_SECONDS", "3")
+        .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "3")
         .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
         .output()
         .unwrap();

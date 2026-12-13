@@ -67,9 +67,9 @@ const MEMORY_BLOCKS: &str = "/sys/devices/system/memory";
 const LAYERS: &str = "/layers";
 const UPPER: &str = "/upper";
 const STACK: &str = "/stack";
-/// The options of the tmpfs that holds the writable layer and `/tmp`.
+/// The options of the tmpfs that holds the writable layer, `/tmp`, and
+/// `/dev/shm`.
 const WRITABLE: &str = "mode=0755,size=256m";
-const TMP: &str = "/tmp";
 
 const AF_INET: c_int = 2;
 const AF_INET6: c_int = 10;
@@ -247,19 +247,31 @@ impl System for Linux {
             lower.push(target);
         }
         // The writable layer ends with the machine, so it lives in memory.
-        // `/tmp` lives beside it, so the two share one limit, and what the
-        // agent writes can take only half the machine's memory.
+        // `/tmp` and `/dev/shm` live beside it, so they share one limit, and
+        // what the agent writes can take only half the machine's memory.
         fs::create_dir_all(UPPER)?;
         mount_with("tmpfs", UPPER, "tmpfs", 0, WRITABLE)?;
         let (upper, work) = (format!("{UPPER}/upper"), format!("{UPPER}/work"));
         fs::create_dir(&upper)?;
         fs::create_dir(&work)?;
-        let tmp = format!("{UPPER}/tmp");
-        fs::create_dir(&tmp)?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))?;
+        for mount in &MOUNTS {
+            if let Some(dir) = shared_tmpfs_dir(path(mount.target)) {
+                let backing = format!("{UPPER}/{dir}");
+                fs::create_dir(&backing)?;
+                fs::set_permissions(&backing, fs::Permissions::from_mode(0o1777))?;
+            }
+        }
         fs::create_dir_all(STACK)?;
         let options = root::overlay_options(&lower, &upper, &work);
         mount_with("overlay", STACK, "overlay", 0, &options)?;
+        // Unmount the initramfs tmpfs mounts before moving `/dev`, which
+        // would carry `/dev/shm` along with it.
+        for mount in MOUNTS.iter().rev() {
+            if shared_tmpfs_dir(path(mount.target)).is_some() {
+                // SAFETY: the path is a `&'static CStr`.
+                checked(unsafe { umount2(mount.target.as_ptr(), 0) })?;
+            }
+        }
         for mount in &MOUNTS {
             let target = path(mount.target);
             let moved = Path::new(STACK).join(target.strip_prefix("/").unwrap_or(target));
@@ -267,11 +279,10 @@ impl System for Linux {
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
                 _ => {}
             }
-            if target == Path::new(TMP) {
-                // SAFETY: the path is a `&'static CStr`.
-                checked(unsafe { umount2(mount.target.as_ptr(), 0) })?;
+            if let Some(dir) = shared_tmpfs_dir(target) {
+                let source = format!("{UPPER}/{dir}");
                 let moved = moved.to_string_lossy();
-                mount_with(&tmp, &moved, "", MS_BIND, "")?;
+                mount_with(&source, &moved, "", MS_BIND, "")?;
                 // A bind ignores the flags given with it, so a remount sets
                 // them.
                 mount_with("", &moved, "", MS_REMOUNT | MS_BIND | mount.flags, "")?;
@@ -954,4 +965,48 @@ fn checked(result: c_int) -> io::Result<c_int> {
 
 fn path(target: &CStr) -> &Path {
     Path::new(OsStr::from_bytes(target.to_bytes()))
+}
+
+/// The subdirectory under [`UPPER`] that backs a mount sharing the writable
+/// layer's tmpfs limit, if `target` is one.
+fn shared_tmpfs_dir(target: &Path) -> Option<&'static str> {
+    if target == Path::new("/tmp") {
+        Some("tmp")
+    } else if target == Path::new("/dev/shm") {
+        Some("shm")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_tmpfs_dirs_map_tmp_and_dev_shm_alone() {
+        assert_eq!(shared_tmpfs_dir(Path::new("/tmp")), Some("tmp"));
+        assert_eq!(shared_tmpfs_dir(Path::new("/dev/shm")), Some("shm"));
+        assert_eq!(shared_tmpfs_dir(Path::new("/dev")), None);
+        assert_eq!(shared_tmpfs_dir(Path::new("/proc")), None);
+        assert_eq!(shared_tmpfs_dir(Path::new("/sys")), None);
+        assert_eq!(shared_tmpfs_dir(Path::new("/")), None);
+    }
+
+    #[test]
+    fn dev_shm_follows_dev_and_shares_tmp_mount_shape() {
+        let dev = MOUNTS.iter().position(|m| m.target == c"/dev").unwrap();
+        let shm = MOUNTS.iter().position(|m| m.target == c"/dev/shm").unwrap();
+        assert!(shm > dev, "/dev must mount before /dev/shm");
+        let shared: Vec<_> = MOUNTS
+            .iter()
+            .filter(|m| shared_tmpfs_dir(path(m.target)).is_some())
+            .collect();
+        assert_eq!(shared.len(), 2);
+        for mount in shared {
+            assert_eq!(mount.fstype, c"tmpfs");
+            assert_eq!(mount.flags, MS_NOSUID | MS_NODEV);
+            assert_eq!(mount.data, c"mode=1777");
+        }
+    }
 }

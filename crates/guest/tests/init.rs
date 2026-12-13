@@ -170,7 +170,10 @@ fn the_host_is_not_heard_until_the_last_mount_is_done() {
     let error = run(&mut system, &mut channel).unwrap_err();
 
     assert_eq!(error.raw_os_error(), Some(1));
-    assert_eq!(system.log[..MOUNTED.len() - 1], MOUNTED[..MOUNTED.len() - 1]);
+    assert_eq!(
+        system.log[..MOUNTED.len() - 1],
+        MOUNTED[..MOUNTED.len() - 1]
+    );
     assert_eq!(system.log[MOUNTED.len() - 1..], ["power off"]);
     assert_eq!(channel.reads, 0);
 }

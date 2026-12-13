@@ -34,9 +34,8 @@ fn main() {
     let fstype = shm_fstype();
     println!("shm_fstype={fstype}");
 
-    let mode = fs::metadata("/dev/shm").map(|metadata| {
-        format!("{:o}", metadata.permissions().mode() & 0o7777)
-    });
+    let mode = fs::metadata("/dev/shm")
+        .map(|metadata| format!("{:o}", metadata.permissions().mode() & 0o7777));
     println!(
         "shm_mode={}",
         mode.unwrap_or_else(|error| error.to_string())
@@ -51,10 +50,7 @@ fn main() {
         "shm_mount_fstype={}",
         line.split(' ').nth(2).unwrap_or_default()
     );
-    println!(
-        "shm_options={}",
-        line.split(' ').nth(3).unwrap_or_default()
-    );
+    println!("shm_options={}", line.split(' ').nth(3).unwrap_or_default());
 
     println!(
         "shm={}",

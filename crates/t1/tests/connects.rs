@@ -12,7 +12,7 @@
 #![cfg(target_os = "linux")]
 
 use std::env;
-use std::ffi::{c_int, c_ulong};
+use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -1152,7 +1152,6 @@ const LINK_VARIABLE: &str = "AP_CONNECTS_LINK";
 const PEER_VARIABLE: &str = "AP_CONNECTS_PEER";
 /// How long the check waits for a confined process to say something.
 const QUIET: Duration = Duration::from_secs(3);
-const PR_SET_DUMPABLE: c_int = 4;
 const AF_UNIX: c_int = 1;
 const SOCK_STREAM: c_int = 1;
 const SOCK_SEQPACKET: c_int = 5;
@@ -1161,7 +1160,6 @@ const SOCK_CLOEXEC: c_int = 0o2_000_000;
 unsafe extern "C" {
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
-    fn prctl(option: c_int, ...) -> c_int;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
 }
@@ -1275,9 +1273,6 @@ extern "C" fn connecting_network_process() {
         return;
     };
     vmm::confine::own_process(|| {
-        // The filter kills this process on purpose, so it doesn't dump core.
-        // SAFETY: the call matches the prctl signature for this option.
-        assert_eq!(unsafe { prctl(PR_SET_DUMPABLE, 0 as c_ulong) }, 0);
         let attempt = Attempt::from_name(&env::var(ATTEMPT_VARIABLE).unwrap());
         let target = PathBuf::from(env::var_os(TARGET_VARIABLE).unwrap());
         let peer: SocketAddr = env::var(PEER_VARIABLE).unwrap().parse().unwrap();

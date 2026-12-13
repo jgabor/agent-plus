@@ -1716,6 +1716,7 @@ fn the_nightly_makes_the_warm_sandbox_again_once_its_gate_passes_on_main() {
     let mut expected = build_calls(&repo);
     expected.extend(
         [
+            "exec bx_new --timeout 0 --stream --json -- sh -c ",
             "stop bx_new --json",
             "stop bx_new --status stop_1 --json",
             "stop bx_new --status stop_1 --json",

@@ -22,6 +22,8 @@ set -eu
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \
   apt-get install --yes --no-install-recommends git shellcheck
+sudo apt-get clean
+sudo rm -rf /var/lib/apt/lists/*
 
 # Opens KVM to the user, for the VMM.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |

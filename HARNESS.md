@@ -1234,6 +1234,11 @@ directory on the Linux machine.
   command is stopped, however it is stopped, a guard in a session of its own,
   as a merge's supervisor is, deletes the sandbox. If the machine stops as
   well, the sandbox's lifetime ends it.
+- While a fork is active, `xtask` writes its metadata (fork id, command,
+  commit, PID, and start time) as JSON to `sandbox-fork-<pid>.json` in the
+  shared `xtask` directory, so operators and tools can inspect live runs with
+  `boat history` even when the command's output is buffered. It removes the
+  file when the command exits, and the guard removes it if `xtask` is killed.
 - When no sandbox gives an exit status, the command says why on stderr, and
   runs on the Linux machine as it would without `--sandbox`, so the worker
   waits for a place as before. That happens when `boat` is missing or isn't
@@ -1249,11 +1254,15 @@ directory on the Linux machine.
 The nightly job makes the warm sandbox again each night, from a fresh
 sandbox, so that the target directory doesn't grow from fork to fork. That
 sandbox gets none of the account's stored secrets either, so the warm sandbox
-holds none. The job sets it up with the script in `harness/sandbox/`, and
-runs the gate there on `main`. Once that gate passes, it stops the sandbox,
-and once the stop has finished its snapshot, it makes it the warm sandbox,
-and deletes the one before, and what an earlier run left. When the gate
-fails, the warm sandbox from before stays, and the report names the failure.
+holds none. The job sets it up with the script in `harness/sandbox/` (which
+clears apt caches after installing packages), and runs the gate there on
+`main`. Once that gate passes, it trims disposable test scratch directories
+and non-cache leftovers from `target/` while keeping compiled Cargo build
+directories, `target/guest/`, and `target/tmp/t2-cache/`, then stops the
+sandbox. Once the stop has finished its snapshot, it makes it the warm
+sandbox, and deletes the one before, and what an earlier run left. When the
+gate fails, the warm sandbox from before stays, and the report names the
+failure.
 A stopped sandbox keeps its disk for at least 14 days, so a missed night
 costs only a colder target. The warm sandbox is a cache, as a target
 directory is, so losing it costs time and nothing else.

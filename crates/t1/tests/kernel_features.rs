@@ -6,13 +6,16 @@
 
 use std::fs;
 use std::time::Duration;
-use t1::{guest_binary, kernel};
+use t1::scratch::{Run, Scratch};
+use t1::{guest_binary, kernel, os};
 use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::{GuestMemory, Stop, Vm, boot};
 
 const MEMORY: usize = 256 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// A guard against a hang, far past the seconds a minimal `ap run` takes.
+const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 const COMMAND_LINE: &str = "console=ttyS0 reboot=t";
 const NEEDED: [&str; 13] = [
     "erofs",
@@ -66,4 +69,37 @@ fn the_guest_kernel_has_what_runs_shares_and_harnesses_need() {
         .filter(|name| !offered.contains(name))
         .collect();
     assert!(missing.is_empty(), "missing {missing:?} from: {report}");
+}
+
+#[test]
+fn agent_can_unshare_user_and_uts_namespaces() {
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "uts-ns", os::put, RUN_TIMEOUT);
+    scratch.build(
+        "uts",
+        "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n",
+    );
+
+    let mut command = scratch.command(&["run", "uts", "-p", "Check UTS namespace."]);
+    let Run {
+        process: mut run,
+        name,
+        ..
+    } = Run::start(&scratch, &mut command);
+
+    let user = scratch.ap(&["exec", &name, "id", "-un"]);
+    let unshare = scratch.ap(&["exec", &name, "unshare", "--user", "--uts", "true"]);
+
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+
+    assert_eq!(user.status.code(), Some(0), "{user:?}");
+    assert_eq!(String::from_utf8_lossy(&user.stdout), "agent\n");
+    assert_eq!(
+        unshare.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&unshare.stdout),
+        String::from_utf8_lossy(&unshare.stderr)
+    );
 }

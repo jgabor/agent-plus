@@ -3,10 +3,117 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use av1::Frame;
 use nanocodec::PlaneIndex;
 use nanocodec::av1::Decoder as NanocodecDecoder;
+
+static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Set one XRGB8888 pixel `(r, g, b)` at `(x, y)` in `[B, G, R, X]` order.
+#[inline]
+pub fn set_xrgb(buf: &mut [u8], width: usize, x: usize, y: usize, r: u8, g: u8, b: u8) {
+    let off = (y * width + x) * 4;
+    buf[off] = b;
+    buf[off + 1] = g;
+    buf[off + 2] = r;
+    buf[off + 3] = 0;
+}
+
+/// Draw a synthetic desktop XRGB8888 framebuffer with top bar, wallpaper
+/// gradient, window chrome, crisp 1px borders, and terminal text lines scrolled
+/// by `scroll_lines`, plus optional blinking cursor and floating window.
+pub fn render_desktop_xrgb(
+    width: usize,
+    height: usize,
+    scroll_lines: usize,
+    cursor_on: bool,
+    window_pos: Option<(usize, usize)>,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let (r, g, b) = if y < 32 {
+                (30, 34, (44 + (x * 40 / width.max(1))) as u8)
+            } else if (80..720).contains(&y) && (100..1180).contains(&x) {
+                if y < 112 {
+                    (46, 52, 64)
+                } else if y == 112 || x == 100 || x == 1179 || y == 719 {
+                    (136, 192, 208)
+                } else if (160..660).contains(&y) && (140..1140).contains(&x) {
+                    let row = (y - 160) % 16;
+                    let col = (x - 140) % 8;
+                    let line = (y - 160) / 16 + scroll_lines;
+                    let ch = (x - 140) / 8;
+                    let ink = (2..12).contains(&row)
+                        && (1..7).contains(&col)
+                        && (line * 31 + ch * 17 + row * 7 + col * 13).is_multiple_of(5);
+                    if ink {
+                        match line % 3 {
+                            0 => (236, 239, 244),
+                            1 => (163, 190, 140),
+                            _ => (136, 192, 208),
+                        }
+                    } else {
+                        (24, 28, 36)
+                    }
+                } else {
+                    (36, 40, 50)
+                }
+            } else if y >= 768 {
+                let grad = ((x * 255) / width.max(1)) as u8;
+                (grad, 255 - grad, 180)
+            } else {
+                let r = (20 + (x * 60 / width.max(1))) as u8;
+                let g = (35 + (y * 80 / height.max(1))) as u8;
+                let b = (70 + ((x + y) * 90 / (width + height).max(1))) as u8;
+                (r, g, b)
+            };
+            set_xrgb(&mut buf, width, x, y, r, g, b);
+        }
+    }
+
+    if cursor_on && width >= 220 && height >= 220 {
+        for y in 200..218 {
+            for x in 200..210 {
+                set_xrgb(&mut buf, width, x, y, 235, 203, 139);
+            }
+        }
+    }
+
+    if let Some((wx, wy)) = window_pos {
+        let ww = 240usize;
+        let wh = 160usize;
+        for dy in 0..wh {
+            let y = wy + dy;
+            if y >= height {
+                break;
+            }
+            for dx in 0..ww {
+                let x = wx + dx;
+                if x >= width {
+                    break;
+                }
+                let (r, g, b) = if dy < 2 || dx < 2 || dy >= wh - 2 || dx >= ww - 2 {
+                    (191, 97, 106)
+                } else if dy < 26 {
+                    (59, 66, 82)
+                } else {
+                    let row = (dy - 26) % 12;
+                    let col = (dx - 2) % 6;
+                    let ink = (2..9).contains(&row)
+                        && (1..5).contains(&col)
+                        && (dy / 12 * 13 + dx / 6 * 7 + row + col).is_multiple_of(3);
+                    if ink { (248, 248, 242) } else { (40, 42, 54) }
+                };
+                set_xrgb(&mut buf, width, x, y, r, g, b);
+            }
+        }
+    }
+
+    buf
+}
 
 pub fn flatten_visible_i420(frame: &Frame) -> Vec<u8> {
     let mut out = Vec::with_capacity(frame.width() * frame.height() * 3 / 2);
@@ -48,8 +155,9 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(tag: &str) -> Self {
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("av1-{tag}-{}", std::process::id()));
+            .join(format!("av1-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)

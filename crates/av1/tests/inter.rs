@@ -8,7 +8,9 @@ use av1::{
     Config, DEFAULT_DIRTY_MASK_WORDS, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder, Frame,
     SUPERBLOCK_SIZE, dirty_mask_words,
 };
-use common::{assert_sequence_matches_decoders, flatten_visible_i420};
+use common::{
+    assert_sequence_matches_decoders, flatten_visible_i420, render_desktop_xrgb, set_xrgb,
+};
 
 /// Mark all 64x64 superblocks intersecting pixel rectangle `[x, x+w) x [y, y+h)`.
 fn mark_dirty_rect(
@@ -39,110 +41,6 @@ fn mark_dirty_rect(
             mask[idx / 64] |= 1u64 << (idx % 64);
         }
     }
-}
-
-/// Set one XRGB8888 pixel `(r, g, b)` at `(x, y)` in `[B, G, R, X]` order.
-#[inline]
-fn set_xrgb(buf: &mut [u8], width: usize, x: usize, y: usize, r: u8, g: u8, b: u8) {
-    let off = (y * width + x) * 4;
-    buf[off] = b;
-    buf[off + 1] = g;
-    buf[off + 2] = r;
-    buf[off + 3] = 0;
-}
-
-/// Draw a synthetic desktop frame with top bar, wallpaper gradient, window
-/// chrome, and terminal text lines scrolled by `scroll_lines`, plus an optional
-/// blinking cursor and floating window offset.
-fn render_desktop_xrgb(
-    width: usize,
-    height: usize,
-    scroll_lines: usize,
-    cursor_on: bool,
-    window_pos: Option<(usize, usize)>,
-) -> Vec<u8> {
-    let mut buf = vec![0u8; width * height * 4];
-    for y in 0..height {
-        for x in 0..width {
-            let (r, g, b) = if y < 32 {
-                (30, 34, (44 + (x * 40 / width.max(1))) as u8)
-            } else if (80..720).contains(&y) && (100..1180).contains(&x) {
-                if y < 112 {
-                    (46, 52, 64)
-                } else if y == 112 || x == 100 || x == 1179 || y == 719 {
-                    (136, 192, 208)
-                } else if (160..660).contains(&y) && (140..1140).contains(&x) {
-                    let row = (y - 160) % 16;
-                    let col = (x - 140) % 8;
-                    let line = (y - 160) / 16 + scroll_lines;
-                    let ch = (x - 140) / 8;
-                    let ink = (2..12).contains(&row)
-                        && (1..7).contains(&col)
-                        && (line * 31 + ch * 17 + row * 7 + col * 13).is_multiple_of(5);
-                    if ink {
-                        // Colored syntax-highlighted text lines exercise both Y and UV palettes.
-                        match line % 3 {
-                            0 => (236, 239, 244),
-                            1 => (163, 190, 140),
-                            _ => (136, 192, 208),
-                        }
-                    } else {
-                        (24, 28, 36)
-                    }
-                } else {
-                    (36, 40, 50)
-                }
-            } else {
-                let r = (20 + (x * 60 / width.max(1))) as u8;
-                let g = (35 + (y * 80 / height.max(1))) as u8;
-                let b = (70 + ((x + y) * 90 / (width + height).max(1))) as u8;
-                (r, g, b)
-            };
-            set_xrgb(&mut buf, width, x, y, r, g, b);
-        }
-    }
-
-    // Optional blinking terminal cursor inside one superblock at (200..210, 200..218).
-    if cursor_on && width >= 220 && height >= 220 {
-        for y in 200..218 {
-            for x in 200..210 {
-                set_xrgb(&mut buf, width, x, y, 235, 203, 139);
-            }
-        }
-    }
-
-    // Optional floating window (240x160) with title bar, 2px border, and crisp text.
-    if let Some((wx, wy)) = window_pos {
-        let ww = 240usize;
-        let wh = 160usize;
-        for dy in 0..wh {
-            let y = wy + dy;
-            if y >= height {
-                break;
-            }
-            for dx in 0..ww {
-                let x = wx + dx;
-                if x >= width {
-                    break;
-                }
-                let (r, g, b) = if dy < 2 || dx < 2 || dy >= wh - 2 || dx >= ww - 2 {
-                    (191, 97, 106)
-                } else if dy < 26 {
-                    (59, 66, 82)
-                } else {
-                    let row = (dy - 26) % 12;
-                    let col = (dx - 2) % 6;
-                    let ink = (2..9).contains(&row)
-                        && (1..5).contains(&col)
-                        && (dy / 12 * 13 + dx / 6 * 7 + row + col).is_multiple_of(3);
-                    if ink { (248, 248, 242) } else { (40, 42, 54) }
-                };
-                set_xrgb(&mut buf, width, x, y, r, g, b);
-            }
-        }
-    }
-
-    buf
 }
 
 fn check_sequence(width: u32, height: u32, bitstreams: &[Vec<u8>], recons: &[Frame], label: &str) {
@@ -564,4 +462,49 @@ fn lossless_inter_sequence_reproduces_every_source_pixel_bit_identically() {
     recons.push(enc.reconstructed().clone());
 
     check_sequence(w, h, &bitstreams, &recons, "lossless-inter");
+}
+
+#[test]
+fn clean_64x64_neighbors_of_partial_palette_dirty_superblock_decode_bit_identically() {
+    // Regression test for AV1 §7.10.2 `useStep16` (step = 4 MI = 16 px, not 16 MI):
+    // In a 192x192 (3x3 superblock) frame, dirty ONLY superblock (0, 0), placing
+    // high-contrast 2-color palette blocks at its top-right corner (x=48..64, y=0..16)
+    // and bottom-left corner (x=0..16, y=48..64) while leaving the rest of SB (0, 0)
+    // unchanged (inter SKIP). Clean 64x64 superblocks at (1, 0) and (0, 1) then have
+    // an intra/palette block at edge offset 0 and inter blocks at offsets +4..+16 MI.
+    let w = 192u32;
+    let h = 192u32;
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut enc = Encoder::new(Config {
+        width: w,
+        height: h,
+        base_q_idx: 48,
+    })
+    .unwrap();
+
+    let f0 = vec![0x40u8; wu * hu * 4];
+    let mut f1 = f0.clone();
+    // Paint high-contrast 2-color text-like pattern at top-right and bottom-left 16x16
+    // corners of SB (0, 0), forcing intra/palette at offset 0 along SB (1, 0)'s left edge
+    // and SB (0, 1)'s top edge while the rest of SB (0, 0) stays inter SKIP.
+    for &(bx, by) in &[(48usize, 0usize), (0usize, 48usize)] {
+        for r in 0usize..16 {
+            for c in 0usize..16 {
+                let ink = (r + c).is_multiple_of(2);
+                let v = if ink { 245 } else { 15 };
+                set_xrgb(&mut f1, wu, bx + c, by + r, v, v, v);
+            }
+        }
+    }
+
+    let mut mask = vec![0u64; dirty_mask_words(w, h)];
+    mark_dirty_rect(&mut mask, wu, hu, 0, 0, 64, 64);
+
+    let b0 = enc.encode_keyframe_xrgb(&f0).unwrap();
+    let r0 = enc.reconstructed().clone();
+    let b1 = enc.encode_inter_xrgb(&f1, &mask).unwrap();
+    let r1 = enc.reconstructed().clone();
+
+    check_sequence(w, h, &[b0, b1], &[r0, r1], "use-step-16-64x64-edges");
 }

@@ -4,58 +4,10 @@
 mod common;
 
 use av1::{Config, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder, Error, Frame};
-use common::{assert_frame_matches_decoders, flatten_visible_i420};
+use common::{assert_frame_matches_decoders, flatten_visible_i420, render_desktop_xrgb};
 
-/// Build a synthetic desktop-like 1280x800 XRGB8888 framebuffer with solid
-/// background, window chrome, color gradients, crisp 1px borders, and small
-/// high-contrast text-like glyphs.
 fn desktop_xrgb_frame(width: usize, height: usize) -> Vec<u8> {
-    let mut buf = vec![0u8; width * height * 4];
-    for y in 0..height {
-        for x in 0..width {
-            let (r, g, b) = if y < 32 {
-                // Top panel bar with horizontal gradient
-                (30, 34, (44 + (x * 40 / width.max(1))) as u8)
-            } else if (80..720).contains(&y) && (100..1180).contains(&x) {
-                if y < 112 {
-                    // Window title bar
-                    (46, 52, 64)
-                } else if y == 112 || x == 100 || x == 1179 || y == 719 {
-                    // Crisp 1px window border
-                    (136, 192, 208)
-                } else if (160..660).contains(&y) && (140..1140).contains(&x) {
-                    // Terminal area with crisp text-like glyph stripes
-                    let row = (y - 160) % 16;
-                    let col = (x - 140) % 8;
-                    let line = (y - 160) / 16;
-                    let ch = (x - 140) / 8;
-                    let ink = (2..12).contains(&row)
-                        && (1..7).contains(&col)
-                        && ((line * 31 + ch * 17 + row * 7 + col * 13) % 5 == 0);
-                    if ink { (236, 239, 244) } else { (24, 28, 36) }
-                } else {
-                    // Window margin
-                    (36, 40, 50)
-                }
-            } else if y >= 768 {
-                // Bottom partial superblock row (rows 768..800 for 1280x800)
-                let grad = ((x * 255) / width.max(1)) as u8;
-                (grad, 255 - grad, 180)
-            } else {
-                // Desktop wallpaper diagonal gradient
-                let r = (20 + (x * 60 / width.max(1))) as u8;
-                let g = (35 + (y * 80 / height.max(1))) as u8;
-                let b = (70 + ((x + y) * 90 / (width + height).max(1))) as u8;
-                (r, g, b)
-            };
-            let off = (y * width + x) * 4;
-            buf[off] = b;
-            buf[off + 1] = g;
-            buf[off + 2] = r;
-            buf[off + 3] = 0;
-        }
-    }
-    buf
+    render_desktop_xrgb(width, height, 0, false, None)
 }
 
 fn solid_i420(width: u32, height: u32, y: u8, u: u8, v: u8) -> Frame {

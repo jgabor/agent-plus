@@ -224,7 +224,8 @@ impl MotionGrid {
             let cand_size = cell.size_mi();
             let mut len = w4.min(cand_size);
             if use_step_16 {
-                len = len.max(16);
+                // AV1 §7.10.2.2: `useStep16` steps by 16 luma pixels = 4 MI units.
+                len = len.max(4);
             } else if row_offset.abs() > 1 {
                 len = len.max(2);
             }
@@ -259,7 +260,8 @@ impl MotionGrid {
             let cand_size = cell.size_mi();
             let mut len = h4.min(cand_size);
             if use_step_16 {
-                len = len.max(16);
+                // AV1 §7.10.2.3: `useStep16` steps by 16 luma pixels = 4 MI units.
+                len = len.max(4);
             } else if col_offset.abs() > 1 {
                 len = len.max(2);
             }
@@ -310,5 +312,34 @@ mod tests {
         // Make left neighbor (0, 2) inter too -> both row and col match -> nearest_match = 2 -> ctx 5.
         grid.fill(0, 2, 2, true);
         assert_eq!(grid.new_mv_context(2, 2, 2, &decoded), 5);
+    }
+
+    #[test]
+    fn use_step_16_scans_every_4_mi_units_along_64x64_edges() {
+        // AV1 §7.10.2.2/3: for 64x64 blocks (`w4 == 16`), `useStep16` steps by
+        // 16 luma pixels = 4 MI units, NOT 16 MI units (64 pixels).
+        let mut grid = MotionGrid::new(32);
+        let mut decoded = DecodedUnits::new(32, 32);
+
+        // Superblock (0, 0): fill with 8x8 inter blocks, EXCEPT bottom-left (0, 14)
+        // and top-right (14, 0) are 8x8 intra blocks.
+        decoded.start_superblock(0, 0);
+        for r in (0..16).step_by(2) {
+            for c in (0..16).step_by(2) {
+                let is_inter = !((c == 0 && r == 14) || (c == 14 && r == 0));
+                grid.fill(c, r, 2, is_inter);
+                decoded.mark(c, r, 2);
+            }
+        }
+
+        // Clean 64x64 superblock to the right at (16, 0):
+        // Left column (col = 15) has intra at row 0..2, inter at row 2..16 -> must find inter at +4!
+        decoded.start_superblock(16, 0);
+        assert_eq!(grid.new_mv_context(16, 0, 16, &decoded), 3);
+
+        // Clean 64x64 superblock below at (0, 16):
+        // Above row (row = 15) has intra at col 0..2, inter at col 2..16 -> must find inter at +4!
+        decoded.start_superblock(0, 16);
+        assert_eq!(grid.new_mv_context(0, 16, 16, &decoded), 3);
     }
 }

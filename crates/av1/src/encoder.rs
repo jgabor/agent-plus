@@ -1383,7 +1383,7 @@ impl<'a> TileState<'a> {
 
         // 2. When inter residual is non-trivial (e.g. scrolled text, moved windows,
         // or high-contrast cursor flip), check screen-content palette and intra modes.
-        if inter_y_sad > (area_y as u64) * 4 {
+        if inter_y_sad > (area_y as u64) * 6 {
             let palette_cand = find_palette_candidate(
                 &self.src.y,
                 self.src.coded_w,
@@ -1396,35 +1396,26 @@ impl<'a> TileState<'a> {
                 self.base_q_idx,
             );
 
-            // Check if an exact crisp palette (0 distortion!) clearly beats inter residual.
+            // Exact crisp palette (0 distortion) clearly beats a large inter residual.
             if let Some(ref pal) = palette_cand
                 && pal.y_peak == 0
-                && inter_y_sad > (area_y as u64) * 6
             {
                 self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, IntraMode::Dc, Some(pal));
                 return;
             }
 
-            if inter_y_sad > (area_y as u64) * 6 {
-                let (best_intra_mode, best_intra_sad) = self.search_intra_luma(x, y, size, area_y);
-                if let Some(ref pal) = palette_cand
-                    && palette_beats_intra(pal, best_intra_sad, area_y)
-                    && pal.y_sad * 2 < inter_y_sad
-                {
-                    self.encode_intra_leaf_resolved(
-                        mi_col,
-                        mi_row,
-                        size_mi,
-                        IntraMode::Dc,
-                        Some(pal),
-                    );
-                    return;
-                }
-                // Small 2/px bias toward inter to avoid mode churn on subtle changes.
-                if best_intra_sad + (area_y as u64) * 2 < inter_y_sad {
-                    self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, best_intra_mode, None);
-                    return;
-                }
+            let (best_intra_mode, best_intra_sad) = self.search_intra_luma(x, y, size, area_y);
+            if let Some(ref pal) = palette_cand
+                && palette_beats_intra(pal, best_intra_sad, area_y)
+                && pal.y_sad * 2 < inter_y_sad
+            {
+                self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, IntraMode::Dc, Some(pal));
+                return;
+            }
+            // Small 2/px bias toward inter to avoid mode churn on subtle changes.
+            if best_intra_sad + (area_y as u64) * 2 < inter_y_sad {
+                self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, best_intra_mode, None);
+                return;
             }
         }
 
@@ -2466,20 +2457,13 @@ fn planes_match_within(
     true
 }
 
-fn plane_diff_stats(
-    a: &[u8],
-    b: &[u8],
-    stride: usize,
-    x: usize,
-    y: usize,
-    size: usize,
-) -> (u64, i32) {
+/// Compute `(sad, max_abs_err)` between two `size x size` blocks with independent strides.
+fn rect_err_stats(a: &[u8], a_stride: usize, b: &[u8], b_stride: usize, size: usize) -> (u64, i32) {
     let mut sad = 0u64;
     let mut max_err = 0i32;
     for r in 0..size {
-        let off = (y + r) * stride + x;
-        let ra = &a[off..off + size];
-        let rb = &b[off..off + size];
+        let ra = &a[r * a_stride..r * a_stride + size];
+        let rb = &b[r * b_stride..r * b_stride + size];
         for c in 0..size {
             let err = ra[c].abs_diff(rb[c]);
             sad += u64::from(err);
@@ -2490,6 +2474,18 @@ fn plane_diff_stats(
         }
     }
     (sad, max_err)
+}
+
+fn plane_diff_stats(
+    a: &[u8],
+    b: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) -> (u64, i32) {
+    let off = y * stride + x;
+    rect_err_stats(&a[off..], stride, &b[off..], stride, size)
 }
 
 /// Partition choice for an in-bounds square block.
@@ -2510,21 +2506,7 @@ fn block_err_stats(
     size: usize,
     pred: &[u8],
 ) -> (u64, i32) {
-    let mut sad = 0u64;
-    let mut max_err = 0i32;
-    for r in 0..size {
-        let srow = &src[(y + r) * stride + x..(y + r) * stride + x + size];
-        let prow = &pred[r * size..r * size + size];
-        for c in 0..size {
-            let err = srow[c].abs_diff(prow[c]);
-            sad += u64::from(err);
-            let err_i = i32::from(err);
-            if err_i > max_err {
-                max_err = err_i;
-            }
-        }
-    }
-    (sad, max_err)
+    rect_err_stats(&src[y * stride + x..], stride, pred, size, size)
 }
 
 #[cfg(test)]

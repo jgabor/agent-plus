@@ -84,22 +84,28 @@ impl Channel for FakeChannel {
     }
 }
 
-const MOUNTED: [&str; 4] = ["mount /proc", "mount /sys", "mount /dev", "mount /tmp"];
+const MOUNTED: [&str; 5] = [
+    "mount /proc",
+    "mount /sys",
+    "mount /dev",
+    "mount /dev/shm",
+    "mount /tmp",
+];
 
 #[test]
-fn the_four_filesystems_are_mounted() {
+fn the_five_filesystems_are_mounted() {
     let mut system = FakeSystem::default();
     let mut channel = FakeChannel::new(vec![Ok(Event::PowerOff)]);
 
     run(&mut system, &mut channel).unwrap();
 
-    assert_eq!(system.log[..4], MOUNTED);
+    assert_eq!(system.log[..MOUNTED.len()], MOUNTED);
 }
 
 #[test]
 fn each_filesystem_has_its_kernel_type() {
     let types: Vec<_> = MOUNTS.iter().map(|m| m.fstype.to_str().unwrap()).collect();
-    assert_eq!(types, ["proc", "sysfs", "devtmpfs", "tmpfs"]);
+    assert_eq!(types, ["proc", "sysfs", "devtmpfs", "tmpfs", "tmpfs"]);
 }
 
 #[test]
@@ -114,9 +120,16 @@ fn each_filesystem_has_its_flags() {
             NOSUID | NODEV | NOEXEC,
             NOSUID | NODEV | NOEXEC,
             NOSUID,
-            NOSUID | NODEV
+            NOSUID | NODEV,
+            NOSUID | NODEV,
         ]
     );
+}
+
+#[test]
+fn each_filesystem_has_its_mount_options() {
+    let data: Vec<_> = MOUNTS.iter().map(|m| m.data.to_str().unwrap()).collect();
+    assert_eq!(data, ["", "", "mode=0755", "mode=1777", "mode=1777"]);
 }
 
 #[test]
@@ -141,7 +154,7 @@ fn one_wake_reaps_every_exited_child() {
     run(&mut system, &mut channel).unwrap();
 
     assert_eq!(
-        system.log[7..],
+        system.log[MOUNTED.len() + 3..],
         ["reap 10", "reap 11", "reap 12", "power off"]
     );
 }
@@ -157,8 +170,11 @@ fn the_host_is_not_heard_until_the_last_mount_is_done() {
     let error = run(&mut system, &mut channel).unwrap_err();
 
     assert_eq!(error.raw_os_error(), Some(1));
-    assert_eq!(system.log[..3], MOUNTED[..3]);
-    assert_eq!(system.log[3..], ["power off"]);
+    assert_eq!(
+        system.log[..MOUNTED.len() - 1],
+        MOUNTED[..MOUNTED.len() - 1]
+    );
+    assert_eq!(system.log[MOUNTED.len() - 1..], ["power off"]);
     assert_eq!(channel.reads, 0);
 }
 
@@ -169,9 +185,9 @@ fn the_console_is_left_the_layers_stacked_and_the_link_set_up_before_the_host_is
 
     run(&mut system, &mut channel).unwrap();
 
-    assert_eq!(system.log[..4], MOUNTED);
+    assert_eq!(system.log[..MOUNTED.len()], MOUNTED);
     assert_eq!(
-        system.log[4..],
+        system.log[MOUNTED.len()..],
         ["leave console", "stack layers", "set up link", "power off"]
     );
     assert_eq!(channel.reads, 1);
@@ -189,7 +205,7 @@ fn a_failed_link_powers_off_before_the_host_is_heard() {
 
     assert_eq!(error.raw_os_error(), Some(19));
     assert_eq!(
-        system.log[4..],
+        system.log[MOUNTED.len()..],
         ["leave console", "stack layers", "power off"]
     );
     assert_eq!(channel.reads, 0);
@@ -206,7 +222,7 @@ fn a_failed_stack_powers_off_before_the_host_is_heard() {
     let error = run(&mut system, &mut channel).unwrap_err();
 
     assert_eq!(error.raw_os_error(), Some(2));
-    assert_eq!(system.log[4..], ["leave console", "power off"]);
+    assert_eq!(system.log[MOUNTED.len()..], ["leave console", "power off"]);
     assert_eq!(channel.reads, 0);
 }
 

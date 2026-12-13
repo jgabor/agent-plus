@@ -29,7 +29,7 @@ pub struct Mount {
 }
 
 /// What the guest mounts, in order.
-pub const MOUNTS: [Mount; 4] = [
+pub const MOUNTS: [Mount; 5] = [
     Mount {
         source: c"proc",
         target: c"/proc",
@@ -50,6 +50,13 @@ pub const MOUNTS: [Mount; 4] = [
         fstype: c"devtmpfs",
         flags: MS_NOSUID,
         data: c"mode=0755",
+    },
+    Mount {
+        source: c"tmpfs",
+        target: c"/dev/shm",
+        fstype: c"tmpfs",
+        flags: MS_NOSUID | MS_NODEV,
+        data: c"mode=1777",
     },
     Mount {
         source: c"tmpfs",
@@ -85,8 +92,8 @@ pub trait System {
     /// has gone there in all, the next write waits for good.
     fn leave_console(&mut self) -> io::Result<()>;
     /// Makes the agent's layers the root, if the host attached any, and moves
-    /// the filesystems in [`MOUNTS`] into it, but for `/tmp`, which it makes
-    /// in the same memory as the root's writable layer.
+    /// the filesystems in [`MOUNTS`] into it, except `/dev/shm` and `/tmp`,
+    /// which it makes in the same memory as the root's writable layer.
     fn stack_layers(&mut self) -> io::Result<()>;
     /// Brings the loopback up. If the host attached a network device, it
     /// also sets up the link, as [`net`] says, and names `ap` as the only

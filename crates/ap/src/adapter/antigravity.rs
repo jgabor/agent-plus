@@ -33,9 +33,9 @@ pub const CONFIG_DIR: &str = "/home/agent/.gemini";
 /// `onboardingComplete`, and `trustedWorkspaces`.
 pub const SETTINGS: &str = "/home/agent/.gemini/antigravity-cli/settings.json";
 /// The per-run mode and permission settings passed with `--settings`. It lives
-/// outside the agent's home so a persisted home or project file can't keep
-/// another mode.
-pub const MODE_SETTINGS: &str = "/etc/ap/antigravity-settings.json";
+/// in `/etc` (which exists in every OS tier and `ADD` can't touch) so a
+/// persisted home or project file can't keep another mode.
+pub const MODE_SETTINGS: &str = "/etc/antigravity-settings.json";
 /// Where Antigravity reads user skills.
 pub const SKILLS: &str = "/home/agent/.gemini/config/skills";
 /// Where Antigravity reads user MCP servers.

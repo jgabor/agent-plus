@@ -4706,7 +4706,7 @@ mod tests {
                 "--mode",
                 "auto",
                 "--settings",
-                "/etc/ap/antigravity-settings.json",
+                "/etc/antigravity-settings.json",
                 "--",
             ]
         );
@@ -4717,7 +4717,7 @@ mod tests {
                 "--mode",
                 "auto",
                 "--settings",
-                "/etc/ap/antigravity-settings.json",
+                "/etc/antigravity-settings.json",
                 "--continue",
                 "--",
             ]
@@ -4729,7 +4729,7 @@ mod tests {
                 "--mode",
                 "auto",
                 "--settings",
-                "/etc/ap/antigravity-settings.json",
+                "/etc/antigravity-settings.json",
                 "-p",
             ]
         );
@@ -4741,7 +4741,7 @@ mod tests {
                 "accept-edits",
                 "--sandbox",
                 "--settings",
-                "/etc/ap/antigravity-settings.json",
+                "/etc/antigravity-settings.json",
                 "--continue",
                 "-p",
             ]

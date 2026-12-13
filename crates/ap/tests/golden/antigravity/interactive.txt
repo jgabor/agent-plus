@@ -1,5 +1,5 @@
 binary: agy
-interactive: ["--mode", "auto", "--settings", "/etc/ap/antigravity-settings.json"]
-headless: ["--mode", "accept-edits", "--sandbox", "--settings", "/etc/ap/antigravity-settings.json"]
+interactive: ["--mode", "auto", "--settings", "/etc/antigravity-settings.json"]
+headless: ["--mode", "accept-edits", "--sandbox", "--settings", "/etc/antigravity-settings.json"]
 session: ["acp"]
 env: [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]

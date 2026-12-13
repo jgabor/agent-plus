@@ -1,4 +1,4 @@
-None: ["--mode", "auto", "--settings", "/etc/ap/antigravity-settings.json"]
-Some("gemini-3.8-flash-low"): ["--model", "gemini-3.8-flash-low", "--mode", "auto", "--settings", "/etc/ap/antigravity-settings.json"]
-Some("gemini-4-neon"): ["--model", "gemini-4-neon", "--mode", "auto", "--settings", "/etc/ap/antigravity-settings.json"]
-Some("-weird name"): ["--model", "-weird name", "--mode", "auto", "--settings", "/etc/ap/antigravity-settings.json"]
+None: ["--mode", "auto", "--settings", "/etc/antigravity-settings.json"]
+Some("gemini-3.8-flash-low"): ["--model", "gemini-3.8-flash-low", "--mode", "auto", "--settings", "/etc/antigravity-settings.json"]
+Some("gemini-4-neon"): ["--model", "gemini-4-neon", "--mode", "auto", "--settings", "/etc/antigravity-settings.json"]
+Some("-weird name"): ["--model", "-weird name", "--mode", "auto", "--settings", "/etc/antigravity-settings.json"]

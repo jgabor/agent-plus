@@ -4386,7 +4386,7 @@ mod tests {
                 // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
                 let sock = root.join("exec.sock");
                 let _ = fs::remove_file(&sock);
-                let link = PathBuf::from(format!("/tmp/ap-run-model-{}", std::process::id()));
+                let link = PathBuf::from(format!("/tmp/ap-run-model-sock-{}", std::process::id()));
                 let _ = fs::remove_file(&link);
                 std::os::unix::fs::symlink(&root, &link).unwrap();
                 let listener = UnixListener::bind(link.join("exec.sock"));

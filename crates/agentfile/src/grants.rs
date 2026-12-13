@@ -689,6 +689,7 @@ fn harness_name(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "claude",
         Harness::Codex => "codex",
+        Harness::Antigravity => "antigravity",
     }
 }
 

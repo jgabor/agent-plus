@@ -2512,6 +2512,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let adapter = match harness {
         Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
         Harness::Codex => ap::adapter::codex::environment(),
+        Harness::Antigravity => ap::adapter::antigravity::environment(),
     };
     for (key, value) in adapter {
         env.insert(key.into_bytes(), value.into_bytes());
@@ -2896,12 +2897,19 @@ fn harness_argv<'a>(
             ));
             argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
         }
+        Harness::Antigravity => {
+            argv.extend(ap::adapter::antigravity::arguments(taking));
+        }
     }
     if let Some(id) = resumed {
         argv.extend(ap::adapter::resume(settings.agent.harness, id));
     }
     // `--` keeps a prompt that starts with `-` from reading as a flag.
-    argv.push("--".to_owned());
+    // Antigravity's `-p` takes the prompt as its own flag value rather than
+    // a positional argument.
+    if !(settings.agent.harness == Harness::Antigravity && taking == Taking::Headless) {
+        argv.push("--".to_owned());
+    }
     argv
 }
 

@@ -3919,6 +3919,7 @@ variables are set for the harness:
 | `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
 | `CODEX_API_KEY` | A run of `codex` with `AUTH key` |
 | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
+| `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
 | The variable of `MODEL`'s provider (see [AUTH](#auth)) | A run of `opencode` with `AUTH key` |
 

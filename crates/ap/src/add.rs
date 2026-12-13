@@ -340,7 +340,7 @@ impl Layer {
             let reader = Reader::new(&files, &walk);
             let at = |path: &str| host.path().join(path).display().to_string();
             let own = match harness {
-                Harness::Claude => marketplace::Format::ClaudeCode,
+                Harness::Claude | Harness::Antigravity => marketplace::Format::ClaudeCode,
                 Harness::Codex => marketplace::Format::Codex,
             };
             let other = match own {

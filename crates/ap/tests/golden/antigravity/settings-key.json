@@ -1,0 +1,7 @@
+{
+  "modelProvider": "gemini",
+  "onboardingComplete": true,
+  "trustedWorkspaces": [
+    "/home/agent/work/app"
+  ]
+}

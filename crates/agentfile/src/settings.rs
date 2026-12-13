@@ -16,6 +16,7 @@ pub struct Agent {
 pub enum Harness {
     Claude,
     Codex,
+    Antigravity,
 }
 
 /// The OS tier.
@@ -212,7 +213,11 @@ pub(crate) fn agent(value: &str) -> Result<Agent, String> {
     let harness = word(
         "AGENT",
         harness,
-        &[("claude", Harness::Claude), ("codex", Harness::Codex)],
+        &[
+            ("claude", Harness::Claude),
+            ("codex", Harness::Codex),
+            ("antigravity", Harness::Antigravity),
+        ],
     )?;
     if version.is_empty() {
         return Err(format!(

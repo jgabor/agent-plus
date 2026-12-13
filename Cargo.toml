@@ -32,5 +32,8 @@ opt-level = 3
 [profile.dev.package.ruzstd]
 opt-level = 3
 
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 [profile.dev.package.graviola]
 opt-level = 3

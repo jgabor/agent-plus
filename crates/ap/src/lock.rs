@@ -96,6 +96,21 @@ pub const CODEX_HOST_ASSET: &str = "codex-code-mode-host-x86_64-unknown-linux-mu
 /// 0.129.0.
 pub const CODEX_BWRAP_ASSET: &str = "bwrap-x86_64-unknown-linux-musl.zst";
 
+/// Where Google publishes Antigravity's releases in GitHub's API.
+/// `<api>/releases/latest` is the newest release, and
+/// `<api>/releases/tags/<version>` a version's. Each lists its assets, with
+/// the SHA-256 digest of each.
+pub const ANTIGRAVITY_API: &str =
+    "https://api.github.com/repos/google-antigravity/antigravity-cli";
+
+/// Where Google publishes Antigravity's files.
+/// `<base>/releases/download/<version>/<asset>` is a release's asset.
+pub const ANTIGRAVITY: &str = "https://github.com/google-antigravity/antigravity-cli";
+
+/// The asset the guest runs Antigravity from: the Linux x86_64 glibc
+/// binary, in a gzip-compressed tar archive.
+pub const ANTIGRAVITY_ASSET: &str = "agy_cli_linux_x64.tar.gz";
+
 /// Where the guest's releases are published.
 /// `<base>/os-<layer>-<version>/<layer>.erofs` is a version of an OS layer,
 /// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
@@ -116,6 +131,10 @@ pub struct Origins<'a> {
     pub codex_api: &'a str,
     /// Codex's files, as [`OPENAI`].
     pub codex: &'a str,
+    /// Antigravity's releases in GitHub's API, as [`ANTIGRAVITY_API`].
+    pub antigravity_api: &'a str,
+    /// Antigravity's files, as [`ANTIGRAVITY`].
+    pub antigravity: &'a str,
 }
 
 /// Where each harness is published.
@@ -123,6 +142,8 @@ pub const ORIGINS: Origins<'static> = Origins {
     claude: ANTHROPIC,
     codex_api: OPENAI_API,
     codex: OPENAI,
+    antigravity_api: ANTIGRAVITY_API,
+    antigravity: ANTIGRAVITY,
 };
 
 /// The most a version or a manifest may hold. Both are far smaller.
@@ -377,6 +398,7 @@ impl Lock {
                             let harness = match harness.as_str() {
                                 "claude" => Harness::Claude,
                                 "codex" => Harness::Codex,
+                                "antigravity" => Harness::Antigravity,
                                 _ => return Err(fail(format!("`{harness}` isn't a harness"))),
                             };
                             lock.harness = Some(Locked {
@@ -584,7 +606,7 @@ impl Lock {
             Some(locked) => {
                 // A field that a lock doesn't record ends the line.
                 let companions: String = match locked.harness {
-                    Harness::Claude => String::new(),
+                    Harness::Claude | Harness::Antigravity => String::new(),
                     Harness::Codex => [&locked.code_mode_host, &locked.bwrap]
                         .into_iter()
                         .map_while(|companion| match companion {
@@ -675,6 +697,9 @@ pub fn settle(
         }
         _ if agent.harness == Harness::Codex => {
             resolve_codex(&agent.version, client, origins.codex_api)?
+        }
+        _ if agent.harness == Harness::Antigravity => {
+            resolve_antigravity(&agent.version, client, origins.antigravity_api)?
         }
         _ => resolve(agent, client, origins.claude)?,
     };
@@ -807,6 +832,14 @@ fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, Str
             }
             files
         }
+        Harness::Antigravity => vec![(
+            format!("`{label}`"),
+            &locked.sha256,
+            format!(
+                "{}/releases/download/{version}/{ANTIGRAVITY_ASSET}",
+                origins.antigravity
+            ),
+        )],
     }
 }
 
@@ -900,21 +933,110 @@ fn resolve(agent: &Agent, client: &Client, base: &str) -> io::Result<Locked> {
 /// the Codex that `asked` names, an exact version or a channel. Codex publishes
 /// one channel, `latest`, its newest release.
 fn resolve_codex(asked: &str, client: &Client, api: &str) -> io::Result<Locked> {
+    let release = resolve_github_release(
+        Harness::Codex,
+        "Codex",
+        CODEX_TAG,
+        asked,
+        client,
+        api,
+    )?;
+    let sha256 = release.digest(CODEX_ASSET)?;
+    let companion = |name: &str| match release.asset(name) {
+        Some(_) => release.digest(name).map(Companion::Digest),
+        None => Ok(Companion::Unpublished),
+    };
+    let (code_mode_host, bwrap) = (companion(CODEX_HOST_ASSET)?, companion(CODEX_BWRAP_ASSET)?);
+    Ok(Locked {
+        harness: Harness::Codex,
+        version: release.version,
+        sha256,
+        code_mode_host,
+        bwrap,
+    })
+}
+
+/// The exact version and digest that GitHub's API at `api` publishes for the
+/// Antigravity that `asked` names, an exact version or a channel. Antigravity
+/// publishes one channel, `latest`, its newest release.
+fn resolve_antigravity(asked: &str, client: &Client, api: &str) -> io::Result<Locked> {
+    let release = resolve_github_release(
+        Harness::Antigravity,
+        "Antigravity",
+        "",
+        asked,
+        client,
+        api,
+    )?;
+    let sha256 = release.digest(ANTIGRAVITY_ASSET)?;
+    Ok(Locked {
+        harness: Harness::Antigravity,
+        version: release.version,
+        sha256,
+        code_mode_host: Companion::Unpublished,
+        bwrap: Companion::Unpublished,
+    })
+}
+
+/// A GitHub release fetched for a harness whose only channel is `latest`.
+struct GitHubRelease {
+    harness: &'static str,
+    display: &'static str,
+    asked: String,
+    version: String,
+    assets: Vec<Value>,
+}
+
+impl GitHubRelease {
+    fn asset(&self, name: &str) -> Option<&Value> {
+        self.assets
+            .iter()
+            .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name))
+    }
+
+    fn digest(&self, name: &str) -> io::Result<String> {
+        self.asset(name)
+            .and_then(|asset| asset.get("digest")?.as_str()?.strip_prefix("sha256:"))
+            .filter(|digest| is_digest(digest))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "resolving `AGENT {}:{}`: {} {} has no SHA-256 digest for {name}",
+                        self.harness, self.asked, self.display, self.version
+                    ),
+                )
+            })
+    }
+}
+
+/// Fetches a GitHub release at `api` for `harness`, whose tag starts with
+/// `tag_prefix` and whose only channel is `latest`.
+fn resolve_github_release(
+    harness: Harness,
+    display: &'static str,
+    tag_prefix: &str,
+    asked: &str,
+    client: &Client,
+    api: &str,
+) -> io::Result<GitHubRelease> {
+    let harness_name = name(harness);
     let failed = |error: io::Error| {
         io::Error::new(
             error.kind(),
-            format!("resolving `AGENT codex:{asked}`: {error}"),
+            format!("resolving `AGENT {harness_name}:{asked}`: {error}"),
         )
     };
     let invalid = |what: String| failed(io::Error::new(io::ErrorKind::InvalidData, what));
     check_version(asked)?;
     let url = match asked {
-        version if is_exact(version) => format!("{api}/releases/tags/{CODEX_TAG}{version}"),
+        version if is_exact(version) => format!("{api}/releases/tags/{tag_prefix}{version}"),
         "latest" => format!("{api}/releases/latest"),
         _ => {
             return Err(failed(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Codex publishes no channel but `latest`".to_string(),
+                format!("{display} publishes no channel but `latest`"),
             )));
         }
     };
@@ -922,36 +1044,22 @@ fn resolve_codex(asked: &str, client: &Client, api: &str) -> io::Result<Locked> 
     let release = json::parse(&release)
         .ok_or_else(|| invalid("GitHub sent a release that isn't JSON".to_string()))?;
     let version = (release.get("tag_name").and_then(Value::as_str))
-        .and_then(|tag| tag.strip_prefix(CODEX_TAG))
+        .and_then(|tag| tag.strip_prefix(tag_prefix))
         .filter(|version| is_exact(version) && check_version(version).is_ok())
         .filter(|version| !is_exact(asked) || *version == asked)
         .ok_or_else(|| invalid("GitHub sent a release that isn't the one asked for".to_string()))?
         .to_string();
-    let assets = (release.get("assets").and_then(Value::as_array)).unwrap_or_default();
-    let asset = |name: &str| {
-        assets
-            .iter()
-            .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name))
-    };
-    let digest = |name: &str| {
-        asset(name)
-            .and_then(|asset| asset.get("digest")?.as_str()?.strip_prefix("sha256:"))
-            .filter(|digest| is_digest(digest))
-            .map(str::to_string)
-            .ok_or_else(|| invalid(format!("Codex {version} has no SHA-256 digest for {name}")))
-    };
-    let sha256 = digest(CODEX_ASSET)?;
-    let companion = |name: &str| match asset(name) {
-        Some(_) => digest(name).map(Companion::Digest),
-        None => Ok(Companion::Unpublished),
-    };
-    let (code_mode_host, bwrap) = (companion(CODEX_HOST_ASSET)?, companion(CODEX_BWRAP_ASSET)?);
-    Ok(Locked {
-        harness: Harness::Codex,
+    let assets = release
+        .get("assets")
+        .and_then(Value::as_array)
+        .map(<[_]>::to_vec)
+        .unwrap_or_default();
+    Ok(GitHubRelease {
+        harness: harness_name,
+        display,
+        asked: asked.to_string(),
         version,
-        sha256,
-        code_mode_host,
-        bwrap,
+        assets,
     })
 }
 
@@ -1055,6 +1163,7 @@ pub fn name(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "claude",
         Harness::Codex => "codex",
+        Harness::Antigravity => "antigravity",
     }
 }
 

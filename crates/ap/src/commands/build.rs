@@ -2180,6 +2180,7 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let warning = match settings.agent.harness {
         Harness::Claude => ap::adapter::claude::effort(&locked.version, effort).1,
         Harness::Codex => ap::adapter::codex::effort(&locked.version, effort).1,
+        Harness::Antigravity => None,
     };
     let line = instructions
         .iter()
@@ -2329,6 +2330,7 @@ fn configuration(
     let files = match settings.agent.harness {
         Harness::Claude => ap::adapter::claude::files(system, settings.mode),
         Harness::Codex => ap::adapter::codex::files(system),
+        Harness::Antigravity => ap::adapter::antigravity::files(system),
     };
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
@@ -2397,7 +2399,12 @@ fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
 
 /// Where the harness layer puts the harness, which its adapter starts.
 pub fn harness_path(harness: Harness) -> String {
-    format!("/usr/local/bin/{}", lock::name(harness))
+    let name = match harness {
+        Harness::Claude => "claude",
+        Harness::Codex => "codex",
+        Harness::Antigravity => ap::adapter::antigravity::BINARY,
+    };
+    format!("/usr/local/bin/{name}")
 }
 
 /// Writes the harness layer into `layers` at `level` as an uncompressed EROFS
@@ -2405,9 +2412,10 @@ pub fn harness_path(harness: Harness) -> String {
 /// `cache`, as an executable at [`harness_path`], and for Codex its code-mode
 /// host and bubblewrap, if it has them, at
 /// [`ap::adapter::codex::CODE_MODE_HOST`] and [`ap::adapter::codex::BWRAP`].
-/// Claude Code's file is the binary, and each of Codex's holds one in one zstd
-/// frame. Each file is hashed as it is read, and a digest that isn't the
-/// locked one is an error. The store's error comes back inside the layer's.
+/// Claude Code's file is the binary, each of Codex's holds one in one zstd
+/// frame, and Antigravity's holds its binary in a gzip-compressed tar archive.
+/// Each file is hashed as it is read, and a digest that isn't the locked one
+/// is an error. The store's error comes back inside the layer's.
 fn harness(
     locked: &Locked,
     cache: &Path,
@@ -2458,6 +2466,20 @@ fn harness(
                     insert(&mut root, at, executable(size, content));
                 }
             }
+        }
+        Harness::Antigravity => {
+            let label = format!("`{}`", locked.label());
+            let (size, content) = unpacked_targz(
+                &label,
+                &path,
+                &locked.sha256,
+                ap::adapter::antigravity::ARCHIVE_MEMBER,
+            )?;
+            insert(
+                &mut root,
+                &harness_path(locked.harness),
+                executable(size, content),
+            );
         }
     }
     let mut writer = match layers.writer(level) {
@@ -2548,6 +2570,411 @@ fn unpacked(what: &str, path: &Path, sha256: &str) -> io::Result<(u64, Box<dyn R
         size,
         Box::new(unzstd(Cursor::new(frame)).map_err(unpacking)?),
     ))
+}
+
+/// The size of the binary `member` in the gzip-compressed tar archive at
+/// `path`, which `what` is installed from and whose digest must be `sha256`,
+/// and a reader of it. The archive is read whole and checked against `sha256`
+/// before it is unpacked, then scanned once to verify the gzip trailer and
+/// find `member` without holding the unpacked binary in memory.
+fn unpacked_targz(
+    what: &str,
+    path: &Path,
+    sha256: &str,
+    member: &str,
+) -> io::Result<(u64, Box<dyn Read>)> {
+    let hash = Rc::new(RefCell::new(Sha256Context::new()));
+    let mut archive = Vec::new();
+    Hashing {
+        file: open_cached(what, path)?,
+        hash: Rc::clone(&hash),
+    }
+    .read_to_end(&mut archive)?;
+    check_digest(sha256, path, &hash)?;
+    let unpacking = |error: io::Error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: unpacking {what}: {error}", path.display()),
+        )
+    };
+    let (offset, size) = find_tar_member(GzipReader::new(&archive[..]).map_err(unpacking)?, member)
+        .map_err(unpacking)?;
+    let mut reader = GzipReader::new(Cursor::new(archive)).map_err(unpacking)?;
+    let skipped = io::copy(&mut reader.by_ref().take(offset), &mut io::sink()).map_err(unpacking)?;
+    if skipped != offset {
+        return Err(unpacking(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated tar archive",
+        )));
+    }
+    Ok((size, Box::new(reader.take(size))))
+}
+
+/// IEEE 802.3 CRC-32 table (reversed polynomial `0xedb8_8320`) used by gzip.
+const GZIP_CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+fn gzip_crc32(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        crc = GZIP_CRC_TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
+    }
+    crc
+}
+
+/// Streams a single RFC 1952 gzip member through `miniz_oxide`, verifying
+/// the header, CRC-32, and ISIZE trailer.
+struct GzipReader<R> {
+    inner: R,
+    state: Box<miniz_oxide::inflate::stream::InflateState>,
+    input: Vec<u8>,
+    pos: usize,
+    len: usize,
+    crc: u32,
+    isize: u32,
+    done: bool,
+}
+
+impl<R: Read> GzipReader<R> {
+    fn new(mut inner: R) -> io::Result<Self> {
+        let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message);
+        let mut header = [0u8; 10];
+        inner
+            .read_exact(&mut header)
+            .map_err(|_| invalid("truncated gzip header"))?;
+        if header[0] != 0x1f || header[1] != 0x8b {
+            return Err(invalid("not a gzip stream"));
+        }
+        if header[2] != 8 {
+            return Err(invalid("unsupported gzip compression method"));
+        }
+        let flags = header[3];
+        if flags & 0xe0 != 0 {
+            return Err(invalid("unknown gzip header flags"));
+        }
+        if flags & 0x04 != 0 {
+            let mut len = [0u8; 2];
+            inner
+                .read_exact(&mut len)
+                .map_err(|_| invalid("truncated gzip extra field"))?;
+            let extra = u64::from(u16::from_le_bytes(len));
+            if io::copy(&mut inner.by_ref().take(extra), &mut io::sink())? != extra {
+                return Err(invalid("truncated gzip extra field"));
+            }
+        }
+        for flag in [0x08u8, 0x10] {
+            if flags & flag != 0 {
+                let mut byte = [0u8; 1];
+                loop {
+                    inner
+                        .read_exact(&mut byte)
+                        .map_err(|_| invalid("truncated gzip header string"))?;
+                    if byte[0] == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        if flags & 0x02 != 0 {
+            let mut crc16 = [0u8; 2];
+            inner
+                .read_exact(&mut crc16)
+                .map_err(|_| invalid("truncated gzip header CRC"))?;
+        }
+        Ok(Self {
+            inner,
+            state: miniz_oxide::inflate::stream::InflateState::new_boxed(
+                miniz_oxide::DataFormat::Raw,
+            ),
+            input: vec![0; 64 * 1024],
+            pos: 0,
+            len: 0,
+            crc: !0,
+            isize: 0,
+            done: false,
+        })
+    }
+
+    fn verify_trailer(&mut self) -> io::Result<()> {
+        let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message);
+        let mut trailer = [0u8; 8];
+        let buffered = (self.len - self.pos).min(8);
+        trailer[..buffered].copy_from_slice(&self.input[self.pos..self.pos + buffered]);
+        self.pos += buffered;
+        if buffered < 8 {
+            self.inner
+                .read_exact(&mut trailer[buffered..])
+                .map_err(|_| invalid("truncated gzip trailer"))?;
+        }
+        let expected_crc = u32::from_le_bytes(trailer[0..4].try_into().unwrap());
+        let expected_isize = u32::from_le_bytes(trailer[4..8].try_into().unwrap());
+        if !self.crc != expected_crc {
+            return Err(invalid("gzip CRC-32 mismatch"));
+        }
+        if self.isize != expected_isize {
+            return Err(invalid("gzip length mismatch"));
+        }
+        let mut extra = [0u8; 1];
+        if self.pos < self.len || self.inner.read(&mut extra)? != 0 {
+            return Err(invalid("trailing bytes after gzip stream"));
+        }
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for GzipReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        use miniz_oxide::inflate::stream::inflate;
+        use miniz_oxide::{MZError, MZFlush, MZStatus};
+        if self.done || out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.pos == self.len {
+                self.len = self.inner.read(&mut self.input)?;
+                self.pos = 0;
+            }
+            let result = inflate(
+                &mut self.state,
+                &self.input[self.pos..self.len],
+                out,
+                MZFlush::None,
+            );
+            self.pos += result.bytes_consumed;
+            if result.bytes_written > 0 {
+                self.crc = gzip_crc32(self.crc, &out[..result.bytes_written]);
+                self.isize = self.isize.wrapping_add(result.bytes_written as u32);
+            }
+            match result.status {
+                Ok(MZStatus::StreamEnd) => {
+                    self.verify_trailer()?;
+                    return Ok(result.bytes_written);
+                }
+                Ok(_) | Err(MZError::Buf) => {
+                    if result.bytes_written > 0 {
+                        return Ok(result.bytes_written);
+                    }
+                    if result.bytes_consumed == 0 && self.pos == self.len {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "truncated gzip stream",
+                        ));
+                    }
+                }
+                Err(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "corrupt gzip stream",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Scans a POSIX tar stream to EOF (so a wrapping gzip stream's trailer is
+/// verified) and returns `(data_offset, size)` of the single regular file
+/// named `wanted` (ignoring leading `./`).
+fn find_tar_member(mut reader: impl Read, wanted: &str) -> io::Result<(u64, u64)> {
+    const MAX_META: u64 = 64 * 1024;
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+    let mut block = [0u8; 512];
+    let mut offset = 0u64;
+    let mut found: Option<(u64, u64)> = None;
+    let mut next_name: Option<String> = None;
+    let mut next_size: Option<u64> = None;
+    while read_tar_block(&mut reader, &mut block)? {
+        offset = offset
+            .checked_add(512)
+            .ok_or_else(|| invalid("tar archive is too large".to_string()))?;
+        if block.iter().all(|&b| b == 0) {
+            break;
+        }
+        verify_tar_checksum(&block)?;
+        let header_size = parse_tar_number(&block[124..136])?;
+        let typeflag = block[156];
+        let padded = header_size
+            .checked_next_multiple_of(512)
+            .ok_or_else(|| invalid("tar entry size overflow".to_string()))?;
+        if typeflag == b'L' || typeflag == b'x' {
+            if header_size > MAX_META {
+                return Err(invalid("tar metadata entry is too large".to_string()));
+            }
+            let mut meta = vec![0u8; header_size as usize];
+            reader
+                .read_exact(&mut meta)
+                .map_err(|_| invalid("truncated tar metadata entry".to_string()))?;
+            let pad = padded - header_size;
+            if io::copy(&mut reader.by_ref().take(pad), &mut io::sink())? != pad {
+                return Err(invalid("truncated tar metadata padding".to_string()));
+            }
+            offset = offset
+                .checked_add(padded)
+                .ok_or_else(|| invalid("tar archive is too large".to_string()))?;
+            if typeflag == b'L' {
+                let end = meta.iter().position(|&b| b == 0).unwrap_or(meta.len());
+                let name = String::from_utf8(meta[..end].to_vec())
+                    .map_err(|_| invalid("non-UTF-8 tar long name".to_string()))?;
+                next_name = Some(name);
+            } else {
+                parse_pax_header(&meta, &mut next_name, &mut next_size)?;
+            }
+            continue;
+        }
+        let size = next_size.take().unwrap_or(header_size);
+        let padded = size
+            .checked_next_multiple_of(512)
+            .ok_or_else(|| invalid("tar entry size overflow".to_string()))?;
+        let name = match next_name.take() {
+            Some(name) => name,
+            None => tar_entry_name(&block)?,
+        };
+        let mut normalized = name.as_str();
+        while let Some(rest) = normalized.strip_prefix("./") {
+            normalized = rest;
+        }
+        if normalized == wanted {
+            if typeflag != b'0' && typeflag != 0 {
+                return Err(invalid(format!("tar entry `{wanted}` isn't a regular file")));
+            }
+            if found.is_some() {
+                return Err(invalid(format!(
+                    "tar archive contains more than one `{wanted}`"
+                )));
+            }
+            found = Some((offset, size));
+        }
+        if io::copy(&mut reader.by_ref().take(padded), &mut io::sink())? != padded {
+            return Err(invalid("truncated tar entry".to_string()));
+        }
+        offset = offset
+            .checked_add(padded)
+            .ok_or_else(|| invalid("tar archive is too large".to_string()))?;
+    }
+    io::copy(&mut reader, &mut io::sink())?;
+    found.ok_or_else(|| invalid(format!("tar archive doesn't contain `{wanted}`")))
+}
+
+fn read_tar_block(reader: &mut impl Read, block: &mut [u8; 512]) -> io::Result<bool> {
+    let mut filled = 0;
+    while filled < 512 {
+        match reader.read(&mut block[filled..])? {
+            0 if filled == 0 => return Ok(false),
+            0 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated tar block",
+                ));
+            }
+            n => filled += n,
+        }
+    }
+    Ok(true)
+}
+
+fn verify_tar_checksum(block: &[u8; 512]) -> io::Result<()> {
+    let expected = parse_tar_number(&block[148..156])?;
+    let mut sum = 0u64;
+    for (index, &byte) in block.iter().enumerate() {
+        sum += u64::from(if (148..156).contains(&index) {
+            b' '
+        } else {
+            byte
+        });
+    }
+    if sum != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "tar header checksum mismatch",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_tar_number(field: &[u8]) -> io::Result<u64> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid tar header number");
+    if field.first().is_some_and(|&b| b & 0x80 != 0) {
+        let mut value = u64::from(field[0] & 0x7f);
+        for &byte in &field[1..] {
+            value = value
+                .checked_shl(8)
+                .ok_or_else(invalid)?
+                .checked_add(u64::from(byte))
+                .ok_or_else(invalid)?;
+        }
+        return Ok(value);
+    }
+    let text = std::str::from_utf8(field).map_err(|_| invalid())?;
+    let trimmed = text.trim_matches(|c: char| c == '\0' || c == ' ');
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(trimmed, 8).map_err(|_| invalid())
+}
+
+fn tar_entry_name(block: &[u8; 512]) -> io::Result<String> {
+    fn cstr(slice: &[u8]) -> io::Result<&str> {
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        std::str::from_utf8(&slice[..end])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 tar entry name"))
+    }
+    let name = cstr(&block[0..100])?;
+    let ustar = &block[257..263] == b"ustar\0" || &block[257..263] == b"ustar ";
+    if ustar {
+        let prefix = cstr(&block[345..500])?;
+        if !prefix.is_empty() {
+            return Ok(format!("{prefix}/{name}"));
+        }
+    }
+    Ok(name.to_owned())
+}
+
+fn parse_pax_header(
+    data: &[u8],
+    name: &mut Option<String>,
+    size: &mut Option<u64>,
+) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid PAX extended header");
+    let mut rest = data;
+    while !rest.is_empty() {
+        let space = rest.iter().position(|&b| b == b' ').ok_or_else(invalid)?;
+        let len: usize = std::str::from_utf8(&rest[..space])
+            .map_err(|_| invalid())?
+            .parse()
+            .map_err(|_| invalid())?;
+        if len <= space + 1 || len > rest.len() || rest[len - 1] != b'\n' {
+            return Err(invalid());
+        }
+        let record = &rest[space + 1..len - 1];
+        if let Some(eq) = record.iter().position(|&b| b == b'=') {
+            let key = &record[..eq];
+            let value = std::str::from_utf8(&record[eq + 1..]).map_err(|_| invalid())?;
+            if key == b"path" {
+                *name = Some(value.to_owned());
+            } else if key == b"size" {
+                *size = Some(value.parse::<u64>().map_err(|_| invalid())?);
+            }
+        }
+        rest = &rest[len..];
+    }
+    Ok(())
 }
 
 /// Checks that the file at `path`, read whole into `hash`, has the digest

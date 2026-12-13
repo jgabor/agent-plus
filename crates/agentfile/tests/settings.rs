@@ -51,6 +51,19 @@ fn agent_codex_is_the_codex_harness() {
     assert_eq!(settings("AGENT codex\n").agent.harness, Harness::Codex);
 }
 
+// spec(AGENT): | `antigravity` | Google Antigravity CLI |
+#[test]
+fn agent_antigravity_is_the_antigravity_harness() {
+    assert_eq!(
+        settings("AGENT antigravity\n").agent,
+        agent(Harness::Antigravity, "latest")
+    );
+    assert_eq!(
+        settings("AGENT antigravity:1.5.30\n").agent,
+        agent(Harness::Antigravity, "1.5.30")
+    );
+}
+
 #[test]
 fn any_other_harness_is_an_error() {
     for source in [
@@ -65,6 +78,7 @@ fn any_other_harness_is_an_error() {
         let message = &errors[0].message;
         assert!(message.contains("`claude`"), "{message}");
         assert!(message.contains("`codex`"), "{message}");
+        assert!(message.contains("`antigravity`"), "{message}");
     }
 }
 

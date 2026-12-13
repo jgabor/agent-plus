@@ -1,6 +1,7 @@
 //! The steps a prompt asks of the fake harness, and how each fails. The
 //! `git` on the host is the oracle for every commit.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -26,14 +27,25 @@ fn harness(directory: &Path, prompt: &str) -> Output {
     harness_command(directory, prompt).output().unwrap()
 }
 
-/// The command that [`harness`] runs.
-fn harness_command(directory: &Path, prompt: &str) -> Command {
+/// The command that runs the fake harness headless in `directory`, with
+/// `options` before `--` and `prompt` last.
+fn headless_command(directory: &Path, options: &[&OsStr], prompt: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
     command
-        .args(["-p", "--", prompt])
+        .arg("-p")
+        .args(options)
+        .args(["--", prompt])
         .current_dir(directory)
-        .env_clear();
+        .env_clear()
+        // A headless run has no terminal; inheriting stdin from a terminal
+        // puts the fake harness into its interactive mode.
+        .stdin(Stdio::null());
     command
+}
+
+/// The command that [`harness`] runs.
+fn harness_command(directory: &Path, prompt: &str) -> Command {
+    headless_command(directory, &[], prompt)
 }
 
 fn steps(directory: &Path, prompt: &str) {
@@ -295,15 +307,11 @@ fn harness_with_mcp(directory: &Path, config: &Path, prompt: &str) -> Output {
 
 /// The command that [`harness_with_mcp`] runs.
 fn harness_with_mcp_command(directory: &Path, config: &Path, prompt: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
-    command
-        .arg("-p")
-        .arg("--mcp-config")
-        .arg(config)
-        .args(["--", prompt])
-        .current_dir(directory)
-        .env_clear();
-    command
+    headless_command(
+        directory,
+        &[OsStr::new("--mcp-config"), config.as_os_str()],
+        prompt,
+    )
 }
 
 #[test]

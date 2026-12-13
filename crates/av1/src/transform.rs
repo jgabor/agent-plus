@@ -273,7 +273,6 @@ pub(crate) fn inverse_dct_add(
     dst: &mut [u8],
     dst_stride: usize,
 ) {
-    let n = tx.side();
     let row_shift = tx.row_shift();
     let mut tmp = [0i32; 256];
 
@@ -351,7 +350,6 @@ pub(crate) fn inverse_dct_add(
             }
         }
     }
-    let _ = n;
 }
 
 /// 1D forward DCT4 (transpose of `idct4_1d`, scaled by `sqrt(2)` per pass).
@@ -518,20 +516,10 @@ fn fdct16_1d(input: &[i32; 16]) -> [i32; 16] {
 /// Forward 2D DCT of row-major `residual` (`n x n`) into column-major `out` (`out[c * n + r]`),
 /// scaled to match AV1's inverse DCT and quantizer tables.
 pub(crate) fn forward_dct(tx: TxSize, residual: &[i16], out: &mut [i32]) {
-    // Each 1D transpose butterfly has norm `sqrt(N / 2)`.
-    // 2D butterfly therefore has gain `N / 2`.
-    // AV1's inverse DCT + shifts divide by:
-    // - 4x4: `2 * 16 = 32` -> need `2D * 16 / (N/2)` = `8`? Wait:
-    //   Check constant 1:
-    //   - 4x4: 1D on [1,1,1,1] gives s0=2,s1=2 -> o0 = 4*cospi32/4096 = 2*sqrt(2).
-    //     2D on 4x4 of 1s gives (2*sqrt(2))^2 = 8.
-    //     We need DC = 32 -> multiply by 4 (shift left 2)!
-    //   - 8x8: 1D on 8 ones gives 8/sqrt(2) = 4*sqrt(2).
-    //     2D on 8x8 of 1s gives 32.
-    //     We need DC = 64 -> multiply by 2 (shift left 1)!
-    //   - 16x16: 1D on 16 ones gives 16/sqrt(2) = 8*sqrt(2).
-    //     2D on 16x16 of 1s gives 128.
-    //     We need DC = 128 -> multiply by 1 (shift 0)!
+    // Each 1D transpose butterfly has norm `sqrt(N / 2)`, so 2D gain on constant
+    // 1 is `N^2 / 2` (8, 32, 128 for 4x4, 8x8, 16x16). AV1's inverse DCT + shifts
+    // require DC gains of 32, 64, and 128, so pre-scale inputs by `<< 2`, `<< 1`,
+    // and `<< 0` respectively.
     let mut tmp = [0i32; 256];
     match tx {
         TxSize::Tx4x4 => {

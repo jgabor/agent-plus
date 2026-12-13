@@ -338,7 +338,7 @@ fn solid_and_noisy_1280x800_keyframes_decode_bit_identically() {
 
 #[test]
 fn xrgb_entrypoint_and_various_dimensions_decode_bit_identically() {
-    for (w, h) in [(64u32, 64u32), (130, 74), (320, 200), (1280, 800)] {
+    for (w, h) in [(2u32, 2u32), (64, 64), (130, 74), (320, 200), (1280, 800)] {
         let xrgb = desktop_xrgb_frame(w as usize, h as usize);
         let mut enc = Encoder::new(Config {
             width: w,
@@ -349,28 +349,83 @@ fn xrgb_entrypoint_and_various_dimensions_decode_bit_identically() {
         let bytes = enc.encode_keyframe_xrgb(&xrgb).unwrap();
         let label = format!("xrgb-{w}x{h}");
         assert_matches_nanocodec(&bytes, enc.reconstructed(), &label);
+        assert_matches_external_decoders(&bytes, enc.reconstructed(), &label);
+    }
+}
+
+#[test]
+fn extreme_q_indices_preserve_contrast_and_decode_bit_identically() {
+    // High-contrast 64x64 frame: top 16 rows black (0), rest white (255).
+    // At base_q_idx = 1 (dc_q = 8), a 16x16 white block below black has
+    // residual = +255 -> 16x16 DCT DC = 32640 -> qcoeff = 4080 > 2047.
+    let w = 64u32;
+    let h = 64u32;
+    let mut y = vec![255u8; (w * h) as usize];
+    y[..(w as usize * 16)].fill(0);
+    let u = vec![128u8; ((w / 2) * (h / 2)) as usize];
+    let v = vec![128u8; ((w / 2) * (h / 2)) as usize];
+    let src = Frame::from_i420(w, h, &y, &u, &v).unwrap();
+
+    for q in [1u8, 255] {
+        let mut enc = Encoder::new(Config {
+            width: w,
+            height: h,
+            base_q_idx: q,
+        })
+        .unwrap();
+        let bytes = enc.encode_keyframe(&src).unwrap();
+        let label = format!("contrast-64x64-q{q}");
+        assert_matches_nanocodec(&bytes, enc.reconstructed(), &label);
+        assert_matches_external_decoders(&bytes, enc.reconstructed(), &label);
+
+        if q == 1 {
+            // Near-lossless must reconstruct the white band accurately (not clip to gray).
+            for r in 16..h as usize {
+                for &px in enc.reconstructed().y_row(r) {
+                    assert!(
+                        px >= 250,
+                        "q=1 white band row {r} clipped to {px} (expected >= 250)"
+                    );
+                }
+            }
+        }
     }
 }
 
 #[test]
 fn invalid_dimensions_and_buffers_return_errors() {
-    assert!(matches!(
-        Encoder::new(Config {
-            width: 0,
-            height: 800,
+    for (width, height) in [(0, 800), (1281, 800), (4096, 2368), (4096, 4096)] {
+        assert!(
+            matches!(
+                Encoder::new(Config {
+                    width,
+                    height,
+                    base_q_idx: 48
+                }),
+                Err(Error::InvalidDimensions { .. })
+            ),
+            "expected InvalidDimensions for {width}x{height}"
+        );
+    }
+    // Single-tile MAX_TILE_AREA boundary (4096x2304) is accepted.
+    assert!(
+        Config {
+            width: 4096,
+            height: 2304,
             base_q_idx: 48
-        }),
-        Err(Error::InvalidDimensions { .. })
-    ));
-    assert!(matches!(
-        Encoder::new(Config {
-            width: 1281,
-            height: 800,
-            base_q_idx: 48
-        }),
-        Err(Error::InvalidDimensions { .. })
-    ));
+        }
+        .validate()
+        .is_ok()
+    );
     let mut enc = Encoder::new(Config::default()).unwrap();
+    let seq = enc.sequence_header_obu();
+    let frame_bytes = enc
+        .encode_keyframe(&solid_i420(DEFAULT_WIDTH, DEFAULT_HEIGHT, 42, 128, 128))
+        .unwrap();
+    // Temporal unit starts with 2-byte Temporal Delimiter OBU (0x12, 0x00), then Sequence Header OBU.
+    assert_eq!(&frame_bytes[..2], &[0x12, 0x00]);
+    assert_eq!(&frame_bytes[2..2 + seq.len()], seq.as_slice());
+
     assert!(matches!(
         enc.encode_keyframe_xrgb(&[0u8; 16]),
         Err(Error::InvalidBufferSize { .. })

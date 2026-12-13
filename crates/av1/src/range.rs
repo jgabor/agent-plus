@@ -198,7 +198,6 @@ mod tests {
         pos: usize,
         val: u32,
         rng: u32,
-        bits_left: i32,
         total_renorm: usize,
     }
 
@@ -209,7 +208,6 @@ mod tests {
                 pos: 0,
                 val: 0,
                 rng: 1 << 15,
-                bits_left: 0,
                 total_renorm: 0,
             };
             let mut buf = 0u32;
@@ -239,7 +237,6 @@ mod tests {
             let mut prev;
             loop {
                 prev = cur;
-                let f = 1u32 << 15;
                 let icdf = if sym == nsyms - 1 {
                     0
                 } else {
@@ -251,7 +248,6 @@ mod tests {
                     (((self.rng >> 8) * (icdf >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT))
                         + EC_MIN_PROB * (nsyms - 1 - sym) as u32
                 };
-                let _ = f;
                 if self.val >= cur {
                     break;
                 }
@@ -265,7 +261,6 @@ mod tests {
                 self.val = (self.val << 1) | (1 ^ self.read_raw_bit());
             }
             self.total_renorm += bits;
-            self.bits_left -= bits as i32;
             if adapt {
                 cdf.adapt(sym, nsyms);
             }

@@ -90,6 +90,7 @@ pub(crate) fn dequantize(qcoeff: i32, qstep: i32, log2_scale: u32) -> i32 {
 /// Uniform dead-zone quantization for one transform coefficient.
 #[inline]
 pub(crate) fn quantize(coeff: i32, qstep: i32, log2_scale: u32, is_dc: bool) -> i32 {
+    debug_assert!(qstep > 0);
     let scaled = i64::from(coeff.abs()) << log2_scale;
     // Slight dead-zone for AC (3/8 of qstep), rounding for DC (1/2 of qstep).
     let round = if is_dc {
@@ -98,6 +99,7 @@ pub(crate) fn quantize(coeff: i32, qstep: i32, log2_scale: u32, is_dc: bool) -> 
         (i64::from(qstep) * 3) / 8
     };
     let q = ((scaled + round) / i64::from(qstep)) as i32;
-    let q = q.min(2047); // safe well within 16-bit dequant range
+    let max_q = ((((1i64 << 15) - 1) << log2_scale) / i64::from(qstep)) as i32;
+    let q = q.min(max_q);
     if coeff < 0 { -q } else { q }
 }

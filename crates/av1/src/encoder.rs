@@ -20,11 +20,13 @@ pub const SUPERBLOCK_SIZE: usize = 64;
 pub const DEFAULT_BASE_Q_IDX: u8 = 48;
 
 const MAX_DIM: u32 = 4096;
+/// Maximum superblocks in one AV1 tile (`MAX_TILE_AREA = 4096 * 2304`, AV1 §5.9.15).
+const MAX_TILE_AREA_SB: u64 = (4096 / 64) * (2304 / 64);
 
 /// Errors returned by the AV1 encoder and frame constructors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// Width or height is zero, odd, or exceeds 4096 pixels.
+    /// Width or height is zero, odd, exceeds 4096 pixels, or exceeds one AV1 tile's area.
     InvalidDimensions { width: u32, height: u32 },
     /// Input pixel buffer length does not match the configured dimensions.
     InvalidBufferSize { expected: usize, actual: usize },
@@ -35,7 +37,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::InvalidDimensions { width, height } => write!(
                 f,
-                "invalid AV1 frame dimensions {width}x{height} (must be even and in 2..={MAX_DIM})"
+                "invalid AV1 frame dimensions {width}x{height} (must be even, in 2..={MAX_DIM}, and fit one tile)"
             ),
             Self::InvalidBufferSize { expected, actual } => {
                 write!(f, "expected {expected} bytes, got {actual}")
@@ -67,12 +69,15 @@ impl Default for Config {
 
 impl Config {
     pub fn validate(&self) -> Result<(), Error> {
+        let sb_cols = u64::from(self.width.div_ceil(SUPERBLOCK_SIZE as u32));
+        let sb_rows = u64::from(self.height.div_ceil(SUPERBLOCK_SIZE as u32));
         if self.width == 0
             || self.height == 0
             || self.width > MAX_DIM
             || self.height > MAX_DIM
             || !self.width.is_multiple_of(2)
             || !self.height.is_multiple_of(2)
+            || sb_cols * sb_rows > MAX_TILE_AREA_SB
         {
             return Err(Error::InvalidDimensions {
                 width: self.width,
@@ -244,6 +249,23 @@ impl Frame {
     }
 }
 
+/// Replicate right and bottom edges of a plane from `src_w x src_h` to `dst_w x dst_h`.
+fn pad_plane(dst: &mut [u8], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) {
+    if dst_w > src_w {
+        for r in 0..src_h {
+            let drow = &mut dst[r * dst_w..r * dst_w + dst_w];
+            let edge = drow[src_w - 1];
+            drow[src_w..].fill(edge);
+        }
+    }
+    if dst_h > src_h {
+        let last_start = (src_h - 1) * dst_w;
+        for r in src_h..dst_h {
+            dst.copy_within(last_start..last_start + dst_w, r * dst_w);
+        }
+    }
+}
+
 fn copy_and_pad_plane(
     src: &[u8],
     src_w: usize,
@@ -254,18 +276,9 @@ fn copy_and_pad_plane(
 ) {
     for r in 0..src_h {
         let srow = &src[r * src_w..r * src_w + src_w];
-        let drow = &mut dst[r * dst_w..r * dst_w + dst_w];
-        drow[..src_w].copy_from_slice(srow);
-        if dst_w > src_w {
-            drow[src_w..].fill(srow[src_w - 1]);
-        }
+        dst[r * dst_w..r * dst_w + src_w].copy_from_slice(srow);
     }
-    if dst_h > src_h {
-        let last_start = (src_h - 1) * dst_w;
-        for r in src_h..dst_h {
-            dst.copy_within(last_start..last_start + dst_w, r * dst_w);
-        }
-    }
+    pad_plane(dst, src_w, src_h, dst_w, dst_h);
 }
 
 /// Convert `xrgb8888` (`[B, G, R, X]`) to full-range BT.709 YUV 4:2:0.
@@ -306,33 +319,10 @@ fn xrgb8888_to_i420(xrgb: &[u8], w: usize, h: usize, dst: &mut Frame) {
             dst.u[(r / 2) * uv_stride + (c / 2)] = u as u8;
             dst.v[(r / 2) * uv_stride + (c / 2)] = v as u8;
         }
-        // Replicate right edge if `coded_w > w`.
-        if dst.coded_w > w {
-            let last_y0 = dst.y[r * y_stride + w - 1];
-            dst.y[r * y_stride + w..r * y_stride + dst.coded_w].fill(last_y0);
-            let last_y1 = dst.y[(r + 1) * y_stride + w - 1];
-            dst.y[(r + 1) * y_stride + w..(r + 1) * y_stride + dst.coded_w].fill(last_y1);
-            let uvw = w / 2;
-            let last_u = dst.u[(r / 2) * uv_stride + uvw - 1];
-            dst.u[(r / 2) * uv_stride + uvw..(r / 2) * uv_stride + uv_stride].fill(last_u);
-            let last_v = dst.v[(r / 2) * uv_stride + uvw - 1];
-            dst.v[(r / 2) * uv_stride + uvw..(r / 2) * uv_stride + uv_stride].fill(last_v);
-        }
     }
-    if dst.coded_h > h {
-        let last_y = (h - 1) * y_stride;
-        for r in h..dst.coded_h {
-            dst.y.copy_within(last_y..last_y + y_stride, r * y_stride);
-        }
-        let uvh = h / 2;
-        let last_uv = (uvh - 1) * uv_stride;
-        for r in uvh..(dst.coded_h / 2) {
-            dst.u
-                .copy_within(last_uv..last_uv + uv_stride, r * uv_stride);
-            dst.v
-                .copy_within(last_uv..last_uv + uv_stride, r * uv_stride);
-        }
-    }
+    pad_plane(&mut dst.y, w, h, y_stride, dst.coded_h);
+    pad_plane(&mut dst.u, w / 2, h / 2, uv_stride, dst.coded_h / 2);
+    pad_plane(&mut dst.v, w / 2, h / 2, uv_stride, dst.coded_h / 2);
 }
 
 /// Partition symbols (AV1 §5.11.4).

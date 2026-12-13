@@ -6,14 +6,16 @@ const OBU_SEQUENCE_HEADER: u8 = 1;
 const OBU_TEMPORAL_DELIMITER: u8 = 2;
 const OBU_FRAME: u8 = 6;
 
-/// Main Profile Level 4.0 (`seq_level_idx = 8`), supporting up to 2048x1152 / 2,359,296 px.
-/// For frames larger than 2048px, Level 5.0 (`seq_level_idx = 12`) is selected.
+/// Select a Main Profile level index whose MaxPicSize / MaxHSize / MaxVSize
+/// accommodates `width x height` (AV1 Annex A.3).
 fn seq_level_idx(width: u32, height: u32) -> u32 {
     let pixels = u64::from(width) * u64::from(height);
     if width <= 2048 && height <= 1152 && pixels <= 2_359_296 {
         8 // Level 4.0
-    } else {
+    } else if pixels <= 8_912_896 {
         12 // Level 5.0
+    } else {
+        16 // Level 6.0
     }
 }
 
@@ -231,4 +233,17 @@ pub(crate) fn write_keyframe_obu(
 
     let payload = w.into_bytes();
     write_obu(out, OBU_FRAME, &payload);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seq_level_idx_matches_av1_max_pic_size_bounds() {
+        assert_eq!(seq_level_idx(1280, 800), 8); // Level 4.0
+        assert_eq!(seq_level_idx(2048, 1152), 8); // Level 4.0 boundary
+        assert_eq!(seq_level_idx(3840, 2160), 12); // Level 5.0
+        assert_eq!(seq_level_idx(4096, 2304), 16); // Level 6.0 (> 8,912,896 px)
+    }
 }

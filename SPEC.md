@@ -580,9 +580,10 @@ directory) and writes an image into the local store.
 - **Memory.** Every run's VM boots with 512 MiB of memory. Files the agent
   writes outside its shares and its persisted state, `/tmp` included, are
   kept in that memory, and together they can take up to 256 MiB of it. A
-  write past that fails with a `No space left on device` error. In the
-  `desktop` tier, the VM's memory grows when the desktop starts, and not
-  before.
+  write past that fails with a `No space left on device` error. The guest
+  mounts `/dev/shm` for POSIX shared memory and named semaphores, sharing
+  that 256 MiB limit. In the `desktop` tier, the VM's memory grows when the
+  desktop starts, and not before.
 - **Clock.** When a run starts, the guest's clock agrees with your host's,
   to within a second.
 - **Updates.** Harness self-updates are disabled. The harness version

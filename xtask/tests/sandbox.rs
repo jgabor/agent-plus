@@ -193,6 +193,9 @@ impl Repo {
             .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
             .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
+            .env_remove("XTASK_NIGHTLY_SECONDS")
+            .env_remove("XTASK_FUZZ_SECONDS")
+            .env_remove("XTASK_MUTATION_SECONDS")
             .env_remove("XTASK_ACTIVITY_HELD")
             .env_remove("XTASK_PLACE_HELD")
             .env_remove("XTASK_PLACES")
@@ -873,8 +876,8 @@ fn active_fork_metadata_is_written_while_running_and_removed_on_success() {
     common::fifo(&repo.bin.join("hold-2"));
     let child = repo
         .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let pid = child.id();
@@ -1024,11 +1027,7 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
     use std::os::unix::fs::PermissionsExt;
 
     let repo = setup_warm_up_repo("warm-up-clean");
-    let output = repo
-        .xtask(&["nightly"])
-        .env_remove("XTASK_NIGHTLY_SECONDS")
-        .output()
-        .unwrap();
+    let output = repo.xtask(&["nightly"]).output().unwrap();
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
     let calls = repo.calls();
@@ -1062,8 +1061,8 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
         "debug/deps/libap.rlib",
         "aarch64-apple-darwin/debug/.cargo-lock",
         "aarch64-apple-darwin/debug/ap",
-        "t1-guest/debug/.cargo-lock",
-        "t1-guest/x86_64-unknown-linux-musl/ap",
+        "t1-guest/x86_64-unknown-linux-musl/debug/.cargo-lock",
+        "t1-guest/x86_64-unknown-linux-musl/debug/ap",
         "guest/vmlinux",
         "guest/os-abc/plain-layers/abc",
         "tmp/t2-cache/ap/digest",
@@ -1075,17 +1074,28 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
         "tmp/diff/sparse",
         "tmp/.hidden/file",
         "tmp/readonly/file",
+        "tmp/noaccess/file",
         "unit/case/data",
         "floor-guest-host/planted",
         "fuzz-git/seed",
+        "bench/base/0b/target/release/.cargo-lock",
         "tests.lock",
     ];
     for rel in kept.iter().chain(&removed) {
         common::write(&target, rel, "x\n");
     }
-    // Make one scratch directory read-only to prove cleanup still removes it.
-    let readonly_dir = target.join("tmp/readonly");
-    fs::set_permissions(&readonly_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    // Make scratch directories read-only and mode 000 to prove cleanup still
+    // removes them.
+    fs::set_permissions(
+        target.join("tmp/readonly"),
+        fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    fs::set_permissions(
+        target.join("tmp/noaccess"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
 
     let cleaned = Command::new("sh")
         .args(["-c", clean_script])

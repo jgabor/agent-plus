@@ -75,15 +75,16 @@ const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1
 const XTASK: &str = "cd \"$HOME/agent-plus\" && exec cargo xtask \"$@\"";
 /// Trims disposable test scratch directories and non-cache leftovers from
 /// `target/` before `boat stop` snapshots the warm sandbox, keeping compiled
-/// Cargo directories (marked by `.cargo-lock` within depth 2),
+/// Cargo directories (`.cargo-lock` inside the directory or up to two levels
+/// below it, i.e. `-maxdepth 3` in `find`, matching `merge::builds_in`),
 /// `target/guest/`, and `target/tmp/t2-cache/`.
-const CLEAN: &str = "set -e; t=\"$HOME/agent-plus/target\"; [ -d \"$t\" ] || exit 0; rm_any() { rm -rf -- \"$1\" 2>/dev/null || { chmod -R u+w -- \"$1\" 2>/dev/null || true; rm -rf -- \"$1\"; }; }; if [ -d \"$t/tmp\" ]; then for p in \"$t/tmp\"/* \"$t/tmp\"/.[!.]* \"$t/tmp\"/..?*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; if [ \"${p##*/}\" = t2-cache ]; then continue; fi; rm_any \"$p\"; done; fi; for p in \"$t\"/*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; case \"${p##*/}\" in guest|tmp|CACHEDIR.TAG) continue ;; esac; if [ -d \"$p\" ] && [ -n \"$(find \"$p\" -maxdepth 2 -name .cargo-lock -print -quit)\" ]; then continue; fi; rm_any \"$p\"; done";
+const CLEAN: &str = "set -e; t=\"$HOME/agent-plus/target\"; [ -d \"$t\" ] || exit 0; rm_any() { rm -rf -- \"$1\" 2>/dev/null || { chmod -R u+rwX -- \"$1\" 2>/dev/null || true; rm -rf -- \"$1\"; }; }; if [ -d \"$t/tmp\" ]; then for p in \"$t/tmp\"/* \"$t/tmp\"/.[!.]* \"$t/tmp\"/..?*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; if [ \"${p##*/}\" = t2-cache ]; then continue; fi; rm_any \"$p\"; done; fi; for p in \"$t\"/*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; case \"${p##*/}\" in guest|tmp|CACHEDIR.TAG) continue ;; esac; if [ -d \"$p\" ] && [ -n \"$(find \"$p\" -maxdepth 3 -name .cargo-lock -print -quit 2>/dev/null)\" ]; then continue; fi; rm_any \"$p\"; done";
 /// What a guard runs: it reads the id of a fork, if one is made, deletes it
 /// once its input ends, and removes the active fork metadata file in `$1` if
 /// one was given. Redirecting `boat`'s output lets `xtask` wait on the
 /// shell's stdout pipe for EOF with a timeout, without causing `SIGPIPE` if
 /// `xtask` dies first.
-const GUARD: &str = "read fork || exit 0; cat > /dev/null; boat delete \"$fork\" --yes --json >/dev/null 2>&1; status=$?; [ -n \"$1\" ] && rm -f -- \"$1\"; exit $status";
+const GUARD: &str = "read -r fork || exit 0; cat > /dev/null; boat delete \"$fork\" --yes --json >/dev/null 2>&1; status=$?; [ -n \"$1\" ] && rm -f -- \"$1\"; exit $status";
 
 pub fn gate() -> Result<Verdict, Problem> {
     sandboxed(&["gate"], gate::run)
@@ -375,7 +376,7 @@ struct Fallback {
 }
 
 /// The fallback file path inside the shared `xtask` directory, without
-/// creating that directory so a passing sandbox run leaves no local state.
+/// creating that directory during read-only cooldown checks.
 fn fallback_path(root: &Path) -> Option<PathBuf> {
     lock::directory_path(root)
         .ok()

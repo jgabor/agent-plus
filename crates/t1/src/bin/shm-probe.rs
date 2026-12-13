@@ -212,13 +212,19 @@ fn check_sem() -> Result<String, String> {
         return Err(format!("create: {}", io::Error::last_os_error()));
     }
 
-    if !Path::new("/dev/shm/sem.ap-sem-probe").exists() {
+    let backed = fs::read_dir("/dev/shm")
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().contains("ap-sem-probe"));
+    if !backed {
         // SAFETY: `first` is an open semaphore handle; `name` is static.
         unsafe {
             libc::sem_close(first);
             libc::sem_unlink(name.as_ptr());
         }
-        return Err("missing /dev/shm/sem.ap-sem-probe".to_owned());
+        return Err("no /dev/shm entry for ap-sem-probe".to_owned());
     }
 
     // SAFETY: `name` is a static NUL-terminated string; opening an existing

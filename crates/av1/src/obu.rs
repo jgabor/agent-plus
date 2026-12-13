@@ -1,4 +1,4 @@
-//! AV1 OBU framing, Sequence Header OBU, and Keyframe OBU writer.
+//! AV1 OBU framing, Sequence Header OBU, and Keyframe / Inter `OBU_FRAME` writer.
 
 use crate::bitwriter::{BitWriter, write_leb128};
 
@@ -136,38 +136,80 @@ fn tile_log2(blk_size: u32, target: u32) -> u32 {
     k
 }
 
-/// Write a single-tile Keyframe `OBU_FRAME` (`frame_header_obu` + `byte_alignment` + tile bytes).
-pub(crate) fn write_keyframe_obu(
-    out: &mut Vec<u8>,
-    width: u32,
-    height: u32,
-    base_q_idx: u8,
-    disable_cdf_update: bool,
-    tile_data: &[u8],
-) {
-    let mut w = BitWriter::with_capacity(32 + tile_data.len());
+/// Frame header parameters for a single-tile `OBU_FRAME`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FrameHeaderParams {
+    pub(crate) is_keyframe: bool,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) base_q_idx: u8,
+    pub(crate) disable_cdf_update: bool,
+    pub(crate) allow_screen_content_tools: bool,
+}
+
+/// Write a single-tile Keyframe or Inter `OBU_FRAME`
+/// (`frame_header_obu` + `byte_alignment` + tile bytes).
+pub(crate) fn write_frame_obu(out: &mut Vec<u8>, params: FrameHeaderParams, tile_data: &[u8]) {
+    let mut w = BitWriter::with_capacity(48 + tile_data.len());
     // show_existing_frame = 0
     w.write_bit(false);
-    // frame_type = KEY_FRAME (0)
-    w.write_bits(0, 2);
-    // show_frame = 1 (implies showable_frame = 0, error_resilient_mode = 1, refresh_frame_flags = 0xFF)
+    // frame_type: KEY_FRAME (0) or INTER_FRAME (1)
+    w.write_bits(u32::from(!params.is_keyframe), 2);
+    // show_frame = 1 (implies showable_frame = !is_keyframe)
     w.write_bit(true);
+    if !params.is_keyframe {
+        // error_resilient_mode = 0 (enables primary_ref_frame CDF inheritance from LAST_FRAME)
+        w.write_bit(false);
+    }
     // disable_cdf_update
-    w.write_bit(disable_cdf_update);
-    // allow_screen_content_tools = 0
-    w.write_bit(false);
+    w.write_bit(params.disable_cdf_update);
+    // allow_screen_content_tools (seq_choose_screen_content_tools = 1)
+    w.write_bit(params.allow_screen_content_tools);
+    if params.allow_screen_content_tools {
+        // force_integer_mv = 1 (coded whenever allow_screen_content_tools = 1
+        // and seq_choose_integer_mv = 1, even on keyframes; AV1 §5.9.2).
+        w.write_bit(true);
+    }
     // frame_size_override_flag = 0 (use sequence header max_frame_width/height)
     w.write_bit(false);
+    // order_hint: 0 bits (enable_order_hint = 0)
+    if !params.is_keyframe {
+        // primary_ref_frame = 0 (inherit frame-end CDFs from ref_frame_idx[0] = slot 0)
+        w.write_bits(0, 3);
+        // refresh_frame_flags = 0x01 (update reference slot 0 with this reconstructed frame)
+        w.write_bits(0x01, 8);
+        // ref_frame_idx[0..7] = all slot 0 (`LAST_FRAME`..=`ALTREF_FRAME`)
+        for _ in 0..7 {
+            w.write_bits(0, 3);
+        }
+    }
     // render_and_frame_size_different = 0
     w.write_bit(false);
+    if params.is_keyframe {
+        if params.allow_screen_content_tools {
+            // allow_intrabc = 0
+            w.write_bit(false);
+        }
+    } else {
+        // allow_high_precision_mv: coded only when !force_integer_mv
+        if !params.allow_screen_content_tools {
+            w.write_bit(false);
+        }
+        // is_filter_switchable = 0, interpolation_filter = 0 (EIGHTTAP)
+        w.write_bit(false);
+        w.write_bits(0, 2);
+        // is_motion_mode_switchable = 0
+        w.write_bit(false);
+        // use_ref_frame_mvs: omitted (enable_ref_frame_mvs = 0)
+    }
     // disable_frame_end_update_cdf (only coded if !disable_cdf_update)
-    if !disable_cdf_update {
+    if !params.disable_cdf_update {
         w.write_bit(false);
     }
 
     // tile_info() for 1x1 tile:
-    let mi_cols = 2 * width.div_ceil(8);
-    let mi_rows = 2 * height.div_ceil(8);
+    let mi_cols = 2 * params.width.div_ceil(8);
+    let mi_rows = 2 * params.height.div_ceil(8);
     let sb_cols = mi_cols.div_ceil(16);
     let sb_rows = mi_rows.div_ceil(16);
     // MAX_TILE_WIDTH = 4096 = 64 superblocks of 64px -> min_log2_tile_cols = 0 for width <= 4096
@@ -185,7 +227,7 @@ pub(crate) fn write_keyframe_obu(
     }
 
     // quantization_params():
-    w.write_bits(u32::from(base_q_idx), 8);
+    w.write_bits(u32::from(params.base_q_idx), 8);
     // DeltaQYDc = 0, DeltaQUDc = 0, DeltaQUAc = 0 (diff_coded = 0 each)
     w.write_bit(false);
     w.write_bit(false);
@@ -197,12 +239,12 @@ pub(crate) fn write_keyframe_obu(
     w.write_bit(false);
 
     // delta_q_params(): coded only if base_q_idx > 0
-    if base_q_idx > 0 {
+    if params.base_q_idx > 0 {
         // delta_q_present = 0
         w.write_bit(false);
     }
 
-    let coded_lossless = base_q_idx == 0;
+    let coded_lossless = params.base_q_idx == 0;
 
     // loop_filter_params(): coded only if !coded_lossless
     if !coded_lossless {
@@ -221,8 +263,21 @@ pub(crate) fn write_keyframe_obu(
         w.write_bit(false);
     }
 
+    if !params.is_keyframe {
+        // reference_select = 0 (SINGLE_REFERENCE)
+        w.write_bit(false);
+    }
+
+    // skip_mode_params(): omitted (reference_select = 0, enable_order_hint = 0)
+    // allow_warped_motion: omitted (enable_warped_motion = 0)
+
     // reduced_tx_set = 1
     w.write_bit(true);
+
+    if !params.is_keyframe {
+        // global_motion_params(): 7 refs (`LAST_FRAME`..=`ALTREF_FRAME`), each `is_global = 0` (IDENTITY).
+        w.write_bits(0, 7);
+    }
 
     // film_grain_params(): omitted (film_grain_params_present = 0)
 

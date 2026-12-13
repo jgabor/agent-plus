@@ -1,10 +1,18 @@
-//! Single-tile AV1 Main Profile (8-bit 4:2:0, 64x64 superblocks) intra keyframe
-//! encoder with bit-exact internal reference frame reconstruction.
+//! Single-tile AV1 Main Profile (8-bit 4:2:0, 64x64 superblocks) keyframe and
+//! damage-driven inter encoder with screen-content palette mode and bit-exact
+//! internal `LAST_FRAME` reconstruction.
 
-use crate::cdf::KeyframeCdfs;
+use crate::cdf::FrameCdfs;
 use crate::coeff::{PlaneType, find_eob, write_txb};
 use crate::intra::{IntraEdges, IntraMode};
-use crate::obu::{write_keyframe_obu, write_sequence_header, write_temporal_delimiter};
+use crate::motion::{DecodedUnits, MotionGrid};
+use crate::obu::{
+    FrameHeaderParams, write_frame_obu, write_sequence_header, write_temporal_delimiter,
+};
+use crate::palette::{
+    Palette, PaletteCandidate, PaletteState, find_palette_candidate, predict_palette,
+    write_palette_tokens,
+};
 use crate::quant::{AC_QLOOKUP, DC_QLOOKUP, dequantize, quantize};
 use crate::range::RangeEncoder;
 use crate::tables::INTRA_MODE_CONTEXT;
@@ -18,10 +26,26 @@ pub const DEFAULT_HEIGHT: u32 = 800;
 pub const SUPERBLOCK_SIZE: usize = 64;
 /// Default quantization parameter (`base_q_idx`, 0 = lossless, 255 = coarsest).
 pub const DEFAULT_BASE_Q_IDX: u8 = 48;
+/// Number of `u64` words in a 64x64 superblock dirty bitmask for 1280x800 (`20 * 13 = 260` SBs).
+pub const DEFAULT_DIRTY_MASK_WORDS: usize = dirty_mask_words(DEFAULT_WIDTH, DEFAULT_HEIGHT);
 
 const MAX_DIM: u32 = 4096;
 /// Maximum superblocks in one AV1 tile (`MAX_TILE_AREA = 4096 * 2304`, AV1 §5.9.15).
 const MAX_TILE_AREA_SB: u64 = (4096 / 64) * (2304 / 64);
+
+/// Number of `u64` words required to hold one dirty bit per 64x64 superblock
+/// for a `width x height` frame.
+pub const fn dirty_mask_words(width: u32, height: u32) -> usize {
+    let sb_cols = (width as usize).div_ceil(SUPERBLOCK_SIZE);
+    let sb_rows = (height as usize).div_ceil(SUPERBLOCK_SIZE);
+    (sb_cols * sb_rows).div_ceil(64)
+}
+
+#[inline]
+fn is_sb_dirty(dirty_mask: &[u64], sb_cols: usize, sb_col: usize, sb_row: usize) -> bool {
+    let idx = sb_row * sb_cols + sb_col;
+    ((dirty_mask[idx / 64] >> (idx % 64)) & 1) != 0
+}
 
 /// Errors returned by the AV1 encoder and frame constructors.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +61,13 @@ pub enum Error {
     },
     /// Input pixel buffer length does not match the configured dimensions.
     InvalidBufferSize { expected: usize, actual: usize },
+    /// Dirty superblock bitmask has fewer `u64` words than the configured frame requires.
+    InvalidDirtyMaskSize {
+        expected_words: usize,
+        actual_words: usize,
+    },
+    /// Attempted to encode an inter frame before any keyframe established `LAST_FRAME`.
+    MissingReferenceFrame,
 }
 
 impl std::fmt::Display for Error {
@@ -57,6 +88,16 @@ impl std::fmt::Display for Error {
             ),
             Self::InvalidBufferSize { expected, actual } => {
                 write!(f, "expected {expected} bytes, got {actual}")
+            }
+            Self::InvalidDirtyMaskSize {
+                expected_words,
+                actual_words,
+            } => write!(
+                f,
+                "expected at least {expected_words} dirty-mask u64 words, got {actual_words}"
+            ),
+            Self::MissingReferenceFrame => {
+                write!(f, "cannot encode inter frame before encoding a keyframe")
             }
         }
     }
@@ -212,7 +253,16 @@ impl Frame {
                 actual: xrgb.len(),
             });
         }
-        xrgb8888_to_i420(xrgb, frame.width, frame.height, &mut frame);
+        xrgb8888_to_i420_rect(
+            xrgb,
+            frame.width,
+            frame.height,
+            0,
+            0,
+            frame.width,
+            frame.height,
+            &mut frame,
+        );
         Ok(frame)
     }
 
@@ -312,8 +362,61 @@ fn copy_and_pad_plane(
     pad_plane(dst, src_w, src_h, dst_w, dst_h);
 }
 
-/// Convert `xrgb8888` (`[B, G, R, X]`) to full-range BT.709 YUV 4:2:0.
-fn xrgb8888_to_i420(xrgb: &[u8], w: usize, h: usize, dst: &mut Frame) {
+/// Edge-replicate a frame's visible `width x height` borders out to `coded_w x coded_h`
+/// so `(0, 0)` inter prediction reads exact AV1 §7.11.3.4 clamped `LAST_FRAME` samples.
+fn pad_frame_edges(frame: &mut Frame) {
+    if frame.coded_w == frame.width && frame.coded_h == frame.height {
+        return;
+    }
+    pad_plane(
+        &mut frame.y,
+        frame.width,
+        frame.height,
+        frame.coded_w,
+        frame.coded_h,
+    );
+    pad_plane(
+        &mut frame.u,
+        frame.width / 2,
+        frame.height / 2,
+        frame.coded_w / 2,
+        frame.coded_h / 2,
+    );
+    pad_plane(
+        &mut frame.v,
+        frame.width / 2,
+        frame.height / 2,
+        frame.coded_w / 2,
+        frame.coded_h / 2,
+    );
+}
+
+/// Convert the even-aligned sub-rectangle `[x0..x1) x [y0..y1)` of an
+/// `xrgb8888` (`[B, G, R, X]`) buffer to full-range BT.709 YUV 4:2:0 in `dst`,
+/// replicating right/bottom padding edges only when the rectangle touches the
+/// frame boundary.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "sub-rectangle XRGB conversion parameters"
+)]
+fn xrgb8888_to_i420_rect(
+    xrgb: &[u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    dst: &mut Frame,
+) {
+    debug_assert!(
+        x0.is_multiple_of(2)
+            && y0.is_multiple_of(2)
+            && x1.is_multiple_of(2)
+            && y1.is_multiple_of(2)
+    );
+    debug_assert!(x0 < x1 && x1 <= w && y0 < y1 && y1 <= h);
+
     let y_stride = dst.coded_w;
     let uv_stride = dst.coded_w / 2;
 
@@ -321,10 +424,10 @@ fn xrgb8888_to_i420(xrgb: &[u8], w: usize, h: usize, dst: &mut Frame) {
     // Y =  0.2126 R + 0.7152 G + 0.0722 B
     // U = -0.1146 R - 0.3854 G + 0.5000 B + 128
     // V =  0.5000 R - 0.4542 G - 0.0458 B + 128
-    for r in (0..h).step_by(2) {
+    for r in (y0..y1).step_by(2) {
         let row0 = r * w * 4;
         let row1 = (r + 1) * w * 4;
-        for c in (0..w).step_by(2) {
+        for c in (x0..x1).step_by(2) {
             let mut sum_r = 0i32;
             let mut sum_g = 0i32;
             let mut sum_b = 0i32;
@@ -351,9 +454,42 @@ fn xrgb8888_to_i420(xrgb: &[u8], w: usize, h: usize, dst: &mut Frame) {
             dst.v[(r / 2) * uv_stride + (c / 2)] = v as u8;
         }
     }
-    pad_plane(&mut dst.y, w, h, y_stride, dst.coded_h);
-    pad_plane(&mut dst.u, w / 2, h / 2, uv_stride, dst.coded_h / 2);
-    pad_plane(&mut dst.v, w / 2, h / 2, uv_stride, dst.coded_h / 2);
+
+    // Pad right edge inside `[y0..y1)` if this rectangle touches the right frame border.
+    let cx1 = if x1 == w { dst.coded_w } else { x1 };
+    if cx1 > x1 {
+        for r in y0..y1 {
+            let edge = dst.y[r * y_stride + (x1 - 1)];
+            dst.y[r * y_stride + x1..r * y_stride + cx1].fill(edge);
+        }
+        let ux1 = x1 / 2;
+        let ucx1 = cx1 / 2;
+        for r in (y0 / 2)..(y1 / 2) {
+            let ue = dst.u[r * uv_stride + (ux1 - 1)];
+            dst.u[r * uv_stride + ux1..r * uv_stride + ucx1].fill(ue);
+            let ve = dst.v[r * uv_stride + (ux1 - 1)];
+            dst.v[r * uv_stride + ux1..r * uv_stride + ucx1].fill(ve);
+        }
+    }
+
+    // Pad bottom edge across `[x0..cx1)` if this rectangle touches the bottom frame border.
+    let cy1 = if y1 == h { dst.coded_h } else { y1 };
+    if cy1 > y1 {
+        let last_y = (y1 - 1) * y_stride;
+        for r in y1..cy1 {
+            dst.y
+                .copy_within(last_y + x0..last_y + cx1, r * y_stride + x0);
+        }
+        let ux0 = x0 / 2;
+        let ucx1 = cx1 / 2;
+        let last_uv = (y1 / 2 - 1) * uv_stride;
+        for r in (y1 / 2)..(cy1 / 2) {
+            dst.u
+                .copy_within(last_uv + ux0..last_uv + ucx1, r * uv_stride + ux0);
+            dst.v
+                .copy_within(last_uv + ux0..last_uv + ucx1, r * uv_stride + ux0);
+        }
+    }
 }
 
 /// Partition symbols (AV1 §5.11.4).
@@ -380,11 +516,31 @@ fn gather_split_icdf(icdf: &[u16; 10], alike: &[usize]) -> u16 {
     sum as u16
 }
 
+/// Map square block size in 4x4 MI units (`2` = 8x8, `4` = 16x16, `8` = 32x32,
+/// `16` = 64x64) to AV1 `Size_Group[MiSize]` for inter-frame intra `y_mode`.
+#[inline]
+const fn size_group(size_mi: usize) -> usize {
+    match size_mi {
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    }
+}
+
 /// Pure-Rust AV1 Main Profile (8-bit 4:2:0, 64x64 superblocks, 1 tile) encoder.
 #[derive(Debug)]
 pub struct Encoder {
     config: Config,
     reconstructed: Frame,
+    staging: Frame,
+    saved_cdfs: Box<FrameCdfs>,
+    has_reference: bool,
+    #[cfg(test)]
+    last_xrgb_converted_sbs: usize,
+    #[cfg(test)]
+    last_tx_blocks_coded: usize,
+    #[cfg(test)]
+    last_palette_blocks_coded: usize,
 }
 
 impl Encoder {
@@ -392,9 +548,20 @@ impl Encoder {
     pub fn new(config: Config) -> Result<Self, Error> {
         config.validate()?;
         let reconstructed = Frame::new(config.width, config.height)?;
+        let staging = Frame::new(config.width, config.height)?;
+        let saved_cdfs = FrameCdfs::new(config.base_q_idx);
         Ok(Self {
             config,
             reconstructed,
+            staging,
+            saved_cdfs,
+            has_reference: false,
+            #[cfg(test)]
+            last_xrgb_converted_sbs: 0,
+            #[cfg(test)]
+            last_tx_blocks_coded: 0,
+            #[cfg(test)]
+            last_palette_blocks_coded: 0,
         })
     }
 
@@ -402,8 +569,24 @@ impl Encoder {
         self.config
     }
 
-    /// The encoder's internal reconstructed reference frame from the most
-    /// recently encoded frame.
+    /// Number of 64x64 superblock columns for the configured frame width.
+    pub fn superblock_cols(&self) -> usize {
+        (self.config.width as usize).div_ceil(SUPERBLOCK_SIZE)
+    }
+
+    /// Number of 64x64 superblock rows for the configured frame height.
+    pub fn superblock_rows(&self) -> usize {
+        (self.config.height as usize).div_ceil(SUPERBLOCK_SIZE)
+    }
+
+    /// Minimum number of `u64` words required in the `dirty_mask` passed to
+    /// [`Self::encode_inter`] and [`Self::encode_inter_xrgb`].
+    pub fn dirty_mask_words(&self) -> usize {
+        dirty_mask_words(self.config.width, self.config.height)
+    }
+
+    /// The encoder's internal reconstructed reference frame (`LAST_FRAME`) from
+    /// the most recently encoded frame.
     pub fn reconstructed(&self) -> &Frame {
         &self.reconstructed
     }
@@ -419,6 +602,129 @@ impl Encoder {
     /// Sequence Header OBU + single-tile Keyframe `OBU_FRAME`), updating
     /// `self.reconstructed()` bit-identically to a conformant AV1 decoder.
     pub fn encode_keyframe(&mut self, src: &Frame) -> Result<Vec<u8>, Error> {
+        self.validate_frame_dims(src)?;
+
+        #[cfg(test)]
+        {
+            self.last_xrgb_converted_sbs = 0;
+        }
+        let tile_bytes = self.encode_tile_impl(Some(src), None);
+        pad_frame_edges(&mut self.reconstructed);
+        self.has_reference = true;
+
+        Ok(self.wrap_temporal_unit(true, &tile_bytes))
+    }
+
+    /// Convert a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer and
+    /// encode it as an AV1 keyframe temporal unit.
+    pub fn encode_keyframe_xrgb(&mut self, xrgb: &[u8]) -> Result<Vec<u8>, Error> {
+        self.validate_xrgb_len(xrgb)?;
+        let w = self.config.width as usize;
+        let h = self.config.height as usize;
+        xrgb8888_to_i420_rect(xrgb, w, h, 0, 0, w, h, &mut self.staging);
+
+        #[cfg(test)]
+        {
+            self.last_xrgb_converted_sbs = self.superblock_cols() * self.superblock_rows();
+        }
+        let tile_bytes = self.encode_tile_impl(None, None);
+        pad_frame_edges(&mut self.reconstructed);
+        self.has_reference = true;
+
+        Ok(self.wrap_temporal_unit(true, &tile_bytes))
+    }
+
+    /// Encode an I420 frame as a damage-driven AV1 inter temporal unit
+    /// (Temporal Delimiter OBU + single-tile Inter `OBU_FRAME` referencing
+    /// `LAST_FRAME`).
+    ///
+    /// `dirty_mask` holds one bit per 64x64 superblock in raster order
+    /// (`bit = sb_row * sb_cols + sb_col`, word `bit / 64`, bit offset `bit % 64`)
+    /// and must contain at least [`Self::dirty_mask_words`] words (`[u64; 5]` for
+    /// 1280x800). Clean superblocks emit O(1) `(0, 0)` inter `SKIP` blocks with
+    /// zero transform work and never read `src`.
+    pub fn encode_inter(&mut self, src: &Frame, dirty_mask: &[u64]) -> Result<Vec<u8>, Error> {
+        if !self.has_reference {
+            return Err(Error::MissingReferenceFrame);
+        }
+        self.validate_frame_dims(src)?;
+        self.validate_dirty_mask(dirty_mask)?;
+
+        #[cfg(test)]
+        {
+            self.last_xrgb_converted_sbs = 0;
+        }
+        let tile_bytes = self.encode_tile_impl(Some(src), Some(dirty_mask));
+        pad_frame_edges(&mut self.reconstructed);
+
+        Ok(self.wrap_temporal_unit(false, &tile_bytes))
+    }
+
+    /// Encode a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer as a
+    /// damage-driven AV1 inter temporal unit.
+    ///
+    /// Only superblocks whose bit is set in `dirty_mask` are converted from
+    /// XRGB8888 to I420; clean superblocks perform zero XRGB-to-I420 conversion
+    /// and zero transform work.
+    pub fn encode_inter_xrgb(&mut self, xrgb: &[u8], dirty_mask: &[u64]) -> Result<Vec<u8>, Error> {
+        if !self.has_reference {
+            return Err(Error::MissingReferenceFrame);
+        }
+        self.validate_xrgb_len(xrgb)?;
+        self.validate_dirty_mask(dirty_mask)?;
+
+        let w = self.config.width as usize;
+        let h = self.config.height as usize;
+        let sb_cols = self.superblock_cols();
+        let sb_rows = self.superblock_rows();
+        let mut converted = 0usize;
+        for sb_row in 0..sb_rows {
+            let y0 = sb_row * SUPERBLOCK_SIZE;
+            let y1 = (y0 + SUPERBLOCK_SIZE).min(h);
+            for sb_col in 0..sb_cols {
+                if !is_sb_dirty(dirty_mask, sb_cols, sb_col, sb_row) {
+                    continue;
+                }
+                let x0 = sb_col * SUPERBLOCK_SIZE;
+                let x1 = (x0 + SUPERBLOCK_SIZE).min(w);
+                xrgb8888_to_i420_rect(xrgb, w, h, x0, y0, x1, y1, &mut self.staging);
+                converted += 1;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.last_xrgb_converted_sbs = converted;
+        }
+        let _ = converted;
+
+        let tile_bytes = self.encode_tile_impl(None, Some(dirty_mask));
+        pad_frame_edges(&mut self.reconstructed);
+
+        Ok(self.wrap_temporal_unit(false, &tile_bytes))
+    }
+
+    fn wrap_temporal_unit(&self, is_keyframe: bool, tile_bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64 + tile_bytes.len());
+        write_temporal_delimiter(&mut out);
+        if is_keyframe {
+            write_sequence_header(&mut out, self.config.width, self.config.height);
+        }
+        write_frame_obu(
+            &mut out,
+            FrameHeaderParams {
+                is_keyframe,
+                width: self.config.width,
+                height: self.config.height,
+                base_q_idx: self.config.base_q_idx,
+                disable_cdf_update: false,
+                allow_screen_content_tools: true,
+            },
+            tile_bytes,
+        );
+        out
+    }
+
+    fn validate_frame_dims(&self, src: &Frame) -> Result<(), Error> {
         if src.width != self.config.width as usize || src.height != self.config.height as usize {
             return Err(Error::FrameDimensionsMismatch {
                 expected_width: self.config.width,
@@ -427,50 +733,95 @@ impl Encoder {
                 actual_height: src.height as u32,
             });
         }
-
-        let tile_bytes = self.encode_keyframe_tile(src);
-
-        let mut out = Vec::with_capacity(64 + tile_bytes.len());
-        write_temporal_delimiter(&mut out);
-        write_sequence_header(&mut out, self.config.width, self.config.height);
-        write_keyframe_obu(
-            &mut out,
-            self.config.width,
-            self.config.height,
-            self.config.base_q_idx,
-            false,
-            &tile_bytes,
-        );
-        Ok(out)
+        Ok(())
     }
 
-    /// Convert a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer and
-    /// encode it as an AV1 keyframe temporal unit.
-    pub fn encode_keyframe_xrgb(&mut self, xrgb: &[u8]) -> Result<Vec<u8>, Error> {
-        let frame = Frame::from_xrgb8888(self.config.width, self.config.height, xrgb)?;
-        self.encode_keyframe(&frame)
-    }
-
-    fn encode_keyframe_tile(&mut self, src: &Frame) -> Vec<u8> {
-        let mi_cols = self.reconstructed.coded_w / 4;
-        let mi_rows = self.reconstructed.coded_h / 4;
-        let mut state = TileState::new(
-            self.config.base_q_idx,
-            mi_cols,
-            mi_rows,
-            &mut self.reconstructed,
-            src,
-        );
-
-        for sb_row in (0..mi_rows).step_by(16) {
-            state.start_sb_row();
-            for sb_col in (0..mi_cols).step_by(16) {
-                state.encode_partition(sb_col, sb_row, 16);
-            }
+    fn validate_xrgb_len(&self, xrgb: &[u8]) -> Result<(), Error> {
+        let expected = self.config.width as usize * self.config.height as usize * 4;
+        if xrgb.len() != expected {
+            return Err(Error::InvalidBufferSize {
+                expected,
+                actual: xrgb.len(),
+            });
         }
-
-        state.enc.finalize()
+        Ok(())
     }
+
+    fn validate_dirty_mask(&self, dirty_mask: &[u64]) -> Result<(), Error> {
+        let expected_words = self.dirty_mask_words();
+        if dirty_mask.len() < expected_words {
+            return Err(Error::InvalidDirtyMaskSize {
+                expected_words,
+                actual_words: dirty_mask.len(),
+            });
+        }
+        Ok(())
+    }
+
+    fn encode_tile_impl(&mut self, src: Option<&Frame>, dirty_mask: Option<&[u64]>) -> Vec<u8> {
+        let is_inter_frame = dirty_mask.is_some();
+        let cdfs = if is_inter_frame {
+            self.saved_cdfs.clone()
+        } else {
+            FrameCdfs::new(self.config.base_q_idx)
+        };
+        let src_ref = src.unwrap_or(&self.staging);
+        let (tile_bytes, mut end_cdfs, tx_coded, pal_coded) = encode_tile_inner(
+            self.config.base_q_idx,
+            is_inter_frame,
+            dirty_mask,
+            cdfs,
+            &mut self.reconstructed,
+            src_ref,
+        );
+        end_cdfs.reset_counters();
+        self.saved_cdfs = end_cdfs;
+        #[cfg(test)]
+        {
+            self.last_tx_blocks_coded = tx_coded;
+            self.last_palette_blocks_coded = pal_coded;
+        }
+        let _ = (tx_coded, pal_coded);
+        tile_bytes
+    }
+}
+
+fn encode_tile_inner(
+    base_q_idx: u8,
+    is_inter_frame: bool,
+    dirty_mask: Option<&[u64]>,
+    cdfs: Box<FrameCdfs>,
+    recon: &mut Frame,
+    src: &Frame,
+) -> (Vec<u8>, Box<FrameCdfs>, usize, usize) {
+    let mi_cols = recon.coded_w / 4;
+    let mi_rows = recon.coded_h / 4;
+    let sb_cols = recon.width.div_ceil(SUPERBLOCK_SIZE);
+    let mut state = TileState::new(
+        base_q_idx,
+        is_inter_frame,
+        mi_cols,
+        mi_rows,
+        cdfs,
+        recon,
+        src,
+    );
+
+    for sb_row in (0..mi_rows).step_by(16) {
+        state.start_sb_row();
+        let sb_r = sb_row / 16;
+        for sb_col in (0..mi_cols).step_by(16) {
+            state.start_superblock(sb_col, sb_row);
+            let sb_dirty = dirty_mask.is_none_or(|m| is_sb_dirty(m, sb_cols, sb_col / 16, sb_r));
+            state.encode_partition(sb_col, sb_row, 16, sb_dirty);
+        }
+    }
+
+    let tx_coded = state.tx_blocks_coded;
+    let pal_coded = state.palette_blocks_coded;
+    let end_cdfs = state.cdfs;
+    let tile_bytes = state.enc.finalize();
+    (tile_bytes, end_cdfs, tx_coded, pal_coded)
 }
 
 /// Reusable scratch buffers for tile encoding (keeps stack frames tiny and
@@ -512,24 +863,36 @@ impl Scratch {
 /// Per-tile encoding state and neighbor context buffers.
 struct TileState<'a> {
     enc: RangeEncoder,
-    cdfs: Box<KeyframeCdfs>,
+    cdfs: Box<FrameCdfs>,
     scratch: Box<Scratch>,
     base_q_idx: u8,
     lossless: bool,
+    is_inter_frame: bool,
     dc_q: i32,
     ac_q: i32,
     mi_cols: usize,
     mi_rows: usize,
     recon: &'a mut Frame,
     src: &'a Frame,
+    tx_blocks_coded: usize,
+    palette_blocks_coded: usize,
 
     // Per-4x4-MI neighbor state for the tile.
     above_part_w_log2: Vec<u8>,
     left_part_h_log2: [u8; 16],
     above_skip: Vec<bool>,
     left_skip: [bool; 16],
+    above_is_inter: Vec<bool>,
+    left_is_inter: [bool; 16],
     above_y_mode: Vec<u8>,
     left_y_mode: [u8; 16],
+
+    // Palette neighbor state.
+    palette: PaletteState,
+
+    // Motion grid and superblock decoded bitmask (for inter-frame `NewMvContext`).
+    motion_grid: MotionGrid,
+    decoded: DecodedUnits,
 
     // Per-4x4-unit coefficient entropy context (Y: 1 per MI; U/V: 1 per 2 MIs).
     above_coeff_y: Vec<u8>,
@@ -543,30 +906,40 @@ struct TileState<'a> {
 impl<'a> TileState<'a> {
     fn new(
         base_q_idx: u8,
+        is_inter_frame: bool,
         mi_cols: usize,
         mi_rows: usize,
+        cdfs: Box<FrameCdfs>,
         recon: &'a mut Frame,
         src: &'a Frame,
     ) -> Self {
         let q = usize::from(base_q_idx);
         Self {
             enc: RangeEncoder::new(true),
-            cdfs: KeyframeCdfs::new(base_q_idx),
+            cdfs,
             scratch: Scratch::new_boxed(),
             base_q_idx,
             lossless: base_q_idx == 0,
+            is_inter_frame,
             dc_q: DC_QLOOKUP[q],
             ac_q: AC_QLOOKUP[q],
             mi_cols,
             mi_rows,
             recon,
             src,
+            tx_blocks_coded: 0,
+            palette_blocks_coded: 0,
             above_part_w_log2: vec![0; mi_cols],
             left_part_h_log2: [0; 16],
             above_skip: vec![false; mi_cols],
             left_skip: [false; 16],
+            above_is_inter: vec![false; mi_cols],
+            left_is_inter: [false; 16],
             above_y_mode: vec![0; mi_cols],
             left_y_mode: [0; 16],
+            palette: PaletteState::new(mi_cols),
+            motion_grid: MotionGrid::new(mi_cols),
+            decoded: DecodedUnits::new(mi_cols, mi_rows),
             above_coeff_y: vec![0; mi_cols],
             left_coeff_y: [0; 16],
             above_coeff_u: vec![0; mi_cols / 2],
@@ -579,15 +952,21 @@ impl<'a> TileState<'a> {
     fn start_sb_row(&mut self) {
         self.left_part_h_log2.fill(0);
         self.left_skip.fill(false);
+        self.left_is_inter.fill(false);
         self.left_y_mode.fill(0);
+        self.palette.start_sb_row();
         self.left_coeff_y.fill(0);
         self.left_coeff_u.fill(0);
         self.left_coeff_v.fill(0);
     }
 
+    fn start_superblock(&mut self, sb_col: usize, sb_row: usize) {
+        self.decoded.start_superblock(sb_col, sb_row);
+    }
+
     /// Recursively partition a square block of `size_mi` x `size_mi` 4x4 MI units
     /// (`16` = 64x64, `8` = 32x32, `4` = 16x16, `2` = 8x8).
-    fn encode_partition(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+    fn encode_partition(&mut self, mi_col: usize, mi_row: usize, size_mi: usize, dirty: bool) {
         if mi_row >= self.mi_rows || mi_col >= self.mi_cols {
             return;
         }
@@ -598,7 +977,7 @@ impl<'a> TileState<'a> {
         // If neither bottom nor right half is in-bounds, AV1 implies PARTITION_SPLIT
         // with no symbol coded.
         if !has_rows && !has_cols {
-            self.encode_partition(mi_col, mi_row, half);
+            self.encode_partition(mi_col, mi_row, half, dirty);
             return;
         }
 
@@ -618,16 +997,19 @@ impl<'a> TileState<'a> {
             let icdf0 = gather_split_icdf(&self.cdfs.partition[p_ctx].icdf, alike);
             self.enc.encode_fixed_bool(true, icdf0);
             for &(dy, dx) in &[(0, 0), (0, half), (half, 0), (half, half)] {
-                self.encode_partition(mi_col + dx, mi_row + dy, half);
+                self.encode_partition(mi_col + dx, mi_row + dy, half, dirty);
             }
             return;
         }
 
         // Decide whether to split or code as a leaf block.
-        let choice = self.choose_partition(mi_col, mi_row, size_mi);
+        let choice = self.choose_partition(mi_col, mi_row, size_mi, dirty);
         let sym = match choice {
             PartitionChoice::Split => PARTITION_SPLIT,
-            PartitionChoice::Leaf | PartitionChoice::SkipLarge(_) => PARTITION_NONE,
+            PartitionChoice::IntraLeaf
+            | PartitionChoice::IntraSkipLarge(_)
+            | PartitionChoice::InterSkip
+            | PartitionChoice::DirtyInterLeaf => PARTITION_NONE,
         };
         let nsyms = if size_mi == 2 { 4 } else { 10 };
         self.enc
@@ -636,12 +1018,16 @@ impl<'a> TileState<'a> {
         match choice {
             PartitionChoice::Split => {
                 for &(dy, dx) in &[(0, 0), (0, half), (half, 0), (half, half)] {
-                    self.encode_partition(mi_col + dx, mi_row + dy, half);
+                    self.encode_partition(mi_col + dx, mi_row + dy, half, dirty);
                 }
             }
-            PartitionChoice::Leaf => self.encode_leaf(mi_col, mi_row, size_mi, None),
-            PartitionChoice::SkipLarge(mode) => {
-                self.encode_leaf(mi_col, mi_row, size_mi, Some(mode));
+            PartitionChoice::IntraLeaf => self.encode_intra_leaf(mi_col, mi_row, size_mi, None),
+            PartitionChoice::IntraSkipLarge(mode) => {
+                self.encode_intra_leaf(mi_col, mi_row, size_mi, Some(mode));
+            }
+            PartitionChoice::InterSkip => self.encode_inter_skip_leaf(mi_col, mi_row, size_mi),
+            PartitionChoice::DirtyInterLeaf => {
+                self.encode_dirty_inter_leaf(mi_col, mi_row, size_mi);
             }
         }
     }
@@ -652,6 +1038,7 @@ impl<'a> TileState<'a> {
         mi_col: usize,
         mi_row: usize,
         size_mi: usize,
+        dirty: bool,
     ) -> PartitionChoice {
         // Any block that extends past the coded frame boundary must split down
         // to in-bounds square blocks (possible when `has_rows && has_cols` holds
@@ -659,28 +1046,126 @@ impl<'a> TileState<'a> {
         if mi_col + size_mi > self.mi_cols || mi_row + size_mi > self.mi_rows {
             return PartitionChoice::Split;
         }
-        if size_mi <= 2 {
-            // Stop at 8x8 (never split to 4x4).
-            return PartitionChoice::Leaf;
+
+        // Clean regions in an inter frame emit O(1) `(0, 0)` inter SKIP immediately
+        // with zero pixel reads and zero transform work.
+        if self.is_inter_frame && !dirty {
+            return PartitionChoice::InterSkip;
         }
+
+        // Inside a dirty inter superblock, unchanged sub-blocks also skip immediately.
+        if self.is_inter_frame
+            && size_mi >= 4
+            && self.inter_block_unchanged(mi_col, mi_row, size_mi)
+        {
+            return PartitionChoice::InterSkip;
+        }
+
+        if size_mi <= 2 {
+            return if self.is_inter_frame {
+                PartitionChoice::DirtyInterLeaf
+            } else {
+                PartitionChoice::IntraLeaf
+            };
+        }
+
         if self.lossless {
             // Lossless uses 4x4 WHT; coding at 8x8 keeps blocks compact and crisp.
             return PartitionChoice::Split;
         }
+
         if size_mi >= 8 {
             // 64x64 and 32x32 can be coded directly only when flat enough to skip
             // with zero residual (no 32x32 or 64x64 transform needed).
             return match self.try_skip_large(mi_col, mi_row, size_mi) {
-                Some(mode) => PartitionChoice::SkipLarge(mode),
+                Some(mode) => PartitionChoice::IntraSkipLarge(mode),
                 None => PartitionChoice::Split,
             };
         }
-        // For 16x16 (`size_mi == 4`): split to 8x8 if high detail (sharp desktop text/edges).
-        if self.has_high_detail_16x16(mi_col, mi_row) {
+
+        // For 16x16 (`size_mi == 4`): split to 8x8 if high detail (sharp desktop text/edges)
+        // or if only part of a dirty inter 16x16 block changed from LAST_FRAME.
+        if self.has_high_detail_16x16(mi_col, mi_row)
+            || (self.is_inter_frame && self.has_partial_change_16x16(mi_col, mi_row))
+        {
             PartitionChoice::Split
+        } else if self.is_inter_frame {
+            PartitionChoice::DirtyInterLeaf
         } else {
-            PartitionChoice::Leaf
+            PartitionChoice::IntraLeaf
         }
+    }
+
+    #[inline]
+    fn inter_skip_tolerance(&self) -> u8 {
+        if self.lossless {
+            0
+        } else {
+            (self.base_q_idx / 48).min(1)
+        }
+    }
+
+    /// Check whether a square block in a dirty superblock matches `LAST_FRAME`
+    /// (`self.recon`) closely enough across Y, U, and V to emit as inter `SKIP`.
+    fn inter_block_unchanged(&self, mi_col: usize, mi_row: usize, size_mi: usize) -> bool {
+        let tol = self.inter_skip_tolerance();
+        let size = size_mi * 4;
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        if !planes_match_within(
+            &self.src.y,
+            &self.recon.y,
+            self.src.coded_w,
+            x,
+            y,
+            size,
+            tol,
+        ) {
+            return false;
+        }
+        let uv_size = size / 2;
+        let uv_x = x / 2;
+        let uv_y = y / 2;
+        let uv_stride = self.src.coded_w / 2;
+        planes_match_within(
+            &self.src.u,
+            &self.recon.u,
+            uv_stride,
+            uv_x,
+            uv_y,
+            uv_size,
+            tol,
+        ) && planes_match_within(
+            &self.src.v,
+            &self.recon.v,
+            uv_stride,
+            uv_x,
+            uv_y,
+            uv_size,
+            tol,
+        )
+    }
+
+    /// Check if at least one 8x8 quadrant of a dirty 16x16 block is unchanged
+    /// from `LAST_FRAME` (so splitting to 8x8 lets unchanged quadrants inter-skip).
+    fn has_partial_change_16x16(&self, mi_col: usize, mi_row: usize) -> bool {
+        let tol = self.inter_skip_tolerance();
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        for &(dy, dx) in &[(0usize, 0usize), (0, 8), (8, 0), (8, 8)] {
+            if planes_match_within(
+                &self.src.y,
+                &self.recon.y,
+                self.src.coded_w,
+                x + dx,
+                y + dy,
+                8,
+                tol,
+            ) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Check if a 32x32 or 64x64 block matches intra prediction closely enough
@@ -801,15 +1286,492 @@ impl<'a> TileState<'a> {
         usize::from(max_v - min_v) > 32
     }
 
-    /// Encode and reconstruct one square leaf block (`size_mi` in `{2, 4, 8, 16}`).
-    /// When `precomputed_skip` is `Some(mode)`, `self.scratch.{best_y_pred, u_pred, v_pred}`
-    /// already hold the qualifying predictions for that 32x32/64x64 skip block.
-    fn encode_leaf(
+    /// Compute AV1 §8.3.2 `is_inter` context (`0..4`).
+    #[inline]
+    fn intra_inter_ctx(&self, mi_col: usize, mi_row: usize) -> usize {
+        let above = (mi_row > 0).then(|| self.above_is_inter[mi_col]);
+        let left = (mi_col > 0).then(|| self.left_is_inter[mi_row & 15]);
+        match (above, left) {
+            (Some(a), Some(l)) => match (a, l) {
+                (false, false) => 3,
+                (true, true) => 0,
+                _ => 1,
+            },
+            (Some(n), None) | (None, Some(n)) => 2 * usize::from(!n),
+            (None, None) => 0,
+        }
+    }
+
+    /// Write `is_inter = 1`, `single_ref = LAST_FRAME`, and `GLOBALMV` (`(0, 0)` MV).
+    fn write_inter_global_last_header(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+        let ii_ctx = self.intra_inter_ctx(mi_col, mi_row);
+        self.enc
+            .encode_bool(true, &mut self.cdfs.intra_inter[ii_ctx]);
+
+        // `single_ref = LAST_FRAME` (`p1 = 0`, `p3 = 0`, `p4 = 0`).
+        // Since all inter blocks in this encoder reference `LAST_FRAME`, the count
+        // of forward/`LAST` neighbor refs is `0` (ctx = 1) or `>= 1` (ctx = 2).
+        let has_inter_neighbor = (mi_row > 0 && self.above_is_inter[mi_col])
+            || (mi_col > 0 && self.left_is_inter[mi_row & 15]);
+        let ref_ctx = if has_inter_neighbor { 2 } else { 1 };
+        self.enc
+            .encode_bool(false, &mut self.cdfs.single_ref[ref_ctx][0]); // single_ref_p1
+        self.enc
+            .encode_bool(false, &mut self.cdfs.single_ref[ref_ctx][2]); // single_ref_p3
+        self.enc
+            .encode_bool(false, &mut self.cdfs.single_ref[ref_ctx][3]); // single_ref_p4
+
+        // `inter_mode = GLOBALMV` (`new_mv = 1`, `zero_mv = 0`).
+        let new_mv_ctx = self
+            .motion_grid
+            .new_mv_context(mi_col, mi_row, size_mi, &self.decoded);
+        self.enc
+            .encode_bool(true, &mut self.cdfs.new_mv[new_mv_ctx]);
+        self.enc.encode_bool(false, &mut self.cdfs.zero_mv[0]);
+    }
+
+    /// Emit an O(1) `(0, 0)` inter `SKIP` leaf block of any in-bounds square size
+    /// (`8x8`, `16x16`, `32x32`, `64x64`). Performs zero pixel reads/writes and
+    /// zero transforms (`self.recon` already holds `LAST_FRAME`).
+    fn encode_inter_skip_leaf(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+        debug_assert!(self.is_inter_frame);
+        debug_assert!(mi_col + size_mi <= self.mi_cols && mi_row + size_mi <= self.mi_rows);
+
+        let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
+            + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
+        self.enc.encode_bool(true, &mut self.cdfs.skip[skip_ctx]);
+        self.write_inter_global_last_header(mi_col, mi_row, size_mi);
+
+        // Reset coefficient contexts (`reset_block_context()`, AV1 §5.11.5).
+        self.reset_coeff_contexts(mi_col, mi_row, size_mi);
+
+        // Record block state for later neighbors.
+        self.palette.record_none(mi_col, mi_row, size_mi);
+        self.record_block_state(mi_col, mi_row, size_mi, true, true, 0);
+    }
+
+    /// Encode a dirty `8x8` or `16x16` leaf block inside an inter frame, picking
+    /// the best among `(0, 0)` inter skip, `(0, 0)` inter DCT/WHT residual,
+    /// intra screen-content palette mode, and intra directional/DC/Smooth/Paeth DCT.
+    fn encode_dirty_inter_leaf(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+        debug_assert!(self.is_inter_frame && (size_mi == 2 || size_mi == 4));
+        debug_assert!(mi_col + size_mi <= self.mi_cols && mi_row + size_mi <= self.mi_rows);
+
+        let size = size_mi * 4;
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        let uv_size = size / 2;
+        let uv_x = x / 2;
+        let uv_y = y / 2;
+        let uv_stride = self.recon.coded_w / 2;
+        let area_y = size * size;
+        let area_uv = uv_size * uv_size;
+
+        // 1. Measure `(0, 0)` inter prediction error against `LAST_FRAME` (`self.recon`).
+        let tol = i32::from(self.inter_skip_tolerance());
+        let (inter_y_sad, inter_y_peak) =
+            plane_diff_stats(&self.src.y, &self.recon.y, self.src.coded_w, x, y, size);
+        let (_, inter_u_peak) =
+            plane_diff_stats(&self.src.u, &self.recon.u, uv_stride, uv_x, uv_y, uv_size);
+        let (_, inter_v_peak) =
+            plane_diff_stats(&self.src.v, &self.recon.v, uv_stride, uv_x, uv_y, uv_size);
+
+        if inter_y_peak <= tol && inter_u_peak <= tol && inter_v_peak <= tol {
+            self.encode_inter_skip_leaf(mi_col, mi_row, size_mi);
+            return;
+        }
+
+        // 2. When inter residual is non-trivial (e.g. scrolled text, moved windows,
+        // or high-contrast cursor flip), check screen-content palette and intra modes.
+        if inter_y_sad > (area_y as u64) * 6 {
+            let palette_cand = find_palette_candidate(
+                &self.src.y,
+                self.src.coded_w,
+                &self.src.u,
+                &self.src.v,
+                uv_stride,
+                x,
+                y,
+                size,
+                self.base_q_idx,
+            );
+
+            // Exact crisp palette (0 distortion) clearly beats a large inter residual.
+            if let Some(ref pal) = palette_cand
+                && pal.y_peak == 0
+            {
+                self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, IntraMode::Dc, Some(pal));
+                return;
+            }
+
+            let (best_intra_mode, best_intra_sad) = self.search_intra_luma(x, y, size, area_y);
+            if let Some(ref pal) = palette_cand
+                && palette_beats_intra(pal, best_intra_sad, area_y)
+                && pal.y_sad * 2 < inter_y_sad
+            {
+                self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, IntraMode::Dc, Some(pal));
+                return;
+            }
+            // Small 2/px bias toward inter to avoid mode churn on subtle changes.
+            if best_intra_sad + (area_y as u64) * 2 < inter_y_sad {
+                self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, best_intra_mode, None);
+                return;
+            }
+        }
+
+        // 3. Encode `(0, 0)` inter block with quantized DCT (or 4x4 WHT when lossless) residual.
+        copy_recon_to_pred(
+            &self.recon.y,
+            self.recon.coded_w,
+            x,
+            y,
+            size,
+            &mut self.scratch.best_y_pred[..area_y],
+        );
+        copy_recon_to_pred(
+            &self.recon.u,
+            uv_stride,
+            uv_x,
+            uv_y,
+            uv_size,
+            &mut self.scratch.u_pred[..area_uv],
+        );
+        copy_recon_to_pred(
+            &self.recon.v,
+            uv_stride,
+            uv_x,
+            uv_y,
+            uv_size,
+            &mut self.scratch.v_pred[..area_uv],
+        );
+
+        if self.lossless {
+            debug_assert_eq!(size, 8);
+            let mut y_sub_q = [[0i32; 16]; 4];
+            let mut y_sub_eob = [0usize; 4];
+            let mut any_nonzero = false;
+            for sub in 0..4 {
+                let sy_mi = sub / 2;
+                let sx_mi = sub % 2;
+                let sub_pred =
+                    extract_4x4_from_8x8(&self.scratch.best_y_pred[..64], sx_mi * 4, sy_mi * 4);
+                let eob = quantize_wht4(
+                    &self.src.y,
+                    self.src.coded_w,
+                    x + sx_mi * 4,
+                    y + sy_mi * 4,
+                    &sub_pred,
+                    &mut y_sub_q[sub],
+                );
+                y_sub_eob[sub] = eob;
+                any_nonzero |= eob > 0;
+            }
+            let u_eob = quantize_wht4(
+                &self.src.u,
+                uv_stride,
+                uv_x,
+                uv_y,
+                &self.scratch.u_pred[..16],
+                &mut self.scratch.u_q[..16],
+            );
+            let v_eob = quantize_wht4(
+                &self.src.v,
+                uv_stride,
+                uv_x,
+                uv_y,
+                &self.scratch.v_pred[..16],
+                &mut self.scratch.v_q[..16],
+            );
+            if !any_nonzero && u_eob == 0 && v_eob == 0 {
+                self.encode_inter_skip_leaf(mi_col, mi_row, size_mi);
+                return;
+            }
+
+            let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
+                + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
+            self.enc.encode_bool(false, &mut self.cdfs.skip[skip_ctx]);
+            self.write_inter_global_last_header(mi_col, mi_row, size_mi);
+
+            for sub in 0..4 {
+                let sy_mi = sub / 2;
+                let sx_mi = sub % 2;
+                let sub_pred =
+                    extract_4x4_from_8x8(&self.scratch.best_y_pred[..64], sx_mi * 4, sy_mi * 4);
+                let mc = mi_col + sx_mi;
+                let mr = (mi_row & 15) + sy_mi;
+                code_and_reconstruct_wht4(
+                    &mut self.enc,
+                    &mut self.cdfs,
+                    PlaneType::Luma,
+                    true,
+                    0,
+                    false,
+                    &mut self.above_coeff_y[mc..mc + 1],
+                    &mut self.left_coeff_y[mr..mr + 1],
+                    &y_sub_q[sub],
+                    y_sub_eob[sub],
+                    &sub_pred,
+                    &mut self.recon.y,
+                    self.recon.coded_w,
+                    x + sx_mi * 4,
+                    y + sy_mi * 4,
+                );
+            }
+            self.code_and_reconstruct_wht4_uv(mi_col, mi_row, true, 0, u_eob, v_eob);
+            self.tx_blocks_coded += 6;
+            self.palette.record_none(mi_col, mi_row, size_mi);
+            self.record_block_state(mi_col, mi_row, size_mi, false, true, 0);
+            return;
+        }
+
+        let y_tx = if size == 8 {
+            TxSize::Tx8x8
+        } else {
+            TxSize::Tx16x16
+        };
+        let uv_tx = if uv_size == 4 {
+            TxSize::Tx4x4
+        } else {
+            TxSize::Tx8x8
+        };
+        let y_eob = transform_and_quantize(
+            y_tx,
+            self.dc_q,
+            self.ac_q,
+            &self.src.y,
+            self.src.coded_w,
+            x,
+            y,
+            &self.scratch.best_y_pred[..area_y],
+            &mut self.scratch.res,
+            &mut self.scratch.coeffs,
+            &mut self.scratch.y_q,
+            &mut self.scratch.y_dq,
+        );
+        let u_eob = transform_and_quantize(
+            uv_tx,
+            self.dc_q,
+            self.ac_q,
+            &self.src.u,
+            uv_stride,
+            uv_x,
+            uv_y,
+            &self.scratch.u_pred[..area_uv],
+            &mut self.scratch.res,
+            &mut self.scratch.coeffs,
+            &mut self.scratch.u_q,
+            &mut self.scratch.u_dq,
+        );
+        let v_eob = transform_and_quantize(
+            uv_tx,
+            self.dc_q,
+            self.ac_q,
+            &self.src.v,
+            uv_stride,
+            uv_x,
+            uv_y,
+            &self.scratch.v_pred[..area_uv],
+            &mut self.scratch.res,
+            &mut self.scratch.coeffs,
+            &mut self.scratch.v_q,
+            &mut self.scratch.v_dq,
+        );
+        self.tx_blocks_coded += 3;
+
+        if y_eob == 0 && u_eob == 0 && v_eob == 0 {
+            self.encode_inter_skip_leaf(mi_col, mi_row, size_mi);
+            return;
+        }
+
+        let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
+            + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
+        self.enc.encode_bool(false, &mut self.cdfs.skip[skip_ctx]);
+        self.write_inter_global_last_header(mi_col, mi_row, size_mi);
+
+        self.code_and_reconstruct_lossy_yuv(
+            mi_col, mi_row, size_mi, true, 0, y_tx, uv_tx, y_eob, u_eob, v_eob,
+        );
+
+        self.palette.record_none(mi_col, mi_row, size_mi);
+        self.record_block_state(mi_col, mi_row, size_mi, false, true, 0);
+    }
+
+    /// Evaluate the 7 luma intra candidates into `self.scratch.best_y_pred`,
+    /// returning `(best_mode, best_sad)`.
+    fn search_intra_luma(
+        &mut self,
+        x: usize,
+        y: usize,
+        size: usize,
+        area_y: usize,
+    ) -> (IntraMode, u64) {
+        let y_edges = IntraEdges::gather(
+            &self.recon.y,
+            self.recon.coded_w,
+            self.recon.coded_w,
+            self.recon.coded_h,
+            x,
+            y,
+            size,
+        );
+        let mut best_y_mode = IntraMode::Dc;
+        let mut best_y_sad = u64::MAX;
+        for &mode in &IntraMode::LUMA_CANDIDATES {
+            y_edges.predict(mode, &mut self.scratch.pred[..area_y]);
+            let (sad, _) = block_err_stats(
+                &self.src.y,
+                self.src.coded_w,
+                x,
+                y,
+                size,
+                &self.scratch.pred[..area_y],
+            );
+            if sad < best_y_sad {
+                best_y_sad = sad;
+                best_y_mode = mode;
+                self.scratch.best_y_pred[..area_y].copy_from_slice(&self.scratch.pred[..area_y]);
+            }
+        }
+        (best_y_mode, best_y_sad)
+    }
+
+    /// Encode and reconstruct one square intra leaf block (`size_mi` in `{2, 4, 8, 16}`),
+    /// usable in both keyframes and inter frames (with screen-content palette support).
+    fn encode_intra_leaf(
         &mut self,
         mi_col: usize,
         mi_row: usize,
         size_mi: usize,
         precomputed_skip: Option<IntraMode>,
+    ) {
+        debug_assert!(mi_col + size_mi <= self.mi_cols && mi_row + size_mi <= self.mi_rows);
+
+        if let Some(mode) = precomputed_skip {
+            self.write_intra_block(mi_col, mi_row, size_mi, mode, None, true);
+            return;
+        }
+
+        let size = size_mi * 4;
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        let uv_stride = self.recon.coded_w / 2;
+        let area_y = size * size;
+
+        let (best_y_mode, best_y_sad) = self.search_intra_luma(x, y, size, area_y);
+
+        // Try screen-content palette mode on non-flat 8x8 and 16x16 blocks.
+        let chosen_palette = if best_y_sad > (area_y as u64) * 2 {
+            find_palette_candidate(
+                &self.src.y,
+                self.src.coded_w,
+                &self.src.u,
+                &self.src.v,
+                uv_stride,
+                x,
+                y,
+                size,
+                self.base_q_idx,
+            )
+            .filter(|pal| palette_beats_intra(pal, best_y_sad, area_y))
+        } else {
+            None
+        };
+
+        let final_mode = if chosen_palette.is_some() {
+            IntraMode::Dc
+        } else {
+            best_y_mode
+        };
+        self.encode_intra_leaf_resolved(
+            mi_col,
+            mi_row,
+            size_mi,
+            final_mode,
+            chosen_palette.as_ref(),
+        );
+    }
+
+    /// Prepare chroma (and palette if chosen) predictions for an already-selected
+    /// intra mode (`self.scratch.best_y_pred` already holds non-palette Y prediction
+    /// when `palette` is `None`), then write syntax and reconstruct.
+    fn encode_intra_leaf_resolved(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        best_y_mode: IntraMode,
+        palette: Option<&PaletteCandidate>,
+    ) {
+        let size = size_mi * 4;
+        let uv_size = size / 2;
+        let uv_x = mi_col * 2;
+        let uv_y = mi_row * 2;
+        let area_y = size * size;
+        let area_uv = uv_size * uv_size;
+
+        if let Some(pal) = palette {
+            predict_palette(
+                &pal.y,
+                &pal.y_map,
+                size,
+                &mut self.scratch.best_y_pred[..area_y],
+            );
+            if pal.u.is_active() {
+                predict_palette(
+                    &pal.u,
+                    &pal.uv_map,
+                    uv_size,
+                    &mut self.scratch.u_pred[..area_uv],
+                );
+                predict_palette(
+                    &pal.v,
+                    &pal.uv_map,
+                    uv_size,
+                    &mut self.scratch.v_pred[..area_uv],
+                );
+            } else {
+                self.predict_chroma_dc(uv_x, uv_y, uv_size, area_uv);
+            }
+        } else {
+            self.predict_chroma_dc(uv_x, uv_y, uv_size, area_uv);
+        }
+
+        self.write_intra_block(mi_col, mi_row, size_mi, best_y_mode, palette, false);
+    }
+
+    fn predict_chroma_dc(&mut self, uv_x: usize, uv_y: usize, uv_size: usize, area_uv: usize) {
+        let uv_stride = self.recon.coded_w / 2;
+        let u_edges = IntraEdges::gather(
+            &self.recon.u,
+            uv_stride,
+            uv_stride,
+            self.recon.coded_h / 2,
+            uv_x,
+            uv_y,
+            uv_size,
+        );
+        u_edges.predict(IntraMode::Dc, &mut self.scratch.u_pred[..area_uv]);
+
+        let v_edges = IntraEdges::gather(
+            &self.recon.v,
+            uv_stride,
+            uv_stride,
+            self.recon.coded_h / 2,
+            uv_x,
+            uv_y,
+            uv_size,
+        );
+        v_edges.predict(IntraMode::Dc, &mut self.scratch.v_pred[..area_uv]);
+    }
+
+    fn write_intra_block(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        best_y_mode: IntraMode,
+        palette: Option<&PaletteCandidate>,
+        precomputed_skip: bool,
     ) {
         let size = size_mi * 4;
         let x = mi_col * 4;
@@ -822,72 +1784,20 @@ impl<'a> TileState<'a> {
         let area_y = size * size;
         let area_uv = uv_size * uv_size;
 
-        // 1 & 2. Predict luma and chroma unless already computed by `try_skip_large`.
-        let best_y_mode = if let Some(mode) = precomputed_skip {
-            mode
-        } else {
-            let y_edges = IntraEdges::gather(
-                &self.recon.y,
-                self.recon.coded_w,
-                self.recon.coded_w,
-                self.recon.coded_h,
-                x,
-                y,
-                size,
-            );
-            let mut best_y_mode = IntraMode::Dc;
-            let mut best_y_sad = u64::MAX;
-            for &mode in &IntraMode::LUMA_CANDIDATES {
-                y_edges.predict(mode, &mut self.scratch.pred[..area_y]);
-                let (sad, _) = block_err_stats(
-                    &self.src.y,
-                    self.src.coded_w,
-                    x,
-                    y,
-                    size,
-                    &self.scratch.pred[..area_y],
-                );
-                if sad < best_y_sad {
-                    best_y_sad = sad;
-                    best_y_mode = mode;
-                    self.scratch.best_y_pred[..area_y]
-                        .copy_from_slice(&self.scratch.pred[..area_y]);
-                }
-            }
+        let y_pal = palette.map_or(Palette::default(), |p| p.y);
+        let u_pal = palette.map_or(Palette::default(), |p| p.u);
+        let v_pal = palette.map_or(Palette::default(), |p| p.v);
+        if y_pal.is_active() {
+            self.palette_blocks_coded += 1;
+        }
 
-            // Predict chroma using DC_PRED (guarantees DCT_DCT for chroma in AV1 §5.11.47).
-            let u_edges = IntraEdges::gather(
-                &self.recon.u,
-                uv_stride,
-                uv_stride,
-                self.recon.coded_h / 2,
-                uv_x,
-                uv_y,
-                uv_size,
-            );
-            u_edges.predict(uv_mode, &mut self.scratch.u_pred[..area_uv]);
-
-            let v_edges = IntraEdges::gather(
-                &self.recon.v,
-                uv_stride,
-                uv_stride,
-                self.recon.coded_h / 2,
-                uv_x,
-                uv_y,
-                uv_size,
-            );
-            v_edges.predict(uv_mode, &mut self.scratch.v_pred[..area_uv]);
-
-            best_y_mode
-        };
-
-        // 3. Transform & quantize into `self.scratch` (skipped large blocks bypass transforms).
+        // Transform & quantize into `self.scratch` (skipped large blocks bypass transforms).
         let mut y_tx = TxSize::Tx8x8;
         let mut uv_tx = TxSize::Tx4x4;
         let mut y_eob = 0usize;
         let mut u_eob = 0usize;
         let mut v_eob = 0usize;
-        let skip = if precomputed_skip.is_some() {
+        let skip = if precomputed_skip {
             true
         } else if self.lossless {
             debug_assert_eq!(size, 8);
@@ -907,7 +1817,9 @@ impl<'a> TileState<'a> {
                 &self.scratch.v_pred[..16],
                 &mut self.scratch.v_q[..16],
             );
-            false
+            // If an exact Y palette matched every pixel, and chroma also has zero residual, skip!
+            let pal_y_exact = palette.is_some_and(|p| p.y_peak == 0);
+            pal_y_exact && u_eob == 0 && v_eob == 0
         } else {
             y_tx = if size == 8 {
                 TxSize::Tx8x8
@@ -919,71 +1831,96 @@ impl<'a> TileState<'a> {
             } else {
                 TxSize::Tx8x8
             };
-            y_eob = transform_and_quantize(
-                y_tx,
-                self.dc_q,
-                self.ac_q,
-                &self.src.y,
-                self.src.coded_w,
-                x,
-                y,
-                &self.scratch.best_y_pred[..area_y],
-                &mut self.scratch.res,
-                &mut self.scratch.coeffs,
-                &mut self.scratch.y_q,
-                &mut self.scratch.y_dq,
-            );
-            u_eob = transform_and_quantize(
-                uv_tx,
-                self.dc_q,
-                self.ac_q,
-                &self.src.u,
-                uv_stride,
-                uv_x,
-                uv_y,
-                &self.scratch.u_pred[..area_uv],
-                &mut self.scratch.res,
-                &mut self.scratch.coeffs,
-                &mut self.scratch.u_q,
-                &mut self.scratch.u_dq,
-            );
-            v_eob = transform_and_quantize(
-                uv_tx,
-                self.dc_q,
-                self.ac_q,
-                &self.src.v,
-                uv_stride,
-                uv_x,
-                uv_y,
-                &self.scratch.v_pred[..area_uv],
-                &mut self.scratch.res,
-                &mut self.scratch.coeffs,
-                &mut self.scratch.v_q,
-                &mut self.scratch.v_dq,
-            );
+            // Skip Y forward DCT when an exact palette already matches every source pixel.
+            let pal_y_exact = palette.is_some_and(|p| p.y_peak == 0);
+            y_eob = if pal_y_exact {
+                0
+            } else {
+                self.tx_blocks_coded += 1;
+                transform_and_quantize(
+                    y_tx,
+                    self.dc_q,
+                    self.ac_q,
+                    &self.src.y,
+                    self.src.coded_w,
+                    x,
+                    y,
+                    &self.scratch.best_y_pred[..area_y],
+                    &mut self.scratch.res,
+                    &mut self.scratch.coeffs,
+                    &mut self.scratch.y_q,
+                    &mut self.scratch.y_dq,
+                )
+            };
+            let pal_uv_exact = u_pal.is_active();
+            if pal_uv_exact {
+                u_eob = 0;
+                v_eob = 0;
+            } else {
+                self.tx_blocks_coded += 2;
+                u_eob = transform_and_quantize(
+                    uv_tx,
+                    self.dc_q,
+                    self.ac_q,
+                    &self.src.u,
+                    uv_stride,
+                    uv_x,
+                    uv_y,
+                    &self.scratch.u_pred[..area_uv],
+                    &mut self.scratch.res,
+                    &mut self.scratch.coeffs,
+                    &mut self.scratch.u_q,
+                    &mut self.scratch.u_dq,
+                );
+                v_eob = transform_and_quantize(
+                    uv_tx,
+                    self.dc_q,
+                    self.ac_q,
+                    &self.src.v,
+                    uv_stride,
+                    uv_x,
+                    uv_y,
+                    &self.scratch.v_pred[..area_uv],
+                    &mut self.scratch.res,
+                    &mut self.scratch.coeffs,
+                    &mut self.scratch.v_q,
+                    &mut self.scratch.v_dq,
+                );
+            }
             y_eob == 0 && u_eob == 0 && v_eob == 0
         };
 
-        // 4. Write block mode syntax (AV1 §5.11.5, §5.11.24).
+        // Write block mode syntax (AV1 §5.11.5, §5.11.7, §5.11.22, §5.11.46).
         let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
             + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
         self.enc.encode_bool(skip, &mut self.cdfs.skip[skip_ctx]);
 
-        let above_m = if mi_row > 0 {
-            usize::from(INTRA_MODE_CONTEXT[usize::from(self.above_y_mode[mi_col])])
+        if self.is_inter_frame {
+            let ii_ctx = self.intra_inter_ctx(mi_col, mi_row);
+            self.enc
+                .encode_bool(false, &mut self.cdfs.intra_inter[ii_ctx]);
+            self.enc.encode_symbol(
+                best_y_mode.symbol(),
+                &mut self.cdfs.y_mode[size_group(size_mi)],
+                13,
+            );
         } else {
-            0
-        };
-        let left_m = if mi_col > 0 {
-            usize::from(INTRA_MODE_CONTEXT[usize::from(self.left_y_mode[mi_row & 15])])
-        } else {
-            0
-        };
-        self.enc.encode_symbol(
-            best_y_mode.symbol(),
-            &mut self.cdfs.kf_y_mode[above_m][left_m],
-            13,
-        );
+            let above_m = if mi_row > 0 {
+                usize::from(INTRA_MODE_CONTEXT[usize::from(self.above_y_mode[mi_col])])
+            } else {
+                0
+            };
+            let left_m = if mi_col > 0 {
+                usize::from(INTRA_MODE_CONTEXT[usize::from(self.left_y_mode[mi_row & 15])])
+            } else {
+                0
+            };
+            self.enc.encode_symbol(
+                best_y_mode.symbol(),
+                &mut self.cdfs.kf_y_mode[above_m][left_m],
+                13,
+            );
+        }
 
         // Angle delta for directional modes (V_PRED = 1, H_PRED = 2) on blocks >= 8x8.
         // Symbol 3 represents `angle_delta = 0`.
@@ -1007,11 +1944,34 @@ impl<'a> TileState<'a> {
             uv_nsyms,
         );
 
-        // 5. Write coefficients and reconstruct into `self.recon`.
-        let uv_mi_col = mi_col / 2;
-        let uv_mi_row = (mi_row & 15) / 2;
-        let uv_mi_size = size_mi / 2;
+        // `palette_mode_info()` and `palette_tokens()` (coded for all intra blocks
+        // 8x8..=64x64 when `allow_screen_content_tools = 1`, even if `skip = 1`).
+        self.palette.write_mode_info(
+            &mut self.enc,
+            &mut self.cdfs,
+            mi_col,
+            mi_row,
+            size_mi,
+            best_y_mode == IntraMode::Dc,
+            true,
+            y_pal,
+            u_pal,
+            v_pal,
+        );
+        if let Some(pal) = palette {
+            write_palette_tokens(
+                &mut self.enc,
+                &mut self.cdfs,
+                size,
+                y_pal,
+                u_pal,
+                &pal.y_map,
+                &pal.uv_map,
+            );
+        }
+        self.palette.record(mi_col, mi_row, size_mi, y_pal, u_pal);
 
+        // Write coefficients and reconstruct into `self.recon`.
         if skip {
             copy_pred_to_recon(
                 &self.scratch.best_y_pred[..area_y],
@@ -1037,83 +1997,45 @@ impl<'a> TileState<'a> {
                 uv_x,
                 uv_y,
             );
-            self.above_coeff_y[mi_col..mi_col + size_mi].fill(0);
-            self.left_coeff_y[mi_row & 15..(mi_row & 15) + size_mi].fill(0);
-            self.above_coeff_u[uv_mi_col..uv_mi_col + uv_mi_size].fill(0);
-            self.left_coeff_u[uv_mi_row..uv_mi_row + uv_mi_size].fill(0);
-            self.above_coeff_v[uv_mi_col..uv_mi_col + uv_mi_size].fill(0);
-            self.left_coeff_v[uv_mi_row..uv_mi_row + uv_mi_size].fill(0);
+            self.reset_coeff_contexts(mi_col, mi_row, size_mi);
         } else if !self.lossless {
-            code_and_reconstruct_lossy(
-                &mut self.enc,
-                &mut self.cdfs,
+            self.code_and_reconstruct_lossy_yuv(
+                mi_col,
+                mi_row,
+                size_mi,
+                false,
+                best_y_mode.symbol(),
                 y_tx,
-                PlaneType::Luma,
-                best_y_mode.symbol(),
-                &mut self.above_coeff_y[mi_col..mi_col + size_mi],
-                &mut self.left_coeff_y[mi_row & 15..(mi_row & 15) + size_mi],
-                &self.scratch.y_q,
-                &self.scratch.y_dq,
+                uv_tx,
                 y_eob,
-                &self.scratch.best_y_pred[..area_y],
-                &mut self.recon.y,
-                self.recon.coded_w,
-                x,
-                y,
-            );
-            code_and_reconstruct_lossy(
-                &mut self.enc,
-                &mut self.cdfs,
-                uv_tx,
-                PlaneType::Chroma,
-                best_y_mode.symbol(),
-                &mut self.above_coeff_u[uv_mi_col..uv_mi_col + uv_mi_size],
-                &mut self.left_coeff_u[uv_mi_row..uv_mi_row + uv_mi_size],
-                &self.scratch.u_q,
-                &self.scratch.u_dq,
                 u_eob,
-                &self.scratch.u_pred[..area_uv],
-                &mut self.recon.u,
-                uv_stride,
-                uv_x,
-                uv_y,
-            );
-            code_and_reconstruct_lossy(
-                &mut self.enc,
-                &mut self.cdfs,
-                uv_tx,
-                PlaneType::Chroma,
-                best_y_mode.symbol(),
-                &mut self.above_coeff_v[uv_mi_col..uv_mi_col + uv_mi_size],
-                &mut self.left_coeff_v[uv_mi_row..uv_mi_row + uv_mi_size],
-                &self.scratch.v_q,
-                &self.scratch.v_dq,
                 v_eob,
-                &self.scratch.v_pred[..area_uv],
-                &mut self.recon.v,
-                uv_stride,
-                uv_x,
-                uv_y,
             );
         } else {
-            // Lossless 8x8: four 4x4 WHTs for Y (each predicted sequentially from
-            // reconstructed neighbors, matching AV1 §7.11.2), then 4x4 U and V.
+            // Lossless 8x8: four 4x4 WHTs for Y (from palette prediction if active,
+            // otherwise sequentially predicted from reconstructed neighbors per AV1 §7.11.2),
+            // then 4x4 U and V.
             for sub in 0..4 {
                 let sy_mi = sub / 2;
                 let sx_mi = sub % 2;
                 let sx = x + sx_mi * 4;
                 let sy = y + sy_mi * 4;
-                let sub_edges = IntraEdges::gather(
-                    &self.recon.y,
-                    self.recon.coded_w,
-                    self.recon.coded_w,
-                    self.recon.coded_h,
-                    sx,
-                    sy,
-                    4,
-                );
-                let mut sub_pred = [0u8; 16];
-                sub_edges.predict(best_y_mode, &mut sub_pred);
+                let sub_pred = if y_pal.is_active() {
+                    extract_4x4_from_8x8(&self.scratch.best_y_pred[..64], sx_mi * 4, sy_mi * 4)
+                } else {
+                    let sub_edges = IntraEdges::gather(
+                        &self.recon.y,
+                        self.recon.coded_w,
+                        self.recon.coded_w,
+                        self.recon.coded_h,
+                        sx,
+                        sy,
+                        4,
+                    );
+                    let mut p = [0u8; 16];
+                    sub_edges.predict(best_y_mode, &mut p);
+                    p
+                };
                 let mut q = [0i32; 16];
                 let eob = quantize_wht4(&self.src.y, self.src.coded_w, sx, sy, &sub_pred, &mut q);
                 let mc = mi_col + sx_mi;
@@ -1122,6 +2044,7 @@ impl<'a> TileState<'a> {
                     &mut self.enc,
                     &mut self.cdfs,
                     PlaneType::Luma,
+                    false,
                     best_y_mode.symbol(),
                     false,
                     &mut self.above_coeff_y[mc..mc + 1],
@@ -1136,60 +2059,225 @@ impl<'a> TileState<'a> {
                 );
             }
 
-            let u_pred_arr: [u8; 16] = self.scratch.u_pred[..16].try_into().unwrap();
-            code_and_reconstruct_wht4(
-                &mut self.enc,
-                &mut self.cdfs,
-                PlaneType::Chroma,
+            self.code_and_reconstruct_wht4_uv(
+                mi_col,
+                mi_row,
+                false,
                 best_y_mode.symbol(),
-                true,
-                &mut self.above_coeff_u[uv_mi_col..uv_mi_col + 1],
-                &mut self.left_coeff_u[uv_mi_row..uv_mi_row + 1],
-                &self.scratch.u_q[..16],
                 u_eob,
-                &u_pred_arr,
-                &mut self.recon.u,
-                uv_stride,
-                uv_x,
-                uv_y,
-            );
-
-            let v_pred_arr: [u8; 16] = self.scratch.v_pred[..16].try_into().unwrap();
-            code_and_reconstruct_wht4(
-                &mut self.enc,
-                &mut self.cdfs,
-                PlaneType::Chroma,
-                best_y_mode.symbol(),
-                true,
-                &mut self.above_coeff_v[uv_mi_col..uv_mi_col + 1],
-                &mut self.left_coeff_v[uv_mi_row..uv_mi_row + 1],
-                &self.scratch.v_q[..16],
                 v_eob,
-                &v_pred_arr,
-                &mut self.recon.v,
-                uv_stride,
-                uv_x,
-                uv_y,
             );
+            self.tx_blocks_coded += 6;
         }
 
-        // 6. Update neighbor maps across the block's MI span.
-        let bsl = size_mi.ilog2() as u8;
-        self.above_part_w_log2[mi_col..mi_col + size_mi].fill(bsl);
-        self.left_part_h_log2[mi_row & 15..(mi_row & 15) + size_mi].fill(bsl);
-        self.above_skip[mi_col..mi_col + size_mi].fill(skip);
-        self.left_skip[mi_row & 15..(mi_row & 15) + size_mi].fill(skip);
-        self.above_y_mode[mi_col..mi_col + size_mi].fill(best_y_mode as u8);
-        self.left_y_mode[mi_row & 15..(mi_row & 15) + size_mi].fill(best_y_mode as u8);
+        // Update neighbor maps across the block's MI span.
+        self.record_block_state(mi_col, mi_row, size_mi, skip, false, best_y_mode as u8);
     }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal YUV lossy coding helper"
+    )]
+    fn code_and_reconstruct_lossy_yuv(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        is_inter: bool,
+        y_mode: usize,
+        y_tx: TxSize,
+        uv_tx: TxSize,
+        y_eob: usize,
+        u_eob: usize,
+        v_eob: usize,
+    ) {
+        let size = size_mi * 4;
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        let uv_size = size / 2;
+        let uv_x = x / 2;
+        let uv_y = y / 2;
+        let uv_stride = self.recon.coded_w / 2;
+        let area_y = size * size;
+        let area_uv = uv_size * uv_size;
+        let uv_mi_col = mi_col / 2;
+        let uv_mi_row = (mi_row & 15) / 2;
+        let uv_mi_size = size_mi / 2;
+
+        code_and_reconstruct_lossy(
+            &mut self.enc,
+            &mut self.cdfs,
+            y_tx,
+            PlaneType::Luma,
+            is_inter,
+            y_mode,
+            &mut self.above_coeff_y[mi_col..mi_col + size_mi],
+            &mut self.left_coeff_y[mi_row & 15..(mi_row & 15) + size_mi],
+            &self.scratch.y_q,
+            &self.scratch.y_dq,
+            y_eob,
+            &self.scratch.best_y_pred[..area_y],
+            &mut self.recon.y,
+            self.recon.coded_w,
+            x,
+            y,
+        );
+        code_and_reconstruct_lossy(
+            &mut self.enc,
+            &mut self.cdfs,
+            uv_tx,
+            PlaneType::Chroma,
+            is_inter,
+            y_mode,
+            &mut self.above_coeff_u[uv_mi_col..uv_mi_col + uv_mi_size],
+            &mut self.left_coeff_u[uv_mi_row..uv_mi_row + uv_mi_size],
+            &self.scratch.u_q,
+            &self.scratch.u_dq,
+            u_eob,
+            &self.scratch.u_pred[..area_uv],
+            &mut self.recon.u,
+            uv_stride,
+            uv_x,
+            uv_y,
+        );
+        code_and_reconstruct_lossy(
+            &mut self.enc,
+            &mut self.cdfs,
+            uv_tx,
+            PlaneType::Chroma,
+            is_inter,
+            y_mode,
+            &mut self.above_coeff_v[uv_mi_col..uv_mi_col + uv_mi_size],
+            &mut self.left_coeff_v[uv_mi_row..uv_mi_row + uv_mi_size],
+            &self.scratch.v_q,
+            &self.scratch.v_dq,
+            v_eob,
+            &self.scratch.v_pred[..area_uv],
+            &mut self.recon.v,
+            uv_stride,
+            uv_x,
+            uv_y,
+        );
+    }
+
+    fn code_and_reconstruct_wht4_uv(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        is_inter: bool,
+        y_mode: usize,
+        u_eob: usize,
+        v_eob: usize,
+    ) {
+        let uv_x = mi_col * 2;
+        let uv_y = mi_row * 2;
+        let uv_stride = self.recon.coded_w / 2;
+        let uv_mi_col = mi_col / 2;
+        let uv_mi_row = (mi_row & 15) / 2;
+
+        let u_pred_arr: [u8; 16] = self.scratch.u_pred[..16].try_into().unwrap();
+        code_and_reconstruct_wht4(
+            &mut self.enc,
+            &mut self.cdfs,
+            PlaneType::Chroma,
+            is_inter,
+            y_mode,
+            true,
+            &mut self.above_coeff_u[uv_mi_col..uv_mi_col + 1],
+            &mut self.left_coeff_u[uv_mi_row..uv_mi_row + 1],
+            &self.scratch.u_q[..16],
+            u_eob,
+            &u_pred_arr,
+            &mut self.recon.u,
+            uv_stride,
+            uv_x,
+            uv_y,
+        );
+        let v_pred_arr: [u8; 16] = self.scratch.v_pred[..16].try_into().unwrap();
+        code_and_reconstruct_wht4(
+            &mut self.enc,
+            &mut self.cdfs,
+            PlaneType::Chroma,
+            is_inter,
+            y_mode,
+            true,
+            &mut self.above_coeff_v[uv_mi_col..uv_mi_col + 1],
+            &mut self.left_coeff_v[uv_mi_row..uv_mi_row + 1],
+            &self.scratch.v_q[..16],
+            v_eob,
+            &v_pred_arr,
+            &mut self.recon.v,
+            uv_stride,
+            uv_x,
+            uv_y,
+        );
+    }
+
+    fn reset_coeff_contexts(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+        let uv_mi_col = mi_col / 2;
+        let uv_mi_row = (mi_row & 15) / 2;
+        let uv_mi_size = size_mi / 2;
+        self.above_coeff_y[mi_col..mi_col + size_mi].fill(0);
+        self.left_coeff_y[mi_row & 15..(mi_row & 15) + size_mi].fill(0);
+        self.above_coeff_u[uv_mi_col..uv_mi_col + uv_mi_size].fill(0);
+        self.left_coeff_u[uv_mi_row..uv_mi_row + uv_mi_size].fill(0);
+        self.above_coeff_v[uv_mi_col..uv_mi_col + uv_mi_size].fill(0);
+        self.left_coeff_v[uv_mi_row..uv_mi_row + uv_mi_size].fill(0);
+    }
+
+    fn record_block_state(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        skip: bool,
+        is_inter: bool,
+        y_mode: u8,
+    ) {
+        let bsl = size_mi.ilog2() as u8;
+        let row = mi_row & 15;
+        self.above_part_w_log2[mi_col..mi_col + size_mi].fill(bsl);
+        self.left_part_h_log2[row..row + size_mi].fill(bsl);
+        self.above_skip[mi_col..mi_col + size_mi].fill(skip);
+        self.left_skip[row..row + size_mi].fill(skip);
+        self.above_is_inter[mi_col..mi_col + size_mi].fill(is_inter);
+        self.left_is_inter[row..row + size_mi].fill(is_inter);
+        self.above_y_mode[mi_col..mi_col + size_mi].fill(y_mode);
+        self.left_y_mode[row..row + size_mi].fill(y_mode);
+        if self.is_inter_frame {
+            self.motion_grid.fill(mi_col, mi_row, size_mi, is_inter);
+            self.decoded.mark(mi_col, mi_row, size_mi);
+        }
+    }
+}
+
+/// Decide whether a palette candidate outperforms standard directional/DC intra prediction.
+#[inline]
+fn palette_beats_intra(pal: &PaletteCandidate, best_intra_sad: u64, area_y: usize) -> bool {
+    if pal.y_peak == 0 {
+        // Exact 2..=8 color match (crisp desktop text/UI): zero distortion beats lossy DCT.
+        best_intra_sad >= (area_y as u64) * 3
+    } else {
+        // Quantized anti-aliased text palette must reduce prediction error by >2x.
+        pal.y_sad * 2 < best_intra_sad
+    }
+}
+
+fn extract_4x4_from_8x8(block8: &[u8], sx: usize, sy: usize) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for r in 0..4 {
+        out[r * 4..r * 4 + 4].copy_from_slice(&block8[(sy + r) * 8 + sx..(sy + r) * 8 + sx + 4]);
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments, reason = "internal plane coding helper")]
 fn code_and_reconstruct_lossy(
     enc: &mut RangeEncoder,
-    cdfs: &mut KeyframeCdfs,
+    cdfs: &mut FrameCdfs,
     tx: TxSize,
     plane: PlaneType,
+    is_inter: bool,
     y_mode: usize,
     above_ctx: &mut [u8],
     left_ctx: &mut [u8],
@@ -1203,7 +2291,7 @@ fn code_and_reconstruct_lossy(
     y: usize,
 ) {
     let ctx = write_txb(
-        enc, cdfs, tx, plane, y_mode, false, true, above_ctx, left_ctx, q, eob,
+        enc, cdfs, tx, plane, is_inter, y_mode, false, true, above_ctx, left_ctx, q, eob,
     );
     above_ctx.fill(ctx);
     left_ctx.fill(ctx);
@@ -1217,8 +2305,9 @@ fn code_and_reconstruct_lossy(
 #[allow(clippy::too_many_arguments, reason = "internal plane coding helper")]
 fn code_and_reconstruct_wht4(
     enc: &mut RangeEncoder,
-    cdfs: &mut KeyframeCdfs,
+    cdfs: &mut FrameCdfs,
     plane: PlaneType,
+    is_inter: bool,
     y_mode: usize,
     tx_fills_block: bool,
     above_ctx: &mut [u8],
@@ -1236,6 +2325,7 @@ fn code_and_reconstruct_wht4(
         cdfs,
         TxSize::Tx4x4,
         plane,
+        is_inter,
         y_mode,
         true,
         tx_fills_block,
@@ -1325,11 +2415,86 @@ fn copy_pred_to_recon(
     }
 }
 
+fn copy_recon_to_pred(
+    recon: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    pred: &mut [u8],
+) {
+    for r in 0..size {
+        pred[r * size..r * size + size]
+            .copy_from_slice(&recon[(y + r) * stride + x..(y + r) * stride + x + size]);
+    }
+}
+
+fn planes_match_within(
+    a: &[u8],
+    b: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    tol: u8,
+) -> bool {
+    for r in 0..size {
+        let off = (y + r) * stride + x;
+        let ra = &a[off..off + size];
+        let rb = &b[off..off + size];
+        if tol == 0 {
+            if ra != rb {
+                return false;
+            }
+        } else {
+            for c in 0..size {
+                if ra[c].abs_diff(rb[c]) > tol {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Compute `(sad, max_abs_err)` between two `size x size` blocks with independent strides.
+fn rect_err_stats(a: &[u8], a_stride: usize, b: &[u8], b_stride: usize, size: usize) -> (u64, i32) {
+    let mut sad = 0u64;
+    let mut max_err = 0i32;
+    for r in 0..size {
+        let ra = &a[r * a_stride..r * a_stride + size];
+        let rb = &b[r * b_stride..r * b_stride + size];
+        for c in 0..size {
+            let err = ra[c].abs_diff(rb[c]);
+            sad += u64::from(err);
+            let err_i = i32::from(err);
+            if err_i > max_err {
+                max_err = err_i;
+            }
+        }
+    }
+    (sad, max_err)
+}
+
+fn plane_diff_stats(
+    a: &[u8],
+    b: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) -> (u64, i32) {
+    let off = y * stride + x;
+    rect_err_stats(&a[off..], stride, &b[off..], stride, size)
+}
+
 /// Partition choice for an in-bounds square block.
 enum PartitionChoice {
     Split,
-    Leaf,
-    SkipLarge(IntraMode),
+    IntraLeaf,
+    IntraSkipLarge(IntraMode),
+    InterSkip,
+    DirtyInterLeaf,
 }
 
 /// Compute `(sad, max_abs_err)` between `src` block at `(x, y)` and contiguous `pred`.
@@ -1341,19 +2506,83 @@ fn block_err_stats(
     size: usize,
     pred: &[u8],
 ) -> (u64, i32) {
-    let mut sad = 0u64;
-    let mut max_err = 0i32;
-    for r in 0..size {
-        let srow = &src[(y + r) * stride + x..(y + r) * stride + x + size];
-        let prow = &pred[r * size..r * size + size];
-        for c in 0..size {
-            let err = srow[c].abs_diff(prow[c]);
-            sad += u64::from(err);
-            let err_i = i32::from(err);
-            if err_i > max_err {
-                max_err = err_i;
+    rect_err_stats(&src[y * stride + x..], stride, pred, size, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_superblocks_skip_xrgb_conversion_and_transforms() {
+        let mut enc = Encoder::new(Config::default()).unwrap();
+        assert_eq!(enc.superblock_cols(), 20);
+        assert_eq!(enc.superblock_rows(), 13);
+        assert_eq!(enc.dirty_mask_words(), DEFAULT_DIRTY_MASK_WORDS);
+
+        let w = DEFAULT_WIDTH as usize;
+        let h = DEFAULT_HEIGHT as usize;
+        let base_xrgb = vec![0x30u8; w * h * 4];
+        enc.encode_keyframe_xrgb(&base_xrgb).unwrap();
+        assert_eq!(enc.last_xrgb_converted_sbs, 260);
+
+        // Static inter frame with all-zero dirty mask: 0 XRGB conversions and 0 transforms.
+        let mut garbage_xrgb = vec![0xEEu8; w * h * 4];
+        let zero_mask = [0u64; DEFAULT_DIRTY_MASK_WORDS];
+        let recon_before = enc.reconstructed().clone();
+        enc.encode_inter_xrgb(&garbage_xrgb, &zero_mask).unwrap();
+        assert_eq!(enc.last_xrgb_converted_sbs, 0);
+        assert_eq!(enc.last_tx_blocks_coded, 0);
+        assert_eq!(enc.reconstructed(), &recon_before);
+
+        // Dirty exactly 2 superblocks: only those 2 SBs are converted from XRGB.
+        let mut mask = [0u64; DEFAULT_DIRTY_MASK_WORDS];
+        let sb_cols = enc.superblock_cols();
+        for &(sb_c, sb_r) in &[(0usize, 0usize), (19, 12)] {
+            let idx = sb_r * sb_cols + sb_c;
+            mask[idx / 64] |= 1u64 << (idx % 64);
+        }
+        // Paint crisp 2-color text pattern in SB (0, 0) to also verify palette activation.
+        for r in 0..64 {
+            for c in 0..64 {
+                let off = (r * w + c) * 4;
+                let ink = ((r / 2 + c / 2) % 3 == 0) && (r % 8 < 5);
+                let val = if ink { 240u8 } else { 20u8 };
+                garbage_xrgb[off] = val;
+                garbage_xrgb[off + 1] = val;
+                garbage_xrgb[off + 2] = val;
             }
         }
+        enc.encode_inter_xrgb(&garbage_xrgb, &mask).unwrap();
+        assert_eq!(enc.last_xrgb_converted_sbs, 2);
+        assert!(
+            enc.last_palette_blocks_coded > 0,
+            "expected AV1 palette mode on crisp 2-color dirty superblock"
+        );
     }
-    (sad, max_err)
+
+    #[test]
+    fn dirty_mask_and_reference_errors_are_reported() {
+        let mut enc = Encoder::new(Config::default()).unwrap();
+        let solid = Frame::new(DEFAULT_WIDTH, DEFAULT_HEIGHT).unwrap();
+        let mask = [0u64; DEFAULT_DIRTY_MASK_WORDS];
+
+        assert!(matches!(
+            enc.encode_inter(&solid, &mask),
+            Err(Error::MissingReferenceFrame)
+        ));
+        assert!(matches!(
+            enc.encode_inter_xrgb(&vec![0u8; 1280 * 800 * 4], &mask),
+            Err(Error::MissingReferenceFrame)
+        ));
+
+        enc.encode_keyframe(&solid).unwrap();
+        assert!(matches!(
+            enc.encode_inter(&solid, &[0u64; 4]),
+            Err(Error::InvalidDirtyMaskSize {
+                expected_words: 5,
+                actual_words: 4
+            })
+        ));
+    }
 }

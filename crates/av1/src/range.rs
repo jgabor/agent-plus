@@ -26,6 +26,12 @@ impl<const N: usize> Cdf<N> {
         Self { icdf, count: 0 }
     }
 
+    /// Reset the adaptation counter to 0 for frame-end CDF inheritance (AV1 §7.20).
+    #[inline]
+    pub(crate) fn reset_counter(&mut self) {
+        self.count = 0;
+    }
+
     /// Update the CDF towards `symbol` in an `nsyms`-symbol alphabet (AV1 §8.2.6).
     #[inline]
     pub(crate) fn adapt(&mut self, symbol: usize, nsyms: usize) {
@@ -156,6 +162,14 @@ impl RangeEncoder {
     #[inline]
     pub(crate) fn encode_bit(&mut self, bit: bool) {
         self.encode_fixed_bool(bit, HALF_ICDF);
+    }
+
+    /// Encode `nbits` raw equiprobable bits MSB-first (`read_literal(nbits)`).
+    #[inline]
+    pub(crate) fn encode_literal(&mut self, value: u32, nbits: u32) {
+        for shift in (0..nbits).rev() {
+            self.encode_bit(((value >> shift) & 1) != 0);
+        }
     }
 
     /// Finish the tile and return the encoded bytes, including AV1 §8.2.4

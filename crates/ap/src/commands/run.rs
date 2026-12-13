@@ -2523,6 +2523,23 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let shared: Vec<(String, bool)> = (shares.iter().cloned().zip(kinds))
         .chain(repos.iter().map(|repo| (repo.clone(), true)))
         .collect();
+    if harness == Harness::Antigravity && taking != Taking::Session {
+        let directories = ap::adapter::workspace(
+            shared
+                .iter()
+                .map(|(path, directory)| (path.as_str(), *directory)),
+        );
+        written.push((
+            ap::adapter::antigravity::MODE_SETTINGS,
+            ap::adapter::antigravity::mode_settings(
+                version,
+                settings.mode,
+                secrets.auth,
+                &directory,
+                &directories,
+            ),
+        ));
+    }
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     // A `PLUGIN` line installs one plugin, or one for each name it picks
@@ -2661,7 +2678,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         history.lock_shared().map_err(held)?;
     }
     let argv = harness_argv(
-        (&settings, calls),
+        (&settings, secrets.auth, calls),
         version,
         taking,
         (mcp, plugins),
@@ -2847,7 +2864,7 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
 /// configuration on every start. SPEC.md's
 /// PERSIST: the session `resumed` is resumed, after every other option.
 fn harness_argv<'a>(
-    (settings, calls): (&Settings, bool),
+    (settings, auth, calls): (&Settings, Option<Auth>, bool),
     version: &str,
     taking: Taking,
     (mcp, plugins): (bool, usize),
@@ -2898,15 +2915,28 @@ fn harness_argv<'a>(
             argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
         }
         Harness::Antigravity => {
+            if taking == Taking::Session {
+                argv.extend(ap::adapter::antigravity::session_arguments());
+                return argv;
+            }
+            argv.extend(ap::adapter::antigravity::arguments(
+                version,
+                model,
+                settings.effort,
+                settings.mode,
+                auth,
+            ));
+            argv.extend(ap::adapter::antigravity::workspace(&workspace));
             if let Some(id) = resumed {
                 argv.extend(ap::adapter::resume(settings.agent.harness, id));
             }
-            argv.extend(ap::adapter::antigravity::arguments(taking));
             // `--` keeps an interactive prompt starting with `-` from reading
-            // as a flag. `-p` takes the prompt as its own flag value, and
-            // `agy acp` takes no positional prompt.
-            if taking == Taking::Interactive {
-                argv.push("--".to_owned());
+            // as a flag. `-p` takes the prompt as its own flag value, so it
+            // comes last before the prompt.
+            match taking {
+                Taking::Interactive => argv.push("--".to_owned()),
+                Taking::Headless => argv.push("-p".to_owned()),
+                Taking::Session => unreachable!(),
             }
             return argv;
         }
@@ -3524,12 +3554,13 @@ mod tests {
         for (agent, workspace) in [
             ("claude", add_dirs.to_vec()),
             ("codex", [&add_dirs[..], &["-c", codex]].concat()),
+            ("antigravity", add_dirs.to_vec()),
         ] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for taking in [Taking::Headless, Taking::Interactive] {
                 let argv = harness_argv(
-                    (&settings, false),
+                    (&settings, None, false),
                     "0.0.0",
                     taking,
                     (false, 0),
@@ -3537,7 +3568,11 @@ mod tests {
                     None,
                 );
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-                let tail = [&workspace[..], &["--"]].concat();
+                let end = match (agent, taking) {
+                    ("antigravity", Taking::Headless) => "-p",
+                    _ => "--",
+                };
+                let tail = [&workspace[..], &[end]].concat();
                 assert!(argv.ends_with(&tail), "{agent} {taking:?}: {argv:?}");
             }
         }
@@ -3571,7 +3606,14 @@ mod tests {
                 (true, Taking::Headless),
                 (true, Taking::Interactive),
             ] {
-                let argv = harness_argv((&settings, calls), "0.0.0", taking, (mcp, 0), [], None);
+                let argv = harness_argv(
+                    (&settings, None, calls),
+                    "0.0.0",
+                    taking,
+                    (mcp, 0),
+                    [],
+                    None,
+                );
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
                 // Codex reads `/etc/codex/config.toml` on its own.
                 let expected = (mcp || own) && agent == "claude";
@@ -3600,7 +3642,7 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             let argv = harness_argv(
-                (&settings, false),
+                (&settings, None, false),
                 "0.0.0",
                 Taking::Session,
                 (false, 0),
@@ -3644,7 +3686,7 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             let argv = harness_argv(
-                (&settings, false),
+                (&settings, None, false),
                 "0.0.0",
                 Taking::Headless,
                 (false, 2),
@@ -4601,7 +4643,7 @@ mod tests {
             compression: agentfile::Compression::default(),
         };
         let argv = harness_argv(
-            (&settings, false),
+            (&settings, None, false),
             "2.1.319",
             Taking::Session,
             (false, 0),
@@ -4647,9 +4689,9 @@ mod tests {
             mode: agentfile::Mode::Auto,
             compression: agentfile::Compression::default(),
         };
-        let call = |taking, resumed| {
+        let call = |taking, auth, resumed| {
             harness_argv(
-                (&settings, false),
+                (&settings, auth, false),
                 "1.5.30",
                 taking,
                 (false, 0),
@@ -4658,18 +4700,55 @@ mod tests {
             )
         };
         assert_eq!(
-            call(Taking::Interactive, None),
-            ["/usr/local/bin/agy", "--"]
+            call(Taking::Interactive, None, None),
+            [
+                "/usr/local/bin/agy",
+                "--mode",
+                "auto",
+                "--settings",
+                "/etc/antigravity-settings.json",
+                "--",
+            ]
         );
         assert_eq!(
-            call(Taking::Interactive, Some("id")),
-            ["/usr/local/bin/agy", "--continue", "--"]
+            call(Taking::Interactive, None, Some("id")),
+            [
+                "/usr/local/bin/agy",
+                "--mode",
+                "auto",
+                "--settings",
+                "/etc/antigravity-settings.json",
+                "--continue",
+                "--",
+            ]
         );
-        assert_eq!(call(Taking::Headless, None), ["/usr/local/bin/agy", "-p"]);
         assert_eq!(
-            call(Taking::Headless, Some("id")),
-            ["/usr/local/bin/agy", "--continue", "-p"]
+            call(Taking::Headless, None, None),
+            [
+                "/usr/local/bin/agy",
+                "--mode",
+                "auto",
+                "--settings",
+                "/etc/antigravity-settings.json",
+                "-p",
+            ]
         );
-        assert_eq!(call(Taking::Session, None), ["/usr/local/bin/agy", "acp"]);
+        assert_eq!(
+            call(Taking::Headless, Some(Auth::Key), Some("id")),
+            [
+                "/usr/local/bin/agy",
+                "--mode",
+                "accept-edits",
+                "--sandbox",
+                "--settings",
+                "/etc/antigravity-settings.json",
+                "--continue",
+                "-p",
+            ]
+        );
+        assert_eq!(
+            call(Taking::Session, None, None),
+            ["/usr/local/bin/agy", "acp"]
+        );
     }
 }

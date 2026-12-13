@@ -2,9 +2,9 @@
 //! `ap run` in a terminal of its own, and the fake upstream, which stands in
 //! for a harness's model.
 
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "the tests that use them need Linux")
+#![allow(
+    dead_code,
+    reason = "each integration test uses a subset of the shared helpers"
 )]
 
 use std::fs::{self, File};
@@ -165,15 +165,18 @@ pub struct Interactive {
     /// terminal.
     stop_reading: Option<PipeWriter>,
     reader: Option<thread::JoinHandle<()>>,
-    /// Both sides, kept open until the run is killed.
-    _terminal: (File, File),
+    /// The controller side of the terminal, kept open to send input until the
+    /// run is killed.
+    controller: File,
+    /// The guest side of the terminal, kept open until the run is killed.
+    _terminal: File,
 }
 
 impl Interactive {
     /// Starts `command`, an `ap run`, in a terminal.
     pub fn start(mut command: Command) -> Interactive {
         let size = Size {
-            rows: 40,
+            rows: 48,
             columns: 120,
         };
         let (controller, terminal) = open_terminal(size).unwrap();
@@ -204,8 +207,15 @@ impl Interactive {
             shown,
             stop_reading: Some(stop_reading),
             reader: Some(reader),
-            _terminal: (controller, terminal),
+            controller,
+            _terminal: terminal,
         }
+    }
+
+    /// Writes `bytes` to the terminal's input, as if you typed them.
+    pub fn send(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        self.controller.write_all(bytes).unwrap();
     }
 
     /// Everything the terminal has shown, escape sequences included.
@@ -405,4 +415,54 @@ pub fn requests(upstream: &Path) -> Vec<String> {
     (requests.flatten())
         .filter_map(|request| fs::read_to_string(request.path()).ok())
         .collect()
+}
+
+/// Removes the requests that the fake upstream in `upstream` kept.
+pub fn forget_requests(upstream: &Path) {
+    for request in fs::read_dir(upstream.join("requests")).unwrap() {
+        fs::remove_file(request.unwrap().path()).unwrap();
+    }
+}
+
+/// Strips ANSI escape sequences from `screen`, replacing control sequences
+/// with spaces so table columns stay readable.
+pub fn plain_text(screen: &str) -> String {
+    let mut text = String::new();
+    let mut chars = screen.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                Some(' '..='/') => {
+                    for next in chars.by_ref() {
+                        if !(' '..='/').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some('[') => {
+                    text.push(' ');
+                    for next in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            c if c.is_control() && c != '\n' => text.push(' '),
+            c => text.push(c),
+        }
+    }
+    text
 }

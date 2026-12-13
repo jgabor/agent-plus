@@ -801,6 +801,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     if let Some(warning) = effort_warning(&instructions, &lock) {
         warn(&[warning])?;
     }
+    if let Some(warning) = mode_warning(&instructions, &lock) {
+        warn(&[warning])?;
+    }
 
     // A changed lock plans the layers again, with the harness it locks, and
     // so does a plan that left out a remote `SKILL` that only now is in the
@@ -2180,12 +2183,40 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let warning = match settings.agent.harness {
         Harness::Claude => ap::adapter::claude::effort(&locked.version, effort).1,
         Harness::Codex => ap::adapter::codex::effort(&locked.version, effort).1,
-        Harness::Antigravity => None,
+        Harness::Antigravity => ap::adapter::antigravity::effort(&locked.version, effort).1,
     };
     let line = instructions
         .iter()
         .find(|instruction| instruction.name == "EFFORT")?
         .line;
+    Some(Error {
+        line,
+        message: warning?,
+    })
+}
+
+/// The warning for a `MODE` that the locked harness doesn't support with the
+/// agent's `AUTH` method, on the line of `MODE` or else `AUTH`. The lock is
+/// settled, so it locks the harness that `AGENT` names.
+fn mode_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
+    let settings = Settings::read(instructions).ok()?;
+    let secrets = Secrets::read(instructions).ok()?;
+    let locked = lock.harness.as_ref()?;
+    let warning = match settings.agent.harness {
+        Harness::Antigravity => {
+            ap::adapter::antigravity::mode(&locked.version, settings.mode, secrets.auth).1
+        }
+        Harness::Claude | Harness::Codex => None,
+    };
+    let line = instructions
+        .iter()
+        .find(|instruction| instruction.name == "MODE")
+        .or_else(|| {
+            instructions
+                .iter()
+                .find(|instruction| instruction.name == "AUTH")
+        })
+        .map_or_else(|| agent_line(instructions), |instruction| instruction.line);
     Some(Error {
         line,
         message: warning?,
@@ -3435,5 +3466,41 @@ SKILL skillful/codex-nested@main
             "{:?}",
             all.findings
         );
+    }
+
+    #[test]
+    fn antigravity_auto_with_auth_key_warns_at_build_time() {
+        let lock = Lock {
+            harness: Some(Locked {
+                harness: Harness::Antigravity,
+                version: "1.5.30".to_owned(),
+                sha256: "0".repeat(64),
+                code_mode_host: Companion::Unpublished,
+                bwrap: Companion::Unpublished,
+            }),
+            ..Lock::default()
+        };
+        let explicit = agentfile::parse("AGENT antigravity:1.5.30\nMODE auto\nAUTH key\n").unwrap();
+        let warning = mode_warning(&explicit, &lock).expect("expected fallback warning");
+        assert_eq!(warning.line, 2);
+        assert!(
+            warning.message.contains("`MODE auto`") && warning.message.contains("`AUTH key`"),
+            "{warning:?}"
+        );
+
+        // Without a MODE line, MODE defaults to auto, so the warning lands on AUTH.
+        let implicit = agentfile::parse("AGENT antigravity:1.5.30\nAUTH key\n").unwrap();
+        let warning = mode_warning(&implicit, &lock).expect("expected fallback warning");
+        assert_eq!(warning.line, 2);
+
+        // Other modes and other AUTH methods produce no warning.
+        for source in [
+            "AGENT antigravity:1.5.30\nMODE edit\nAUTH key\n",
+            "AGENT antigravity:1.5.30\nMODE auto\nAUTH login\n",
+            "AGENT antigravity:1.5.30\nMODE auto\n",
+        ] {
+            let parsed = agentfile::parse(source).unwrap();
+            assert_eq!(mode_warning(&parsed, &lock), None, "{source}");
+        }
     }
 }

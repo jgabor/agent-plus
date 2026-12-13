@@ -1,0 +1,13 @@
+{
+  "agentMode": "",
+  "allowNonWorkspaceAccess": false,
+  "enableTerminalSandbox": true,
+  "permissions": {
+    "allow": [],
+    "ask": [],
+    "deny": [
+      "write_file(*)"
+    ]
+  },
+  "toolPermission": "proceed-in-sandbox"
+}

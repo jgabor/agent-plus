@@ -2,13 +2,22 @@
 //!
 //! Its files are the global instructions from `SYSTEM`, and the user settings
 //! that mark onboarding complete, trust the run's working directory, and pick
-//! the Gemini API provider under `AUTH key`. Its environment turns automatic
+//! the Gemini API provider under `AUTH key`. At every interactive or headless
+//! run's start, it also writes [`MODE_SETTINGS`] and passes it with
+//! `--settings`, together with `--model`, `--effort`, `--mode`, `--sandbox`,
+//! `--dangerously-skip-permissions`, and `--add-dir`, so an earlier run or a
+//! project file can't keep another mode. Its environment turns automatic
 //! updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity
 //! 1.5.30 still spawns its background updater when the variable is `"1"`.
+//!
+//! Antigravity 1.5.30 accepts all five `EFFORT` levels (`low` to `max`) on
+//! `--effort`, and refuses `--mode auto` with a Gemini API key (`AUTH key`),
+//! so the adapter falls back to `edit`'s settings with a build warning.
 
+use agentfile::{Auth, Effort, Mode};
 use extensions::json::{self, Layout, Value};
 
-use super::Taking;
+use super::effort_name;
 
 /// The executable inside `agy_cli_linux_x64.tar.gz`.
 pub const ARCHIVE_MEMBER: &str = "antigravity";
@@ -23,6 +32,10 @@ pub const CONFIG_DIR: &str = "/home/agent/.gemini";
 /// The user settings, where Antigravity 1.5.30 reads `modelProvider`,
 /// `onboardingComplete`, and `trustedWorkspaces`.
 pub const SETTINGS: &str = "/home/agent/.gemini/antigravity-cli/settings.json";
+/// The per-run mode and permission settings passed with `--settings`. It lives
+/// in `/etc` (which exists in every OS tier and `ADD` can't touch) so a
+/// persisted home or project file can't keep another mode.
+pub const MODE_SETTINGS: &str = "/etc/antigravity-settings.json";
 /// Where Antigravity reads user skills.
 pub const SKILLS: &str = "/home/agent/.gemini/config/skills";
 /// Where Antigravity reads user MCP servers.
@@ -143,13 +156,173 @@ pub fn added(state: &[u8], run: &[u8], directory: &str) -> Option<Vec<u8>> {
     changed.then(|| format!("{}{after}", json::text(&state, Layout::Indented)).into_bytes())
 }
 
-/// The arguments after `agy` for how it is `taking` its prompts.
-pub fn arguments(taking: Taking) -> Vec<String> {
-    match taking {
-        Taking::Interactive => Vec::new(),
-        Taking::Headless => vec!["-p".to_owned()],
-        Taking::Session => vec!["acp".to_owned()],
+/// The effective `MODE` for this version of Antigravity and `auth`, and a
+/// build warning when `MODE auto` falls back to `edit`'s settings because
+/// Antigravity refuses `auto` with `AUTH key`.
+pub fn mode(version_text: &str, mode: Mode, auth: Option<Auth>) -> (Mode, Option<String>) {
+    if mode == Mode::Auto && auth == Some(Auth::Key) {
+        let warning = format!(
+            "Antigravity {version_text} doesn't support `MODE auto` with `AUTH key`, so it uses \
+             `edit`'s settings"
+        );
+        return (Mode::Edit, Some(warning));
     }
+    (mode, None)
+}
+
+/// The level this version of Antigravity gets for `effort`, and a warning
+/// when that isn't the level asked for. Antigravity 1.5.30 accepts all five
+/// `EFFORT` levels (`low`, `medium`, `high`, `xhigh`, `max`).
+pub fn effort(_version_text: &str, effort: Effort) -> (&'static str, Option<String>) {
+    (effort_name(effort), None)
+}
+
+/// What [`MODE_SETTINGS`] holds for an interactive or headless run starting in
+/// `directory` with `workspace` directories from [`super::workspace`], from
+/// SPEC.md's `MODE` table. Every key is set explicitly so neither a persisted
+/// user `settings.json` nor a project `.agents/settings.json` can keep another
+/// mode or permission rule.
+///
+/// For `auto` (when not falling back to `edit`), Antigravity applies its own
+/// sandbox and reviewer per turn while `agentMode` is `"auto"`, and only
+/// `toolPermission: "strict"` overrides Auto mode; setting
+/// `enableTerminalSandbox: false` and `toolPermission: "request-review"` keeps
+/// Antigravity's defaults so a runtime refusal of `auto` behaves like `ask`.
+pub fn mode_settings(
+    version_text: &str,
+    mode: Mode,
+    auth: Option<Auth>,
+    directory: &str,
+    workspace: &[&str],
+) -> Vec<u8> {
+    let (effective, _) = self::mode(version_text, mode, auth);
+    let agent_mode = match effective {
+        Mode::Read | Mode::Ask | Mode::Full => "",
+        Mode::Edit => "accept-edits",
+        Mode::Auto => "auto",
+    };
+    let sandbox = matches!(effective, Mode::Read | Mode::Edit);
+    let tool_permission = match effective {
+        Mode::Read | Mode::Edit => "proceed-in-sandbox",
+        Mode::Ask | Mode::Auto | Mode::Full => "request-review",
+    };
+    let allow = match effective {
+        Mode::Edit => {
+            let mut dirs = Vec::new();
+            for dir in std::iter::once(directory).chain(workspace.iter().copied()) {
+                let norm = normalized(dir);
+                if !dirs.contains(&norm) {
+                    dirs.push(norm);
+                }
+            }
+            dirs.into_iter()
+                .map(|dir| Value::String(format!("write_file({dir})")))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let deny = match effective {
+        Mode::Read => vec![Value::String("write_file(*)".to_owned())],
+        _ => Vec::new(),
+    };
+    let permissions = Value::Object(vec![
+        ("allow".to_owned(), Value::Array(allow)),
+        ("ask".to_owned(), Value::Array(Vec::new())),
+        ("deny".to_owned(), Value::Array(deny)),
+    ]);
+    let state = Value::Object(vec![
+        ("agentMode".to_owned(), Value::String(agent_mode.to_owned())),
+        ("allowNonWorkspaceAccess".to_owned(), Value::Bool(false)),
+        ("enableTerminalSandbox".to_owned(), Value::Bool(sandbox)),
+        ("permissions".to_owned(), permissions),
+        (
+            "toolPermission".to_owned(),
+            Value::String(tool_permission.to_owned()),
+        ),
+    ]);
+    format!("{}\n", json::text(&state, Layout::Indented)).into_bytes()
+}
+
+/// [`MODE_SETTINGS`] when `directory` resolves through a symlink in the guest:
+/// in `edit` mode (`agentMode == "accept-edits"`), adds
+/// `write_file(<normalized>)` to `permissions.allow` if not already present,
+/// or returns `None` when nothing changed.
+pub fn mode_settings_added(contents: &[u8], directory: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(contents).ok()?;
+    let mut state = json::parse(text)?;
+    let after = &text[text.trim_ascii_end().len()..];
+    if state.get("agentMode").and_then(Value::as_str) != Some("accept-edits") {
+        return None;
+    }
+    let Value::Object(members) = &mut state else {
+        return None;
+    };
+    let Value::Object(permissions) =
+        super::json_member(members, "permissions", Value::Object(Vec::new()))
+    else {
+        return None;
+    };
+    let Value::Array(allow) = super::json_member(permissions, "allow", Value::Array(Vec::new()))
+    else {
+        return None;
+    };
+    let rule = Value::String(format!("write_file({})", normalized(directory)));
+    if allow.contains(&rule) {
+        return None;
+    }
+    allow.push(rule);
+    Some(format!("{}{after}", json::text(&state, Layout::Indented)).into_bytes())
+}
+
+/// The arguments after `agy` for an interactive or headless run: `--model`,
+/// `--effort`, the mode's flags, and `--settings` pointing at
+/// [`MODE_SETTINGS`]. `model` is passed unchanged. Without a model or an
+/// effort, Antigravity uses its own default.
+pub fn arguments(
+    version_text: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+    auth: Option<Auth>,
+) -> Vec<String> {
+    let mut arguments = Vec::new();
+    if let Some(model) = model {
+        arguments.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(effort) = effort {
+        let (level, _) = self::effort(version_text, effort);
+        arguments.extend(["--effort".to_owned(), level.to_owned()]);
+    }
+    let (effective, _) = self::mode(version_text, mode, auth);
+    match effective {
+        Mode::Read => arguments.push("--sandbox".to_owned()),
+        Mode::Ask => {}
+        Mode::Edit => {
+            arguments.extend([
+                "--mode".to_owned(),
+                "accept-edits".to_owned(),
+                "--sandbox".to_owned(),
+            ]);
+        }
+        Mode::Auto => arguments.extend(["--mode".to_owned(), "auto".to_owned()]),
+        Mode::Full => arguments.push("--dangerously-skip-permissions".to_owned()),
+    }
+    arguments.extend(["--settings".to_owned(), MODE_SETTINGS.to_owned()]);
+    arguments
+}
+
+/// The arguments after `agy` for a session (`agy acp`).
+pub fn session_arguments() -> Vec<String> {
+    vec!["acp".to_owned()]
+}
+
+/// The arguments that add `directories`, from [`super::workspace`], to the
+/// workspace: `--add-dir` before each.
+pub fn workspace(directories: &[&str]) -> Vec<String> {
+    directories
+        .iter()
+        .flat_map(|directory| ["--add-dir".to_owned(), (*directory).to_owned()])
+        .collect()
 }
 
 /// `directory` as an absolute normalized path, with `.` and `..` resolved and

@@ -1,0 +1,14 @@
+{
+  "agentMode": "accept-edits",
+  "allowNonWorkspaceAccess": false,
+  "enableTerminalSandbox": true,
+  "permissions": {
+    "allow": [
+      "write_file(/home/agent/work)",
+      "write_file(/srv/extra)"
+    ],
+    "ask": [],
+    "deny": []
+  },
+  "toolPermission": "proceed-in-sandbox"
+}

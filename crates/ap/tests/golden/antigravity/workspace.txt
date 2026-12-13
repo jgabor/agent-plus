@@ -1,0 +1,2 @@
+directories: ["/home/agent/project", "/srv/data", "/home/agent/git/repo"]
+arguments: ["--add-dir", "/home/agent/project", "--add-dir", "/srv/data", "--add-dir", "/home/agent/git/repo"]

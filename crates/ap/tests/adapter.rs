@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
-use ap::adapter::{Taking, antigravity, claude, codex};
+use ap::adapter::{antigravity, claude, codex};
 
 const EFFORTS: [Effort; 5] = [
     Effort::Low,
@@ -2543,9 +2543,11 @@ fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
 #[test]
 fn antigravity_interactive_and_resumed_start_match_golden() {
     let interactive = format!(
-        "binary: {}\ninteractive: {:?}\nenv: {:?}\n",
+        "binary: {}\ninteractive: {:?}\nheadless: {:?}\nsession: {:?}\nenv: {:?}\n",
         antigravity::BINARY,
-        antigravity::arguments(Taking::Interactive),
+        antigravity::arguments("1.5.30", None, None, Mode::Auto, None),
+        antigravity::arguments("1.5.30", None, None, Mode::Edit, Some(Auth::Key)),
+        antigravity::session_arguments(),
         antigravity::environment(),
     );
     golden_in("antigravity", "interactive.txt", interactive.as_bytes());
@@ -2557,4 +2559,201 @@ fn antigravity_interactive_and_resumed_start_match_golden() {
         )
     );
     golden_in("antigravity", "resume.txt", resume.as_bytes());
+}
+
+// spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.
+// spec(MODEL): Without `MODEL`, the harness uses its default model.
+// spec(EFFORT): Without `EFFORT`, the harness uses its default effort.
+#[test]
+fn antigravity_model_passes_unchanged() {
+    let mut lines = String::new();
+    for model in [
+        None,
+        Some("gemini-3.8-flash-low"),
+        Some("gemini-4-neon"),
+        Some("-weird name"),
+    ] {
+        let arguments = antigravity::arguments("1.5.30", model, None, Mode::Auto, None);
+        lines.push_str(&format!("{model:?}: {arguments:?}\n"));
+    }
+    golden_in("antigravity", "model.txt", lines.as_bytes());
+}
+
+// spec(EFFORT): The adapter maps the level to the harness's own setting.
+// spec(EFFORT): Except under OpenCode, `EFFORT` works with or without `MODEL`.
+#[test]
+fn antigravity_effort_works_with_or_without_model() {
+    let mut lines = String::new();
+    for model in [None, Some("gemini-4-neon")] {
+        for effort in EFFORTS {
+            let (level, warning) = antigravity::effort("1.5.30", effort);
+            assert_eq!(warning, None);
+            let arguments = antigravity::arguments("1.5.30", model, Some(effort), Mode::Auto, None);
+            lines.push_str(&format!(
+                "{model:?} {}: {level} {arguments:?}\n",
+                effort_name(effort),
+            ));
+        }
+    }
+    golden_in("antigravity", "effort.txt", lines.as_bytes());
+}
+
+// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE): Except under OpenCode, the adapter sets the mode on the harness's command line, with flags, Codex's `-c` overrides, or a settings file it writes, or with `session/set_mode` in an Antigravity session, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+#[test]
+fn antigravity_modes_settings_and_auto_fallback_match_golden() {
+    let mut lines = String::new();
+    for auth in [None, Some(Auth::Login), Some(Auth::Key)] {
+        for mode in MODES {
+            let (effective, warning) = antigravity::mode("1.5.30", mode, auth);
+            let arguments =
+                antigravity::arguments("1.5.30", Some("gemini-3.8-flash-low"), None, mode, auth);
+            lines.push_str(&format!(
+                "{auth:?} {}: {} {arguments:?}{}\n",
+                mode_name(mode),
+                mode_name(effective),
+                warning.map_or(String::new(), |w| format!(", warning: {w}"))
+            ));
+        }
+    }
+    golden_in("antigravity", "mode.txt", lines.as_bytes());
+
+    let dirs = ["/home/agent/work", "/srv/extra"];
+    for (name, mode, auth) in [
+        ("mode-read.json", Mode::Read, None),
+        ("mode-ask.json", Mode::Ask, None),
+        ("mode-edit.json", Mode::Edit, None),
+        ("mode-auto.json", Mode::Auto, None),
+        ("mode-auto-key.json", Mode::Auto, Some(Auth::Key)),
+        ("mode-full.json", Mode::Full, None),
+    ] {
+        let rendered = antigravity::mode_settings("1.5.30", mode, auth, "/home/agent/work", &dirs);
+        golden_in("antigravity", name, &rendered);
+    }
+
+    // Resolving a symlinked working directory adds its real path to edit mode's allow list.
+    let edit_settings =
+        antigravity::mode_settings("1.5.30", Mode::Edit, None, "/home/agent/work", &dirs);
+    let path = antigravity::MODE_SETTINGS.as_bytes();
+    let added =
+        ap::adapter::resolved_file(path, &edit_settings, &edit_settings, b"/home/agent/real")
+            .expect("resolved path should be added in edit mode");
+    let added_text = String::from_utf8(added.clone()).unwrap();
+    assert!(
+        added_text.contains("\"write_file(/home/agent/real)\""),
+        "{added_text}"
+    );
+    assert_eq!(
+        ap::adapter::resolved_file(path, &edit_settings, &added, b"/home/agent/real"),
+        None
+    );
+    let read_settings =
+        antigravity::mode_settings("1.5.30", Mode::Read, None, "/home/agent/work", &dirs);
+    assert_eq!(
+        ap::adapter::resolved_file(path, &read_settings, &read_settings, b"/home/agent/real"),
+        None
+    );
+}
+
+// spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
+// spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+#[test]
+fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
+    let shares = [
+        ("/home/agent/project", true),
+        ("/srv/data/file.txt", false),
+        ("/home/agent/note.txt", false),
+        ("/home/agent/git/repo", true),
+    ];
+    let directories = ap::adapter::workspace(shares);
+    let arguments = antigravity::workspace(&directories);
+    let text = format!("directories: {directories:?}\narguments: {arguments:?}\n");
+    golden_in("antigravity", "workspace.txt", text.as_bytes());
+}
+
+// spec(EFFORT): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(MODE): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
+// spec(MODE): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
+// spec(Run): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
+#[test]
+fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbox_and_project_hooks_to_agy()
+ {
+    // Real Antigravity proves each runtime behavior in T2. This checks the
+    // adapter's part: model and effort pass through unchanged, non-full modes
+    // keep approvals and sandbox settings instead of skipping permissions, and
+    // neither settings file disables project hooks or project MCP servers.
+    let (level, warning) = antigravity::effort("1.5.30", Effort::Low);
+    assert_eq!((level, warning), ("low", None));
+    let conflict = antigravity::arguments(
+        "1.5.30",
+        Some("gemini-3.8-flash-medium"),
+        Some(Effort::Low),
+        Mode::Full,
+        Some(Auth::Key),
+    );
+    assert!(
+        conflict
+            .windows(2)
+            .any(|pair| pair == ["--model", "gemini-3.8-flash-medium"])
+            && conflict.windows(2).any(|pair| pair == ["--effort", "low"]),
+        "{conflict:?}"
+    );
+
+    let dirs = ["/home/agent/work"];
+    for auth in [None, Some(Auth::Login), Some(Auth::Key)] {
+        for mode in [Mode::Read, Mode::Ask, Mode::Edit, Mode::Auto] {
+            let args = antigravity::arguments("1.5.30", None, None, mode, auth);
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions"),
+                "{auth:?} {mode:?}: {args:?}"
+            );
+            let settings = String::from_utf8(antigravity::mode_settings(
+                "1.5.30",
+                mode,
+                auth,
+                "/home/agent/work",
+                &dirs,
+            ))
+            .unwrap();
+            assert!(
+                settings.contains("\"toolPermission\": \"request-review\"")
+                    || settings.contains("\"toolPermission\": \"proceed-in-sandbox\""),
+                "{auth:?} {mode:?}: {settings}"
+            );
+            assert!(
+                !settings.contains("hooks") && !settings.contains("mcp"),
+                "{auth:?} {mode:?}: {settings}"
+            );
+            let uses_explicit_sandbox = matches!(mode, Mode::Read | Mode::Edit)
+                || (mode == Mode::Auto && auth == Some(Auth::Key));
+            if uses_explicit_sandbox {
+                assert!(
+                    args.iter().any(|arg| arg == "--sandbox"),
+                    "{auth:?} {mode:?}: {args:?}"
+                );
+                assert!(
+                    settings.contains("\"enableTerminalSandbox\": true"),
+                    "{auth:?} {mode:?}: {settings}"
+                );
+            } else if mode == Mode::Auto {
+                assert!(
+                    args.windows(2).any(|pair| pair == ["--mode", "auto"]),
+                    "{auth:?} {mode:?}: {args:?}"
+                );
+            }
+        }
+    }
+
+    let user_settings =
+        String::from_utf8(antigravity::settings("/home/agent/work", false)).unwrap();
+    assert!(
+        !user_settings.contains("hooks") && !user_settings.contains("mcp"),
+        "{user_settings}"
+    );
 }

@@ -1,0 +1,11 @@
+{
+  "agentMode": "",
+  "allowNonWorkspaceAccess": false,
+  "enableTerminalSandbox": false,
+  "permissions": {
+    "allow": [],
+    "ask": [],
+    "deny": []
+  },
+  "toolPermission": "request-review"
+}

@@ -8,6 +8,7 @@ use crate::workspace::{self, Package};
 use crate::{Problem, limit};
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::Peekable;
@@ -20,15 +21,21 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
 
-/// How many parts of the tests run at once. On 16 CPUs shared with other
-/// runs, four packages at a time took a run of every package but t2 270 to
-/// 280 seconds, because one package ran its programs one after another. Six
-/// parts at a time took it 170 to 210, bound by the CPUs.
+/// How many parts of the tests run at once on a host with at least
+/// `TUNED_CPUS` CPUs. On 16 CPUs shared with other runs, four packages at a
+/// time took a run of every package but t2 270 to 280 seconds, because one
+/// package ran its programs one after another. Six parts at a time took it
+/// 170 to 210, bound by the CPUs.
 const AT_ONCE: usize = 6;
-/// Replaces `AT_ONCE`, so that a test can run fewer.
+/// The CPU count `AT_ONCE` was tuned for. Smaller hosts run fewer parts at
+/// once and fewer tests per part so they don't oversubscribe.
+const TUNED_CPUS: usize = 16;
+/// Replaces the default parts at once, so that a test or caller can set its
+/// own.
 const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// How many tests libtest runs at once in a test program. A run sets it for
-/// each job, so that it knows when each test starts.
+/// each job, so that it knows when each test starts, and scales it on small
+/// hosts so active tests stay within the available CPUs.
 const THREADS: &str = "RUST_TEST_THREADS";
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
@@ -336,16 +343,47 @@ fn assign(programs: &[(String, f64)], blocks: Vec<Option<Tests>>) -> Vec<Option<
     assigned
 }
 
+/// How many parts of the tests run at once for `cpus` available CPUs: scaled
+/// from `AT_ONCE` at `TUNED_CPUS`, and at least 2 on 2 or more CPUs so two
+/// test programs still run side by side.
+fn default_at_once(cpus: Option<usize>) -> usize {
+    let Some(cpus) = cpus else {
+        return 1;
+    };
+    let scaled = (cpus.saturating_mul(AT_ONCE) / TUNED_CPUS).clamp(1, AT_ONCE);
+    scaled.max(cpus.min(2))
+}
+
+/// How many tests libtest runs at once in each part when `THREADS` isn't set.
+/// Hosts with at least `TUNED_CPUS` CPUs keep libtest's `cpus` default so
+/// large test suites keep their 16-CPU throughput; smaller hosts split `cpus`
+/// across `at_once` so active tests stay within `cpus`.
+fn default_threads(cpus: usize, at_once: usize) -> usize {
+    if cpus >= TUNED_CPUS {
+        cpus
+    } else {
+        (cpus / at_once.max(1)).max(1)
+    }
+}
+
+/// Resolves `(at_once, threads)` for a run from `cpus`, honoring
+/// `AT_ONCE_OVERRIDE` and `THREADS`.
+fn concurrency(cpus: Option<usize>) -> Result<(usize, Option<usize>), Problem> {
+    let at_once = lock::count(AT_ONCE_OVERRIDE, default_at_once(cpus))?;
+    let threads = threads(cpus, at_once, env::var_os(THREADS).as_deref());
+    Ok((at_once, threads))
+}
+
 /// How many tests libtest runs at once in each program: what `THREADS` says,
-/// or else as many as this process may run at once, as libtest would choose.
-fn threads() -> Option<usize> {
-    match env::var_os(THREADS) {
+/// or else `default_threads(cpus, at_once)`.
+fn threads(cpus: Option<usize>, at_once: usize, override_value: Option<&OsStr>) -> Option<usize> {
+    match override_value {
         Some(value) => value
             .to_str()?
             .parse::<NonZero<usize>>()
             .ok()
             .map(NonZero::get),
-        None => thread::available_parallelism().ok().map(NonZero::get),
+        None => cpus.map(|cpus| default_threads(cpus, at_once)),
     }
 }
 
@@ -394,11 +432,12 @@ struct Job<'a> {
     selects: &'a [String],
 }
 
-/// Builds each package's tests, one package after another, and then runs
-/// the parts of their tests, up to `AT_ONCE` at a time. Each is a `cargo
-/// test --package` of its own, so that no package is built with another's
-/// features. Says whether they all passed. A part that fails leaves the others
-/// to finish, and a package that doesn't build runs no part.
+/// Builds each package's tests, one package after another, and then runs the
+/// parts of their tests, up to `at_once` at a time (scaled to the available
+/// CPUs, up to `AT_ONCE`). Each is a `cargo test --package` of its own, so
+/// that no package is built with another's features. Says whether they all
+/// passed. A part that fails leaves the others to finish, and a package that
+/// doesn't build runs no part.
 ///
 /// Before each `cargo test`, waiting work goes first, as `Hold::between`
 /// says. It can let go of the place and the activity lock, which every part
@@ -415,8 +454,8 @@ fn run_packages(
             "a run of the tests needs a place. Take its hold with `lock::testing`".to_string(),
         ));
     }
-    let at_once = lock::count(AT_ONCE_OVERRIDE, AT_ONCE)?;
-    let threads = threads();
+    let cpus = thread::available_parallelism().ok().map(NonZero::get);
+    let (at_once, threads) = concurrency(cpus)?;
     let build = [BUILD.to_string()];
     let mut passed = true;
     let mut jobs = Vec::new();
@@ -698,9 +737,10 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, Outcome, Program, Tests, UNDER_UMASK, assign, function_of, parse_result, program_of,
-        show,
+        AT_ONCE_OVERRIDE, Clock, Outcome, Program, THREADS, TUNED_CPUS, Tests, UNDER_UMASK, assign,
+        concurrency, default_at_once, function_of, parse_result, program_of, show, threads,
     };
+    use std::env;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -960,5 +1000,150 @@ mod tests {
     #[test]
     fn a_test_whose_program_died_has_no_result() {
         assert_eq!(parse_result("test a ... \n"), None);
+    }
+
+    const CONCURRENCY_CHILD: &str = "XTASK_TESTRUN_CONCURRENCY_CHILD";
+
+    fn run_concurrency_child(
+        env_vars: &[(&str, Option<&str>)],
+    ) -> Result<(usize, Option<usize>), String> {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "testrun::tests::concurrency_respects_environment_overrides",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CONCURRENCY_CHILD, "1");
+        for (name, value) in env_vars {
+            match value {
+                Some(value) => {
+                    command.env(name, value);
+                }
+                None => {
+                    command.env_remove(name);
+                }
+            }
+        }
+        let output = command.output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "child failed: {err}");
+        if let Some(problem) = err.lines().find_map(|line| line.strip_prefix("error=")) {
+            return Err(problem.to_string());
+        }
+        let line = err
+            .lines()
+            .find_map(|line| line.strip_prefix("concurrency="))
+            .unwrap_or_else(|| panic!("missing concurrency line in {err}"));
+        let (at_once, threads) = line.split_once(',').unwrap();
+        let threads = match threads {
+            "none" => None,
+            value => Some(value.parse().unwrap()),
+        };
+        Ok((at_once.parse().unwrap(), threads))
+    }
+
+    #[test]
+    fn concurrency_scales_for_low_and_high_cpu_counts() {
+        for (cpus, expected_at_once, expected_threads) in [
+            (Some(1), 1, Some(1)),
+            (Some(2), 2, Some(1)),
+            (Some(4), 2, Some(2)),
+            (Some(8), 3, Some(2)),
+            (Some(12), 4, Some(3)),
+            (Some(16), 6, Some(16)),
+            (Some(32), 6, Some(32)),
+            (None, 1, None),
+        ] {
+            let at_once = default_at_once(cpus);
+            let test_threads = threads(cpus, at_once, None);
+            assert_eq!(
+                (at_once, test_threads),
+                (expected_at_once, expected_threads),
+                "cpus={cpus:?}"
+            );
+            if let (Some(cpus), Some(test_threads)) = (cpus, test_threads)
+                && cpus < TUNED_CPUS
+            {
+                assert!(
+                    at_once * test_threads <= cpus,
+                    "cpus={cpus}: {at_once} * {test_threads} oversubscribes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn concurrency_respects_environment_overrides() {
+        if env::var_os(CONCURRENCY_CHILD).is_some() {
+            let cpus = env::var("XTASK_TESTRUN_CPUS")
+                .ok()
+                .and_then(|value| value.parse().ok());
+            match concurrency(cpus) {
+                Ok((at_once, threads)) => {
+                    let threads = threads.map_or_else(|| "none".to_string(), |n| n.to_string());
+                    eprintln!("concurrency={at_once},{threads}");
+                }
+                Err(problem) => eprintln!("error={}", problem.0),
+            }
+            return;
+        }
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("4")),
+                (AT_ONCE_OVERRIDE, Some("5")),
+                (THREADS, None),
+            ]),
+            Ok((5, Some(1)))
+        );
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("4")),
+                (AT_ONCE_OVERRIDE, Some("1")),
+                (THREADS, None),
+            ]),
+            Ok((1, Some(4)))
+        );
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("4")),
+                (AT_ONCE_OVERRIDE, None),
+                (THREADS, Some("7")),
+            ]),
+            Ok((2, Some(7)))
+        );
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("4")),
+                (AT_ONCE_OVERRIDE, Some("3")),
+                (THREADS, Some("5")),
+            ]),
+            Ok((3, Some(5)))
+        );
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("16")),
+                (AT_ONCE_OVERRIDE, Some("2")),
+                (THREADS, Some("3")),
+            ]),
+            Ok((2, Some(3)))
+        );
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("4")),
+                (AT_ONCE_OVERRIDE, None),
+                (THREADS, Some("0")),
+            ]),
+            Ok((2, None))
+        );
+        assert_eq!(
+            run_concurrency_child(&[
+                ("XTASK_TESTRUN_CPUS", Some("4")),
+                (AT_ONCE_OVERRIDE, Some("0")),
+                (THREADS, None),
+            ]),
+            Err(format!("{AT_ONCE_OVERRIDE} must be a number above 0"))
+        );
     }
 }

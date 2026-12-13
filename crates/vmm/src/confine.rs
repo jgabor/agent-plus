@@ -1584,10 +1584,9 @@ mod tests {
 
             let ready = b'c';
             // SAFETY: `ready` outlives the 1-byte write to fd 0.
-            assert_eq!(
-                unsafe { syscall(WRITE as c_long, 0 as c_long, &raw const ready, 1 as c_long) },
-                1
-            );
+            let written =
+                unsafe { syscall(WRITE as c_long, 0 as c_long, &raw const ready, 1 as c_long) };
+            assert_eq!(written, 1);
             let mut byte = 0u8;
             if use_recvmsg {
                 #[repr(C)]

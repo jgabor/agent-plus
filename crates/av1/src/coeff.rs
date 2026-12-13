@@ -1,7 +1,7 @@
 //! AV1 §5.11.39 transform coefficient coding (`coeffs()`) and §8.3.2 context
 //! derivation for 2D `DCT_DCT` (and lossless 4x4 WHT) transforms.
 
-use crate::cdf::KeyframeCdfs;
+use crate::cdf::FrameCdfs;
 use crate::range::RangeEncoder;
 use crate::tables::{
     DEFAULT_SCAN_4X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, NZ_MAP_CTX_OFFSET_4X4,
@@ -120,9 +120,10 @@ fn write_golomb(enc: &mut RangeEncoder, val: u32) {
 )]
 pub(crate) fn write_txb(
     enc: &mut RangeEncoder,
-    cdfs: &mut KeyframeCdfs,
+    cdfs: &mut FrameCdfs,
     tx: TxSize,
     plane: PlaneType,
+    is_inter: bool,
     y_mode: usize,
     lossless: bool,
     tx_fills_block: bool,
@@ -141,13 +142,19 @@ pub(crate) fn write_txb(
     }
     enc.encode_bool(false, &mut cdfs.txb_skip[sz_ctx][skip_ctx]);
 
-    // Luma non-lossless blocks code `tx_type` (`DCT_DCT` in `TxSet::Dtt4Idtx`).
+    // Luma non-lossless blocks code `tx_type`:
+    // - Inter (`reduced_tx_set = 1`): `TxSet::DctIdtx` (0 = IDTX, 1 = DCT_DCT).
+    // - Intra (`reduced_tx_set = 1`): `TxSet::Dtt4Idtx` (1 = DCT_DCT).
     if plane == PlaneType::Luma && !lossless {
-        enc.encode_symbol(
-            DCT_DCT_SYM_IN_DTT4_IDTX,
-            &mut cdfs.intra_ext_tx[sz_ctx][y_mode],
-            5,
-        );
+        if is_inter {
+            enc.encode_bool(true, &mut cdfs.inter_ext_tx[sz_ctx]);
+        } else {
+            enc.encode_symbol(
+                DCT_DCT_SYM_IN_DTT4_IDTX,
+                &mut cdfs.intra_ext_tx[sz_ctx][y_mode],
+                5,
+            );
+        }
     }
 
     // Encode `eob_pt` and `eob_extra`.

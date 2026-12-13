@@ -814,17 +814,26 @@ pub fn workspace<'a>(shares: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<&
 mod tests {
     use super::*;
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ap-sessions-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn claude_line(id: &str, directory: &str) -> String {
+        format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{directory}\"}}\n")
+    }
+
     // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
     #[test]
     fn the_session_reader_follows_no_symlink_and_lists_a_bounded_history() {
-        let root = std::env::temp_dir().join(format!("ap-sessions-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = temp_dir("bounded");
         let directory = "/home/agent/project";
         let dir = root.join(claude::session_directory(directory));
         fs::create_dir_all(&dir).unwrap();
         let id = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
-        let line =
-            format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{directory}\"}}\n");
+        let line = claude_line(id, directory);
         // A link to a session elsewhere is no session here.
         let elsewhere = root.join("elsewhere.jsonl");
         fs::write(&elsewhere, &line).unwrap();
@@ -840,7 +849,8 @@ mod tests {
                 .unwrap(),
             id
         );
-        // Of more files than it reads, it reads those that changed last.
+        // Of up to SESSION_TRIES files, even the oldest is read; of more,
+        // only the SESSION_TRIES files that changed last are read.
         let changed = |path: &Path, seconds: u64| {
             let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
             File::options()
@@ -850,11 +860,18 @@ mod tests {
                 .set_modified(at)
                 .unwrap();
         };
-        for at in 0..SESSION_TRIES {
+        let add_other = |at: usize| {
             let other = dir.join(at.to_string());
             File::create(&other).unwrap();
             changed(&other, 2_000_000_000);
+        };
+        for at in 0..(SESSION_TRIES - 1) {
+            add_other(at);
         }
+        changed(&file, 1_000_000_000);
+        let latest = latest_within(claude, &root, directory, SESSION_TRIES).unwrap();
+        assert_eq!(latest.as_deref(), Some(id));
+        add_other(SESSION_TRIES - 1);
         let entries = SESSION_TRIES + 1;
         changed(&file, 2_000_000_001);
         let latest = latest_within(claude, &root, directory, entries).unwrap();
@@ -867,6 +884,99 @@ mod tests {
         // Past its bound, a history fails, and nothing in it is read.
         let error = latest_within(claude, &root, directory, SESSION_TRIES).unwrap_err();
         assert!(error.to_string().contains("too many"), "{error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn latest_within_keeps_exact_claude_limit_depth_bounds_and_dir_errors() {
+        let root = temp_dir("bounds");
+        let id = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
+        // Claude Code keeps a directory name of length SESSION_DIRECTORY whole.
+        let exact = format!("/{}", "a".repeat(claude::SESSION_DIRECTORY - 1));
+        let named = claude::session_directory(&exact);
+        assert_eq!(named.len(), claude::SESSION_DIRECTORY);
+        let dir = root.join(&named);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{id}.jsonl")), claude_line(id, &exact)).unwrap();
+        assert_eq!(
+            latest_within(Harness::Claude, &root, &exact, 10)
+                .unwrap()
+                .as_deref(),
+            Some(id)
+        );
+        // A directory read error other than NotFound is reported.
+        let not_a_dir = root.join("file");
+        File::create(&not_a_dir).unwrap();
+        let error = latest_within(Harness::Codex, &not_a_dir, "/home/agent", 10).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+        // Codex reads session files only at SESSION_DEPTH, ignoring files
+        // higher up and digit-named subdirectories deeper down.
+        let codex = root.join("codex");
+        let file_name = format!("rollout-2026-01-02T00-00-00-{id}.jsonl");
+        let codex_line = format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/home/agent\",\"source\":\"cli\"}}}}\n"
+        );
+        assert_eq!(
+            session(
+                Harness::Codex,
+                file_name.as_bytes(),
+                codex_line.as_bytes(),
+                "/home/agent",
+            )
+            .as_deref(),
+            Some(id)
+        );
+        let too_deep = codex.join("2026/01/02/03");
+        fs::create_dir_all(&too_deep).unwrap();
+        fs::write(codex.join(&file_name), &codex_line).unwrap();
+        fs::write(too_deep.join(&file_name), &codex_line).unwrap();
+        assert_eq!(
+            latest_within(Harness::Codex, &codex, "/home/agent", 10).unwrap(),
+            None
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn read_head_skips_missing_and_non_regular_files_and_reports_other_errors() {
+        let root = temp_dir("read-head");
+        let file = root.join("session.jsonl");
+        fs::write(&file, b"hello").unwrap();
+        let mut head = Vec::new();
+        assert!(read_head(&file, &mut head).unwrap());
+        assert_eq!(head, b"hello");
+
+        // A symlink isn't followed.
+        let link = root.join("link.jsonl");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        head.clear();
+        assert!(!read_head(&link, &mut head).unwrap());
+        assert!(head.is_empty());
+
+        // A missing path is skipped, as when a file disappears after listing.
+        head.clear();
+        assert!(!read_head(&root.join("missing.jsonl"), &mut head).unwrap());
+        assert!(head.is_empty());
+
+        // A non-regular file is skipped without waiting for a writer.
+        head.clear();
+        assert!(!read_head(&root, &mut head).unwrap());
+        assert!(head.is_empty());
+        let pipe = root.join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo {pipe:?}: {status}");
+        head.clear();
+        assert!(!read_head(&pipe, &mut head).unwrap());
+        assert!(head.is_empty());
+
+        // Any other open error is reported rather than skipped.
+        head.clear();
+        let error = read_head(&file.join("child"), &mut head).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+
         fs::remove_dir_all(&root).unwrap();
     }
 }

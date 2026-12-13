@@ -1237,11 +1237,12 @@ directory on the Linux machine.
 - The command prints what the command in the sandbox prints, as it prints
   it, each line on its own stream, and exits with its status. So `gate
   --sandbox` prints the gate's own result lines. The command there gets the
-  merge timeout, as the [runner gate](#runner-gate) does, and fails when it
-  runs out. Every call to `boat` has a time limit of its own, and when a
-  command in a fork stays silent for 3 minutes, `xtask` probes the fork so a
-  service or sandbox that stops answering falls back within 5 minutes, while a
-  command that the gate itself keeps busy still gets the merge timeout.
+  [sandbox command timeout](#isolation-and-limits) (45 minutes, overridable
+  with `XTASK_SANDBOX_TIMEOUT_SECONDS`), and fails when it runs out. Every
+  call to `boat` has a time limit of its own, and when a command in a fork
+  stays silent for 3 minutes, `xtask` probes the fork so a service or
+  sandbox that stops answering falls back within 5 minutes, while a command
+  that the gate itself keeps busy still gets the sandbox command timeout.
 - The command deletes the sandbox when the command there ends. When the
   command is stopped, however it is stopped, a guard in a session of its own,
   as a merge's supervisor is, deletes the sandbox. If the machine stops as
@@ -1983,7 +1984,8 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Review rounds | 3, or 5 for security, data loss, or concurrency |
 | Minimum free disk | 50 GiB |
 | Sandbox size | boat.dev's `default`: 4 vCPUs, 8 GB, and KVM |
-| Sandbox lifetime | The merge timeout and 5 minutes for a fork, and the nightly limit for the warm sandbox's build |
+| Sandbox command timeout | 45 minutes (`XTASK_SANDBOX_TIMEOUT_SECONDS`) |
+| Sandbox lifetime | The sandbox command timeout and 5 minutes (50 minutes) for a fork, and the nightly limit for the warm sandbox's build |
 | Tries to fork a sandbox | 3 |
 | Boat RPC limit | 30 seconds (4 minutes for `fork --wait` and `new`) |
 | Sandbox silence before probe | 3 minutes |

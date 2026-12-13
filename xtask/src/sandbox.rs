@@ -40,6 +40,11 @@ const MARK: &str = "sandbox: ";
 /// worker installs nothing on the machine.
 const NO_UPDATE: &str = "BOAT_NO_UPDATE";
 const TRIES: u32 = 3;
+/// Time limit for a command in a forked sandbox. A 4-vCPU fork runs `gate`
+/// with `t2` in 20 to 34 minutes (slower than a 16-CPU merge), while a dead
+/// sandbox still falls back within 5 minutes via the silence probe.
+const COMMAND_TIMEOUT_SECONDS: u64 = 45 * 60;
+const COMMAND_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_TIMEOUT_SECONDS";
 /// How much longer a fork lives than its command's timeout, for it to start
 /// and check out the commit, which has this long.
 const MARGIN_SECONDS: u64 = 5 * 60;
@@ -469,7 +474,7 @@ fn in_a_fork(root: &Path, commits: &Commits, arguments: &[&str]) -> Result<i32, 
     let probe_limit = probe_timeout();
     let silence_limit = silence_timeout();
     signed_in(call_limit)?;
-    let seconds = merge::timeout_seconds();
+    let seconds = command_timeout();
     let lifetime = seconds.saturating_add(MARGIN_SECONDS);
     let fork_path = active_fork_path(root);
     let mut last = String::new();
@@ -522,6 +527,10 @@ fn in_a_fork(root: &Path, commits: &Commits, arguments: &[&str]) -> Result<i32, 
     Err(format!(
         "{TRIES} tries to fork the warm sandbox failed: {last}"
     ))
+}
+
+fn command_timeout() -> u64 {
+    override_u64(COMMAND_TIMEOUT_OVERRIDE, COMMAND_TIMEOUT_SECONDS).max(1)
 }
 
 fn call_timeout() -> u64 {

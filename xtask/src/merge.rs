@@ -1221,8 +1221,8 @@ fn supervised(
     Ok(status)
 }
 
-/// The merge timeout, which a gate in a sandbox gets too.
-pub fn timeout_seconds() -> u64 {
+/// The merge timeout.
+fn timeout_seconds() -> u64 {
     env::var(TIMEOUT_OVERRIDE)
         .ok()
         .and_then(|value| value.parse().ok())

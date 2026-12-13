@@ -32,6 +32,8 @@ use crate::sys::{_exit, SIG_IGN, SIGPIPE, signal};
 #[cfg(target_os = "linux")]
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
 #[cfg(target_os = "linux")]
+const RLIMIT_CORE: c_int = 4;
+#[cfg(target_os = "linux")]
 const SYS_SECCOMP: c_long = 317;
 #[cfg(target_os = "linux")]
 const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
@@ -150,9 +152,21 @@ struct Program {
     instructions: *const Instruction,
 }
 
+/// `struct rlimit`.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct Rlimit {
+    rlim_cur: c_ulong,
+    rlim_max: c_ulong,
+}
+
 unsafe extern "C" {
     #[cfg(target_os = "linux")]
     fn prctl(option: c_int, ...) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn getrlimit(resource: c_int, rlim: *mut Rlimit) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn setrlimit(resource: c_int, rlim: *const Rlimit) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
 }
 
@@ -610,17 +624,35 @@ fn load(_instructions: &[Instruction]) -> io::Result<()> {
     ))
 }
 
-/// Installs `instructions` on every thread.
+/// Installs `instructions` on every thread, and caps `RLIMIT_CORE` at one
+/// byte so a kill from the filter leaves no core dump on disk. A one-byte
+/// limit stops both file dumps and pipe handlers like `systemd-coredump`,
+/// while keeping `/proc/<pid>/*` readable to the same user.
 #[cfg(target_os = "linux")]
 fn load(instructions: &[Instruction]) -> io::Result<()> {
+    let mut limit = Rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     let program = Program {
         len: instructions.len() as u16,
         instructions: instructions.as_ptr(),
     };
-    // SAFETY: both calls match the kernel's signatures for these options.
-    // `program` and the instructions it points to outlive the second call,
-    // which copies them.
+    // SAFETY: each call matches the kernel's signature for these options.
+    // `limit`, `program`, and the instructions it points to outlive the
+    // calls that read or write them.
     unsafe {
+        if getrlimit(RLIMIT_CORE, &raw mut limit) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let cap = 1.min(limit.rlim_max);
+        limit = Rlimit {
+            rlim_cur: cap,
+            rlim_max: cap,
+        };
+        if setrlimit(RLIMIT_CORE, &raw const limit) != 0 {
+            return Err(io::Error::last_os_error());
+        }
         if prctl(
             PR_SET_NO_NEW_PRIVS,
             1 as c_ulong,
@@ -1481,5 +1513,217 @@ mod tests {
     fn another_architecture_or_the_x32_table_kills() {
         assert_eq!(run(0x4000_0003, WRITE, [0; 6]), RET_KILL_PROCESS);
         assert_eq!(call(X32_SYSCALLS | WRITE, [0; 6]), RET_KILL_PROCESS);
+    }
+
+    #[cfg(target_os = "linux")]
+    const CORE_LIMIT_VARIABLE: &str = "VMM_CONFINED_CORE_LIMIT";
+    #[cfg(target_os = "linux")]
+    const CORE_HARD_ZERO_VARIABLE: &str = "VMM_CONFINED_CORE_HARD_ZERO";
+
+    /// The process that [`every_filter_caps_the_core_limit_without_hiding_proc`]
+    /// starts. It runs before the test harness, so it has one thread and
+    /// confines itself with the filter named in [`CORE_LIMIT_VARIABLE`], then
+    /// reports on fd 0 and waits until the parent closes its end.
+    #[cfg(target_os = "linux")]
+    #[used]
+    #[unsafe(link_section = ".init_array")]
+    static CORE_LIMIT_PROCESS: extern "C" fn() = core_limit_process;
+
+    #[cfg(target_os = "linux")]
+    extern "C" fn core_limit_process() {
+        let Some(kind) = std::env::var_os(CORE_LIMIT_VARIABLE) else {
+            return;
+        };
+        let kind = kind.to_str().unwrap();
+        own_process(|| {
+            // Set soft to 0 before confining (and hard to 0 when testing the
+            // inherited-zero clamp), so the test proves `load` sets the limit
+            // even under `prlimit --core=1`.
+            let mut limit = Rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` is valid for `getrlimit` to write.
+            assert_eq!(unsafe { getrlimit(RLIMIT_CORE, &raw mut limit) }, 0);
+            limit.rlim_cur = 0;
+            if std::env::var_os(CORE_HARD_ZERO_VARIABLE).is_some() {
+                limit.rlim_max = 0;
+            }
+            // SAFETY: `limit` is valid for `setrlimit`, and neither raises
+            // `rlim_max` nor puts `rlim_cur` above it.
+            assert_eq!(unsafe { setrlimit(RLIMIT_CORE, &raw const limit) }, 0);
+
+            let use_recvmsg = match kind {
+                "vmm" => {
+                    confine(&[0]).unwrap();
+                    false
+                }
+                "share-server" => {
+                    confine_share_server(0, Changes::Nothing, &[], None).unwrap();
+                    false
+                }
+                "share-times" => {
+                    let filter = share_times_filter(0);
+                    let installed = filter.install();
+                    // The times filter allows no heap release, so keep the
+                    // compiled instructions until `_exit`.
+                    std::mem::forget(filter);
+                    installed.unwrap();
+                    true
+                }
+                "network" => {
+                    confine_network(0).unwrap();
+                    false
+                }
+                "network-connecting" => {
+                    confine_network_connecting(0).unwrap();
+                    false
+                }
+                other => panic!("unknown filter {other}"),
+            };
+
+            let ready = b'c';
+            // SAFETY: `ready` outlives the 1-byte write to fd 0.
+            assert_eq!(
+                unsafe { syscall(WRITE as c_long, 0 as c_long, &raw const ready, 1 as c_long) },
+                1
+            );
+            let mut byte = 0u8;
+            if use_recvmsg {
+                #[repr(C)]
+                struct IoVec {
+                    base: *mut u8,
+                    len: usize,
+                }
+                #[repr(C)]
+                struct MsgHdr {
+                    name: *mut std::ffi::c_void,
+                    namelen: u32,
+                    iov: *mut IoVec,
+                    iovlen: usize,
+                    control: *mut std::ffi::c_void,
+                    controllen: usize,
+                    flags: c_int,
+                }
+                let mut iov = IoVec {
+                    base: &raw mut byte,
+                    len: 1,
+                };
+                let mut msg = MsgHdr {
+                    name: std::ptr::null_mut(),
+                    namelen: 0,
+                    iov: &raw mut iov,
+                    iovlen: 1,
+                    control: std::ptr::null_mut(),
+                    controllen: 0,
+                    flags: 0,
+                };
+                // SAFETY: `msg`, `iov`, and `byte` outlive `recvmsg` and match
+                // Linux's `struct user_msghdr` / `struct iovec` layout.
+                let received =
+                    unsafe { syscall(RECVMSG as c_long, 0 as c_long, &raw mut msg, 0 as c_long) };
+                if received >= 0 { 0 } else { 2 }
+            } else {
+                // SAFETY: `byte` outlives the 1-byte read from fd 0.
+                let read =
+                    unsafe { syscall(READ as c_long, 0 as c_long, &raw mut byte, 1 as c_long) };
+                if read >= 0 { 0 } else { 2 }
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn core_limits(pid: u32) -> (String, String) {
+        let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let line = limits
+            .lines()
+            .find_map(|line| line.strip_prefix("Max core file size"))
+            .unwrap();
+        let mut fields = line.split_whitespace();
+        let soft = fields.next().unwrap().to_owned();
+        let hard = fields.next().unwrap().to_owned();
+        (soft, hard)
+    }
+
+    /// Confines a child with each filter and checks that `/proc/<pid>/limits`
+    /// caps `RLIMIT_CORE` at 1 byte (or 0 when the hard limit is 0) while
+    /// `/proc/<pid>/*` stays readable to the same user.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_filter_caps_the_core_limit_without_hiding_proc() {
+        use std::io::Read;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        use std::process::Stdio;
+        use std::time::Duration;
+
+        let mut own = Rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `own` is valid for `getrlimit` to write.
+        assert_eq!(unsafe { getrlimit(RLIMIT_CORE, &raw mut own) }, 0);
+        let normal_expected = if own.rlim_max == 0 {
+            ("0", "0")
+        } else {
+            ("1", "1")
+        };
+
+        let cases = [
+            ("vmm", false, normal_expected),
+            ("share-server", false, normal_expected),
+            ("share-times", false, normal_expected),
+            ("network", false, normal_expected),
+            ("network-connecting", false, normal_expected),
+            ("vmm", true, ("0", "0")),
+        ];
+        for (kind, hard_zero, expected) in cases {
+            let (mut mine, theirs) = UnixStream::pair().unwrap();
+            mine.set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .env(CORE_LIMIT_VARIABLE, kind)
+                .stdin(Stdio::from(OwnedFd::from(theirs)))
+                .stdout(Stdio::null());
+            if hard_zero {
+                command.env(CORE_HARD_ZERO_VARIABLE, "1");
+            } else {
+                command.env_remove(CORE_HARD_ZERO_VARIABLE);
+            }
+            let mut child = command.spawn().unwrap();
+            let mut ready = [0];
+            mine.read_exact(&mut ready)
+                .unwrap_or_else(|e| panic!("{kind} (hard_zero={hard_zero}): {e}"));
+            assert_eq!(&ready, b"c");
+
+            let pid = child.id();
+            let actual = core_limits(pid);
+            let smaps = std::fs::read(format!("/proc/{pid}/smaps_rollup"));
+            let environ = std::fs::read(format!("/proc/{pid}/environ"));
+            let fds = std::fs::read_dir(format!("/proc/{pid}/fd"));
+
+            drop(mine);
+            let status = child.wait().unwrap();
+            assert_eq!(
+                status.code(),
+                Some(0),
+                "{kind} (hard_zero={hard_zero}): {status:?}"
+            );
+            assert_eq!(
+                (actual.0.as_str(), actual.1.as_str()),
+                expected,
+                "{kind} (hard_zero={hard_zero})"
+            );
+            assert!(
+                smaps.is_ok(),
+                "{kind}: /proc/{pid}/smaps_rollup unreadable: {smaps:?}"
+            );
+            assert!(
+                environ.is_ok(),
+                "{kind}: /proc/{pid}/environ unreadable: {environ:?}"
+            );
+            assert!(fds.is_ok(), "{kind}: /proc/{pid}/fd unreadable: {fds:?}");
+        }
     }
 }

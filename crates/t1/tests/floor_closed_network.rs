@@ -12,7 +12,7 @@
 #![cfg(target_os = "linux")]
 
 use std::env;
-use std::ffi::{c_int, c_ulong};
+use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::net::UdpSocket;
@@ -43,12 +43,9 @@ const TARGET_CONTENTS: &str = "a host file the network process doesn't need";
 /// How long the check waits for a confined process to say something.
 const QUIET: Duration = Duration::from_secs(3);
 
-const PR_SET_DUMPABLE: c_int = 4;
-
 unsafe extern "C" {
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
-    fn prctl(option: c_int, ...) -> c_int;
     fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
 }
 
@@ -373,9 +370,6 @@ extern "C" fn confined_network_process() {
         return;
     };
     vmm::confine::own_process(|| {
-        // The filter kills this process on purpose, so it doesn't dump core.
-        // SAFETY: the call matches the prctl signature for this option.
-        assert_eq!(unsafe { prctl(PR_SET_DUMPABLE, 0 as c_ulong) }, 0);
         let attempt = Attempt::from_name(&env::var(ATTEMPT_VARIABLE).unwrap());
         let target = PathBuf::from(env::var_os(TARGET_VARIABLE).unwrap());
         let fd: i32 = fd.to_str().unwrap().parse().unwrap();

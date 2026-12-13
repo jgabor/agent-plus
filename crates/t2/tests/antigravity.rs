@@ -543,6 +543,52 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
     );
     assert!(reqs.contains("\"thinkingLevel\":\"LOW\""), "{reqs}");
 
+    // `medium` reaches `gemini-3.8-flash` with `thinkingLevel: "MEDIUM"`, and
+    // `xhigh` / `max` are accepted by `agy`'s `--effort` parser and left to
+    // per-model validation at run time (default `gemini-3.1-pro` only offers
+    // `low` and `high`).
+    forget_requests(&upstream);
+    let (code, stdout, stderr, _) = exec_agy(
+        &scratch,
+        &name,
+        Run {
+            cwd: "/home/agent",
+            model: Some("gemini-3.8-flash"),
+            effort: Some(Effort::Medium),
+            mode: Mode::Full,
+            auth: Some(Auth::Key),
+            workspace: &[],
+        },
+    );
+    assert_eq!(code, Some(0), "model + medium: out={stdout} err={stderr}");
+    assert!(stdout.contains("done"), "{stdout}{stderr}");
+    let reqs = requests(&upstream).concat();
+    assert!(reqs.contains("\"thinkingLevel\":\"MEDIUM\""), "{reqs}");
+
+    for (effort, level) in [(Effort::Xhigh, "xhigh"), (Effort::Max, "max")] {
+        let (code, _stdout, stderr, _) = exec_agy(
+            &scratch,
+            &name,
+            Run {
+                cwd: "/home/agent",
+                model: None,
+                effort: Some(effort),
+                mode: Mode::Full,
+                auth: Some(Auth::Key),
+                workspace: &[],
+            },
+        );
+        assert_ne!(
+            code,
+            Some(0),
+            "expected model-level refusal for {level}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("has no \"{level}\" effort")),
+            "expected `--effort {level}` to reach per-model validation: {stderr}"
+        );
+    }
+
     // A model name ending in a level refuses a conflicting EFFORT at run time.
     let (code, _stdout, stderr, _) = exec_agy(
         &scratch,
@@ -665,15 +711,22 @@ fn antigravity_offline_config_probe_shows_mode_settings() {
         run.send(b"/config\r");
         run.wait_until(&format!("{name} /config"), WITHIN, |shown| {
             let text = plain_text(shown);
-            text.contains("Clear Search/Exit")
-                && text.contains("Agent Mode")
-                && text.contains("Sandbox Mode")
-                && text.contains("Tool Permission")
+            // `Clear Search/Exit` sits in the footer below the settings table,
+            // so waiting until it follows each row guarantees every row's value
+            // has been flushed to the terminal.
+            ["Agent Mode", "Sandbox Mode", "Tool Permission"]
+                .iter()
+                .all(|key| {
+                    text.find(key)
+                        .is_some_and(|at| text[at..].contains("Clear Search/Exit"))
+                })
         });
         let text = plain_text(&run.shown());
         let has_line = |key: &str, value: &str| {
-            text.lines()
-                .any(|line| line.contains(key) && line.contains(value))
+            text.lines().any(|line| {
+                line.split_once(key)
+                    .is_some_and(|(_, rest)| rest.split_whitespace().any(|word| word == value))
+            })
         };
         assert!(
             has_line("Agent Mode", expected_agent),

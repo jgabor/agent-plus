@@ -85,8 +85,9 @@ type Seen = Arc<Mutex<File>>;
 
 /// Where each HTTPS request is kept whole, how many came so far, the file
 /// that can name the command the fake model's tool runs, the file that can
-/// say why it runs outside the sandbox, and the file that can hold the
-/// arguments it starts a subagent with.
+/// hold a raw Gemini `functionCall` JSON, the file that can say why it runs
+/// outside the sandbox, and the file that can hold the arguments it starts a
+/// subagent with.
 struct Requests {
     directory: PathBuf,
     count: AtomicUsize,
@@ -393,7 +394,7 @@ fn model_answer(item: &str) -> Vec<u8> {
     event_stream(&events)
 }
 
-/// The text of the fake model's last answer on the Messages API.
+/// The text of the fake model's last answer on the Messages and Gemini APIs.
 const TEXT: &str = "done";
 
 /// The fake model's answer on Anthropic's Messages API to a request with

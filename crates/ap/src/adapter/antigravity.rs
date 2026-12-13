@@ -182,6 +182,12 @@ pub fn effort(_version_text: &str, effort: Effort) -> (&'static str, Option<Stri
 /// SPEC.md's `MODE` table. Every key is set explicitly so neither a persisted
 /// user `settings.json` nor a project `.agents/settings.json` can keep another
 /// mode or permission rule.
+///
+/// For `auto` (when not falling back to `edit`), Antigravity applies its own
+/// sandbox and reviewer per turn while `agentMode` is `"auto"`, and only
+/// `toolPermission: "strict"` overrides Auto mode; setting
+/// `enableTerminalSandbox: false` and `toolPermission: "request-review"` keeps
+/// Antigravity's defaults so a runtime refusal of `auto` behaves like `ask`.
 pub fn mode_settings(
     version_text: &str,
     mode: Mode,

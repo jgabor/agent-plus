@@ -1,8 +1,8 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
-//! serde_json, png, tiny-skia, agent-client-protocol, `git`, or `sha1sum`
-//! does the same job, a target compares the two. miniz_oxide compresses the
+//! serde_json, png, tiny-skia, agent-client-protocol, `git`, `sha1sum`, or
+//! `tar` does the same job, a target compares the two. miniz_oxide compresses the
 //! loose objects that `crates/git` and `git` both read. Those crates are pure
 //! Rust, so the fuzzer adds no C to the tree. A run is reproduced by passing
 //! its seed again.
@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic;
@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 42] = [
+const TARGETS: [Target; 43] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2527,6 +2527,31 @@ const TARGETS: [Target; 42] = [
             "é",
             "🦀",
             "mmmmmmmmmmmmmmmm",
+        ],
+    },
+    Target {
+        name: "targz",
+        check: |input| {
+            targz_input(input);
+        },
+        corpus: &[
+            "",
+            "\x1f\u{8b}\x08\0\0\0\0\0\0\u{ff}",
+            "antigravity",
+            "12 path=antigravity\n",
+            "ustar\0",
+            "ustar ",
+        ],
+        words: &[
+            "\x1f\u{8b}\x08",
+            "ustar\0",
+            "ustar ",
+            "antigravity",
+            "path=",
+            "size=",
+            "\0",
+            "\n",
+            "./",
         ],
     },
 ];
@@ -6776,6 +6801,71 @@ fn git_fed(root: &Path, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+/// Scratch directory for the `targz` target, per process.
+fn targz_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/fuzz-targz")
+            .join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).expect("the fuzz targz directory");
+        root
+    })
+}
+
+/// Feeds `input` directly to `ap::targz` (raw gzip and raw tar) and checks
+/// round-tripping an archive built by `tar -czf` against `ap::targz`.
+fn targz_input(input: &str) {
+    let raw: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+    if let Ok(reader) = ap::targz::GzipReader::new(&raw[..]) {
+        let _ = ap::targz::find_tar_member(reader, "antigravity");
+    }
+    let _ = ap::targz::find_tar_member(&raw[..], "antigravity");
+
+    let root = targz_dir();
+    let src = root.join("src");
+    let out = root.join("archive.tar.gz");
+    fs::write(src.join("antigravity"), &raw).expect("the fuzz targz member");
+    let format = match raw.len() % 3 {
+        0 => "--format=posix",
+        1 => "--format=gnu",
+        _ => "--format=ustar",
+    };
+    let status = Command::new("tar")
+        .args([format, "-czf"])
+        .arg(&out)
+        .arg("-C")
+        .arg(&src)
+        .arg("./antigravity")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("tar");
+    assert!(status.success(), "tar {format} failed: {status}");
+    let mut archive = fs::read(&out).expect("the fuzz targz archive");
+    let (offset, size) = ap::targz::find_tar_member(
+        ap::targz::GzipReader::new(&archive[..]).expect("valid gzip from tar"),
+        "antigravity",
+    )
+    .expect("ap::targz reads what tar wrote");
+    assert_eq!(size, raw.len() as u64, "{format}: {input:?}");
+    let mut reader = ap::targz::GzipReader::new(&archive[..]).expect("valid gzip from tar");
+    std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink()).expect("skip");
+    let mut got = Vec::new();
+    reader.take(size).read_to_end(&mut got).expect("read");
+    assert_eq!(got, raw, "{format}: {input:?}");
+
+    // Flip a byte in the archive and ensure `ap::targz` never panics or hangs.
+    if !archive.is_empty() {
+        let flip = raw.len() % archive.len();
+        archive[flip] ^= 0x5a;
+        if let Ok(reader) = ap::targz::GzipReader::new(&archive[..]) {
+            let _ = ap::targz::find_tar_member(reader, "antigravity");
+        }
+    }
+}
+
 /// The name in a line of a `git for-each-ref` listing.
 fn name_of(line: &[u8]) -> &[u8] {
     let space = line.iter().rposition(|&b| b == b' ');
@@ -8811,6 +8901,13 @@ mod tests {
     #[test]
     fn a_panic_fails_the_run() {
         assert!(!run_all(&[PLANTED], 30, 7));
+    }
+
+    #[test]
+    fn targz_target_round_trips_and_handles_corrupt_input() {
+        for input in ["", "a", "ab", "hello\0world\n", "\x1f\u{8b}\x08\0"] {
+            targz_input(input);
+        }
     }
 
     #[test]

@@ -201,11 +201,7 @@ pub fn persisted(
         Harness::Antigravity => (
             antigravity::CONFIG_DIR,
             &[],
-            &[
-                antigravity::INSTRUCTIONS,
-                antigravity::SETTINGS,
-                antigravity::SKILLS,
-            ],
+            &[antigravity::INSTRUCTIONS, antigravity::SKILLS],
             antigravity::SESSIONS,
         ),
     };
@@ -475,8 +471,8 @@ pub fn parts(path: &str) -> Vec<&str> {
 /// section says.
 pub fn mcp_format(harness: Harness) -> Format {
     match harness {
-        Harness::Claude | Harness::Antigravity => Format::ClaudeCode,
-        Harness::Codex => Format::AgentPlugins,
+        Harness::Claude => Format::ClaudeCode,
+        Harness::Codex | Harness::Antigravity => Format::AgentPlugins,
     }
 }
 

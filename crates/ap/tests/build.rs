@@ -2607,10 +2607,12 @@ const ANTIGRAVITY: &str = "/google-antigravity/antigravity-cli";
 const ANTIGRAVITY_FILE: &str =
     "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_x64.tar.gz";
 
-/// Builds a real `.tar.gz` archive via GNU `tar` (the reference oracle) holding
-/// `entries`, each `(relative_path, content)`.
-fn oracle_targz(name: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let dir = std::env::temp_dir().join(format!("ap-targz-{name}-{}", std::process::id()));
+/// Builds a real `.tar.gz` archive via `tar` (the reference oracle) holding
+/// `entries`, each `(relative_path, content)`, keeping all scratch files
+/// inside `CARGO_TARGET_TMPDIR`.
+fn oracle_targz(name: &str, entries: &[(&str, &[u8])], extra_args: &[&str]) -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("ap-targz-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let src = dir.join("src");
     fs::create_dir_all(&src).unwrap();
@@ -2625,6 +2627,7 @@ fn oracle_targz(name: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
     }
     let out = dir.join("archive.tar.gz");
     let status = Command::new("tar")
+        .args(extra_args)
         .arg("-czf")
         .arg(&out)
         .arg("-C")
@@ -2670,7 +2673,7 @@ fn google_antigravity(archive: Vec<u8>, sha256: &str) -> common::Server {
 // spec(AGENT): The only channel for `antigravity` is `latest`.
 #[test]
 fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
-    let archive = oracle_targz("ok", &[("antigravity", common::HARNESS)]);
+    let archive = oracle_targz("ok", &[("antigravity", common::HARNESS)], &[]);
     let digest = common::digest(&archive);
     let server = google_antigravity(archive.clone(), &digest);
     let settling = Settling::new("settle-agy-latest", "AGENT antigravity\nOS minimal\n");
@@ -2727,6 +2730,7 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
             ("README", b"ignore me\n"),
             ("./antigravity", common::HARNESS),
         ],
+        &[],
     );
     let digest = common::digest(&dot_slash);
     let settling = Settling::new(
@@ -2753,7 +2757,7 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
     let mut bad_crc = dot_slash.clone();
     let crc_at = bad_crc.len() - 6;
     bad_crc[crc_at] ^= 0xff;
-    let missing = oracle_targz("missing", &[("other", b"not agy")]);
+    let missing = oracle_targz("missing", &[("other", b"not agy")], &[]);
     for (case, bytes, expected) in [
         ("bad-crc", bad_crc, "CRC-32"),
         ("missing", missing, "antigravity"),
@@ -2775,6 +2779,37 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
         assert_ne!(output.status.code(), Some(0), "{case}: build should fail");
         let failed = stderr(&output);
         assert!(failed.contains(expected), "{case}: {failed}");
+    }
+
+    // Compare `ap::targz` directly against the `tar` oracle on a >64 KiB
+    // multi-chunk payload across archive formats.
+    use std::io::Read as _;
+    let large: Vec<u8> = (0..150_000).map(|i| ((i * 37) ^ (i >> 5)) as u8).collect();
+    #[cfg(target_os = "linux")]
+    let formats: &[(&str, &[&str])] = &[
+        ("ustar", &["--format=ustar"]),
+        ("gnu", &["--format=gnu"]),
+        ("posix", &["--format=posix"]),
+    ];
+    #[cfg(not(target_os = "linux"))]
+    let formats: &[(&str, &[&str])] = &[("default", &[])];
+    for (label, extra) in formats {
+        let archive = oracle_targz(
+            &format!("large-{label}"),
+            &[("README", b"sibling"), ("./antigravity", &large)],
+            extra,
+        );
+        let (offset, size) = ap::targz::find_tar_member(
+            ap::targz::GzipReader::new(&archive[..]).unwrap(),
+            "antigravity",
+        )
+        .unwrap();
+        assert_eq!(size, large.len() as u64, "{label}");
+        let mut reader = ap::targz::GzipReader::new(&archive[..]).unwrap();
+        std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink()).unwrap();
+        let mut got = Vec::new();
+        reader.take(size).read_to_end(&mut got).unwrap();
+        assert_eq!(got, large, "{label}");
     }
 }
 

@@ -2482,7 +2482,7 @@ fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
     // Preserves other user settings and rejects malformed JSON.
     let kept = br#"{"colorScheme": "dark"}"#;
     let merged = ap::adapter::resolved_file(path, given, kept, b"/home/agent/real/app").unwrap();
-    let merged_text = String::from_utf8(merged).unwrap();
+    let merged_text = String::from_utf8(merged.clone()).unwrap();
     assert!(
         merged_text.contains("\"colorScheme\": \"dark\""),
         "{merged_text}"
@@ -2495,6 +2495,45 @@ fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
         merged_text.contains("\"onboardingComplete\": true"),
         "{merged_text}"
     );
+    // Switching a persisted home off AUTH key clears `"modelProvider": "gemini"`
+    // while leaving any other provider (such as one written by AUTH login) alone.
+    let unkeyed_given = &unkeyed.written[0].1;
+    let cleared =
+        ap::adapter::resolved_file(path, unkeyed_given, &merged, b"/home/agent/real/app").unwrap();
+    let cleared_text = String::from_utf8(cleared).unwrap();
+    assert!(!cleared_text.contains("modelProvider"), "{cleared_text}");
+    assert!(
+        cleared_text.contains("\"colorScheme\": \"dark\""),
+        "{cleared_text}"
+    );
+    let custom_provider = br#"{"modelProvider": "google", "onboardingComplete": true, "trustedWorkspaces": ["/home/agent/real/app"]}"#;
+    assert_eq!(
+        ap::adapter::resolved_file(
+            path,
+            unkeyed_given,
+            custom_provider,
+            b"/home/agent/real/app"
+        ),
+        None
+    );
+
+    // PERSIST home does not bind-mount settings.json from the image, so the
+    // guest can merge run settings into the persisted file.
+    let (kept_home, _) =
+        ap::adapter::persisted(agentfile::Harness::Antigravity, false, false, true);
+    assert!(
+        kept_home
+            .iter()
+            .all(|k| !k.from_image.iter().any(|p| p.ends_with("settings.json"))),
+        "{kept_home:?}"
+    );
+
+    // Non-Claude harnesses read `mcp.json` (Agent Plugins 1.0) when both exist.
+    assert_eq!(
+        ap::adapter::mcp_format(agentfile::Harness::Antigravity),
+        extensions::mcp::Format::AgentPlugins
+    );
+
     assert_eq!(
         ap::adapter::resolved_file(path, given, b"not json", b"/home/agent/real/app"),
         None

@@ -99,8 +99,10 @@ pub fn settings(directory: &str, api_key: bool) -> Vec<u8> {
 /// `state`, Antigravity's settings as [`SETTINGS`] holds it, with what a run
 /// adds to it, or `None` when it holds that already, or isn't a JSON object
 /// whose `trustedWorkspaces`, if present, is an array. The run ensures
-/// `onboardingComplete` is `true`, trusts `directory` (normalized), and sets
-/// `modelProvider` when `run` sets it.
+/// `onboardingComplete` is `true`, trusts `directory` (normalized), sets
+/// `modelProvider` when `run` sets it, and clears `"modelProvider": "gemini"`
+/// when `run` omits it so switching a persisted home off `AUTH key` doesn't
+/// keep it on the API-key provider.
 pub fn added(state: &[u8], run: &[u8], directory: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(state).ok()?;
     let mut state = json::parse(text)?;
@@ -117,6 +119,12 @@ pub fn added(state: &[u8], run: &[u8], directory: &str) -> Option<Vec<u8>> {
         let wanted = Value::String(provider);
         changed |= *current != wanted;
         *current = wanted;
+    } else if let Some(index) = members
+        .iter()
+        .position(|(k, v)| k == "modelProvider" && v.as_str() == Some("gemini"))
+    {
+        members.remove(index);
+        changed = true;
     }
     let onboarding = super::json_member(members, "onboardingComplete", Value::Null);
     changed |= *onboarding != Value::Bool(true);

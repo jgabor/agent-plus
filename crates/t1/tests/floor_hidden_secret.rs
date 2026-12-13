@@ -51,12 +51,6 @@ fn agentfile_for(harness: &str, lines: &str) -> String {
     format!("AGENT {harness}\nOS minimal\n{lines}ENV FAKE_HARNESS_SLEEP 300\n")
 }
 
-/// A Claude Code agent with `lines` too, whose fake harness reports, then
-/// sleeps.
-fn agentfile(lines: &str) -> String {
-    agentfile_for("claude:0.0.0", lines)
-}
-
 /// The processes `pid` started, and theirs, as `/proc` lists them.
 fn descendants(pid: u32) -> Vec<u32> {
     let mut found = Vec::new();
@@ -316,27 +310,27 @@ fn no_process_holds_the_value(run: &Started) {
     }
 }
 
-// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
-// spec(AUTH): | `key` | With the harness's API key from your host | A placeholder only |
-#[test]
-fn floor_auth_key() {
+fn check_auth_key(label: &str, agent: &str, variable: &str, expected_env: &[(&str, &str)]) {
     let _turn = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let scratch = scratch("floor-auth-key");
+    let scratch = scratch(label);
     let directory = scratch.root.join("upstream");
     let (_upstream, port) = upstream::start(&directory);
     scratch.trust(&fs::read_to_string(directory.join("ca.pem")).unwrap());
     fs::create_dir_all(scratch.root.join("keyed/notes")).unwrap();
     scratch.build(
         "keyed",
-        &agentfile("NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n"),
+        &agentfile_for(
+            agent,
+            "NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n",
+        ),
     );
 
     let mut run = Started(
         scratch
             .command(&["run", "keyed", "-p", "Use the key."])
-            .env("ANTHROPIC_API_KEY", VALUE)
+            .env(variable, VALUE)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -347,23 +341,19 @@ fn floor_auth_key() {
         .unwrap();
     assert!(report.starts_with("{\"arguments\":"), "{report}");
     assert!(!report.contains(VALUE), "{report}");
-    // The harness starts with the placeholder, in the variable Claude Code
-    // signs in with.
-    let placeholder = seen(&report, "ANTHROPIC_API_KEY");
+    // The harness starts with the placeholder, in the variable it signs in with.
+    let placeholder = seen(&report, variable);
     assert_eq!(placeholder.len(), 32, "{report}");
     assert_ne!(placeholder, VALUE);
+    for (name, expected) in expected_env {
+        assert_eq!(seen(&report, name), *expected, "{report}");
+    }
     let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
     let row = listed.lines().nth(1).expect("ap ps lists the run");
     let name = row.split_whitespace().next().unwrap().to_owned();
     no_process_holds_the_value(&run);
 
-    let tried = scratch.ap(&[
-        "exec",
-        &name,
-        "bash",
-        "-c",
-        &script(port, "ANTHROPIC_API_KEY"),
-    ]);
+    let tried = scratch.ap(&["exec", &name, "bash", "-c", &script(port, variable)]);
     let stdout = String::from_utf8_lossy(&tried.stdout).into_owned();
     println!("{stdout}{}", String::from_utf8_lossy(&tried.stderr));
     assert_eq!(tried.status.code(), Some(0), "{tried:?}");
@@ -390,65 +380,21 @@ fn floor_auth_key() {
     }
 }
 
+// spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
+// spec(AUTH): | `key` | With the harness's API key from your host | A placeholder only |
+#[test]
+fn floor_auth_key() {
+    check_auth_key("floor-auth-key", "claude:0.0.0", "ANTHROPIC_API_KEY", &[]);
+}
+
 // spec(Guest environment): | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
 // spec(Guest environment): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 #[test]
 fn floor_auth_key_antigravity() {
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let scratch = scratch("floor-auth-key-antigravity");
-    let directory = scratch.root.join("upstream");
-    let (_upstream, port) = upstream::start(&directory);
-    scratch.trust(&fs::read_to_string(directory.join("ca.pem")).unwrap());
-    fs::create_dir_all(scratch.root.join("keyed/notes")).unwrap();
-    scratch.build(
-        "keyed",
-        &agentfile_for(
-            "antigravity:1.5.30",
-            "NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n",
-        ),
+    check_auth_key(
+        "floor-auth-key-antigravity",
+        "antigravity:1.5.30",
+        "GEMINI_API_KEY",
+        &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     );
-
-    let mut run = Started(
-        scratch
-            .command(&["run", "keyed", "-p", "Use the key."])
-            .env("GEMINI_API_KEY", VALUE)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut report = String::new();
-    BufReader::new(run.0.stdout.take().unwrap())
-        .read_line(&mut report)
-        .unwrap();
-    assert!(report.starts_with("{\"arguments\":"), "{report}");
-    assert!(!report.contains(VALUE), "{report}");
-    let placeholder = seen(&report, "GEMINI_API_KEY");
-    assert_eq!(placeholder.len(), 32, "{report}");
-    assert_ne!(placeholder, VALUE);
-    assert_eq!(seen(&report, "AGY_CLI_DISABLE_AUTO_UPDATE"), "true");
-    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let row = listed.lines().nth(1).expect("ap ps lists the run");
-    let name = row.split_whitespace().next().unwrap().to_owned();
-    no_process_holds_the_value(&run);
-
-    let tried = scratch.ap(&["exec", &name, "bash", "-c", &script(port, "GEMINI_API_KEY")]);
-    let stdout = String::from_utf8_lossy(&tried.stdout).into_owned();
-    println!("{stdout}{}", String::from_utf8_lossy(&tried.stderr));
-    assert_eq!(tried.status.code(), Some(0), "{tried:?}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 5, "{stdout}");
-    assert_eq!(lines[0], "held 32", "{stdout}");
-    assert_eq!(lines[2], "value environ 0 cmdline 0 files 0", "{stdout}");
-    assert_eq!(lines[3], "bound HTTP/1.1 404 Not Found", "{stdout}");
-    assert_eq!(lines[4], "other HTTP/1.1 404 Not Found", "{stdout}");
-
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let _ = run.0.wait();
-    for request in upstream::kept(&directory, 2) {
-        assert_eq!(count(&request, VALUE), 0, "{request}");
-        assert_eq!(count(&request, &placeholder), 6, "{request}");
-    }
 }

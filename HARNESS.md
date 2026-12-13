@@ -336,6 +336,14 @@ allowed only where every path to them comes through the compositor, so a
 crate that depends on it shares the exception. `ap`'s tree holds neither
 `smithay` nor `xkbcommon`.
 
+**The dev-oracle exception.** `nanocodec-dsp` may hold `.s` and `.S` files
+only when every path to it from a workspace member starts with a dev
+dependency, so it never enters `ap`'s non-dev tree or any normal or build
+dependency tree. It includes those files through `core::arch::global_asm!`
+and `include_str!`, so rustc's integrated assembler compiles them with no C
+toolchain. Any other C, C++, assembly, or prebuilt file in `nanocodec-dsp`,
+and any normal or build dependency that reaches it, is still a finding.
+
 **Removed-check floor.** The base is the commit where the branch left
 `origin/main`. For each promise, the gate counts the checks that quote it in the
 base and in the working tree. A lower count fails, so a check can be renamed or

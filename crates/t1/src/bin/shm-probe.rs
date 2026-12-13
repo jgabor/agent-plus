@@ -5,7 +5,7 @@
 
 #![cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
+    expect(unused_imports, reason = "only the Linux guest runs this")
 )]
 
 use std::ffi::CStr;
@@ -268,8 +268,9 @@ fn check_sem() -> Result<String, String> {
         Ok(())
     })();
 
-    // SAFETY: `first` and `second` are open semaphore handles.
+    // SAFETY: `second` is an open semaphore handle.
     let closed_second = unsafe { libc::sem_close(second) };
+    // SAFETY: `first` is an open semaphore handle.
     let closed_first = unsafe { libc::sem_close(first) };
     // SAFETY: `name` is a static NUL-terminated string.
     let unlinked = unsafe { libc::sem_unlink(name.as_ptr()) };

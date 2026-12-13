@@ -708,12 +708,35 @@ fn antigravity_offline_config_probe_shows_mode_settings() {
             .arg(&proj)
             .env("GEMINI_API_KEY", FAKE_KEY);
         let mut run = Interactive::start(command);
+        let run_name = listed(&scratch, &mut run);
+        if name == "agy-read" {
+            let diag = scratch.ap(&[
+                "exec",
+                &run_name,
+                "sh",
+                "-c",
+                "echo 'MAX_USER_NS=' $(cat /proc/sys/user/max_user_namespaces 2>&1 || true); \
+                 echo 'UNPRIV_CLONE=' $(cat /proc/sys/kernel/unprivileged_userns_clone 2>&1 || true); \
+                 echo 'DEV=' $(ls /dev 2>&1 || true); \
+                 echo 'UTS=' $(unshare --user --uts echo ok 2>&1 || true); \
+                 echo 'MNT=' $(unshare --user --mount echo ok 2>&1 || true); \
+                 echo 'PID=' $(unshare --user --pid --fork echo ok 2>&1 || true); \
+                 echo 'NET=' $(unshare --user --net echo ok 2>&1 || true); \
+                 /usr/local/bin/agy --sandbox --log-file /tmp/agy-d.log --model bogus -p hi >/dev/null 2>&1 || true; \
+                 grep -iE 'sandbox|exebox|namespace|shm|uts|available' /tmp/agy-d.log 2>&1 | head -n 40 || true",
+            ]);
+            eprintln!(
+                "GUEST_DIAG:\n{}\n{}",
+                String::from_utf8_lossy(&diag.stdout),
+                String::from_utf8_lossy(&diag.stderr)
+            );
+        }
         run.wait_until(&format!("{name} prompt"), WITHIN, |shown| {
             plain_text(shown).contains("for shortcuts")
         });
         run.send(b"/config\r");
         run.wait_until(&format!("{name} /config"), WITHIN, |shown| {
-            plain_text(shown).contains("Verbosity")
+            plain_text(shown).contains("Clear Search/Exit")
         });
         let text = plain_text(&run.shown());
         let has_line = |key: &str, value: &str| {

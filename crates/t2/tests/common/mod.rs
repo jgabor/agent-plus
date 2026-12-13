@@ -176,7 +176,7 @@ impl Interactive {
     /// Starts `command`, an `ap run`, in a terminal.
     pub fn start(mut command: Command) -> Interactive {
         let size = Size {
-            rows: 40,
+            rows: 48,
             columns: 120,
         };
         let (controller, terminal) = open_terminal(size).unwrap();

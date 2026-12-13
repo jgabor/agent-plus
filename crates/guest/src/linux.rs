@@ -272,34 +272,31 @@ impl System for Linux {
         }
         for mount in &MOUNTS {
             let target = path(mount.target);
-            let action = stack_mount(target);
-            if action == StackMount::MovedWithParent {
-                continue;
-            }
+            let shared = match stack_mount(target) {
+                StackMount::MovedWithParent => continue,
+                StackMount::SharedTmpfs(dir) => Some(dir),
+                StackMount::Move => None,
+            };
             let moved = Path::new(STACK).join(target.strip_prefix("/").unwrap_or(target));
             match fs::create_dir(&moved) {
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
                 _ => {}
             }
-            match action {
-                StackMount::SharedTmpfs(dir) => {
-                    let source = format!("{UPPER}/{dir}");
-                    let moved = moved.to_string_lossy();
-                    mount_with(&source, &moved, "", MS_BIND, "")?;
-                    // A bind ignores the flags given with it, so a remount sets
-                    // them.
-                    mount_with("", &moved, "", MS_REMOUNT | MS_BIND | mount.flags, "")?;
-                }
-                StackMount::Move => {
-                    mount_with(
-                        &target.to_string_lossy(),
-                        &moved.to_string_lossy(),
-                        "",
-                        MS_MOVE,
-                        "",
-                    )?;
-                }
-                StackMount::MovedWithParent => unreachable!(),
+            if let Some(dir) = shared {
+                let source = format!("{UPPER}/{dir}");
+                let moved = moved.to_string_lossy();
+                mount_with(&source, &moved, "", MS_BIND, "")?;
+                // A bind ignores the flags given with it, so a remount sets
+                // them.
+                mount_with("", &moved, "", MS_REMOUNT | MS_BIND | mount.flags, "")?;
+            } else {
+                mount_with(
+                    &target.to_string_lossy(),
+                    &moved.to_string_lossy(),
+                    "",
+                    MS_MOVE,
+                    "",
+                )?;
             }
         }
         // The initramfs is the kernel's first root, which can't be pivoted
@@ -1037,13 +1034,12 @@ mod tests {
 
     #[test]
     fn dev_pts_follows_dev_and_moves_with_it() {
-        const MS_NOEXEC: c_ulong = 8;
         let dev = MOUNTS.iter().position(|m| m.target == c"/dev").unwrap();
         let pts = MOUNTS.iter().position(|m| m.target == c"/dev/pts").unwrap();
         assert!(pts > dev, "/dev must mount before /dev/pts");
         assert_eq!(MOUNTS[pts].source, c"devpts");
         assert_eq!(MOUNTS[pts].fstype, c"devpts");
-        assert_eq!(MOUNTS[pts].flags, MS_NOSUID | MS_NOEXEC);
+        assert_eq!(MOUNTS[pts].flags, MS_NOSUID | crate::MS_NOEXEC);
         assert_eq!(MOUNTS[pts].data, c"mode=0620,ptmxmode=0666");
 
         assert_eq!(stack_mount(Path::new("/proc")), StackMount::Move);

@@ -2714,7 +2714,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     };
     let driver = args
         .session
-        .then(|| ap::adapter::driver(settings.agent.harness));
+        .then(|| ap::adapter::driver(&settings, version, secrets.auth));
     let hosts = ap::adapter::reserved(settings.agent.harness).hosts;
     let network = ap::network::arguments(hosts, &merged);
     let injection = Injection {
@@ -2916,7 +2916,12 @@ fn harness_argv<'a>(
         }
         Harness::Antigravity => {
             if taking == Taking::Session {
-                argv.extend(ap::adapter::antigravity::session_arguments());
+                argv.extend(ap::adapter::antigravity::session_arguments(
+                    version,
+                    settings.mode,
+                    auth,
+                    &workspace,
+                ));
                 return argv;
             }
             argv.extend(ap::adapter::antigravity::arguments(
@@ -4750,5 +4755,71 @@ mod tests {
             call(Taking::Session, None, None),
             ["/usr/local/bin/agy", "acp"]
         );
+    }
+
+    // spec(ap acp): For Antigravity, it is `agy acp`, which speaks ACP itself.
+    #[test]
+    fn antigravity_session_argv_passes_full_flag_and_workspace_without_cli_model_or_mode() {
+        let shares = [
+            ("/home/agent/project", true),
+            ("/srv/extra/file.txt", false),
+        ];
+        for (mode, expected) in [
+            (
+                agentfile::Mode::Full,
+                vec![
+                    "/usr/local/bin/agy",
+                    "acp",
+                    "--dangerously-skip-permissions",
+                    "--add-dir",
+                    "/home/agent/project",
+                    "--add-dir",
+                    "/srv/extra",
+                ],
+            ),
+            (
+                agentfile::Mode::Read,
+                vec![
+                    "/usr/local/bin/agy",
+                    "acp",
+                    "--add-dir",
+                    "/home/agent/project",
+                    "--add-dir",
+                    "/srv/extra",
+                ],
+            ),
+            (
+                agentfile::Mode::Edit,
+                vec![
+                    "/usr/local/bin/agy",
+                    "acp",
+                    "--add-dir",
+                    "/home/agent/project",
+                    "--add-dir",
+                    "/srv/extra",
+                ],
+            ),
+        ] {
+            let settings = Settings {
+                agent: agentfile::Agent {
+                    harness: Harness::Antigravity,
+                    version: "1.5.30".to_owned(),
+                },
+                os: Os::Minimal,
+                model: Some("gemini-3.8-flash".to_owned()),
+                effort: Some(agentfile::Effort::Low),
+                mode,
+                compression: agentfile::Compression::default(),
+            };
+            let argv = harness_argv(
+                (&settings, Some(Auth::Key), false),
+                "1.5.30",
+                Taking::Session,
+                (false, 0),
+                shares,
+                None,
+            );
+            assert_eq!(argv, expected, "{mode:?}");
+        }
     }
 }

@@ -6,7 +6,11 @@
 //! run's start, it also writes [`MODE_SETTINGS`] and passes it with
 //! `--settings`, together with `--model`, `--effort`, `--mode`, `--sandbox`,
 //! `--dangerously-skip-permissions`, and `--add-dir`, so an earlier run or a
-//! project file can't keep another mode. Its environment turns automatic
+//! project file can't keep another mode. Sessions start `agy acp` with
+//! `--add-dir` and, for `full`, `--dangerously-skip-permissions`, and pass
+//! `AUTH key`, mode, `MODEL`, `EFFORT`, and `MODE read` refusals through
+//! [`session_driver`], because `agy acp` takes none of those CLI flags and
+//! ignores `agentMode` in settings files. Its environment turns automatic
 //! updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity
 //! 1.5.30 still spawns its background updater when the variable is `"1"`.
 //!
@@ -16,6 +20,7 @@
 
 use agentfile::{Auth, Effort, Mode};
 use extensions::json::{self, Layout, Value};
+use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig};
 
 use super::effort_name;
 
@@ -60,6 +65,8 @@ pub const SIGN_IN: &[&str] = &["GEMINI_API_KEY"];
 /// Antigravity 1.5.30 sends it in `x-goog-api-key` to
 /// `generativelanguage.googleapis.com`.
 pub const KEY: &str = "GEMINI_API_KEY";
+/// The ACP authentication method ID for `AUTH key` in `agy acp`.
+pub const AUTH_KEY_METHOD: &str = "gemini-api-key";
 /// The hosts the proxy swaps the key's value in on.
 pub const KEY_HOSTS: &[&str] = &["generativelanguage.googleapis.com"];
 
@@ -311,9 +318,67 @@ pub fn arguments(
     arguments
 }
 
-/// The arguments after `agy` for a session (`agy acp`).
-pub fn session_arguments() -> Vec<String> {
-    vec!["acp".to_owned()]
+/// The arguments after `agy` for a session (`agy acp`), with
+/// `--dangerously-skip-permissions` for `full` and `--add-dir` for each
+/// directory in `directories`. `agy acp` takes no `--mode`, `--model`, or
+/// `--effort` flags, and ignores `agentMode` in settings files, so every other
+/// mode, `MODEL`, and `EFFORT` go through [`session_driver`].
+pub fn session_arguments(
+    version_text: &str,
+    mode: Mode,
+    auth: Option<Auth>,
+    directories: &[&str],
+) -> Vec<String> {
+    let mut arguments = vec!["acp".to_owned()];
+    let (effective, _) = self::mode(version_text, mode, auth);
+    if effective == Mode::Full {
+        arguments.push("--dangerously-skip-permissions".to_owned());
+    }
+    arguments.extend(workspace(directories));
+    arguments
+}
+
+/// What [`guest::session::PassThrough`] needs for a session of Antigravity:
+/// `authenticate` with [`AUTH_KEY_METHOD`] under `AUTH key`, `session/set_mode`
+/// for every mode except `full` (`default` for `read` and `ask`, `accept-edits`
+/// for `edit` and for `auto`'s fallback under `AUTH key`, and `auto` for `auto`
+/// where the session offers it), `session/set_config_option` for `model` and
+/// `thought_level` in that order, and driver-side `reject_once` under
+/// `MODE read`.
+pub fn session_driver(
+    version_text: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+    auth: Option<Auth>,
+) -> PassThroughConfig {
+    let (effective, _) = self::mode(version_text, mode, auth);
+    let session_mode = match effective {
+        Mode::Read | Mode::Ask => Some("default".to_owned()),
+        Mode::Edit => Some("accept-edits".to_owned()),
+        Mode::Auto => Some("auto".to_owned()),
+        Mode::Full => None,
+    };
+    let mut config_options = Vec::new();
+    if let Some(model) = model {
+        config_options.push(ConfigSetting {
+            key: ConfigKey::Category("model".to_owned()),
+            value: model.to_owned(),
+        });
+    }
+    if let Some(effort) = effort {
+        let (level, _) = self::effort(version_text, effort);
+        config_options.push(ConfigSetting {
+            key: ConfigKey::Category("thought_level".to_owned()),
+            value: level.to_owned(),
+        });
+    }
+    PassThroughConfig {
+        auth_method: (auth == Some(Auth::Key)).then(|| AUTH_KEY_METHOD.to_owned()),
+        mode: session_mode,
+        config_options,
+        reject_permissions: effective == Mode::Read,
+    }
 }
 
 /// The arguments that add `directories`, from [`super::workspace`], to the

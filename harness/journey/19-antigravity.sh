@@ -57,9 +57,34 @@ says antigravity.rpc '"protocolVersion":1'
 says antigravity.rpc '"id":"gemini-api-key"'
 timeout -k 5 30 ap stop "$run"
 
-# The final `ap acp` session check lands in #2430. Until then, fail step 19
-# outside `channel` mode so the journey step does not pass early.
+# Open a session through `ap acp` with no credentials and send a prompt.
+# `agy acp` refuses `session/new` with `AUTH_REQUIRED`, so `session/prompt`
+# answers with the not-signed-in error naming `ap run antigravity -p ""`.
+# Nightly `channel` runs without `fake-client` on PATH, so this check runs in
+# the journey step.
 if [ "${1-}" != channel ]; then
-  echo "ap acp session check for antigravity is not implemented yet (#2430)" >&2
-  exit 1
+  mkdir -p project
+  if ! timeout -k 10 180 fake-client -- ap acp antigravity >acp.out 2>acp.err <<EOF
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"$PWD/project","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"{session}","prompt":[{"type":"text","text":"Say hi."}]}}
+EOF
+  then
+    echo "fake-client -- ap acp antigravity failed:" >&2
+    cat acp.out acp.err >&2
+    exit 1
+  fi
+  if ! grep '"id":2' acp.out | grep -q '"sessionId"'; then
+    echo "ap acp didn't open a session for antigravity:" >&2
+    cat acp.out acp.err >&2
+    exit 1
+  fi
+  if ! grep '"id":3' acp.out | grep -q '"error"'; then
+    echo "ap acp didn't answer session/prompt with an error when signed out:" >&2
+    cat acp.out acp.err >&2
+    exit 1
+  fi
+  says acp.out "antigravity isn't signed in."
+  # shellcheck disable=SC2016
+  says acp.out 'Sign in with `ap run antigravity -p \"\"`.'
 fi

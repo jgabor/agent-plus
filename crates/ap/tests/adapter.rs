@@ -2352,12 +2352,25 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
 // spec(AGENT): how the harness reports the model it uses (see [MODEL](#model))
 #[test]
 fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
+    use agentfile::{Agent, Harness, Os, Settings};
     use guest::protocol::Driver;
     use guest::session::{self, Out};
 
+    let settings = |harness: Harness, version: &str| Settings {
+        agent: Agent {
+            harness,
+            version: version.to_owned(),
+        },
+        os: Os::Minimal,
+        model: None,
+        effort: None,
+        mode: Mode::Ask,
+        compression: agentfile::Compression::default(),
+    };
+
     // Claude Code's adapter selects the Claude driver, which reports the model
     // from the first `system/init` event.
-    let claude_driver = ap::adapter::driver(agentfile::Harness::Claude);
+    let claude_driver = ap::adapter::driver(&settings(Harness::Claude, "2.1.323"), "2.1.323", None);
     assert_eq!(claude_driver, Driver::Claude);
     let (mut claude, _) = session::start(claude_driver, "/work");
     let out = claude.harness_output(
@@ -2367,7 +2380,7 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
 
     // Codex's adapter selects the Codex driver, which reports the model from
     // the result of `thread/start`.
-    let codex_driver = ap::adapter::driver(agentfile::Harness::Codex);
+    let codex_driver = ap::adapter::driver(&settings(Harness::Codex, "0.171.0"), "0.171.0", None);
     assert_eq!(codex_driver, Driver::Codex);
     let (mut codex, _) = session::start(codex_driver, "/work");
     let _ = codex.harness_output(b"{\"id\":0,\"result\":{\"userAgent\":\"ap\"}}\n");
@@ -2378,10 +2391,23 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
         out.contains(&Out::Model("gpt-5.5".to_owned())),
         "expected Out::Model from Codex thread/start, got {out:?}"
     );
-    assert_eq!(
-        ap::adapter::driver(agentfile::Harness::Antigravity),
-        Driver::PassThrough(Default::default())
+
+    // Antigravity's adapter selects the PassThrough driver, which reports the
+    // model from the `model`-category config option.
+    let agy_driver = ap::adapter::driver(&settings(Harness::Antigravity, "1.5.30"), "1.5.30", None);
+    assert!(
+        matches!(agy_driver, Driver::PassThrough(_)),
+        "{agy_driver:?}"
     );
+    let (mut agy, _) = session::start(agy_driver, "/work");
+    let _ = agy.harness_output(
+        b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"protocolVersion\":1,\"authMethods\":[]}}\n",
+    );
+    let _ = agy.harness_output(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Default\"}]},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gemini-3.1-pro\",\"options\":[{\"value\":\"gemini-3.1-pro\",\"name\":\"Gemini 3.1 Pro\"}]}]}}\n",
+    );
+    let out = agy.harness_output(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n");
+    assert_eq!(out, [Out::Model("gemini-3.1-pro".to_owned())]);
 }
 
 // spec(SYSTEM): | `antigravity` | `~/.gemini/AGENTS.md` |
@@ -2547,7 +2573,7 @@ fn antigravity_interactive_and_resumed_start_match_golden() {
         antigravity::BINARY,
         antigravity::arguments("1.5.30", None, None, Mode::Auto, None),
         antigravity::arguments("1.5.30", None, None, Mode::Edit, Some(Auth::Key)),
-        antigravity::session_arguments(),
+        antigravity::session_arguments("1.5.30", Mode::Auto, None, &[]),
         antigravity::environment(),
     );
     golden_in("antigravity", "interactive.txt", interactive.as_bytes());
@@ -2756,4 +2782,145 @@ fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbo
         !user_settings.contains("hooks") && !user_settings.contains("mcp"),
         "{user_settings}"
     );
+}
+
+// spec(ap acp): For Antigravity, it is `agy acp`, which speaks ACP itself.
+// spec(MODE): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE): Except under OpenCode, the adapter sets the mode on the harness's command line, with flags, Codex's `-c` overrides, or a settings file it writes, or with `session/set_mode` in an Antigravity session, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+#[test]
+fn antigravity_session_start_and_driver_match_golden() {
+    let dirs = ["/home/agent/work", "/srv/extra"];
+    let mut lines = String::new();
+    for auth in [None, Some(Auth::Login), Some(Auth::Key)] {
+        for mode in MODES {
+            let args = antigravity::session_arguments("1.5.30", mode, auth, &dirs);
+            let config = antigravity::session_driver(
+                "1.5.30",
+                Some("gemini-3.8-flash"),
+                Some(Effort::Low),
+                mode,
+                auth,
+            );
+            lines.push_str(&format!(
+                "{auth:?} {}: argv={args:?} driver={config:?}\n",
+                mode_name(mode),
+            ));
+        }
+    }
+    golden_in("antigravity", "session.txt", lines.as_bytes());
+}
+
+// spec(AGENT): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
+// spec(Questions): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
+#[test]
+fn antigravity_session_model_report_and_read_refusal_match_golden() {
+    use agentfile::{Agent, Harness, Os, Settings};
+    use guest::session::{self, Out};
+
+    let format_out = |outs: &[Out]| -> Vec<String> {
+        outs.iter()
+            .map(|out| match out {
+                Out::Harness(line) => {
+                    format!("harness: {}", String::from_utf8_lossy(line).trim_end())
+                }
+                Out::Host(line) => format!("host: {}", String::from_utf8_lossy(line)),
+                Out::Model(model) => format!("model: {model}"),
+                Out::Failed(why) => format!("failed: {why}"),
+                Out::End => "end".to_owned(),
+            })
+            .collect()
+    };
+
+    let mut transcript = String::new();
+
+    // 1. AUTH key with level-suffixed MODEL + matching EFFORT + MODE auto (falls back to edit).
+    let settings = Settings {
+        agent: Agent {
+            harness: Harness::Antigravity,
+            version: "1.5.30".to_owned(),
+        },
+        os: Os::Minimal,
+        model: Some("gemini-3.8-flash-medium".to_owned()),
+        effort: Some(Effort::Medium),
+        mode: Mode::Auto,
+        compression: agentfile::Compression::default(),
+    };
+    let driver = ap::adapter::driver(&settings, "1.5.30", Some(Auth::Key));
+    let (mut session, first) = session::start(driver, "/home/agent/work");
+    transcript.push_str("=== configured model and effort ===\n");
+    for line in format_out(&first) {
+        transcript.push_str(&format!("{line}\n"));
+    }
+    let steps: &[&[u8]] = &[
+        br#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"authMethods":[{"id":"oauth-personal","name":"Continue with Google"},{"id":"gemini-api-key","name":"Gemini API key"}]}}"#,
+        br#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+        br#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"accept-edits","name":"Accept edits"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.1-pro","options":[{"value":"gemini-3.1-pro","name":"Gemini 3.1 Pro"},{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}"#,
+        br#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+        br#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+        br#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+    ];
+    let mut reported = None;
+    for reply in steps {
+        let mut line = reply.to_vec();
+        line.push(b'\n');
+        let outs = session.harness_output(&line);
+        for out in &outs {
+            if let Out::Model(model) = out {
+                reported = Some(model.clone());
+            }
+        }
+        for line in format_out(&outs) {
+            transcript.push_str(&format!("{line}\n"));
+        }
+    }
+    assert_eq!(reported.as_deref(), Some("gemini-3.8-flash"));
+
+    // 2. MODE read: permission request is answered with reject_once inside the
+    // driver and never reaches the host.
+    let read_settings = Settings {
+        agent: Agent {
+            harness: Harness::Antigravity,
+            version: "1.5.30".to_owned(),
+        },
+        os: Os::Minimal,
+        model: None,
+        effort: None,
+        mode: Mode::Read,
+        compression: agentfile::Compression::default(),
+    };
+    let read_driver = ap::adapter::driver(&read_settings, "1.5.30", Some(Auth::Key));
+    let (mut read_session, _) = session::start(read_driver, "/home/agent/work");
+    let read_setup: &[&[u8]] = &[
+        br#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"authMethods":[{"id":"gemini-api-key","name":"Gemini API key"}]}}"#,
+        br#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+        br#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-2","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.1-pro","options":[{"value":"gemini-3.1-pro","name":"Gemini 3.1 Pro"}]}]}}"#,
+        br#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+    ];
+    transcript.push_str("=== read mode refusal ===\n");
+    for reply in read_setup {
+        let mut line = reply.to_vec();
+        line.push(b'\n');
+        for line in format_out(&read_session.harness_output(&line)) {
+            if line.starts_with("model:") {
+                transcript.push_str(&format!("{line}\n"));
+            }
+        }
+    }
+    let ask = br#"{"jsonrpc":"2.0","id":"1","method":"session/request_permission","params":{"sessionId":"conv-2","toolCall":{"toolCallId":"call-1","title":"echo ok","kind":"execute","status":"pending"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}"#;
+    let mut ask_line = ask.to_vec();
+    ask_line.push(b'\n');
+    let outs = read_session.harness_output(&ask_line);
+    assert!(
+        outs.iter().all(|out| !matches!(out, Out::Host(_))),
+        "MODE read must not forward permission requests to host: {outs:?}"
+    );
+    for line in format_out(&outs) {
+        transcript.push_str(&format!("{line}\n"));
+    }
+
+    golden_in("antigravity", "model-report.txt", transcript.as_bytes());
 }

@@ -380,7 +380,13 @@ impl<'a, R> Connection<'a, R> {
             // reads their params.
             Err(Refusal::Invalid {
                 id: Some(id),
-                method: method @ (Method::Cancel | Method::Update | Method::RequestPermission),
+                method:
+                    method @ (Method::Authenticate
+                    | Method::SetMode
+                    | Method::SetConfigOption
+                    | Method::Cancel
+                    | Method::Update
+                    | Method::RequestPermission),
                 ..
             }) => vec![not_taken(id, method)],
             Err(refusal) => {
@@ -401,11 +407,15 @@ impl<'a, R> Connection<'a, R> {
                 Ok(Answer::Initialize {
                     protocol_version: acp::VERSION,
                     capabilities: CAPABILITIES,
+                    auth_methods: Vec::new(),
                 })
             }
-            // `ap` asks this of a client, and answers it for no one.
-            Request::RequestPermission(_) => {
-                return vec![not_taken(id, Method::RequestPermission)];
+            // `ap` asks this of a client, and offers none of these to one.
+            Request::RequestPermission(_)
+            | Request::Authenticate { .. }
+            | Request::SetMode { .. }
+            | Request::SetConfigOption { .. } => {
+                return vec![not_taken(id, request.method())];
             }
             _ if !self.initialized => Err(error(
                 Error::INVALID_REQUEST,
@@ -498,6 +508,7 @@ impl<'a, R> Connection<'a, R> {
                 id,
                 Ok(Answer::NewSession {
                     session_id,
+                    modes: None,
                     config_options: Vec::new(),
                 }),
             ),

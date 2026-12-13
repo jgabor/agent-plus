@@ -3079,7 +3079,10 @@ mod tests {
             prompt: None,
             terminal: None,
         };
-        ToGuest::Session(start, guest::protocol::Driver::PassThrough)
+        ToGuest::Session(
+            start,
+            guest::protocol::Driver::PassThrough(Default::default()),
+        )
     }
 
     /// Sends `bytes` from the init's connection in packets of at most 32

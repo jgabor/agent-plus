@@ -11,8 +11,8 @@
 
 use guest::mcp::{Carried, Offered, Tool};
 use guest::protocol::{
-    Call, Computer, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT, ProtocolError, ToCompositor,
-    ToGuest, ToHost,
+    Call, Computer, ConfigKey, ConfigSetting, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
+    PassThroughConfig, ProtocolError, ToCompositor, ToGuest, ToHost,
 };
 use guest::session::Drive;
 use std::cell::Cell;
@@ -2062,7 +2062,7 @@ const TARGETS: [Target; 43] = [
             // harness `h` in `/w`, which only the host sends.
             concat!(
                 "\x03\0\0\0#{}",
-                "\x1c\0\0\0$\x01",
+                "\x23\0\0\0$\x01\0\0\0\0\0\0\0",
                 "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
                 "h\0/w\0\0",
             ),
@@ -2139,9 +2139,41 @@ const TARGETS: [Target; 43] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
             ),
+            // Configured auth method, mode, model/effort options, and read-mode
+            // auto-rejection so permission requests never reach the host.
+            concat!(
+                "@auth=api-key mode=auto cat:model=alias id:effort=high reject\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"authMethods":[{"id":"api-key","name":"API key"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"base","options":[{"value":"base","name":"Base"},{"value":"alias","name":"Alias"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"resolved","options":[{"value":"resolved","name":"Resolved"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"resolved","options":[{"value":"resolved","name":"Resolved"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[{"optionId":"y","name":"Yes","kind":"allow_once"},{"optionId":"n","name":"No","kind":"reject_once"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
+            ),
+            // An authentication-required refusal reports AUTH_REQUIRED to the
+            // host's prompt and ends the session.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#,
+            ),
         ],
         words: &[
             "\n",
+            "@auth=api-key mode=auto cat:model=alias reject\n",
             ">",
             ">!",
             "{",
@@ -2151,12 +2183,19 @@ const TARGETS: [Target; 43] = [
             "null",
             "\"id\":0,",
             "\"id\":1,",
+            "\"id\":2,",
+            "\"id\":3,",
+            "\"id\":4,",
+            "\"id\":5,",
             "\"id\":7,",
             "\"id\":\"q\",",
             "\"result\":",
             "\"error\":{\"code\":-32603,\"message\":\"no\"}",
+            "\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}",
             "{\"protocolVersion\":1}",
+            "{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API key\"}]}",
             "{\"sessionId\":\"s\"}",
+            "\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"auto\",\"name\":\"Auto\"}]}",
             "\"configOptions\":[{\"id\":\"m\",\"name\":\"M\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"v\",\"options\":[]}]",
             "\"method\":\"session/request_permission\",",
             "\"method\":\"session/update\",",
@@ -3688,17 +3727,66 @@ fn too_large(wire: &[u8], error: &ProtocolError, input: &str) -> bool {
     }
 }
 
+/// Parses an optional `@...` configuration line for [`pass_through_input`].
+fn pass_through_config(line: &str) -> PassThroughConfig {
+    let mut config = PassThroughConfig::default();
+    for token in line.split_whitespace() {
+        if token == "reject" {
+            config.reject_permissions = true;
+        } else if let Some(auth) = token.strip_prefix("auth=")
+            && !auth.is_empty()
+        {
+            config.auth_method = Some(auth.to_owned());
+        } else if let Some(mode) = token.strip_prefix("mode=")
+            && !mode.is_empty()
+        {
+            config.mode = Some(mode.to_owned());
+        } else if let Some(rest) = token.strip_prefix("id:")
+            && let Some((key, value)) = rest.split_once('=')
+            && !key.is_empty()
+        {
+            config.config_options.push(ConfigSetting {
+                key: ConfigKey::Id(key.to_owned()),
+                value: value.to_owned(),
+            });
+        } else if let Some(rest) = token.strip_prefix("cat:")
+            && let Some((key, value)) = rest.split_once('=')
+            && !key.is_empty()
+        {
+            config.config_options.push(ConfigSetting {
+                key: ConfigKey::Category(key.to_owned()),
+                value: value.to_owned(),
+            });
+        }
+    }
+    config
+}
+
 /// Plays `input` through the pass-through driver a line at a time, and then
 /// ends the host's input, unless a line that is just `>!` ended it earlier.
+/// An optional first line starting with `@` configures [`PassThroughConfig`].
 /// Any other line that starts with `>` is a message from the host, which
 /// sends none once its input ends, and any other line is the harness's
 /// output, which comes in two parts. Returns how many messages reached the
 /// host, and whether the session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
-    let (mut driver, sent) = guest::session::PassThrough::new("/work");
-    let mut passed = PassedThrough::default();
+    let mut lines = input.split('\n').peekable();
+    let config = match lines.peek().and_then(|line| line.strip_prefix('@')) {
+        Some(header) => {
+            let config = pass_through_config(header);
+            lines.next();
+            config
+        }
+        None => PassThroughConfig::default(),
+    };
+    let reject_permissions = config.reject_permissions;
+    let (mut driver, sent) = guest::session::PassThrough::new("/work", config);
+    let mut passed = PassedThrough {
+        reject_permissions,
+        ..PassedThrough::default()
+    };
     passed.check(input, sent);
-    for line in input.split('\n') {
+    for line in lines {
         let sent = match line.strip_prefix('>') {
             Some(_) if passed.host_ended => continue,
             Some("!") => {
@@ -3730,6 +3818,7 @@ fn pass_through_input(input: &str) -> (usize, bool) {
 /// What each side sent the pass-through driver, and what it passed on.
 #[derive(Default)]
 struct PassedThrough {
+    reject_permissions: bool,
     /// The IDs of the host's prompts that no answer has reached.
     prompts: Vec<acp::Id>,
     /// How many prompts and cancels the host sent that the harness didn't
@@ -3737,11 +3826,17 @@ struct PassedThrough {
     unsent: (usize, usize),
     /// The IDs of the harness's requests that nothing has answered.
     asked: Vec<acp::Id>,
-    /// Whether the harness got `initialize`, and the ID of the
-    /// `session/new` it got.
-    opening: (bool, Option<acp::Id>),
-    /// Whether the harness answered `session/new` with its session.
+    /// Setup requests sent: `initialize`, `authenticate`, `session/new` count,
+    /// `session/set_mode`.
+    initialized: bool,
+    authenticated: bool,
+    new_sessions: usize,
+    mode_set: bool,
+    /// Whether the harness's session has opened (a prompt, update, model, or
+    /// end has crossed after setup).
     opened: bool,
+    /// Whether any non-`AUTH_REQUIRED` message reached the host.
+    host_activity: bool,
     /// Whether the host's input has ended.
     host_ended: bool,
     reached: usize,
@@ -3776,23 +3871,16 @@ impl PassedThrough {
                 acp::Refusal::UnknownMethod { id: Some(id), .. }
                 | acp::Refusal::Invalid { id: Some(id), .. },
             ) => self.asked.push(id),
-            Ok(acp::Message::Response {
-                id,
-                result: Ok(result),
-            }) if !self.failed && !self.opened && self.opening.1.as_ref() == Some(&id) => {
-                let answer = acp::Answer::read(acp::Method::NewSession, &result);
-                self.opened = matches!(answer, Ok(acp::Answer::NewSession { .. }));
-            }
             _ => {}
         }
     }
 
     /// Checks that the host gets only a session's update, a permission
-    /// request, and the answer to one of its prompts, once, and that the
-    /// harness gets only lines of ACP: `initialize` and `session/new`, once
-    /// each, the host's prompts and cancels before the end of its input, and
-    /// an answer to a request it made, once. Its input ends once, after the
-    /// host's has and its session opened.
+    /// request (never when `reject_permissions` is enabled), and the answer
+    /// to one of its prompts, once, and that the harness gets only valid lines
+    /// of ACP in setup order followed by the host's prompts, cancels, and
+    /// answers to requests it made. Its input ends once, after the host's has
+    /// and its session opened.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -3800,13 +3888,30 @@ impl PassedThrough {
                     assert!(!self.failed, "{input:?}");
                     assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
                     match acp::read(&message) {
-                        Ok(acp::Message::Notification(acp::Notification::Update { .. }))
-                        | Ok(acp::Message::Request {
+                        Ok(acp::Message::Notification(acp::Notification::Update { .. })) => {
+                            self.opened = true;
+                            self.host_activity = true;
+                        }
+                        Ok(acp::Message::Request {
                             request: acp::Request::RequestPermission(_),
                             ..
-                        }) => {}
-                        Ok(acp::Message::Response { id, .. }) => {
+                        }) => {
+                            assert!(!self.reject_permissions, "{input:?}");
+                            self.opened = true;
+                            self.host_activity = true;
+                        }
+                        Ok(acp::Message::Response { id, result }) => {
                             answered(&mut self.prompts, &id, input);
+                            let auth_required = matches!(
+                                result,
+                                Err(acp::Error {
+                                    code: acp::Error::AUTH_REQUIRED,
+                                    ..
+                                })
+                            );
+                            if !auth_required {
+                                self.host_activity = true;
+                            }
                         }
                         other => panic!("the host got {other:?} from {input:?}"),
                     }
@@ -3821,22 +3926,40 @@ impl PassedThrough {
                         Ok(acp::Message::Request {
                             request: acp::Request::Initialize { .. },
                             ..
-                        }) if !self.opening.0 => self.opening.0 = true,
+                        }) if !self.initialized => self.initialized = true,
                         Ok(acp::Message::Request {
-                            id,
-                            request: acp::Request::NewSession(_),
-                        }) if !self.failed && self.opening.0 && self.opening.1.is_none() => {
-                            self.opening.1 = Some(id);
+                            request: acp::Request::Authenticate { .. },
+                            ..
+                        }) if !self.failed && self.initialized && !self.authenticated => {
+                            self.authenticated = true;
                         }
+                        Ok(acp::Message::Request {
+                            request: acp::Request::NewSession(_),
+                            ..
+                        }) if !self.failed && self.initialized && self.new_sessions < 2 => {
+                            self.new_sessions += 1;
+                        }
+                        Ok(acp::Message::Request {
+                            request: acp::Request::SetMode { .. },
+                            ..
+                        }) if !self.failed && self.new_sessions > 0 && !self.mode_set => {
+                            self.mode_set = true;
+                        }
+                        Ok(acp::Message::Request {
+                            request: acp::Request::SetConfigOption { .. },
+                            ..
+                        }) if !self.failed && self.new_sessions > 0 => {}
                         Ok(acp::Message::Request {
                             request: acp::Request::Prompt { .. },
                             ..
                         }) if !self.failed && !self.ended && self.unsent.0 > 0 => {
+                            self.opened = true;
                             self.unsent.0 -= 1;
                         }
                         Ok(acp::Message::Notification(acp::Notification::Cancel { .. }))
                             if !self.failed && !self.ended && self.unsent.1 > 0 =>
                         {
+                            self.opened = true;
                             self.unsent.1 -= 1;
                         }
                         Ok(acp::Message::Response { id, .. }) => {
@@ -3847,17 +3970,20 @@ impl PassedThrough {
                 }
                 guest::session::Out::Model(_) => {
                     assert!(!self.failed && !self.model_reported, "{input:?}");
+                    self.opened = true;
                     self.model_reported = true;
                 }
                 guest::session::Out::End => {
-                    assert!(self.opened && self.host_ended && !self.ended, "{input:?}");
+                    assert!(self.host_ended && !self.ended && !self.failed, "{input:?}");
+                    self.opened = true;
                     self.ended = true;
                 }
-                // Only a session that never opened fails, so nothing has
-                // reached the host.
+                // Only a session that never opened fails, so no regular turn
+                // message has reached the host (at most `AUTH_REQUIRED` prompt
+                // answers).
                 guest::session::Out::Failed(_) => {
                     assert!(
-                        !self.failed && !self.opened && self.reached == 0,
+                        !self.failed && !self.opened && !self.host_activity,
                         "{input:?}"
                     );
                     self.failed = true;
@@ -8016,7 +8142,17 @@ mod tests {
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
             .collect();
-        assert_eq!(passed, [(0, false), (3, false), (1, false), (0, true)]);
+        assert_eq!(
+            passed,
+            [
+                (0, false),
+                (3, false),
+                (1, false),
+                (0, true),
+                (1, false),
+                (1, true),
+            ]
+        );
     }
 
     #[test]

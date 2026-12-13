@@ -2445,7 +2445,7 @@ fn vm_owner_process() {
                 prompt: None,
                 terminal: None,
             },
-            GuestDriver::PassThrough,
+            GuestDriver::PassThrough(Default::default()),
         ))
     } else {
         Some(ToGuest::Run {

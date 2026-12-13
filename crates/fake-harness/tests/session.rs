@@ -619,3 +619,162 @@ fn stream_json_reports_configured_model_once_on_first_turn() {
     let events = run_turns(&[("FAKE_HARNESS_MODEL", "fake-env-1")], &["hi"]);
     assert_eq!(init_models(&events), ["fake-env-1"], "{events:?}");
 }
+
+#[test]
+fn session_supports_auth_methods_modes_and_config_options() {
+    let directory = empty_directory("acp-config");
+    let work = directory.join("work");
+    fs::create_dir(&work).unwrap();
+    let new_session = || {
+        Request::NewSession(acp::NewSession {
+            cwd: work.to_string_lossy().into_owned(),
+            mcp_servers: Vec::new(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            agent: None,
+            network: Vec::new(),
+            share: true,
+        })
+    };
+
+    let mut harness = Harness::start_with_env(
+        &directory,
+        &["app-server", "--"],
+        &[
+            ("FAKE_HARNESS_AUTH_METHODS", "api-key,terminal@terminal"),
+            ("FAKE_HARNESS_AUTH_REQUIRED", "api-key"),
+            ("FAKE_HARNESS_MODES", "default,auto"),
+            ("FAKE_HARNESS_REFUSE_MODES", "auto"),
+            (
+                "FAKE_HARNESS_CONFIG_OPTIONS",
+                "model:model=base,alias=>resolved-v2;effort:thought_level=medium,high",
+            ),
+        ],
+    );
+
+    // `initialize` advertises the configured auth methods.
+    let initialized = harness
+        .result(Request::Initialize {
+            protocol_version: acp::VERSION,
+        })
+        .unwrap();
+    let acp::Answer::Initialize { auth_methods, .. } =
+        acp::Answer::read(acp::Method::Initialize, &initialized).unwrap()
+    else {
+        panic!("expected Initialize");
+    };
+    assert_eq!(auth_methods.len(), 2);
+    assert_eq!(auth_methods[0].id, "api-key");
+    assert!(!auth_methods[0].terminal);
+    assert_eq!(auth_methods[1].id, "terminal");
+    assert!(auth_methods[1].terminal);
+
+    // Before authentication, `session/new` fails with AUTH_REQUIRED.
+    let err = harness.result(new_session()).unwrap_err();
+    assert_eq!(err.code, Error::AUTH_REQUIRED);
+
+    // An unsupported auth method is refused.
+    let err = harness
+        .result(Request::Authenticate {
+            method_id: "wrong".to_owned(),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, Error::INVALID_PARAMS);
+    assert!(err.message.contains("unsupported auth method: wrong"));
+
+    // Authenticating with an accepted method succeeds, and `session/new` opens
+    // with the advertised modes and config options.
+    let auth_ok = harness
+        .result(Request::Authenticate {
+            method_id: "api-key".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        acp::Answer::read(acp::Method::Authenticate, &auth_ok).unwrap(),
+        acp::Answer::Authenticate
+    );
+    let opened = harness.result(new_session()).unwrap();
+    let acp::Answer::NewSession {
+        session_id,
+        modes,
+        config_options,
+    } = acp::Answer::read(acp::Method::NewSession, &opened).unwrap()
+    else {
+        panic!("expected NewSession");
+    };
+    let modes = modes.expect("modes should be advertised");
+    assert_eq!(modes.current_mode_id, "default");
+    assert_eq!(modes.available_modes.len(), 2);
+    assert_eq!(config_options.len(), 2);
+
+    // Refused mode returns the harness error; allowed mode succeeds.
+    let err = harness
+        .result(Request::SetMode {
+            session_id: session_id.clone(),
+            mode_id: "auto".to_owned(),
+        })
+        .unwrap_err();
+    assert!(err.message.contains("mode auto is not available"));
+    let ok = harness
+        .result(Request::SetMode {
+            session_id: session_id.clone(),
+            mode_id: "default".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        acp::Answer::read(acp::Method::SetMode, &ok).unwrap(),
+        acp::Answer::SetMode
+    );
+
+    // Refused config option value returns an error.
+    let err = harness
+        .result(Request::SetConfigOption {
+            session_id: session_id.clone(),
+            config_id: "model".to_owned(),
+            value: acp::ConfigOptionValue::Select("missing".to_owned()),
+        })
+        .unwrap_err();
+    assert!(err.message.contains("unsupported value missing for model"));
+
+    // Setting `model` to `alias` resolves to `resolved-v2` and returns the
+    // full updated `configOptions`.
+    let set = harness
+        .result(Request::SetConfigOption {
+            session_id: session_id.clone(),
+            config_id: "model".to_owned(),
+            value: acp::ConfigOptionValue::Select("alias".to_owned()),
+        })
+        .unwrap();
+    let acp::Answer::SetConfigOption { config_options } =
+        acp::Answer::read(acp::Method::SetConfigOption, &set).unwrap()
+    else {
+        panic!("expected SetConfigOption");
+    };
+    assert_eq!(
+        config_options.iter().find_map(acp::ConfigOption::model),
+        Some("resolved-v2")
+    );
+
+    // Setting `effort` updates it while preserving `model`, and the first
+    // turn's report reflects all three.
+    harness
+        .result(Request::SetConfigOption {
+            session_id: session_id.clone(),
+            config_id: "effort".to_owned(),
+            value: acp::ConfigOptionValue::Select("high".to_owned()),
+        })
+        .unwrap();
+    let prompt = harness.prompt(&session_id, "put ok.txt yes");
+    let (updates, result) = harness.turn(&prompt);
+    assert_eq!(stop_reason(result), "end_turn");
+    let Some(SessionUpdate::AgentMessage(Content::Text(report))) = updates.first() else {
+        panic!("{updates:?}");
+    };
+    assert!(
+        report.contains(
+            r#""session":{"auth":"api-key","mode":"default","config":{"model":"resolved-v2","effort":"high"}}"#
+        ),
+        "{report}"
+    );
+    assert!(harness.close().success());
+}

@@ -91,7 +91,10 @@
 //! Claude Code's `--input-format stream-json`, it speaks Claude Code's
 //! `stream-json`, as [`stream`] says. Of the variables, only
 //! `FAKE_HARNESS_IGNORE_TERM`, `FAKE_HARNESS_WAIT`, `FAKE_HARNESS_MODEL_FILE`,
-//! and `FAKE_HARNESS_MODEL` steer it there.
+//! `FAKE_HARNESS_MODEL`, `FAKE_HARNESS_AUTH_METHODS`,
+//! `FAKE_HARNESS_AUTH_REQUIRED`, `FAKE_HARNESS_MODES`,
+//! `FAKE_HARNESS_REFUSE_MODES`, and `FAKE_HARNESS_CONFIG_OPTIONS` steer it
+//! there.
 
 use std::collections::BTreeMap;
 use std::env;

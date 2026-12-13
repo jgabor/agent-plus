@@ -223,7 +223,7 @@ fn each_set_of_names_is_the_one_the_schema_lists() {
 
 /// Where each object in a fixture is, the schema's definition of it, and
 /// the member that picks that definition from the ones its parent allows.
-const OBJECTS: [(&str, &str, &str, Option<&str>); 36] = [
+const OBJECTS: [(&str, &str, &str, Option<&str>); 49] = [
     (
         "initialize.request.json",
         "/params",
@@ -243,6 +243,30 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 36] = [
         None,
     ),
     (
+        "initialize.auth_methods.json",
+        "/result",
+        "InitializeResponse",
+        None,
+    ),
+    (
+        "initialize.auth_methods.json",
+        "/result/authMethods/0",
+        "AuthMethodAgent",
+        None,
+    ),
+    (
+        "authenticate.request.json",
+        "/params",
+        "AuthenticateRequest",
+        None,
+    ),
+    (
+        "authenticate.response.json",
+        "/result",
+        "AuthenticateResponse",
+        None,
+    ),
+    (
         "session-new.request.json",
         "/params",
         "NewSessionRequest",
@@ -258,6 +282,24 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 36] = [
         "session-new.response.json",
         "/result",
         "NewSessionResponse",
+        None,
+    ),
+    (
+        "session-new.modes.json",
+        "/result",
+        "NewSessionResponse",
+        None,
+    ),
+    (
+        "session-new.modes.json",
+        "/result/modes",
+        "SessionModeState",
+        None,
+    ),
+    (
+        "session-new.modes.json",
+        "/result/modes/availableModes/0",
+        "SessionMode",
         None,
     ),
     (
@@ -293,6 +335,42 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 36] = [
     (
         "session-new.config_options.json",
         "/result/configOptions/2",
+        "SessionConfigOption",
+        Some("type"),
+    ),
+    (
+        "session-set_mode.request.json",
+        "/params",
+        "SetSessionModeRequest",
+        None,
+    ),
+    (
+        "session-set_mode.response.json",
+        "/result",
+        "SetSessionModeResponse",
+        None,
+    ),
+    (
+        "session-set_config_option.request.json",
+        "/params",
+        "SetSessionConfigOptionRequest",
+        None,
+    ),
+    (
+        "session-set_config_option.boolean.json",
+        "/params",
+        "SetSessionConfigOptionRequest",
+        Some("type"),
+    ),
+    (
+        "session-set_config_option.response.json",
+        "/result",
+        "SetSessionConfigOptionResponse",
+        None,
+    ),
+    (
+        "session-set_config_option.response.json",
+        "/result/configOptions/0",
         "SessionConfigOption",
         Some("type"),
     ),
@@ -475,13 +553,21 @@ fn ours_requires_what_the_schema_requires_and_nothing_else() {
             .cloned()
             .unwrap_or_default();
         let members = message.pointer(pointer).unwrap().as_object().unwrap();
-        // Merge properties and required fields from the matching discriminated
-        // `oneOf` branch (e.g. `SessionConfigOption`'s `select` / `boolean`).
-        if let (Some(pick), Some(branches)) = (picks, definition_json["oneOf"].as_array())
-            && let Some(chosen) = members.get(pick)
-        {
+        // Merge properties and required fields from the matching `oneOf` or
+        // `anyOf` branch (e.g. `SessionConfigOption`'s `select` / `boolean`,
+        // or `SetSessionConfigOptionRequest`'s `value_id` / `boolean`).
+        let branches = definition_json["oneOf"]
+            .as_array()
+            .or_else(|| definition_json["anyOf"].as_array());
+        if let Some(branches) = branches {
             for branch in branches {
-                if branch["properties"][pick]["const"] != *chosen {
+                let matches = match picks {
+                    Some(pick) => members
+                        .get(pick)
+                        .is_some_and(|chosen| branch["properties"][pick]["const"] == *chosen),
+                    None => branch["properties"].get("type").is_none(),
+                };
+                if !matches {
                     continue;
                 }
                 if let Some(props) = branch["properties"].as_object() {

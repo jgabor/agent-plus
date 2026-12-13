@@ -28,11 +28,12 @@
 
 use crate::claude::Claude;
 use crate::codex::Codex;
-use crate::protocol::Driver;
+use crate::protocol::{ConfigKey, Driver, PassThroughConfig};
 use acp::{
-    Answer, ConfigOption, Content, Error, Id, MAX_MESSAGE, Message, Method, NewSession,
-    Notification, OptionKind, Outcome, PermissionOption, Refusal, Request, RequestPermission,
-    Resource, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, VERSION, Value,
+    Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Error, Id, MAX_MESSAGE,
+    Message, Method, NewSession, Notification, OptionKind, Outcome, PermissionOption, Refusal,
+    Request, RequestPermission, Resource, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    VERSION, Value,
 };
 use extensions::json;
 
@@ -50,8 +51,8 @@ pub trait Drive {
 /// is `cwd`, and what it sends first.
 pub fn start(driver: Driver, cwd: &str) -> (Box<dyn Drive>, Vec<Out>) {
     match driver {
-        Driver::PassThrough => {
-            let (driver, sent) = PassThrough::new(cwd);
+        Driver::PassThrough(config) => {
+            let (driver, sent) = PassThrough::new(cwd, config);
             (Box::new(driver), sent)
         }
         Driver::Claude => (Box::new(Claude::new()), Vec::new()),
@@ -82,6 +83,13 @@ pub enum Out {
 pub struct PassThrough {
     stage: Stage,
     cwd: String,
+    config: PassThroughConfig,
+    /// The next ID assigned to a driver-initiated request during setup.
+    next_id: i64,
+    /// Whether the driver has already sent `authenticate`.
+    authenticated: bool,
+    /// Authentication methods advertised as `type: "terminal"` in `initialize`.
+    terminal_auth: Vec<String>,
     /// What the host sent before the harness's session opened, in order.
     held: Vec<Vec<u8>>,
     /// The IDs of the host's prompts that the harness hasn't answered.
@@ -96,40 +104,66 @@ pub struct PassThrough {
 
 enum Stage {
     /// `initialize` waits for its answer.
-    Initializing,
+    Initializing { id: i64 },
+    /// `authenticate` waits for its answer.
+    Authenticating { id: i64 },
     /// `session/new` waits for its answer.
-    Opening,
+    Opening { id: i64 },
+    /// `session/set_mode` waits for its answer.
+    SettingMode {
+        id: i64,
+        session_id: String,
+        config_options: Vec<ConfigOption>,
+    },
+    /// `session/set_config_option` waits for its answer, with the next index
+    /// in `config.config_options` to consider afterward.
+    SettingOption {
+        id: i64,
+        session_id: String,
+        next_option: usize,
+    },
     /// The harness's session is open, with this ID.
     Open(String),
+    /// Setup failed with ACP's `AUTH_REQUIRED` before any host prompt arrived;
+    /// the first prompt gets that error and ends the session, as does the end
+    /// of the host's input.
+    SignedOut { message: String, why: String },
     /// The session couldn't open.
     Failed,
 }
 
-/// The IDs of the driver's own requests to the harness. The host's come
-/// only once both are answered.
-const INITIALIZE: i64 = 0;
-const NEW_SESSION: i64 = 1;
-
 impl PassThrough {
-    /// A driver for a session whose working directory is `cwd`, and what it
-    /// sends first.
-    pub fn new(cwd: &str) -> (PassThrough, Vec<Out>) {
-        let driver = PassThrough {
-            stage: Stage::Initializing,
+    /// A driver for a session whose working directory is `cwd`, configured by
+    /// `config`, and what it sends first.
+    pub fn new(cwd: &str, config: PassThroughConfig) -> (PassThrough, Vec<Out>) {
+        let mut driver = PassThrough {
+            stage: Stage::Failed,
             cwd: cwd.to_owned(),
+            config,
+            next_id: 0,
+            authenticated: false,
+            terminal_auth: Vec::new(),
             held: Vec::new(),
             prompts: Vec::new(),
             asked: Vec::new(),
             lines: Lines::new(),
             ended: false,
         };
+        let id = driver.next_request_id();
+        driver.stage = Stage::Initializing { id };
         let initialize = Message::Request {
-            id: Id::Number(INITIALIZE),
+            id: Id::Number(id),
             request: Request::Initialize {
                 protocol_version: VERSION,
             },
         };
         (driver, to_harness(&initialize).into_iter().collect())
+    }
+
+    fn next_request_id(&mut self) -> i64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
     }
 }
 
@@ -137,8 +171,31 @@ impl Drive for PassThrough {
     fn host_message(&mut self, message: &[u8]) -> Vec<Out> {
         let session = match &self.stage {
             Stage::Open(session) => session.clone(),
-            Stage::Initializing | Stage::Opening => {
+            Stage::Initializing { .. }
+            | Stage::Authenticating { .. }
+            | Stage::Opening { .. }
+            | Stage::SettingMode { .. }
+            | Stage::SettingOption { .. } => {
                 self.held.push(message.to_vec());
+                return Vec::new();
+            }
+            Stage::SignedOut { .. } => {
+                if let Ok(Message::Request {
+                    id,
+                    request: Request::Prompt { .. },
+                }) = acp::read(message)
+                {
+                    let Stage::SignedOut { message, why } =
+                        std::mem::replace(&mut self.stage, Stage::Failed)
+                    else {
+                        unreachable!();
+                    };
+                    let mut sent: Vec<Out> = to_host(&refusal(id, Error::AUTH_REQUIRED, &message))
+                        .into_iter()
+                        .collect();
+                    sent.push(Out::Failed(why));
+                    return sent;
+                }
                 return Vec::new();
             }
             Stage::Failed => return Vec::new(),
@@ -191,9 +248,22 @@ impl Drive for PassThrough {
     /// keeps its input until the host stops the run.
     fn host_ended(&mut self) -> Vec<Out> {
         self.ended = true;
-        match self.stage {
+        match &self.stage {
             Stage::Open(_) => vec![Out::End],
-            Stage::Initializing | Stage::Opening | Stage::Failed => Vec::new(),
+            Stage::SignedOut { .. } => {
+                let Stage::SignedOut { why, .. } =
+                    std::mem::replace(&mut self.stage, Stage::Failed)
+                else {
+                    unreachable!();
+                };
+                vec![Out::Failed(why)]
+            }
+            Stage::Initializing { .. }
+            | Stage::Authenticating { .. }
+            | Stage::Opening { .. }
+            | Stage::SettingMode { .. }
+            | Stage::SettingOption { .. }
+            | Stage::Failed => Vec::new(),
         }
     }
 
@@ -214,10 +284,30 @@ impl PassThrough {
             }
             Ok(Message::Request {
                 id,
-                request: Request::RequestPermission(_),
+                request: Request::RequestPermission(asked),
             }) if open => {
-                self.asked.push(id);
-                Some(Out::Host(bytes.to_vec()))
+                if self.config.reject_permissions {
+                    let outcome = (asked
+                        .options
+                        .iter()
+                        .find(|option| option.kind == OptionKind::RejectOnce))
+                    .or_else(|| {
+                        asked
+                            .options
+                            .iter()
+                            .find(|option| option.kind == OptionKind::RejectAlways)
+                    })
+                    .map_or(Outcome::Cancelled, |option| {
+                        Outcome::Selected(option.id.clone())
+                    });
+                    to_harness(&Message::Response {
+                        id,
+                        result: Ok(Answer::RequestPermission(outcome).value()),
+                    })
+                } else {
+                    self.asked.push(id);
+                    Some(Out::Host(bytes.to_vec()))
+                }
             }
             Ok(Message::Request { id, request }) => {
                 let why = format!("ap doesn't answer {}", request.method().name());
@@ -243,12 +333,28 @@ impl PassThrough {
     /// prompt of the host's goes to the host as it is.
     fn answered(&mut self, bytes: &[u8], id: Id, result: Result<Value, Error>) -> Vec<Out> {
         match (&self.stage, id) {
-            (Stage::Initializing, Id::Number(INITIALIZE)) => {
+            (Stage::Initializing { id: expected }, Id::Number(got)) if got == *expected => {
                 match result.map(|result| Answer::read(Method::Initialize, &result)) {
                     Ok(Ok(Answer::Initialize {
                         protocol_version: VERSION,
+                        auth_methods,
                         ..
-                    })) => self.open(),
+                    })) => {
+                        self.terminal_auth = auth_methods
+                            .iter()
+                            .filter(|method| method.terminal)
+                            .map(|method| method.id.clone())
+                            .collect();
+                        if let Some(method_id) = self.config.auth_method.clone()
+                            && auth_methods
+                                .iter()
+                                .any(|method| !method.terminal && method.id == method_id)
+                        {
+                            self.authenticate(method_id)
+                        } else {
+                            self.open()
+                        }
+                    }
                     Ok(Ok(Answer::Initialize {
                         protocol_version, ..
                     })) => self.fail(format!(
@@ -260,28 +366,37 @@ impl PassThrough {
                             "the harness's answer to initialize isn't ACP's: {why}"
                         ))
                     }
-                    Err(error) => {
-                        self.fail(format!("the harness refused initialize: {}", error.message))
-                    }
+                    Err(error) => self.setup_error(error, "the harness refused initialize"),
                 }
             }
-            (Stage::Opening, Id::Number(NEW_SESSION)) => {
+            (Stage::Authenticating { id: expected }, Id::Number(got)) if got == *expected => {
+                match result.map(|result| Answer::read(Method::Authenticate, &result)) {
+                    Ok(Ok(Answer::Authenticate)) => self.open(),
+                    Ok(answer) => {
+                        let why = answer.err().map(|why| why.0).unwrap_or_default();
+                        self.fail(format!(
+                            "the harness's answer to authenticate isn't ACP's: {why}"
+                        ))
+                    }
+                    Err(error) => self.setup_error(error, "the harness refused authenticate"),
+                }
+            }
+            (Stage::Opening { id: expected }, Id::Number(got)) if got == *expected => {
                 match result.map(|result| Answer::read(Method::NewSession, &result)) {
                     Ok(Ok(Answer::NewSession {
                         session_id,
+                        modes,
                         config_options,
                     })) => {
-                        self.stage = Stage::Open(session_id);
-                        let mut sent: Vec<Out> = config_options
-                            .iter()
-                            .find_map(ConfigOption::model)
-                            .map(|model| Out::Model(model.to_owned()))
-                            .into_iter()
-                            .collect();
-                        let held = std::mem::take(&mut self.held);
-                        sent.extend(held.iter().flat_map(|message| self.host_message(message)));
-                        sent.extend(self.ended.then_some(Out::End));
-                        sent
+                        if let Some(mode_id) = self.config.mode.clone()
+                            && modes.as_ref().is_some_and(|modes| {
+                                modes.available_modes.iter().any(|mode| mode.id == mode_id)
+                            })
+                        {
+                            self.set_mode(session_id, mode_id, config_options)
+                        } else {
+                            self.set_next_option(session_id, 0, config_options)
+                        }
                     }
                     Ok(answer) => {
                         let why = answer.err().map(|why| why.0).unwrap_or_default();
@@ -289,10 +404,60 @@ impl PassThrough {
                             "the harness's answer to session/new isn't ACP's: {why}"
                         ))
                     }
-                    Err(error) => self.fail(format!(
-                        "the harness couldn't start a session: {}",
-                        error.message
-                    )),
+                    Err(error) if error.code == Error::AUTH_REQUIRED && !self.authenticated => {
+                        if let Some(method_id) = self.config.auth_method.clone()
+                            && !self.terminal_auth.iter().any(|id| id == &method_id)
+                        {
+                            self.authenticate(method_id)
+                        } else {
+                            self.setup_error(error, "the harness couldn't start a session")
+                        }
+                    }
+                    Err(error) => self.setup_error(error, "the harness couldn't start a session"),
+                }
+            }
+            (Stage::SettingMode { id: expected, .. }, Id::Number(got)) if got == *expected => {
+                let Stage::SettingMode {
+                    session_id,
+                    config_options,
+                    ..
+                } = std::mem::replace(&mut self.stage, Stage::Failed)
+                else {
+                    unreachable!();
+                };
+                match result.map(|result| Answer::read(Method::SetMode, &result)) {
+                    Ok(Ok(Answer::SetMode)) => self.set_next_option(session_id, 0, config_options),
+                    Ok(answer) => {
+                        let why = answer.err().map(|why| why.0).unwrap_or_default();
+                        self.fail(format!(
+                            "the harness's answer to session/set_mode isn't ACP's: {why}"
+                        ))
+                    }
+                    Err(error) => self.setup_error(error, "the harness refused session/set_mode"),
+                }
+            }
+            (Stage::SettingOption { id: expected, .. }, Id::Number(got)) if got == *expected => {
+                let Stage::SettingOption {
+                    session_id,
+                    next_option,
+                    ..
+                } = std::mem::replace(&mut self.stage, Stage::Failed)
+                else {
+                    unreachable!();
+                };
+                match result.map(|result| Answer::read(Method::SetConfigOption, &result)) {
+                    Ok(Ok(Answer::SetConfigOption { config_options })) => {
+                        self.set_next_option(session_id, next_option, config_options)
+                    }
+                    Ok(answer) => {
+                        let why = answer.err().map(|why| why.0).unwrap_or_default();
+                        self.fail(format!(
+                            "the harness's answer to session/set_config_option isn't ACP's: {why}"
+                        ))
+                    }
+                    Err(error) => {
+                        self.setup_error(error, "the harness refused session/set_config_option")
+                    }
                 }
             }
             (Stage::Open(_), id) => match self.prompts.iter().position(|prompt| *prompt == id) {
@@ -306,10 +471,28 @@ impl PassThrough {
         }
     }
 
+    /// Sends `authenticate` for `method_id`.
+    fn authenticate(&mut self, method_id: String) -> Vec<Out> {
+        self.authenticated = true;
+        let id = self.next_request_id();
+        let request = Message::Request {
+            id: Id::Number(id),
+            request: Request::Authenticate { method_id },
+        };
+        match to_harness(&request) {
+            Some(sent) => {
+                self.stage = Stage::Authenticating { id };
+                vec![sent]
+            }
+            None => self.fail("the authentication method is longer than ACP allows".to_owned()),
+        }
+    }
+
     /// Asks the harness for a session in the working directory.
     fn open(&mut self) -> Vec<Out> {
+        let id = self.next_request_id();
         let open = Message::Request {
-            id: Id::Number(NEW_SESSION),
+            id: Id::Number(id),
             request: Request::NewSession(NewSession {
                 cwd: self.cwd.clone(),
                 mcp_servers: Vec::new(),
@@ -322,17 +505,154 @@ impl PassThrough {
         };
         match to_harness(&open) {
             Some(sent) => {
-                self.stage = Stage::Opening;
+                self.stage = Stage::Opening { id };
                 vec![sent]
             }
             None => self.fail("the working directory is longer than ACP allows".to_owned()),
         }
     }
 
+    /// Sends `session/set_mode` for `mode_id`.
+    fn set_mode(
+        &mut self,
+        session_id: String,
+        mode_id: String,
+        config_options: Vec<ConfigOption>,
+    ) -> Vec<Out> {
+        let id = self.next_request_id();
+        let request = Message::Request {
+            id: Id::Number(id),
+            request: Request::SetMode {
+                session_id: session_id.clone(),
+                mode_id,
+            },
+        };
+        match to_harness(&request) {
+            Some(sent) => {
+                self.stage = Stage::SettingMode {
+                    id,
+                    session_id,
+                    config_options,
+                };
+                vec![sent]
+            }
+            None => self.fail("the session mode is longer than ACP allows".to_owned()),
+        }
+    }
+
+    /// Sends `session/set_config_option` for the next adapter-requested option
+    /// from `start` onward that matches an offered select option in
+    /// `config_options`, or opens the session once none remain.
+    fn set_next_option(
+        &mut self,
+        session_id: String,
+        start: usize,
+        config_options: Vec<ConfigOption>,
+    ) -> Vec<Out> {
+        let next = self
+            .config
+            .config_options
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find_map(|(index, setting)| {
+                let offered = config_options
+                    .iter()
+                    .find(|option| matches_setting(option, &setting.key))?;
+                Some((index, offered.id.clone(), setting.value.clone()))
+            });
+        let Some((index, config_id, value)) = next else {
+            return self.finish_open(session_id, &config_options);
+        };
+        let id = self.next_request_id();
+        let request = Message::Request {
+            id: Id::Number(id),
+            request: Request::SetConfigOption {
+                session_id: session_id.clone(),
+                config_id,
+                value: ConfigOptionValue::Select(value),
+            },
+        };
+        match to_harness(&request) {
+            Some(sent) => {
+                self.stage = Stage::SettingOption {
+                    id,
+                    session_id,
+                    next_option: index + 1,
+                };
+                vec![sent]
+            }
+            None => self.fail("the configuration option is longer than ACP allows".to_owned()),
+        }
+    }
+
+    /// Marks the session open, reports the final `model` configuration option
+    /// before any prompt, and flushes held host messages.
+    fn finish_open(&mut self, session_id: String, config_options: &[ConfigOption]) -> Vec<Out> {
+        self.stage = Stage::Open(session_id);
+        let mut sent: Vec<Out> = config_options
+            .iter()
+            .find_map(ConfigOption::model)
+            .map(|model| Out::Model(model.to_owned()))
+            .into_iter()
+            .collect();
+        let held = std::mem::take(&mut self.held);
+        sent.extend(held.iter().flat_map(|message| self.host_message(message)));
+        sent.extend(self.ended.then_some(Out::End));
+        sent
+    }
+
+    /// Handles a JSON-RPC error during setup: an `AUTH_REQUIRED` error reports
+    /// the session as not signed in, and any other error fails the session.
+    fn setup_error(&mut self, error: Error, prefix: &str) -> Vec<Out> {
+        let why = format!("{prefix}: {}", error.message);
+        if error.code == Error::AUTH_REQUIRED {
+            self.signed_out(error.message, why)
+        } else {
+            self.fail(why)
+        }
+    }
+
+    /// Reports an `AUTH_REQUIRED` setup refusal: any held prompts immediately
+    /// receive `Error::AUTH_REQUIRED` and the session fails; if no prompt has
+    /// arrived yet (and the host hasn't ended), waits in `Stage::SignedOut` so
+    /// the first prompt receives `Error::AUTH_REQUIRED`.
+    fn signed_out(&mut self, message: String, why: String) -> Vec<Out> {
+        let held = std::mem::take(&mut self.held);
+        let mut sent: Vec<Out> = held
+            .into_iter()
+            .filter_map(|bytes| match acp::read(&bytes) {
+                Ok(Message::Request {
+                    id,
+                    request: Request::Prompt { .. },
+                }) => to_host(&refusal(id, Error::AUTH_REQUIRED, &message)),
+                _ => None,
+            })
+            .collect();
+        if !sent.is_empty() || self.ended {
+            self.stage = Stage::Failed;
+            sent.push(Out::Failed(why));
+            return sent;
+        }
+        self.stage = Stage::SignedOut { message, why };
+        Vec::new()
+    }
+
     fn fail(&mut self, why: String) -> Vec<Out> {
         self.stage = Stage::Failed;
         self.held.clear();
         vec![Out::Failed(why)]
+    }
+}
+
+/// Whether `option` is a `select` option matching `key` by ID or category.
+fn matches_setting(option: &ConfigOption, key: &ConfigKey) -> bool {
+    if !matches!(option.kind, ConfigOptionKind::Select { .. }) {
+        return false;
+    }
+    match key {
+        ConfigKey::Id(id) => option.id == *id,
+        ConfigKey::Category(category) => option.category.as_deref() == Some(category.as_str()),
     }
 }
 

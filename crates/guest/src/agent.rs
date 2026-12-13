@@ -2148,7 +2148,11 @@ mod tests {
         };
         let command = Command::new("true");
         let from_host = match session {
-            true => FromHost::Session(Box::new(io::empty()), Driver::PassThrough, "/".into()),
+            true => FromHost::Session(
+                Box::new(io::empty()),
+                Driver::PassThrough(Default::default()),
+                "/".into(),
+            ),
             false => FromHost::Nothing,
         };
         run(command, &mut host, from_host, harness_refused, Some(relays)).unwrap();
@@ -2307,7 +2311,11 @@ mod tests {
                     )
                 }
                 "session" => {
-                    let from_host = FromHost::Session(stop, Driver::PassThrough, "/".into());
+                    let from_host = FromHost::Session(
+                        stop,
+                        Driver::PassThrough(Default::default()),
+                        "/".into(),
+                    );
                     run(
                         command,
                         &mut host,

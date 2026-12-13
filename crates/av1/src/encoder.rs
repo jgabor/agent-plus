@@ -28,6 +28,13 @@ const MAX_TILE_AREA_SB: u64 = (4096 / 64) * (2304 / 64);
 pub enum Error {
     /// Width or height is zero, odd, exceeds 4096 pixels, or exceeds one AV1 tile's area.
     InvalidDimensions { width: u32, height: u32 },
+    /// Frame dimensions do not match the encoder's configured dimensions.
+    FrameDimensionsMismatch {
+        expected_width: u32,
+        expected_height: u32,
+        actual_width: u32,
+        actual_height: u32,
+    },
     /// Input pixel buffer length does not match the configured dimensions.
     InvalidBufferSize { expected: usize, actual: usize },
 }
@@ -38,6 +45,15 @@ impl std::fmt::Display for Error {
             Self::InvalidDimensions { width, height } => write!(
                 f,
                 "invalid AV1 frame dimensions {width}x{height} (must be even, in 2..={MAX_DIM}, and fit one tile)"
+            ),
+            Self::FrameDimensionsMismatch {
+                expected_width,
+                expected_height,
+                actual_width,
+                actual_height,
+            } => write!(
+                f,
+                "frame dimensions {actual_width}x{actual_height} do not match encoder dimensions {expected_width}x{expected_height}"
             ),
             Self::InvalidBufferSize { expected, actual } => {
                 write!(f, "expected {expected} bytes, got {actual}")
@@ -230,12 +246,22 @@ impl Frame {
 
     /// Visible row `row` of the Y plane (length `width()`).
     pub fn y_row(&self, row: usize) -> &[u8] {
+        assert!(
+            row < self.height,
+            "Y row {row} out of bounds for height {}",
+            self.height
+        );
         let start = row * self.coded_w;
         &self.y[start..start + self.width]
     }
 
     /// Visible row `row` of the U plane (length `width() / 2`).
     pub fn u_row(&self, row: usize) -> &[u8] {
+        assert!(
+            row < self.height / 2,
+            "U row {row} out of bounds for chroma height {}",
+            self.height / 2
+        );
         let stride = self.coded_w / 2;
         let start = row * stride;
         &self.u[start..start + self.width / 2]
@@ -243,6 +269,11 @@ impl Frame {
 
     /// Visible row `row` of the V plane (length `width() / 2`).
     pub fn v_row(&self, row: usize) -> &[u8] {
+        assert!(
+            row < self.height / 2,
+            "V row {row} out of bounds for chroma height {}",
+            self.height / 2
+        );
         let stride = self.coded_w / 2;
         let start = row * stride;
         &self.v[start..start + self.width / 2]
@@ -341,11 +372,8 @@ const HORZ_ALIKE: [usize; 6] = [1, 3, 4, 5, 6, 8];
 fn gather_split_icdf(icdf: &[u16; 10], alike: &[usize]) -> u16 {
     let mut sum = 0u32;
     for &p in alike {
-        let hi = if p == 0 {
-            32768u32
-        } else {
-            u32::from(icdf[p - 1])
-        };
+        debug_assert!(p > 0);
+        let hi = u32::from(icdf[p - 1]);
         let lo = u32::from(icdf[p]);
         sum += hi - lo;
     }
@@ -392,9 +420,11 @@ impl Encoder {
     /// `self.reconstructed()` bit-identically to a conformant AV1 decoder.
     pub fn encode_keyframe(&mut self, src: &Frame) -> Result<Vec<u8>, Error> {
         if src.width != self.config.width as usize || src.height != self.config.height as usize {
-            return Err(Error::InvalidDimensions {
-                width: src.width as u32,
-                height: src.height as u32,
+            return Err(Error::FrameDimensionsMismatch {
+                expected_width: self.config.width,
+                expected_height: self.config.height,
+                actual_width: src.width as u32,
+                actual_height: src.height as u32,
             });
         }
 
@@ -594,56 +624,134 @@ impl<'a> TileState<'a> {
         }
 
         // Decide whether to split or code as a leaf block.
-        let do_split = self.should_split(mi_col, mi_row, size_mi);
-        let sym = if do_split {
-            PARTITION_SPLIT
-        } else {
-            PARTITION_NONE
+        let choice = self.choose_partition(mi_col, mi_row, size_mi);
+        let sym = match choice {
+            PartitionChoice::Split => PARTITION_SPLIT,
+            PartitionChoice::Leaf | PartitionChoice::SkipLarge(_) => PARTITION_NONE,
         };
         let nsyms = if size_mi == 2 { 4 } else { 10 };
         self.enc
             .encode_symbol(sym, &mut self.cdfs.partition[p_ctx], nsyms);
 
-        if do_split {
-            for &(dy, dx) in &[(0, 0), (0, half), (half, 0), (half, half)] {
-                self.encode_partition(mi_col + dx, mi_row + dy, half);
+        match choice {
+            PartitionChoice::Split => {
+                for &(dy, dx) in &[(0, 0), (0, half), (half, 0), (half, half)] {
+                    self.encode_partition(mi_col + dx, mi_row + dy, half);
+                }
             }
-        } else {
-            self.encode_leaf(mi_col, mi_row, size_mi);
+            PartitionChoice::Leaf => self.encode_leaf(mi_col, mi_row, size_mi, None),
+            PartitionChoice::SkipLarge(mode) => {
+                self.encode_leaf(mi_col, mi_row, size_mi, Some(mode));
+            }
         }
     }
 
     /// Decide whether to split a square block `size_mi` (`16`, `8`, `4`, `2`).
-    fn should_split(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) -> bool {
+    fn choose_partition(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+    ) -> PartitionChoice {
+        // Any block that extends past the coded frame boundary must split down
+        // to in-bounds square blocks (possible when `has_rows && has_cols` holds
+        // on partial superblocks with coded dimension mod 64 in {24, 40, 48, 56}).
+        if mi_col + size_mi > self.mi_cols || mi_row + size_mi > self.mi_rows {
+            return PartitionChoice::Split;
+        }
         if size_mi <= 2 {
             // Stop at 8x8 (never split to 4x4).
-            return false;
+            return PartitionChoice::Leaf;
         }
         if self.lossless {
             // Lossless uses 4x4 WHT; coding at 8x8 keeps blocks compact and crisp.
-            return true;
+            return PartitionChoice::Split;
         }
         if size_mi >= 8 {
             // 64x64 and 32x32 can be coded directly only when flat enough to skip
             // with zero residual (no 32x32 or 64x64 transform needed).
-            return !self.can_skip_large(mi_col, mi_row, size_mi);
+            return match self.try_skip_large(mi_col, mi_row, size_mi) {
+                Some(mode) => PartitionChoice::SkipLarge(mode),
+                None => PartitionChoice::Split,
+            };
         }
         // For 16x16 (`size_mi == 4`): split to 8x8 if high detail (sharp desktop text/edges).
-        self.has_high_detail_16x16(mi_col, mi_row)
+        if self.has_high_detail_16x16(mi_col, mi_row) {
+            PartitionChoice::Split
+        } else {
+            PartitionChoice::Leaf
+        }
     }
 
     /// Check if a 32x32 or 64x64 block matches intra prediction closely enough
-    /// across Y, U, and V to emit as a zero-residual `skip = 1` block.
-    fn can_skip_large(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) -> bool {
+    /// across Y, U, and V to emit as a zero-residual `skip = 1` block. On success,
+    /// leaves the winning predictions in `self.scratch.{best_y_pred, u_pred, v_pred}`
+    /// and returns the qualifying luma mode with lowest SAD.
+    fn try_skip_large(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+    ) -> Option<IntraMode> {
         let size = size_mi * 4;
         let x = mi_col * 4;
         let y = mi_row * 4;
         let uv_size = size / 2;
         let uv_x = x / 2;
         let uv_y = y / 2;
+        let uv_stride = self.recon.coded_w / 2;
+        let area_y = size * size;
+        let area_uv = uv_size * uv_size;
 
-        // Tolerance scales gently with `base_q_idx` (0 at very low Q, up to ~2 at moderate Q).
+        // Tolerance scales gently with `base_q_idx` (0 at very low Q, up to ~3 at moderate Q).
         let max_err = (i32::from(self.base_q_idx) / 32).min(3);
+
+        // Check chroma DC first so non-flat chroma bails out before 7 luma predictions.
+        let u_edges = IntraEdges::gather(
+            &self.recon.u,
+            uv_stride,
+            uv_stride,
+            self.recon.coded_h / 2,
+            uv_x,
+            uv_y,
+            uv_size,
+        );
+        u_edges.predict(IntraMode::Dc, &mut self.scratch.u_pred[..area_uv]);
+        if block_err_stats(
+            &self.src.u,
+            uv_stride,
+            uv_x,
+            uv_y,
+            uv_size,
+            &self.scratch.u_pred[..area_uv],
+        )
+        .1 > max_err
+        {
+            return None;
+        }
+
+        let v_edges = IntraEdges::gather(
+            &self.recon.v,
+            uv_stride,
+            uv_stride,
+            self.recon.coded_h / 2,
+            uv_x,
+            uv_y,
+            uv_size,
+        );
+        v_edges.predict(IntraMode::Dc, &mut self.scratch.v_pred[..area_uv]);
+        if block_err_stats(
+            &self.src.v,
+            uv_stride,
+            uv_x,
+            uv_y,
+            uv_size,
+            &self.scratch.v_pred[..area_uv],
+        )
+        .1 > max_err
+        {
+            return None;
+        }
 
         let y_edges = IntraEdges::gather(
             &self.recon.y,
@@ -654,62 +762,25 @@ impl<'a> TileState<'a> {
             y,
             size,
         );
-        let pred = &mut self.scratch.pred;
-        let y_ok = IntraMode::LUMA_CANDIDATES.iter().any(|&mode| {
-            y_edges.predict(mode, &mut pred[..size * size]);
-            block_max_abs_err(
+        let mut best_mode = None;
+        let mut best_sad = u64::MAX;
+        for &mode in &IntraMode::LUMA_CANDIDATES {
+            y_edges.predict(mode, &mut self.scratch.pred[..area_y]);
+            let (sad, peak) = block_err_stats(
                 &self.src.y,
                 self.src.coded_w,
                 x,
                 y,
                 size,
-                &pred[..size * size],
-            ) <= max_err
-        });
-        if !y_ok {
-            return false;
+                &self.scratch.pred[..area_y],
+            );
+            if peak <= max_err && sad < best_sad {
+                best_sad = sad;
+                best_mode = Some(mode);
+                self.scratch.best_y_pred[..area_y].copy_from_slice(&self.scratch.pred[..area_y]);
+            }
         }
-
-        let u_edges = IntraEdges::gather(
-            &self.recon.u,
-            self.recon.coded_w / 2,
-            self.recon.coded_w / 2,
-            self.recon.coded_h / 2,
-            uv_x,
-            uv_y,
-            uv_size,
-        );
-        u_edges.predict(IntraMode::Dc, &mut pred[..uv_size * uv_size]);
-        if block_max_abs_err(
-            &self.src.u,
-            self.src.coded_w / 2,
-            uv_x,
-            uv_y,
-            uv_size,
-            &pred[..uv_size * uv_size],
-        ) > max_err
-        {
-            return false;
-        }
-
-        let v_edges = IntraEdges::gather(
-            &self.recon.v,
-            self.recon.coded_w / 2,
-            self.recon.coded_w / 2,
-            self.recon.coded_h / 2,
-            uv_x,
-            uv_y,
-            uv_size,
-        );
-        v_edges.predict(IntraMode::Dc, &mut pred[..uv_size * uv_size]);
-        block_max_abs_err(
-            &self.src.v,
-            self.src.coded_w / 2,
-            uv_x,
-            uv_y,
-            uv_size,
-            &pred[..uv_size * uv_size],
-        ) <= max_err
+        best_mode
     }
 
     /// Split 16x16 to 8x8 when sub-blocks have noticeably different luma content.
@@ -731,7 +802,15 @@ impl<'a> TileState<'a> {
     }
 
     /// Encode and reconstruct one square leaf block (`size_mi` in `{2, 4, 8, 16}`).
-    fn encode_leaf(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+    /// When `precomputed_skip` is `Some(mode)`, `self.scratch.{best_y_pred, u_pred, v_pred}`
+    /// already hold the qualifying predictions for that 32x32/64x64 skip block.
+    fn encode_leaf(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        precomputed_skip: Option<IntraMode>,
+    ) {
         let size = size_mi * 4;
         let x = mi_col * 4;
         let y = mi_row * 4;
@@ -739,69 +818,76 @@ impl<'a> TileState<'a> {
         let uv_x = x / 2;
         let uv_y = y / 2;
         let uv_stride = self.recon.coded_w / 2;
-
-        // 1. Choose best luma intra mode by SAD against reconstructed neighbors.
-        let y_edges = IntraEdges::gather(
-            &self.recon.y,
-            self.recon.coded_w,
-            self.recon.coded_w,
-            self.recon.coded_h,
-            x,
-            y,
-            size,
-        );
-        let mut best_y_mode = IntraMode::Dc;
-        let mut best_y_sad = u64::MAX;
+        let uv_mode = IntraMode::Dc;
         let area_y = size * size;
         let area_uv = uv_size * uv_size;
-        for &mode in &IntraMode::LUMA_CANDIDATES {
-            y_edges.predict(mode, &mut self.scratch.pred[..area_y]);
-            let sad = block_sad(
-                &self.src.y,
-                self.src.coded_w,
+
+        // 1 & 2. Predict luma and chroma unless already computed by `try_skip_large`.
+        let best_y_mode = if let Some(mode) = precomputed_skip {
+            mode
+        } else {
+            let y_edges = IntraEdges::gather(
+                &self.recon.y,
+                self.recon.coded_w,
+                self.recon.coded_w,
+                self.recon.coded_h,
                 x,
                 y,
                 size,
-                &self.scratch.pred[..area_y],
             );
-            if sad < best_y_sad {
-                best_y_sad = sad;
-                best_y_mode = mode;
-                self.scratch.best_y_pred[..area_y].copy_from_slice(&self.scratch.pred[..area_y]);
+            let mut best_y_mode = IntraMode::Dc;
+            let mut best_y_sad = u64::MAX;
+            for &mode in &IntraMode::LUMA_CANDIDATES {
+                y_edges.predict(mode, &mut self.scratch.pred[..area_y]);
+                let (sad, _) = block_err_stats(
+                    &self.src.y,
+                    self.src.coded_w,
+                    x,
+                    y,
+                    size,
+                    &self.scratch.pred[..area_y],
+                );
+                if sad < best_y_sad {
+                    best_y_sad = sad;
+                    best_y_mode = mode;
+                    self.scratch.best_y_pred[..area_y]
+                        .copy_from_slice(&self.scratch.pred[..area_y]);
+                }
             }
-        }
 
-        // 2. Predict chroma using DC_PRED (guarantees DCT_DCT for chroma in AV1 §5.11.47).
-        let uv_mode = IntraMode::Dc;
-        let u_edges = IntraEdges::gather(
-            &self.recon.u,
-            uv_stride,
-            uv_stride,
-            self.recon.coded_h / 2,
-            uv_x,
-            uv_y,
-            uv_size,
-        );
-        u_edges.predict(uv_mode, &mut self.scratch.u_pred[..area_uv]);
+            // Predict chroma using DC_PRED (guarantees DCT_DCT for chroma in AV1 §5.11.47).
+            let u_edges = IntraEdges::gather(
+                &self.recon.u,
+                uv_stride,
+                uv_stride,
+                self.recon.coded_h / 2,
+                uv_x,
+                uv_y,
+                uv_size,
+            );
+            u_edges.predict(uv_mode, &mut self.scratch.u_pred[..area_uv]);
 
-        let v_edges = IntraEdges::gather(
-            &self.recon.v,
-            uv_stride,
-            uv_stride,
-            self.recon.coded_h / 2,
-            uv_x,
-            uv_y,
-            uv_size,
-        );
-        v_edges.predict(uv_mode, &mut self.scratch.v_pred[..area_uv]);
+            let v_edges = IntraEdges::gather(
+                &self.recon.v,
+                uv_stride,
+                uv_stride,
+                self.recon.coded_h / 2,
+                uv_x,
+                uv_y,
+                uv_size,
+            );
+            v_edges.predict(uv_mode, &mut self.scratch.v_pred[..area_uv]);
 
-        // 3. Transform & quantize into `self.scratch` (for 32x32 / 64x64 we only arrive here when skipping).
+            best_y_mode
+        };
+
+        // 3. Transform & quantize into `self.scratch` (skipped large blocks bypass transforms).
         let mut y_tx = TxSize::Tx8x8;
         let mut uv_tx = TxSize::Tx4x4;
         let mut y_eob = 0usize;
         let mut u_eob = 0usize;
         let mut v_eob = 0usize;
-        let skip = if size_mi >= 8 {
+        let skip = if precomputed_skip.is_some() {
             true
         } else if self.lossless {
             debug_assert_eq!(size, 8);
@@ -1239,36 +1325,35 @@ fn copy_pred_to_recon(
     }
 }
 
-fn block_sad(src: &[u8], stride: usize, x: usize, y: usize, size: usize, pred: &[u8]) -> u64 {
-    let mut sad = 0u64;
-    for r in 0..size {
-        let srow = &src[(y + r) * stride + x..(y + r) * stride + x + size];
-        let prow = &pred[r * size..r * size + size];
-        for c in 0..size {
-            sad += u64::from(srow[c].abs_diff(prow[c]));
-        }
-    }
-    sad
+/// Partition choice for an in-bounds square block.
+enum PartitionChoice {
+    Split,
+    Leaf,
+    SkipLarge(IntraMode),
 }
 
-fn block_max_abs_err(
+/// Compute `(sad, max_abs_err)` between `src` block at `(x, y)` and contiguous `pred`.
+fn block_err_stats(
     src: &[u8],
     stride: usize,
     x: usize,
     y: usize,
     size: usize,
     pred: &[u8],
-) -> i32 {
+) -> (u64, i32) {
+    let mut sad = 0u64;
     let mut max_err = 0i32;
     for r in 0..size {
         let srow = &src[(y + r) * stride + x..(y + r) * stride + x + size];
         let prow = &pred[r * size..r * size + size];
         for c in 0..size {
-            let err = i32::from(srow[c].abs_diff(prow[c]));
-            if err > max_err {
-                max_err = err;
+            let err = srow[c].abs_diff(prow[c]);
+            sad += u64::from(err);
+            let err_i = i32::from(err);
+            if err_i > max_err {
+                max_err = err_i;
             }
         }
     }
-    max_err
+    (sad, max_err)
 }

@@ -338,7 +338,19 @@ fn solid_and_noisy_1280x800_keyframes_decode_bit_identically() {
 
 #[test]
 fn xrgb_entrypoint_and_various_dimensions_decode_bit_identically() {
-    for (w, h) in [(2u32, 2u32), (64, 64), (130, 74), (320, 200), (1280, 800)] {
+    for (w, h) in [
+        (2u32, 2u32),
+        (24, 24),
+        (40, 40),
+        (48, 48),
+        (56, 56),
+        (64, 64),
+        (130, 74),
+        (320, 200),
+        (800, 600),
+        (1280, 800),
+        (1920, 1080),
+    ] {
         let xrgb = desktop_xrgb_frame(w as usize, h as usize);
         let mut enc = Encoder::new(Config {
             width: w,
@@ -426,8 +438,60 @@ fn invalid_dimensions_and_buffers_return_errors() {
     assert_eq!(&frame_bytes[..2], &[0x12, 0x00]);
     assert_eq!(&frame_bytes[2..2 + seq.len()], seq.as_slice());
 
+    // Passing a valid frame with mismatched dimensions reports FrameDimensionsMismatch.
+    let small = solid_i420(64, 64, 16, 128, 128);
+    assert!(matches!(
+        enc.encode_keyframe(&small),
+        Err(Error::FrameDimensionsMismatch {
+            expected_width: DEFAULT_WIDTH,
+            expected_height: DEFAULT_HEIGHT,
+            actual_width: 64,
+            actual_height: 64,
+        })
+    ));
+
     assert!(matches!(
         enc.encode_keyframe_xrgb(&[0u8; 16]),
         Err(Error::InvalidBufferSize { .. })
     ));
+}
+
+#[test]
+fn repeated_keyframes_and_non_sb_aligned_lossless_decode_bit_identically() {
+    // Calling `encode_keyframe` twice on one `Encoder` must reset all state cleanly.
+    let mut enc = Encoder::new(Config {
+        width: 130,
+        height: 74,
+        base_q_idx: 36,
+    })
+    .unwrap();
+    let f1 = noise_i420(130, 74, 0x1111_2222_3333_4444);
+    let b1 = enc.encode_keyframe(&f1).unwrap();
+    assert_matches_nanocodec(&b1, enc.reconstructed(), "repeat-1");
+    assert_matches_external_decoders(&b1, enc.reconstructed(), "repeat-1");
+
+    let f2 = solid_i420(130, 74, 200, 96, 160);
+    let b2 = enc.encode_keyframe(&f2).unwrap();
+    assert_matches_nanocodec(&b2, enc.reconstructed(), "repeat-2");
+    assert_matches_external_decoders(&b2, enc.reconstructed(), "repeat-2");
+
+    // Lossless (`base_q_idx = 0`) on small non-64-aligned frames must reproduce every source pixel.
+    for (w, h) in [(2u32, 2u32), (40, 40)] {
+        let src = noise_i420(w, h, 0x5555_6666_7777_8888);
+        let mut lossless_enc = Encoder::new(Config {
+            width: w,
+            height: h,
+            base_q_idx: 0,
+        })
+        .unwrap();
+        let bytes = lossless_enc.encode_keyframe(&src).unwrap();
+        let label = format!("lossless-{w}x{h}");
+        assert_eq!(
+            flatten_visible_i420(lossless_enc.reconstructed()),
+            flatten_visible_i420(&src),
+            "{label}: lossless reconstruction differs from source"
+        );
+        assert_matches_nanocodec(&bytes, lossless_enc.reconstructed(), &label);
+        assert_matches_external_decoders(&bytes, lossless_enc.reconstructed(), &label);
+    }
 }

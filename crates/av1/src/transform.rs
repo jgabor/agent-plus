@@ -264,6 +264,33 @@ fn idct16_1d(input: &[i32; 16]) -> [i32; 16] {
     ]
 }
 
+fn inverse_dct_add_2d<const N: usize>(
+    idct_1d: fn(&[i32; N]) -> [i32; N],
+    row_shift: u32,
+    dequant: &[i32],
+    pred: &[u8],
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    let mut tmp = [0i32; 256];
+    for r in 0..N {
+        let row = std::array::from_fn(|c| clamp16(dequant[c * N + r]));
+        let out = idct_1d(&row);
+        for c in 0..N {
+            tmp[r * N + c] = clamp16(round2(i64::from(out[c]), row_shift));
+        }
+    }
+    for c in 0..N {
+        let col = std::array::from_fn(|r| tmp[r * N + c]);
+        let out = idct_1d(&col);
+        for r in 0..N {
+            let delta = round2(i64::from(out[r]), 4);
+            let p = i32::from(pred[r * N + c]);
+            dst[r * dst_stride + c] = (p + delta).clamp(0, 255) as u8;
+        }
+    }
+}
+
 /// Normative 2D inverse DCT (`DCT_DCT`, AV1 §7.13.3) added to `pred` and clamped to `u8`.
 /// `dequant` is column-major (`dequant[c * n + r]`); `dst` is row-major with `dst_stride`.
 pub(crate) fn inverse_dct_add(
@@ -274,81 +301,10 @@ pub(crate) fn inverse_dct_add(
     dst_stride: usize,
 ) {
     let row_shift = tx.row_shift();
-    let mut tmp = [0i32; 256];
-
-    // Row pass: transform each row `r` across columns `0..n`, then round2(_, row_shift).
     match tx {
-        TxSize::Tx4x4 => {
-            for r in 0..4 {
-                let row = [
-                    clamp16(dequant[r]),
-                    clamp16(dequant[4 + r]),
-                    clamp16(dequant[8 + r]),
-                    clamp16(dequant[12 + r]),
-                ];
-                let out = idct4_1d(&row);
-                for c in 0..4 {
-                    tmp[r * 4 + c] = clamp16(round2(i64::from(out[c]), row_shift));
-                }
-            }
-            for c in 0..4 {
-                let col = [tmp[c], tmp[4 + c], tmp[8 + c], tmp[12 + c]];
-                let out = idct4_1d(&col);
-                for r in 0..4 {
-                    let delta = round2(i64::from(out[r]), 4);
-                    let p = i32::from(pred[r * 4 + c]);
-                    dst[r * dst_stride + c] = (p + delta).clamp(0, 255) as u8;
-                }
-            }
-        }
-        TxSize::Tx8x8 => {
-            for r in 0..8 {
-                let mut row = [0i32; 8];
-                for c in 0..8 {
-                    row[c] = clamp16(dequant[c * 8 + r]);
-                }
-                let out = idct8_1d(&row);
-                for c in 0..8 {
-                    tmp[r * 8 + c] = clamp16(round2(i64::from(out[c]), row_shift));
-                }
-            }
-            for c in 0..8 {
-                let mut col = [0i32; 8];
-                for r in 0..8 {
-                    col[r] = tmp[r * 8 + c];
-                }
-                let out = idct8_1d(&col);
-                for r in 0..8 {
-                    let delta = round2(i64::from(out[r]), 4);
-                    let p = i32::from(pred[r * 8 + c]);
-                    dst[r * dst_stride + c] = (p + delta).clamp(0, 255) as u8;
-                }
-            }
-        }
-        TxSize::Tx16x16 => {
-            for r in 0..16 {
-                let mut row = [0i32; 16];
-                for c in 0..16 {
-                    row[c] = clamp16(dequant[c * 16 + r]);
-                }
-                let out = idct16_1d(&row);
-                for c in 0..16 {
-                    tmp[r * 16 + c] = clamp16(round2(i64::from(out[c]), row_shift));
-                }
-            }
-            for c in 0..16 {
-                let mut col = [0i32; 16];
-                for r in 0..16 {
-                    col[r] = tmp[r * 16 + c];
-                }
-                let out = idct16_1d(&col);
-                for r in 0..16 {
-                    let delta = round2(i64::from(out[r]), 4);
-                    let p = i32::from(pred[r * 16 + c]);
-                    dst[r * dst_stride + c] = (p + delta).clamp(0, 255) as u8;
-                }
-            }
-        }
+        TxSize::Tx4x4 => inverse_dct_add_2d(idct4_1d, row_shift, dequant, pred, dst, dst_stride),
+        TxSize::Tx8x8 => inverse_dct_add_2d(idct8_1d, row_shift, dequant, pred, dst, dst_stride),
+        TxSize::Tx16x16 => inverse_dct_add_2d(idct16_1d, row_shift, dequant, pred, dst, dst_stride),
     }
 }
 
@@ -513,6 +469,29 @@ fn fdct16_1d(input: &[i32; 16]) -> [i32; 16] {
     ]
 }
 
+fn forward_dct_2d<const N: usize>(
+    fdct_1d: fn(&[i32; N]) -> [i32; N],
+    pre_shift: u32,
+    residual: &[i16],
+    out: &mut [i32],
+) {
+    let mut tmp = [0i32; 256];
+    for c in 0..N {
+        let col = std::array::from_fn(|r| i32::from(residual[r * N + c]) << pre_shift);
+        let t = fdct_1d(&col);
+        for r in 0..N {
+            tmp[r * N + c] = t[r];
+        }
+    }
+    for r in 0..N {
+        let row = std::array::from_fn(|c| tmp[r * N + c]);
+        let t = fdct_1d(&row);
+        for c in 0..N {
+            out[c * N + r] = t[c];
+        }
+    }
+}
+
 /// Forward 2D DCT of row-major `residual` (`n x n`) into column-major `out` (`out[c * n + r]`),
 /// scaled to match AV1's inverse DCT and quantizer tables.
 pub(crate) fn forward_dct(tx: TxSize, residual: &[i16], out: &mut [i32]) {
@@ -520,69 +499,10 @@ pub(crate) fn forward_dct(tx: TxSize, residual: &[i16], out: &mut [i32]) {
     // 1 is `N^2 / 2` (8, 32, 128 for 4x4, 8x8, 16x16). AV1's inverse DCT + shifts
     // require DC gains of 32, 64, and 128, so pre-scale inputs by `<< 2`, `<< 1`,
     // and `<< 0` respectively.
-    let mut tmp = [0i32; 256];
     match tx {
-        TxSize::Tx4x4 => {
-            for c in 0..4 {
-                let col = [
-                    i32::from(residual[c]) << 2,
-                    i32::from(residual[4 + c]) << 2,
-                    i32::from(residual[8 + c]) << 2,
-                    i32::from(residual[12 + c]) << 2,
-                ];
-                let t = fdct4_1d(&col);
-                for r in 0..4 {
-                    tmp[r * 4 + c] = t[r];
-                }
-            }
-            for r in 0..4 {
-                let row = [tmp[r * 4], tmp[r * 4 + 1], tmp[r * 4 + 2], tmp[r * 4 + 3]];
-                let t = fdct4_1d(&row);
-                for c in 0..4 {
-                    out[c * 4 + r] = t[c];
-                }
-            }
-        }
-        TxSize::Tx8x8 => {
-            for c in 0..8 {
-                let mut col = [0i32; 8];
-                for r in 0..8 {
-                    col[r] = i32::from(residual[r * 8 + c]) << 1;
-                }
-                let t = fdct8_1d(&col);
-                for r in 0..8 {
-                    tmp[r * 8 + c] = t[r];
-                }
-            }
-            for r in 0..8 {
-                let mut row = [0i32; 8];
-                row.copy_from_slice(&tmp[r * 8..r * 8 + 8]);
-                let t = fdct8_1d(&row);
-                for c in 0..8 {
-                    out[c * 8 + r] = t[c];
-                }
-            }
-        }
-        TxSize::Tx16x16 => {
-            for c in 0..16 {
-                let mut col = [0i32; 16];
-                for r in 0..16 {
-                    col[r] = i32::from(residual[r * 16 + c]);
-                }
-                let t = fdct16_1d(&col);
-                for r in 0..16 {
-                    tmp[r * 16 + c] = t[r];
-                }
-            }
-            for r in 0..16 {
-                let mut row = [0i32; 16];
-                row.copy_from_slice(&tmp[r * 16..r * 16 + 16]);
-                let t = fdct16_1d(&row);
-                for c in 0..16 {
-                    out[c * 16 + r] = t[c];
-                }
-            }
-        }
+        TxSize::Tx4x4 => forward_dct_2d(fdct4_1d, 2, residual, out),
+        TxSize::Tx8x8 => forward_dct_2d(fdct8_1d, 1, residual, out),
+        TxSize::Tx16x16 => forward_dct_2d(fdct16_1d, 0, residual, out),
     }
 }
 

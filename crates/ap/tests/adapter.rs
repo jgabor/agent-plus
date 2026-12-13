@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
-use ap::adapter::{claude, codex};
+use ap::adapter::{Taking, antigravity, claude, codex};
 
 const EFFORTS: [Effort; 5] = [
     Effort::Low,
@@ -719,6 +719,11 @@ fn each_adapter_keeps_its_variables() {
         "reserved.txt",
         reserved_variables(agentfile::Harness::Codex).as_bytes(),
     );
+    golden_in(
+        "antigravity",
+        "reserved.txt",
+        reserved_variables(agentfile::Harness::Antigravity).as_bytes(),
+    );
 }
 
 #[test]
@@ -726,7 +731,11 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
     let mut env = Vec::new();
     guest::agent::name_bundle(&mut env);
     assert!(!env.is_empty());
-    for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
+    for harness in [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::Antigravity,
+    ] {
         let reserved = ap::adapter::reserved(harness);
         for (name, _) in &env {
             let name = std::str::from_utf8(name).unwrap();
@@ -1009,6 +1018,10 @@ fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
             .collect();
         assert_eq!(headers, ["authorization", "x-api-key"], "{harness:?}");
     }
+    let headers: Vec<String> = (ap::adapter::headers(agentfile::Harness::Antigravity).iter())
+        .map(|header| header.to_ascii_lowercase())
+        .collect();
+    assert_eq!(headers, ["authorization", "x-api-key", "x-goog-api-key"]);
 }
 
 /// How each `AUTH` method signs `harness` in, one line each.
@@ -1093,6 +1106,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
         let history = match harness {
             agentfile::Harness::Claude => claude::SESSIONS,
             agentfile::Harness::Codex => codex::SESSIONS,
+            agentfile::Harness::Antigravity => antigravity::SESSIONS,
         };
         assert_eq!(paths, [history]);
         let files = ap::adapter::run_files(harness, "/home/agent", None, false);
@@ -1132,8 +1146,17 @@ fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
         "auth.txt",
         sign_ins(agentfile::Harness::Codex).as_bytes(),
     );
+    golden_in(
+        "antigravity",
+        "auth.txt",
+        sign_ins(agentfile::Harness::Antigravity).as_bytes(),
+    );
     // A key's hosts are the harness's own, which a `SECRET` can't bind.
-    for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
+    for harness in [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::Antigravity,
+    ] {
         let sign_in = ap::adapter::sign_in(harness, Auth::Key).unwrap();
         let own = ap::adapter::reserved(harness);
         assert!(sign_in.hosts.iter().all(|host| own.hosts.contains(host)));
@@ -1145,7 +1168,11 @@ fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
 // spec(AUTH): It can appear once, and for Claude Code, Codex, and Antigravity, the adapter maps `AUTH key` to that harness's own API key, so an `AUTH key` line still works after you change `AGENT` among them.
 #[test]
 fn auth_appears_once_and_auth_key_works_under_either_harness() {
-    for (agent, key) in [("claude", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")] {
+    for (agent, key) in [
+        ("claude", "ANTHROPIC_API_KEY"),
+        ("codex", "CODEX_API_KEY"),
+        ("antigravity", "GEMINI_API_KEY"),
+    ] {
         let source = format!("AGENT {agent}\nOS minimal\nAUTH key\n");
         let instructions = agentfile::parse_for(&source, ap::adapter::reserved).unwrap();
         let settings = agentfile::Settings::read(&instructions).unwrap();
@@ -1549,6 +1576,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
     let agent = match harness {
         agentfile::Harness::Claude => "claude",
         agentfile::Harness::Codex => "codex",
+        agentfile::Harness::Antigravity => "antigravity",
     };
     let instructions = agentfile::parse(&format!(
         "AGENT {agent}\nNETWORK -\nNETWORK +github.com\nNETWORK -gist.github.com\n\
@@ -1735,6 +1763,7 @@ fn plugin_layer(
             .unwrap();
             files.extend([("plugin.json", 0o644), ("mcp.json", 0o644)]);
         }
+        agentfile::Harness::Antigravity => {}
     }
     // The modes come from the host, so they don't depend on the umask.
     use std::os::unix::fs::PermissionsExt;
@@ -1759,6 +1788,7 @@ fn plugin_layer(
                 listing.push_str(&format!("=== {path}\n{content}"));
             }
         }
+        agentfile::Harness::Antigravity => {}
     }
     for warning in &warnings {
         listing.push_str(&format!("=== warning\n{warning}\n"));
@@ -2231,6 +2261,7 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
                 ),
             ]
         }
+        agentfile::Harness::Antigravity => Vec::new(),
     }
 }
 
@@ -2347,4 +2378,183 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
         out.contains(&Out::Model("gpt-5.5".to_owned())),
         "expected Out::Model from Codex thread/start, got {out:?}"
     );
+    assert_eq!(
+        ap::adapter::driver(agentfile::Harness::Antigravity),
+        Driver::PassThrough
+    );
+}
+
+// spec(SYSTEM): | `antigravity` | `~/.gemini/AGENTS.md` |
+#[test]
+fn system_goes_to_antigravity_agents_md() {
+    assert_eq!(antigravity::INSTRUCTIONS, "/home/agent/.gemini/AGENTS.md");
+    let values = [
+        b"Be careful.".to_vec(),
+        b"Never push to main.\n\n".to_vec(),
+        b"Ask first.\n".to_vec(),
+    ];
+    let rendered = antigravity::files(&values)
+        .into_iter()
+        .find(|(path, _)| *path == antigravity::INSTRUCTIONS)
+        .expect("no AGENTS.md")
+        .1;
+    golden_in("antigravity", "AGENTS.md", &rendered);
+    assert!(
+        antigravity::files(&[])
+            .iter()
+            .all(|(path, _)| *path != antigravity::INSTRUCTIONS)
+    );
+}
+
+// spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Guest environment): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
+#[test]
+fn antigravity_disables_auto_updates_and_reserves_its_variable() {
+    assert_eq!(
+        antigravity::environment(),
+        [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())]
+    );
+    for line in [
+        "ENV AGY_CLI_DISABLE_AUTO_UPDATE false",
+        "SECRET AGY_CLI_DISABLE_AUTO_UPDATE @example.com",
+    ] {
+        let source = format!("AGENT antigravity\nOS minimal\nNETWORK +\n{line}\n");
+        let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
+        assert!(
+            errors[0].message.contains("`AGY_CLI_DISABLE_AUTO_UPDATE`"),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
+    let default = antigravity::files(&[])
+        .into_iter()
+        .find(|(path, _)| *path == antigravity::SETTINGS)
+        .expect("no settings.json")
+        .1;
+    golden_in("antigravity", "settings.json", &default);
+
+    let placeholder = b"0123456789abcdef0123456789abcdef";
+    let keyed = ap::adapter::run_files(
+        agentfile::Harness::Antigravity,
+        "/home/agent/work/app",
+        Some(placeholder),
+        false,
+    );
+    assert_eq!(keyed.written.len(), 1);
+    assert_eq!(keyed.written[0].0, antigravity::SETTINGS);
+    assert!(keyed.absent.is_empty());
+    golden_in("antigravity", "settings-key.json", &keyed.written[0].1);
+
+    // Without AUTH key, modelProvider is omitted so agy starts its own login.
+    let unkeyed = ap::adapter::run_files(
+        agentfile::Harness::Antigravity,
+        "/home/agent/work/app",
+        None,
+        false,
+    );
+    let text = String::from_utf8(unkeyed.written[0].1.clone()).unwrap();
+    assert!(!text.contains("modelProvider"), "{text}");
+    assert!(text.contains("\"onboardingComplete\": true"), "{text}");
+    assert!(text.contains("\"/home/agent/work/app\""), "{text}");
+
+    // Resolving a symlinked working directory adds its real path and leaves
+    // an already-trusted path untouched.
+    let (path, given) = (keyed.written[0].0.as_bytes(), &keyed.written[0].1);
+    let added = ap::adapter::resolved_file(path, given, given, b"/home/agent/real/app")
+        .expect("resolved path should be added");
+    let added_text = String::from_utf8(added.clone()).unwrap();
+    assert!(
+        added_text.contains("\"/home/agent/work/app\""),
+        "{added_text}"
+    );
+    assert!(
+        added_text.contains("\"/home/agent/real/app\""),
+        "{added_text}"
+    );
+    assert_eq!(
+        ap::adapter::resolved_file(path, given, &added, b"/home/agent/real/app"),
+        None
+    );
+    // Preserves other user settings and rejects malformed JSON.
+    let kept = br#"{"colorScheme": "dark"}"#;
+    let merged = ap::adapter::resolved_file(path, given, kept, b"/home/agent/real/app").unwrap();
+    let merged_text = String::from_utf8(merged.clone()).unwrap();
+    assert!(
+        merged_text.contains("\"colorScheme\": \"dark\""),
+        "{merged_text}"
+    );
+    assert!(
+        merged_text.contains("\"modelProvider\": \"gemini\""),
+        "{merged_text}"
+    );
+    assert!(
+        merged_text.contains("\"onboardingComplete\": true"),
+        "{merged_text}"
+    );
+    // Switching a persisted home off AUTH key clears `"modelProvider": "gemini"`
+    // while leaving any other provider (such as one written by AUTH login) alone.
+    let unkeyed_given = &unkeyed.written[0].1;
+    let cleared =
+        ap::adapter::resolved_file(path, unkeyed_given, &merged, b"/home/agent/real/app").unwrap();
+    let cleared_text = String::from_utf8(cleared).unwrap();
+    assert!(!cleared_text.contains("modelProvider"), "{cleared_text}");
+    assert!(
+        cleared_text.contains("\"colorScheme\": \"dark\""),
+        "{cleared_text}"
+    );
+    let custom_provider = br#"{"modelProvider": "google", "onboardingComplete": true, "trustedWorkspaces": ["/home/agent/real/app"]}"#;
+    assert_eq!(
+        ap::adapter::resolved_file(
+            path,
+            unkeyed_given,
+            custom_provider,
+            b"/home/agent/real/app"
+        ),
+        None
+    );
+
+    // PERSIST home does not bind-mount settings.json from the image, so the
+    // guest can merge run settings into the persisted file.
+    let (kept_home, _) =
+        ap::adapter::persisted(agentfile::Harness::Antigravity, false, false, true);
+    assert!(
+        kept_home
+            .iter()
+            .all(|k| !k.from_image.iter().any(|p| p.ends_with("settings.json"))),
+        "{kept_home:?}"
+    );
+
+    // Non-Claude harnesses read `mcp.json` (Agent Plugins 1.0) when both exist.
+    assert_eq!(
+        ap::adapter::mcp_format(agentfile::Harness::Antigravity),
+        extensions::mcp::Format::AgentPlugins
+    );
+
+    assert_eq!(
+        ap::adapter::resolved_file(path, given, b"not json", b"/home/agent/real/app"),
+        None
+    );
+}
+
+#[test]
+fn antigravity_interactive_and_resumed_start_match_golden() {
+    let interactive = format!(
+        "binary: {}\ninteractive: {:?}\nenv: {:?}\n",
+        antigravity::BINARY,
+        antigravity::arguments(Taking::Interactive),
+        antigravity::environment(),
+    );
+    golden_in("antigravity", "interactive.txt", interactive.as_bytes());
+    let resume = format!(
+        "resume: {:?}\n",
+        ap::adapter::resume(
+            agentfile::Harness::Antigravity,
+            "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13"
+        )
+    );
+    golden_in("antigravity", "resume.txt", resume.as_bytes());
 }

@@ -21,6 +21,7 @@ netstack = { path = "../netstack" }
 share = { path = "../share" }
 store = { path = "../store" }
 ruzstd = "0.9"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4"
 vmm = { path = "../vmm" }
@@ -43,7 +44,6 @@ counting-alloc = { path = "../counting-alloc" }
 futures = { version = "0.3.32", default-features = false, features = ["std"] }
 h2 = { version = "0.4.20", default-features = false }
 http = { version = "1", default-features = false }
-miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 sha1_smol = { version = "1.0.1", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt", "io-util"] }

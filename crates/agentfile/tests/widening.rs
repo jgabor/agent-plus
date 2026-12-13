@@ -11,6 +11,7 @@ fn adapter(harness: Harness) -> Reserved<'static> {
     let hosts: &'static [&'static str] = match harness {
         Harness::Claude => &["model.test"],
         Harness::Codex => &["model.test", "sign-in.codex.test"],
+        Harness::Antigravity => &["generativelanguage.googleapis.com"],
     };
     Reserved {
         hosts,
@@ -345,6 +346,26 @@ fn sign_in() -> Vec<Widening> {
 // spec(NETWORK): When the approved rules allow every host that the new harness adds, the build doesn't ask.
 #[test]
 fn another_harness_leaves_out_a_host_that_approved_rules_allow() {
+    assert_eq!(
+        widened_with(("claude", "NETWORK -\n"), ("antigravity", "NETWORK -\n")),
+        [Widening::Harness {
+            harness: Harness::Antigravity,
+            hosts: vec!["generativelanguage.googleapis.com".to_string()],
+        }]
+    );
+    assert_eq!(
+        widened_with(
+            (
+                "claude",
+                "NETWORK -\nNETWORK +generativelanguage.googleapis.com\n"
+            ),
+            (
+                "antigravity",
+                "NETWORK -\nNETWORK +generativelanguage.googleapis.com\n"
+            ),
+        ),
+        []
+    );
     assert_eq!(codex_with("NETWORK -\nNETWORK +sign-in.codex.test\n"), []);
     assert_eq!(codex_with("NETWORK -\nNETWORK +codex.test\n"), []);
     // In any case, and on a port alongside the rule for every port.

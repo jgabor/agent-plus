@@ -30,16 +30,23 @@ const SECONDS: u64 = 6600;
 const SECONDS_OVERRIDE: &str = "XTASK_NIGHTLY_SECONDS";
 /// The report's share: building and posting it, the status, and the roadmap.
 const REPORT_SECONDS: u64 = 600;
-/// Journey step 8, which builds each harness at its pin. Given `channel`, it
-/// builds each from its channel instead, which is this job's check of the
-/// newest releases.
-const HARNESSES_SCRIPT: &str = "harness/journey/08-harnesses.sh";
+/// Journey steps that build each harness at its pin. Given `channel`, each
+/// builds its harnesses from their channels instead, which is this job's check
+/// of the newest releases.
+const HARNESSES_SCRIPTS: [&str; 2] = [
+    "harness/journey/08-harnesses.sh",
+    "harness/journey/19-antigravity.sh",
+];
 /// Where that check runs, apart from the journey.
 const HARNESSES_DIRECTORY: &str = "target/harnesses";
 /// The lockfile line of each harness that a proof tests.
 pub const PINS: &str = "crates/t2/harnesses.lock";
 /// Each harness, and the channel the check builds it from.
-const CHANNELS: [(&str, &str); 2] = [("claude", "claude:stable"), ("codex", "codex:latest")];
+const CHANNELS: [(&str, &str); 3] = [
+    ("claude", "claude:stable"),
+    ("codex", "codex:latest"),
+    ("antigravity", "antigravity:latest"),
+];
 /// The `action-needed` issue filed when the nightly `sandbox` check fails on
 /// two nights in a row.
 const SANDBOX_ACTION_TITLE: &str =
@@ -283,14 +290,19 @@ fn tests(root: &Path, package: &str, extra: &[&str]) -> &'static str {
 }
 
 /// Builds each harness from its channel, with the real download, and checks
-/// what journey step 8 checks of its pin. Returns the check's state, and a
-/// line for each channel that names the version it gave, against the pin.
+/// what the harness journey steps check of their pins. Returns the check's
+/// state, and a line for each channel that names the version it gave, against
+/// the pin.
 fn channels(root: &Path) -> (&'static str, Vec<String>) {
-    let script = root.join(HARNESSES_SCRIPT);
-    if !script.exists() {
+    let scripts: Vec<(&str, PathBuf)> = HARNESSES_SCRIPTS
+        .iter()
+        .map(|relative| (*relative, root.join(relative)))
+        .filter(|(_, path)| path.exists())
+        .collect();
+    if scripts.is_empty() {
         return (SKIP, Vec::new());
     }
-    let mut ran = run_channels(root, &script);
+    let mut ran = run_channels(root, &scripts);
     let pins = fs::read_to_string(root.join(PINS)).unwrap_or_default();
     let work = root.join(HARNESSES_DIRECTORY).join("work");
     let mut lines = Vec::new();
@@ -300,7 +312,7 @@ fn channels(root: &Path) -> (&'static str, Vec<String>) {
         lines.push(match (locked(&lock, harness), locked(&pins, harness)) {
             (None, _) => {
                 if let Ok(Verdict::Pass) = ran {
-                    ran = Err(Problem(format!("{HARNESSES_SCRIPT} locked no {harness}")));
+                    ran = Err(Problem(format!("channel check locked no {harness}")));
                 }
                 format!("`{channel}` gave no version")
             }
@@ -323,10 +335,10 @@ fn channels(root: &Path) -> (&'static str, Vec<String>) {
     (state(ran), lines)
 }
 
-/// Runs `script` with `channel`, as the journey runs a step: with a release
-/// `ap` on `PATH`, in a home and a download cache of its own, and with no
-/// other variable.
-fn run_channels(root: &Path, script: &Path) -> Result<Verdict, Problem> {
+/// Runs each script in `scripts` with `channel`, as the journey runs a step:
+/// with a release `ap` on `PATH`, in a home and a download cache of its own,
+/// and with no other variable.
+fn run_channels(root: &Path, scripts: &[(&str, PathBuf)]) -> Result<Verdict, Problem> {
     // A night's lockfiles are its own, even when `ap` doesn't build.
     let at = root.join(HARNESSES_DIRECTORY);
     let problem = |e: io::Error| Problem(format!("couldn't prepare {}: {e}", at.display()));
@@ -339,19 +351,23 @@ fn run_channels(root: &Path, script: &Path) -> Result<Verdict, Problem> {
         fs::create_dir_all(path).map_err(problem)?;
     }
     fs::copy(built, bin.join("ap")).map_err(problem)?;
-    let status = Command::new("/bin/sh")
-        .arg(script)
-        .arg("channel")
-        .current_dir(&work)
-        .env_clear()
-        .env("HOME", &home)
-        .env("XDG_CACHE_HOME", &cache)
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(io::stderr()))
-        .status()
-        .map_err(|e| Problem(format!("couldn't run {HARNESSES_SCRIPT}: {e}")))?;
-    Ok(match status.success() {
+    let mut passed = true;
+    for (relative, script) in scripts {
+        let status = Command::new("/bin/sh")
+            .arg(script)
+            .arg("channel")
+            .current_dir(&work)
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(io::stderr()))
+            .status()
+            .map_err(|e| Problem(format!("couldn't run {relative}: {e}")))?;
+        passed &= status.success();
+    }
+    Ok(match passed {
         true => Verdict::Pass,
         false => Verdict::Fail,
     })

@@ -115,6 +115,7 @@ impl Scratch {
             .expect("no `AGENT <harness>:<version>`");
         let locked = match harness {
             "codex" => format!("{} - -", self.codex()),
+            "antigravity" => self.antigravity(),
             _ => fake_digest().to_owned(),
         };
         fs::write(
@@ -145,6 +146,29 @@ impl Scratch {
         let packed = self.root.join("codex.zst");
         let fake = fs::read(guest_binary::fake_harness()).unwrap();
         fs::write(&packed, store::compress(&fake, 1)).unwrap();
+        let digest = sha256(&packed);
+        fs::rename(&packed, self.home.join(".cache/ap").join(&digest)).unwrap();
+        digest
+    }
+
+    /// Puts the fake harness in the download cache as Antigravity publishes
+    /// it, as `antigravity` inside a gzip-compressed tar archive, and returns
+    /// that file's SHA-256 digest.
+    fn antigravity(&self) -> String {
+        let staging = self.root.join("antigravity-stage");
+        fs::create_dir_all(&staging).unwrap();
+        fs::copy(guest_binary::fake_harness(), staging.join("antigravity")).unwrap();
+        let packed = self.root.join("antigravity.tar.gz");
+        let status = Command::new("tar")
+            .arg("-czf")
+            .arg(&packed)
+            .arg("-C")
+            .arg(&staging)
+            .arg("antigravity")
+            .status()
+            .unwrap();
+        assert!(status.success(), "tar failed: {status}");
+        let _ = fs::remove_dir_all(&staging);
         let digest = sha256(&packed);
         fs::rename(&packed, self.home.join(".cache/ap").join(&digest)).unwrap();
         digest

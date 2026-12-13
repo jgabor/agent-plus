@@ -2512,6 +2512,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let adapter = match harness {
         Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
         Harness::Codex => ap::adapter::codex::environment(),
+        Harness::Antigravity => ap::adapter::antigravity::environment(),
     };
     for (key, value) in adapter {
         env.insert(key.into_bytes(), value.into_bytes());
@@ -2895,6 +2896,19 @@ fn harness_argv<'a>(
                 taking == Taking::Interactive,
             ));
             argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
+        }
+        Harness::Antigravity => {
+            if let Some(id) = resumed {
+                argv.extend(ap::adapter::resume(settings.agent.harness, id));
+            }
+            argv.extend(ap::adapter::antigravity::arguments(taking));
+            // `--` keeps an interactive prompt starting with `-` from reading
+            // as a flag. `-p` takes the prompt as its own flag value, and
+            // `agy acp` takes no positional prompt.
+            if taking == Taking::Interactive {
+                argv.push("--".to_owned());
+            }
+            return argv;
         }
     }
     if let Some(id) = resumed {
@@ -4609,5 +4623,44 @@ mod tests {
             );
         }
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn antigravity_argv_places_resume_before_prompt_flag() {
+        let settings = Settings {
+            agent: agentfile::Agent {
+                harness: Harness::Antigravity,
+                version: "1.5.30".to_owned(),
+            },
+            os: Os::Minimal,
+            model: None,
+            effort: None,
+            mode: agentfile::Mode::Auto,
+            compression: agentfile::Compression::default(),
+        };
+        let call = |taking, resumed| {
+            harness_argv(
+                (&settings, false),
+                "1.5.30",
+                taking,
+                (false, 0),
+                std::iter::empty(),
+                resumed,
+            )
+        };
+        assert_eq!(
+            call(Taking::Interactive, None),
+            ["/usr/local/bin/agy", "--"]
+        );
+        assert_eq!(
+            call(Taking::Interactive, Some("id")),
+            ["/usr/local/bin/agy", "--continue", "--"]
+        );
+        assert_eq!(call(Taking::Headless, None), ["/usr/local/bin/agy", "-p"]);
+        assert_eq!(
+            call(Taking::Headless, Some("id")),
+            ["/usr/local/bin/agy", "--continue", "-p"]
+        );
+        assert_eq!(call(Taking::Session, None), ["/usr/local/bin/agy", "acp"]);
     }
 }

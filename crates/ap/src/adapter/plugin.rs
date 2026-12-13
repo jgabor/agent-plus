@@ -159,6 +159,7 @@ pub fn own_places(harness: Harness) -> impl Iterator<Item = (&'static str, usize
     let places: &[&str] = match harness {
         Harness::Claude => &CLAUDE_LOCATIONS,
         Harness::Codex => &CODEX_LOCATIONS,
+        Harness::Antigravity => &[],
     };
     (places.iter()).map(|&place| (place, if place == "skills" { 1 } else { usize::MAX }))
 }
@@ -208,6 +209,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     let fired: &[&str] = match harness {
         Harness::Claude => &CLAUDE_EVENTS,
         Harness::Codex => &CODEX_EVENTS,
+        Harness::Antigravity => &[],
     };
     let mut hook_warnings = Vec::new();
     let mut warn = |warning: String| {
@@ -283,6 +285,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
                 Err(why) => rendering.warnings.push(left_out(why)),
             },
+            Harness::Antigravity => {}
         }
     }
     match harness {
@@ -336,6 +339,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
             }
         }
+        Harness::Antigravity => {}
     }
     if !events.is_empty() {
         rendering.written.push(("hooks/hooks.json", hooks(&events)));

@@ -549,6 +549,7 @@ fn default_hosts(name: &str) -> &'static [&'static str] {
     match name {
         "ANTHROPIC_API_KEY" => &["api.anthropic.com"],
         "OPENAI_API_KEY" | "CODEX_API_KEY" => &["api.openai.com"],
+        "GEMINI_API_KEY" => &["generativelanguage.googleapis.com"],
         "GITHUB_TOKEN" | "GH_TOKEN" => &["github.com", "api.github.com"],
         _ => &[],
     }

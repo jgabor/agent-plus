@@ -1461,7 +1461,9 @@ fn a_passing_t1_release_test_is_reported() {
 }
 
 /// The pins a proof tests, as the real file has them.
-const PINS: &str = "HARNESS claude 2.1.323 604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e\nHARNESS codex 0.171.0 0fd9ae1125788932131a29e296c4fef9995fc4f0c2a2ef6161221786e45ffa8c 8db4b4899dd36d24defa4a0c4f431e9db527fb689e017c88be9f54ea2949e674 6f122933bd4cb7113d11aec2db1b8ba2977ff11b961b26fec65950057aafe28c\n";
+const PINS: &str = "HARNESS claude 2.1.323 604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e\n\
+HARNESS codex 0.171.0 0fd9ae1125788932131a29e296c4fef9995fc4f0c2a2ef6161221786e45ffa8c 8db4b4899dd36d24defa4a0c4f431e9db527fb689e017c88be9f54ea2949e674 6f122933bd4cb7113d11aec2db1b8ba2977ff11b961b26fec65950057aafe28c\n\
+HARNESS antigravity 1.5.30 716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060\n";
 
 /// A stand-in for journey step 8, which the nightly runs with `channel`. It
 /// locks Claude Code ahead of the pin and Codex at it, and records how it
@@ -1476,9 +1478,17 @@ echo "HARNESS claude 2.1.330 $(printf '%064d' 1)" > claude/Agentfile.lock
 echo "HARNESS codex 0.171.0 $(printf '%064d' 2) - -" > codex/Agentfile.lock
 "#;
 
-/// A repository whose journey step 8 is `step`, with a `t2` package, so that
-/// the workspace can hold the pins.
-fn channels_repo(name: &str, ap: &str, step: &str) -> Repo {
+/// A stand-in for journey step 19, which the nightly runs with `channel`.
+const ANTIGRAVITY_CHANNELS: &str = r#"#!/bin/sh
+[ "$1" = channel ] || exit 3
+command -v ap >/dev/null || exit 4
+mkdir antigravity
+echo "HARNESS antigravity 1.5.31 $(printf '%064d' 3)" > antigravity/Agentfile.lock
+"#;
+
+/// A repository whose journey steps 8 and 19 are `step` and `antigravity`,
+/// with a `t2` package, so that the workspace can hold the pins.
+fn channels_repo(name: &str, ap: &str, step: &str, antigravity: &str) -> Repo {
     let manifest = common::manifest("t2");
     Repo::with(
         name,
@@ -1488,6 +1498,7 @@ fn channels_repo(name: &str, ap: &str, step: &str) -> Repo {
             ("crates/t2/src/lib.rs", "//! Holds the pins.\n"),
             ("crates/t2/harnesses.lock", PINS),
             ("harness/journey/08-harnesses.sh", step),
+            ("harness/journey/19-antigravity.sh", antigravity),
         ],
     )
 }
@@ -1495,7 +1506,7 @@ fn channels_repo(name: &str, ap: &str, step: &str) -> Repo {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
-    let repo = channels_repo("channels", "fn main() {}\n", CHANNELS);
+    let repo = channels_repo("channels", "fn main() {}\n", CHANNELS, ANTIGRAVITY_CHANNELS);
     repo.set_paid_key("openai", "sk-test");
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1505,7 +1516,8 @@ fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
         comment.contains(
             "\n## Harness channels\n\n\
              - `claude:stable` gave 2.1.330, ahead of the pin at 2.1.323\n\
-             - `codex:latest` gave 0.171.0, the pinned version\n"
+             - `codex:latest` gave 0.171.0, the pinned version\n\
+             - `antigravity:latest` gave 1.5.31, ahead of the pin at 1.5.30\n"
         ),
         "{comment}"
     );
@@ -1525,11 +1537,13 @@ fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
-    // Claude Code comes out behind the pin, and Codex never gets locked.
+    // Claude Code comes out behind the pin, Codex never gets locked, and
+    // Antigravity matches the pin.
     let fails = CHANNELS
         .replace("2.1.330", "2.1.300")
         .replace("> codex/Agentfile.lock", "> /dev/null; exit 1");
-    let repo = channels_repo("channels-fail", "fn main() {}\n", &fails);
+    let pinned_agy = ANTIGRAVITY_CHANNELS.replace("1.5.31", "1.5.30");
+    let repo = channels_repo("channels-fail", "fn main() {}\n", &fails, &pinned_agy);
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let comment = repo.comment();
@@ -1539,7 +1553,8 @@ fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
         comment.contains(
             "\n## Harness channels\n\n\
              - `claude:stable` gave 2.1.300, behind the pin at 2.1.323\n\
-             - `codex:latest` gave no version\n"
+             - `codex:latest` gave no version\n\
+             - `antigravity:latest` gave 1.5.30, the pinned version\n"
         ),
         "{comment}"
     );
@@ -1551,6 +1566,7 @@ fn a_night_whose_ap_doesnt_build_reports_no_earlier_channel() {
         "channels-stale",
         "fn main() {\n    compile_error!(\"broken\");\n}\n",
         CHANNELS,
+        ANTIGRAVITY_CHANNELS,
     );
     // An earlier night's check left its lockfiles.
     repo.write(
@@ -1570,7 +1586,12 @@ fn a_night_whose_ap_doesnt_build_reports_no_earlier_channel() {
 #[test]
 fn a_channel_check_that_locks_nothing_fails() {
     let locks_nothing = CHANNELS.replace("> codex/Agentfile.lock", "> /dev/null");
-    let repo = channels_repo("channels-unlocked", "fn main() {}\n", &locks_nothing);
+    let repo = channels_repo(
+        "channels-unlocked",
+        "fn main() {}\n",
+        &locks_nothing,
+        ANTIGRAVITY_CHANNELS,
+    );
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let comment = repo.comment();

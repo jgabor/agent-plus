@@ -1692,6 +1692,8 @@ impl Settling {
                 claude: &server.url(RELEASES),
                 codex_api: &server.url(CODEX_API),
                 codex: &server.url(CODEX),
+                antigravity_api: &server.url(ANTIGRAVITY_API),
+                antigravity: &server.url(ANTIGRAVITY),
             },
             &self.cache,
             |_| stored,
@@ -2501,6 +2503,8 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
         claude: &server.url(RELEASES),
         codex_api: &server.url(CODEX_API),
         codex: &server.url(CODEX),
+        antigravity_api: &server.url(ANTIGRAVITY_API),
+        antigravity: &server.url(ANTIGRAVITY),
     };
     let mut lock = ap::lock::Lock::default();
     let client = common::trusting_client();
@@ -2596,6 +2600,217 @@ fn an_exact_codex_version_resolves_its_own_release() {
         settling.lockfile().unwrap(),
         format!("HARNESS codex 0.169.0 {digest} - -\n")
     );
+}
+
+const ANTIGRAVITY_API: &str = "/repos/google-antigravity/antigravity-cli";
+const ANTIGRAVITY: &str = "/google-antigravity/antigravity-cli";
+const ANTIGRAVITY_FILE: &str =
+    "/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_x64.tar.gz";
+
+/// Builds a real `.tar.gz` archive via `tar` (the reference oracle) holding
+/// `entries`, each `(relative_path, content)`, keeping all scratch files
+/// inside `CARGO_TARGET_TMPDIR`.
+fn oracle_targz(name: &str, entries: &[(&str, &[u8])], extra_args: &[&str]) -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("ap-targz-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let src = dir.join("src");
+    fs::create_dir_all(&src).unwrap();
+    let mut names = Vec::new();
+    for (path, content) in entries {
+        let full = src.join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full, content).unwrap();
+        names.push(*path);
+    }
+    let out = dir.join("archive.tar.gz");
+    let status = Command::new("tar")
+        .args(extra_args)
+        .arg("-czf")
+        .arg(&out)
+        .arg("-C")
+        .arg(&src)
+        .args(&names)
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar failed: {status}");
+    let bytes = fs::read(&out).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    bytes
+}
+
+fn antigravity_release(tag: &str, sha256: &str) -> Vec<u8> {
+    let other = "1".repeat(64);
+    format!(
+        r#"{{"tag_name":"{tag}","assets":[
+  {{"name":"agy_cli_linux_x64_musl.tar.gz","digest":"sha256:{other}"}},
+  {{"name":"agy_cli_linux_x64.tar.gz","digest":"sha256:{sha256}"}}
+]}}"#
+    )
+    .into_bytes()
+}
+
+fn google_antigravity(archive: Vec<u8>, sha256: &str) -> common::Server {
+    let body = antigravity_release("1.5.30", sha256);
+    common::Server::start(move |_| {
+        vec![
+            (
+                "/repos/google-antigravity/antigravity-cli/releases/latest",
+                common::ok(&body),
+            ),
+            (
+                "/repos/google-antigravity/antigravity-cli/releases/tags/1.5.30",
+                common::ok(&body),
+            ),
+            (ANTIGRAVITY_FILE, common::ok(&archive)),
+        ]
+    })
+}
+
+// spec(AGENT): | `antigravity` | Google Antigravity CLI |
+// spec(AGENT): The only channel for `antigravity` is `latest`.
+#[test]
+fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
+    let archive = oracle_targz("ok", &[("antigravity", common::HARNESS)], &[]);
+    let digest = common::digest(&archive);
+    let server = google_antigravity(archive.clone(), &digest);
+    let settling = Settling::new("settle-agy-latest", "AGENT antigravity\nOS minimal\n");
+    assert!(settling.settle(&server).unwrap());
+    assert_eq!(
+        settling.lockfile().unwrap(),
+        format!("HARNESS antigravity 1.5.30 {digest}\n")
+    );
+    assert_eq!(
+        Settling::paths(&server),
+        [
+            "/repos/google-antigravity/antigravity-cli/releases/latest",
+            ANTIGRAVITY_FILE,
+        ]
+    );
+    assert_eq!(settling.cached(), [digest.as_str()]);
+    // The build unpacks `antigravity` from the `.tar.gz` into `/usr/local/bin/agy`.
+    let out = settling.scratch.build(&settling.dir, &[]);
+    assert!(out.contains("built AGENT antigravity:1.5.30\n"), "{out}");
+    let layer = layer_image(&settling.scratch, "notes", "AGENT antigravity:1.5.30");
+    let (entries, _) = common::erofs::read_image(&layer);
+    assert_eq!(
+        entries.get("/usr/local/bin/agy"),
+        Some(&common::erofs::Entry::File(0o755, common::HARNESS.to_vec()))
+    );
+    // Exact version resolves its tag directly.
+    let exact = Settling::new("settle-agy-exact", "AGENT antigravity:1.5.30\nOS minimal\n");
+    let server = google_antigravity(archive, &digest);
+    assert!(exact.settle(&server).unwrap());
+    assert_eq!(
+        Settling::paths(&server),
+        [
+            "/repos/google-antigravity/antigravity-cli/releases/tags/1.5.30",
+            ANTIGRAVITY_FILE,
+        ]
+    );
+    // Any channel other than `latest` is refused before contacting GitHub.
+    let server = common::Server::start(|_| Vec::new());
+    let stable = Settling::new(
+        "settle-agy-stable",
+        "AGENT antigravity:stable\nOS minimal\n",
+    );
+    let error = stable.settle(&server).unwrap_err().to_string();
+    assert!(error.contains("`latest`"), "{error}");
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
+    // GNU tar with `./antigravity` and an extra sibling file.
+    let dot_slash = oracle_targz(
+        "dotslash",
+        &[
+            ("README", b"ignore me\n"),
+            ("./antigravity", common::HARNESS),
+        ],
+        &[],
+    );
+    let digest = common::digest(&dot_slash);
+    let settling = Settling::new(
+        "unpack-agy-dotslash",
+        "AGENT antigravity:1.5.30\nOS minimal\n",
+    );
+    fs::create_dir_all(&settling.cache).unwrap();
+    fs::write(settling.cache.join(&digest), &dot_slash).unwrap();
+    fs::write(
+        settling.dir.join("Agentfile.lock"),
+        format!("HARNESS antigravity 1.5.30 {digest}\n"),
+    )
+    .unwrap();
+    let out = settling.scratch.build(&settling.dir, &[]);
+    assert!(out.contains("built AGENT antigravity:1.5.30\n"), "{out}");
+    let layer = layer_image(&settling.scratch, "notes", "AGENT antigravity:1.5.30");
+    let (entries, _) = common::erofs::read_image(&layer);
+    assert_eq!(
+        entries.get("/usr/local/bin/agy"),
+        Some(&common::erofs::Entry::File(0o755, common::HARNESS.to_vec()))
+    );
+
+    // Corrupt gzip CRC-32, missing member, and non-gzip bytes are each refused.
+    let mut bad_crc = dot_slash.clone();
+    let crc_at = bad_crc.len() - 6;
+    bad_crc[crc_at] ^= 0xff;
+    let missing = oracle_targz("missing", &[("other", b"not agy")], &[]);
+    for (case, bytes, expected) in [
+        ("bad-crc", bad_crc, "CRC-32"),
+        ("missing", missing, "antigravity"),
+        ("not-gzip", b"not a gzip archive".to_vec(), "not a gzip"),
+    ] {
+        let digest = common::digest(&bytes);
+        let s = Settling::new(
+            &format!("unpack-agy-{case}"),
+            "AGENT antigravity:1.5.30\nOS minimal\n",
+        );
+        fs::create_dir_all(&s.cache).unwrap();
+        fs::write(s.cache.join(&digest), &bytes).unwrap();
+        fs::write(
+            s.dir.join("Agentfile.lock"),
+            format!("HARNESS antigravity 1.5.30 {digest}\n"),
+        )
+        .unwrap();
+        let output = s.scratch.ap(&s.dir, &["build"]);
+        assert_ne!(output.status.code(), Some(0), "{case}: build should fail");
+        let failed = stderr(&output);
+        assert!(failed.contains(expected), "{case}: {failed}");
+    }
+
+    // Compare `ap::targz` directly against the `tar` oracle on a >64 KiB
+    // multi-chunk payload across archive formats.
+    use std::io::Read as _;
+    let large: Vec<u8> = (0..150_000).map(|i| ((i * 37) ^ (i >> 5)) as u8).collect();
+    #[cfg(target_os = "linux")]
+    let formats: &[(&str, &[&str])] = &[
+        ("ustar", &["--format=ustar"]),
+        ("gnu", &["--format=gnu"]),
+        ("posix", &["--format=posix"]),
+    ];
+    #[cfg(not(target_os = "linux"))]
+    let formats: &[(&str, &[&str])] = &[("default", &[])];
+    for (label, extra) in formats {
+        let archive = oracle_targz(
+            &format!("large-{label}"),
+            &[("README", b"sibling"), ("./antigravity", &large)],
+            extra,
+        );
+        let (offset, size) = ap::targz::find_tar_member(
+            ap::targz::GzipReader::new(&archive[..]).unwrap(),
+            "antigravity",
+        )
+        .unwrap();
+        assert_eq!(size, large.len() as u64, "{label}");
+        let mut reader = ap::targz::GzipReader::new(&archive[..]).unwrap();
+        std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink()).unwrap();
+        let mut got = Vec::new();
+        reader.take(size).read_to_end(&mut got).unwrap();
+        assert_eq!(got, large, "{label}");
+    }
 }
 
 /// `body` as a chunked response, in chunks of up to `size` bytes, with a

@@ -2180,6 +2180,7 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let warning = match settings.agent.harness {
         Harness::Claude => ap::adapter::claude::effort(&locked.version, effort).1,
         Harness::Codex => ap::adapter::codex::effort(&locked.version, effort).1,
+        Harness::Antigravity => None,
     };
     let line = instructions
         .iter()
@@ -2329,6 +2330,7 @@ fn configuration(
     let files = match settings.agent.harness {
         Harness::Claude => ap::adapter::claude::files(system, settings.mode),
         Harness::Codex => ap::adapter::codex::files(system),
+        Harness::Antigravity => ap::adapter::antigravity::files(system),
     };
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
@@ -2397,7 +2399,12 @@ fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
 
 /// Where the harness layer puts the harness, which its adapter starts.
 pub fn harness_path(harness: Harness) -> String {
-    format!("/usr/local/bin/{}", lock::name(harness))
+    let name = match harness {
+        Harness::Claude => "claude",
+        Harness::Codex => "codex",
+        Harness::Antigravity => ap::adapter::antigravity::BINARY,
+    };
+    format!("/usr/local/bin/{name}")
 }
 
 /// Writes the harness layer into `layers` at `level` as an uncompressed EROFS
@@ -2405,9 +2412,10 @@ pub fn harness_path(harness: Harness) -> String {
 /// `cache`, as an executable at [`harness_path`], and for Codex its code-mode
 /// host and bubblewrap, if it has them, at
 /// [`ap::adapter::codex::CODE_MODE_HOST`] and [`ap::adapter::codex::BWRAP`].
-/// Claude Code's file is the binary, and each of Codex's holds one in one zstd
-/// frame. Each file is hashed as it is read, and a digest that isn't the
-/// locked one is an error. The store's error comes back inside the layer's.
+/// Claude Code's file is the binary, each of Codex's holds one in one zstd
+/// frame, and Antigravity's holds its binary in a gzip-compressed tar archive.
+/// Each file is hashed as it is read, and a digest that isn't the locked one
+/// is an error. The store's error comes back inside the layer's.
 fn harness(
     locked: &Locked,
     cache: &Path,
@@ -2458,6 +2466,20 @@ fn harness(
                     insert(&mut root, at, executable(size, content));
                 }
             }
+        }
+        Harness::Antigravity => {
+            let label = format!("`{}`", locked.label());
+            let (size, content) = unpacked_targz(
+                &label,
+                &path,
+                &locked.sha256,
+                ap::adapter::antigravity::ARCHIVE_MEMBER,
+            )?;
+            insert(
+                &mut root,
+                &harness_path(locked.harness),
+                executable(size, content),
+            );
         }
     }
     let mut writer = match layers.writer(level) {
@@ -2522,32 +2544,71 @@ fn open_cached(what: &str, path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
+/// Reads the cached download for `what` at `path` and checks its SHA-256
+/// digest before anything unpacks it.
+fn read_verified(what: &str, path: &Path, sha256: &str) -> io::Result<Vec<u8>> {
+    let hash = Rc::new(RefCell::new(Sha256Context::new()));
+    let mut bytes = Vec::new();
+    Hashing {
+        file: open_cached(what, path)?,
+        hash: Rc::clone(&hash),
+    }
+    .read_to_end(&mut bytes)?;
+    check_digest(sha256, path, &hash)?;
+    Ok(bytes)
+}
+
+fn unpacking_error(what: &str, path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}: unpacking {what}: {error}", path.display()),
+    )
+}
+
 /// The size of the binary in the zstd frame at `path`, which `what` is
 /// installed from and whose digest must be `sha256`, and a reader of it. The
 /// frame is read whole and checked before it is unpacked, so only the locked
 /// file is. Unpacking it once first gives the binary's size without holding
 /// the binary.
 fn unpacked(what: &str, path: &Path, sha256: &str) -> io::Result<(u64, Box<dyn Read>)> {
-    let hash = Rc::new(RefCell::new(Sha256Context::new()));
-    let mut frame = Vec::new();
-    Hashing {
-        file: open_cached(what, path)?,
-        hash: Rc::clone(&hash),
-    }
-    .read_to_end(&mut frame)?;
-    check_digest(sha256, path, &hash)?;
-    let unpacking = |error: io::Error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: unpacking {what}: {error}", path.display()),
-        )
-    };
+    let frame = read_verified(what, path, sha256)?;
+    let unpacking = |error| unpacking_error(what, path, error);
     let mut counting = unzstd(&frame[..]).map_err(unpacking)?;
     let size = io::copy(&mut counting, &mut io::sink()).map_err(unpacking)?;
     Ok((
         size,
         Box::new(unzstd(Cursor::new(frame)).map_err(unpacking)?),
     ))
+}
+
+/// The size of the binary `member` in the gzip-compressed tar archive at
+/// `path`, which `what` is installed from and whose digest must be `sha256`,
+/// and a reader of it. The archive is read whole and checked against `sha256`
+/// before it is unpacked, then scanned once to verify the gzip trailer and
+/// find `member` without holding the unpacked binary in memory.
+fn unpacked_targz(
+    what: &str,
+    path: &Path,
+    sha256: &str,
+    member: &str,
+) -> io::Result<(u64, Box<dyn Read>)> {
+    let archive = read_verified(what, path, sha256)?;
+    let unpacking = |error| unpacking_error(what, path, error);
+    let (offset, size) = ap::targz::find_tar_member(
+        ap::targz::GzipReader::new(&archive[..]).map_err(unpacking)?,
+        member,
+    )
+    .map_err(unpacking)?;
+    let mut reader = ap::targz::GzipReader::new(Cursor::new(archive)).map_err(unpacking)?;
+    let skipped =
+        io::copy(&mut reader.by_ref().take(offset), &mut io::sink()).map_err(unpacking)?;
+    if skipped != offset {
+        return Err(unpacking(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated tar archive",
+        )));
+    }
+    Ok((size, Box::new(reader.take(size))))
 }
 
 /// Checks that the file at `path`, read whole into `hash`, has the digest

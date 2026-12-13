@@ -4,6 +4,7 @@
 //! guest. `ap build` puts the files it renders in the agent's final layer,
 //! and `ap run` starts the harness with its arguments.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod plugin;
@@ -46,6 +47,13 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
             codex::KEY,
             codex::HOSTS,
         ),
+        Harness::Antigravity => (
+            "Antigravity",
+            antigravity::SET,
+            antigravity::SIGN_IN,
+            antigravity::KEY,
+            antigravity::HOSTS,
+        ),
     };
     Reserved {
         harness: name,
@@ -79,16 +87,18 @@ pub fn driver(harness: Harness) -> Driver {
     match harness {
         Harness::Claude => Driver::Claude,
         Harness::Codex => Driver::Codex,
+        Harness::Antigravity => Driver::PassThrough,
     }
 }
 
 /// The directory where `harness` reads skills, from SPEC.md's SKILL
-/// section. Skills are in the Agent Skills format for both, so a `SKILL`
-/// layer puts each one there as it is.
+/// section. Skills are in the Agent Skills format for every harness, so a
+/// `SKILL` layer puts each one there as it is.
 pub fn skills(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => claude::SKILLS,
         Harness::Codex => codex::SKILLS,
+        Harness::Antigravity => antigravity::SKILLS,
     }
 }
 
@@ -97,7 +107,7 @@ pub fn skills(harness: Harness) -> &'static str {
 /// section. Otherwise such a skill belongs to the one that holds it.
 pub fn nested_skills(harness: Harness) -> bool {
     match harness {
-        Harness::Claude => false,
+        Harness::Claude | Harness::Antigravity => false,
         Harness::Codex => true,
     }
 }
@@ -112,7 +122,7 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
                  claude.ai, so it skips this one"
             )
         }),
-        Harness::Codex => None,
+        Harness::Codex | Harness::Antigravity => None,
     }
 }
 
@@ -187,6 +197,12 @@ pub fn persisted(
                 codex::SKILLS,
             ],
             codex::SESSIONS,
+        ),
+        Harness::Antigravity => (
+            antigravity::CONFIG_DIR,
+            &[],
+            &[antigravity::INSTRUCTIONS, antigravity::SKILLS],
+            antigravity::SESSIONS,
         ),
     };
     let beneath = |root: &str| -> Vec<&'static str> {
@@ -304,6 +320,7 @@ fn latest_within(
             let day = |name: &[u8]| name.iter().all(u8::is_ascii_digit);
             listing.list(history, codex::SESSION_DEPTH, &day)?;
         }
+        Harness::Antigravity => {}
     }
     // The latest first, and of two that changed at once, the one named last.
     let mut head = Vec::new();
@@ -392,21 +409,23 @@ pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> O
     match harness {
         Harness::Claude => claude::session(name, head, directory),
         Harness::Codex => codex::session(name, head, directory),
+        Harness::Antigravity => None,
     }
 }
 
 /// The arguments that resume the session `id`, from [`latest_session`],
 /// after the harness's other options and before its prompt: Claude Code's
-/// `--resume`, and Codex's `resume` subcommand. `codex exec resume` takes
-/// fewer options than `codex exec`, and refuses `--add-dir`, so they all
-/// come before it. Codex 0.172.0 resumes a session by its ID, whatever
-/// started it, where `--last` passes over a headless one.
+/// `--resume`, Codex's `resume` subcommand, and Antigravity's `--continue`.
+/// `codex exec resume` takes fewer options than `codex exec`, and refuses
+/// `--add-dir`, so they all come before it. Codex 0.172.0 resumes a session
+/// by its ID, whatever started it, where `--last` passes over a headless
+/// one.
 pub fn resume(harness: Harness, id: &str) -> Vec<String> {
-    let flag = match harness {
-        Harness::Claude => "--resume",
-        Harness::Codex => "resume",
-    };
-    vec![flag.to_owned(), id.to_owned()]
+    match harness {
+        Harness::Claude => vec!["--resume".to_owned(), id.to_owned()],
+        Harness::Codex => vec!["resume".to_owned(), id.to_owned()],
+        Harness::Antigravity => vec!["--continue".to_owned()],
+    }
 }
 
 /// Whether `text` is a UUID, in hex digits and hyphens, as both harnesses
@@ -453,7 +472,7 @@ pub fn parts(path: &str) -> Vec<&str> {
 pub fn mcp_format(harness: Harness) -> Format {
     match harness {
         Harness::Claude => Format::ClaudeCode,
-        Harness::Codex => Format::AgentPlugins,
+        Harness::Codex | Harness::Antigravity => Format::AgentPlugins,
     }
 }
 
@@ -463,6 +482,7 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
     match harness {
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
+        Harness::Antigravity => (antigravity::MCP_CONFIG, claude::mcp(servers)),
     }
 }
 
@@ -472,6 +492,7 @@ pub fn plugins(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => claude::PLUGINS,
         Harness::Codex => codex::PLUGINS,
+        Harness::Antigravity => antigravity::PLUGINS,
     }
 }
 
@@ -481,6 +502,7 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
     match harness {
         Harness::Claude => claude::plugin_dir(index),
         Harness::Codex => codex::plugin_dir(name),
+        Harness::Antigravity => name.to_owned(),
     }
 }
 
@@ -495,7 +517,7 @@ pub fn plugin_manifest(
 ) -> Option<(&'static str, Vec<u8>)> {
     match harness {
         Harness::Claude => (!has_one).then(|| claude::manifest(name)),
-        Harness::Codex => None,
+        Harness::Codex | Harness::Antigravity => None,
     }
 }
 
@@ -573,7 +595,7 @@ pub fn extension_files(
 /// or `ws` transport.
 pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
     let missing = match harness {
-        Harness::Claude => None,
+        Harness::Claude | Harness::Antigravity => None,
         Harness::Codex => codex::missing_transport(&server.transport),
     }?;
     let name = reserved(harness).harness;
@@ -587,7 +609,7 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
 /// starts a server only by a name of the characters it takes.
 pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude => None,
+        Harness::Claude | Harness::Antigravity => None,
         Harness::Codex => (!codex::starts(version, &server.name)).then(|| {
             format!(
                 "Codex {version} won't start the MCP server `{}`, because a name it starts has \
@@ -604,7 +626,7 @@ pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<Str
 /// it is.
 pub fn unexpanded(harness: Harness, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude => None,
+        Harness::Claude | Harness::Antigravity => None,
         Harness::Codex => codex::unexpanded(&server.transport).then(|| {
             format!(
                 "Codex expands no `${{VAR}}` in its configuration, so the MCP server `{}` gets \
@@ -621,6 +643,7 @@ pub fn headers(harness: Harness) -> &'static [&'static str] {
     match harness {
         Harness::Claude => claude::HEADERS,
         Harness::Codex => codex::HEADERS,
+        Harness::Antigravity => antigravity::HEADERS,
     }
 }
 
@@ -640,7 +663,7 @@ pub struct SignIn {
 /// have.
 pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
     match (harness, auth) {
-        (_, Auth::Login) | (Harness::Codex, Auth::Token) => None,
+        (_, Auth::Login) | (Harness::Codex | Harness::Antigravity, Auth::Token) => None,
         (Harness::Claude, Auth::Key) => Some(SignIn {
             variable: claude::KEY,
             hosts: claude::KEY_HOSTS,
@@ -652,6 +675,10 @@ pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
         (Harness::Codex, Auth::Key) => Some(SignIn {
             variable: codex::KEY,
             hosts: codex::KEY_HOSTS,
+        }),
+        (Harness::Antigravity, Auth::Key) => Some(SignIn {
+            variable: antigravity::KEY,
+            hosts: antigravity::KEY_HOSTS,
         }),
     }
 }
@@ -689,6 +716,13 @@ pub fn run_files(
             absent: vec![(claude::LOGIN_STATE, claude::state(directory, placeholder))],
         },
         (Harness::Codex, _) => RunFiles::default(),
+        (Harness::Antigravity, _) => RunFiles {
+            written: vec![(
+                antigravity::SETTINGS,
+                antigravity::settings(directory, placeholder.is_some()),
+            )],
+            absent: Vec::new(),
+        },
     }
 }
 
@@ -696,7 +730,8 @@ pub fn run_files(
 /// gave as `given`, holds when it holds `contents` and the run's working
 /// directory is at `directory` in the guest, or `None` when it holds the
 /// same: Claude Code's first-launch state trusts `directory` too, and
-/// approves the keys `given` approves, from [`claude::added`]. The guest
+/// approves the keys `given` approves, from [`claude::added`]; Antigravity's
+/// settings trusts `directory` too, from [`antigravity::added`]. The guest
 /// gives the path the working directory resolves to, and for a file the
 /// agent keeps, the working directory too.
 pub fn resolved_file(
@@ -706,11 +741,32 @@ pub fn resolved_file(
     directory: &[u8],
 ) -> Option<Vec<u8>> {
     let directory = std::str::from_utf8(directory).ok()?;
+    if path == antigravity::SETTINGS.as_bytes() {
+        return antigravity::added(contents, given, directory);
+    }
     [claude::STATE, claude::LOGIN_STATE]
         .iter()
         .any(|state| path == state.as_bytes())
         .then(|| claude::added(contents, given, directory))
         .flatten()
+}
+
+/// The value of the last member of `members` named `name`, which is the one
+/// that JavaScript's and Go's JSON decoders keep, or `made` as a new last
+/// member.
+pub(super) fn json_member<'a>(
+    members: &'a mut Vec<(String, Value)>,
+    name: &str,
+    made: Value,
+) -> &'a mut Value {
+    let at = match members.iter().rposition(|(key, _)| key == name) {
+        Some(at) => at,
+        None => {
+            members.push((name.to_owned(), made));
+            members.len() - 1
+        }
+    };
+    &mut members[at].1
 }
 
 /// The secrets that git can use for HTTPS to `github.com`, from SPEC.md's

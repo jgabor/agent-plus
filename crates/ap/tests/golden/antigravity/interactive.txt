@@ -1,0 +1,3 @@
+binary: agy
+interactive: []
+env: [("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]

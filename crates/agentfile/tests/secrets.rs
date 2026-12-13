@@ -428,6 +428,7 @@ fn a_host_list_replaces_the_defaults() {
 // spec(SECRET): Well-known names have adapter defaults, so `@<host>` is optional for them.
 // spec(SECRET): | `ANTHROPIC_API_KEY` | `api.anthropic.com` |
 // spec(SECRET): | `OPENAI_API_KEY`, `CODEX_API_KEY` | `api.openai.com` |
+// spec(SECRET): | `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
 // spec(SECRET): | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 #[test]
 fn well_known_names_have_default_hosts() {
@@ -437,6 +438,7 @@ fn well_known_names_have_default_hosts() {
             "SECRET ANTHROPIC_API_KEY\n\
              SECRET OPENAI_API_KEY\n\
              SECRET CODEX_API_KEY\n\
+             SECRET GEMINI_API_KEY\n\
              SECRET GITHUB_TOKEN\n\
              SECRET GH_TOKEN\n"
         )
@@ -445,6 +447,11 @@ fn well_known_names_have_default_hosts() {
             secret("ANTHROPIC_API_KEY", &["api.anthropic.com"], false),
             secret("OPENAI_API_KEY", &["api.openai.com"], false),
             secret("CODEX_API_KEY", &["api.openai.com"], false),
+            secret(
+                "GEMINI_API_KEY",
+                &["generativelanguage.googleapis.com"],
+                false
+            ),
             secret("GITHUB_TOKEN", &github, false),
             secret("GH_TOKEN", &github, false),
         ]
@@ -675,12 +682,22 @@ fn any_other_auth_method_is_an_error() {
 // spec(AUTH): With any harness but Claude Code, it is a build error.
 #[test]
 fn auth_token_needs_claude_code() {
-    let errors = errors("AGENT codex\nAUTH token\n");
-    assert_eq!(lines_of(&errors), [2], "{errors:?}");
-    assert!(errors[0].message.contains("`token`"), "{errors:?}");
+    for source in [
+        "AGENT codex\nAUTH token\n",
+        "AGENT antigravity\nAUTH token\n",
+    ] {
+        let errors = errors(source);
+        assert_eq!(lines_of(&errors), [2], "{source:?}: {errors:?}");
+        assert!(
+            errors[0].message.contains("`token`"),
+            "{source:?}: {errors:?}"
+        );
+    }
     for source in [
         "AGENT codex\nAUTH key\n",
         "AGENT codex\nAUTH login\n",
+        "AGENT antigravity\nAUTH key\n",
+        "AGENT antigravity\nAUTH login\n",
         "AGENT claude:2.1\nAUTH token\n",
     ] {
         assert!(parse(source).is_ok(), "{source:?}");
@@ -1032,7 +1049,7 @@ fn parse_for_checks_the_agents_own_harness() {
             set: vec!["KEPT_BY_CODEX"],
             ..Reserved::default()
         },
-        Harness::Claude => Reserved::default(),
+        Harness::Claude | Harness::Antigravity => Reserved::default(),
     };
     let source = "AGENT codex\nOS minimal\nENV KEPT_BY_CODEX 1\n";
     let errors = parse_for(source, adapter).unwrap_err();

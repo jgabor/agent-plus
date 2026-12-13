@@ -329,6 +329,13 @@ fn the_harness_is_a_grant_only_under_network_deny() {
     let grants = Grants::read(&instructions, resolve).unwrap();
     assert_eq!(grants.harness, Some(Harness::Codex));
     assert_eq!(round_trip(&grants), "AGENT codex\nNETWORK -\nPOLICY -\n");
+    let instructions = parse("AGENT antigravity:1.5.30\nNETWORK -").unwrap();
+    let grants = Grants::read(&instructions, resolve).unwrap();
+    assert_eq!(grants.harness, Some(Harness::Antigravity));
+    assert_eq!(
+        round_trip(&grants),
+        "AGENT antigravity\nNETWORK -\nPOLICY -\n"
+    );
 }
 
 #[test]
@@ -344,7 +351,8 @@ fn an_agent_line_takes_the_agentfile_s_argument_once() {
             },
             Error {
                 line: 2,
-                message: "`AGENT` takes `claude` or `codex`, but found `gemini`".to_string(),
+                message: "`AGENT` takes `claude`, `codex`, or `antigravity`, but found `gemini`"
+                    .to_string(),
             },
             Error {
                 line: 4,

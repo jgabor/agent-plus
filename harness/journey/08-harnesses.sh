@@ -136,6 +136,11 @@ in_home() {
   expect "$1" /home/agent pwd
 }
 
+# When sourced by another harness step, stop after defining the helpers.
+if [ "${HARNESS_HELPERS_ONLY-}" = 1 ]; then
+  return 0
+fi
+
 case ${1-} in
   channel)
     build claude claude:stable

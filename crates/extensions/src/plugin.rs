@@ -310,6 +310,7 @@ pub fn read<'a, R: io::Read>(
     let order = match target {
         Harness::Claude => [Format::ClaudeCode, Format::AgentPlugins, Format::Codex],
         Harness::Codex => [Format::AgentPlugins, Format::Codex, Format::ClaudeCode],
+        Harness::Antigravity => [Format::AgentPlugins, Format::ClaudeCode, Format::Codex],
     };
     let found = order.into_iter().find(|format| match format {
         Format::ClaudeCode => source.files.contains(CLAUDE_CODE),

@@ -1,0 +1,3 @@
+AUTH login: none
+AUTH key: GEMINI_API_KEY hidden @generativelanguage.googleapis.com
+AUTH token: none

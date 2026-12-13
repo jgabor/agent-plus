@@ -31,7 +31,7 @@ pub(super) use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
-use super::{effort_name as name, version};
+use super::{effort_name as name, json_member as member, version};
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.claude/CLAUDE.md";
@@ -358,19 +358,6 @@ fn trusting(state: &mut Value, directory: &str) -> Option<bool> {
         *accepted = Value::Bool(true);
     }
     Some(changed)
-}
-
-/// The value of the last member of `members` named `name`, which is the one
-/// that JavaScript's `JSON.parse` keeps, or `made` as a new last member.
-fn member<'a>(members: &'a mut Vec<(String, Value)>, name: &str, made: Value) -> &'a mut Value {
-    let at = match members.iter().rposition(|(key, _)| key == name) {
-        Some(at) => at,
-        None => {
-            members.push((name.to_owned(), made));
-            members.len() - 1
-        }
-    };
-    &mut members[at].1
 }
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in the format

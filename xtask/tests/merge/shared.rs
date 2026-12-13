@@ -960,7 +960,7 @@ maybe_kill before
     post_comment; echo 'https://github.com/o/r/pull/9#issuecomment-5' ;;
   "pr merge") case "$*" in *--disable-auto*) : > "{bin}/disarmed-$3"; exit 0 ;; esac
     if [ -f '{bin}/merge-fails' ]; then echo 'no merge' >&2; exit 1; fi
-    if [ -f "{bin}/merge-fails-once-$3" ]; then rm "{bin}/merge-fails-once-$3"; echo 'no merge' >&2; exit 1; fi
+    if [ -f "{bin}/merge-fails-once-$3" ]; then why=$(cat "{bin}/merge-fails-once-$3"); rm "{bin}/merge-fails-once-$3"; echo "${{why:-no merge}}" >&2; exit 1; fi
     shift 2; squash "$@" ;;
   "issue view") if [ -f "{bin}/issue-$3.json" ]; then cat "{bin}/issue-$3.json"; else cat '{bin}/issue.json'; fi ;;
   "api -X") case "$4" in */labels*) n="${{4%/labels*}}"; n="${{n##*/}}"

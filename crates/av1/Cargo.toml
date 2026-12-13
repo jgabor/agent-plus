@@ -1,0 +1,12 @@
+[package]
+name = "av1"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+nanocodec = { version = "0.12.0", default-features = false, features = ["av1"] }
+
+[lints]
+workspace = true

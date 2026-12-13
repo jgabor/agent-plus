@@ -1,0 +1,234 @@
+//! AV1 OBU framing, Sequence Header OBU, and Keyframe OBU writer.
+
+use crate::bitwriter::{BitWriter, write_leb128};
+
+const OBU_SEQUENCE_HEADER: u8 = 1;
+const OBU_TEMPORAL_DELIMITER: u8 = 2;
+const OBU_FRAME: u8 = 6;
+
+/// Main Profile Level 4.0 (`seq_level_idx = 8`), supporting up to 2048x1152 / 2,359,296 px.
+/// For frames larger than 2048px, Level 5.0 (`seq_level_idx = 12`) is selected.
+fn seq_level_idx(width: u32, height: u32) -> u32 {
+    let pixels = u64::from(width) * u64::from(height);
+    if width <= 2048 && height <= 1152 && pixels <= 2_359_296 {
+        8 // Level 4.0
+    } else {
+        12 // Level 5.0
+    }
+}
+
+/// Write an OBU header + LEB128 size + payload into `out`.
+pub(crate) fn write_obu(out: &mut Vec<u8>, obu_type: u8, payload: &[u8]) {
+    // obu_forbidden_bit (0) | obu_type (4) | obu_extension_flag (0) | obu_has_size_field (1) | obu_reserved_1bit (0)
+    let header = (obu_type << 3) | 0b0000_0010;
+    out.push(header);
+    write_leb128(out, payload.len());
+    out.extend_from_slice(payload);
+}
+
+/// Write a Temporal Delimiter OBU (0-byte payload).
+pub(crate) fn write_temporal_delimiter(out: &mut Vec<u8>) {
+    write_obu(out, OBU_TEMPORAL_DELIMITER, &[]);
+}
+
+/// Build the payload bytes of an AV1 Main Profile (8-bit 4:2:0, 64x64 SB)
+/// Sequence Header OBU (`sequence_header_obu()`, AV1 §5.5).
+pub(crate) fn build_sequence_header_payload(width: u32, height: u32) -> Vec<u8> {
+    let mut w = BitWriter::with_capacity(32);
+    // seq_profile = 0 (Main Profile: 8-bit 4:2:0)
+    w.write_bits(0, 3);
+    // still_picture = 0, reduced_still_picture_header = 0
+    w.write_bit(false);
+    w.write_bit(false);
+    // timing_info_present_flag = 0
+    w.write_bit(false);
+    // initial_display_delay_present_flag = 0
+    w.write_bit(false);
+    // operating_points_cnt_minus_1 = 0 (1 operating point)
+    w.write_bits(0, 5);
+    // operating_point_idc[0] = 0
+    w.write_bits(0, 12);
+    // seq_level_idx[0]
+    let level = seq_level_idx(width, height);
+    w.write_bits(level, 5);
+    if level > 7 {
+        // seq_tier[0] = 0 (Main tier)
+        w.write_bit(false);
+    }
+
+    let width_bits = (32 - (width - 1).leading_zeros()).max(1) as u8;
+    let height_bits = (32 - (height - 1).leading_zeros()).max(1) as u8;
+    w.write_bits(u32::from(width_bits - 1), 4);
+    w.write_bits(u32::from(height_bits - 1), 4);
+    w.write_bits(width - 1, width_bits);
+    w.write_bits(height - 1, height_bits);
+
+    // frame_id_numbers_present_flag = 0
+    w.write_bit(false);
+    // use_128x128_superblock = 0 (64x64 superblocks)
+    w.write_bit(false);
+    // enable_filter_intra = 0
+    w.write_bit(false);
+    // enable_intra_edge_filter = 0
+    w.write_bit(false);
+
+    // Inter tools (!reduced_still_picture_header):
+    // enable_interintra_compound = 0
+    w.write_bit(false);
+    // enable_masked_compound = 0
+    w.write_bit(false);
+    // enable_warped_motion = 0
+    w.write_bit(false);
+    // enable_dual_filter = 0
+    w.write_bit(false);
+    // enable_order_hint = 0
+    w.write_bit(false);
+    // seq_choose_screen_content_tools = 1 (SELECT_SCREEN_CONTENT_TOOLS = 2)
+    w.write_bit(true);
+    // seq_choose_integer_mv = 1 (SELECT_INTEGER_MV = 2)
+    w.write_bit(true);
+
+    // enable_superres = 0
+    w.write_bit(false);
+    // enable_cdef = 0
+    w.write_bit(false);
+    // enable_restoration = 0
+    w.write_bit(false);
+
+    // color_config():
+    // high_bitdepth = 0 (8-bit)
+    w.write_bit(false);
+    // mono_chrome = 0 (4:2:0)
+    w.write_bit(false);
+    // color_description_present_flag = 1 (BT.709)
+    w.write_bit(true);
+    w.write_bits(1, 8); // color_primaries = CP_BT_709
+    w.write_bits(1, 8); // transfer_characteristics = TC_BT_709
+    w.write_bits(1, 8); // matrix_coefficients = MC_BT_709
+    // color_range = 1 (full range 0..255 for crisp desktop color fidelity)
+    w.write_bit(true);
+    // chroma_sample_position = 0 (CSP_UNKNOWN)
+    w.write_bits(0, 2);
+    // separate_uv_delta_q = 0
+    w.write_bit(false);
+
+    // film_grain_params_present = 0
+    w.write_bit(false);
+
+    w.write_trailing_bits();
+    w.into_bytes()
+}
+
+/// Write a complete Sequence Header OBU into `out`.
+pub(crate) fn write_sequence_header(out: &mut Vec<u8>, width: u32, height: u32) {
+    let payload = build_sequence_header_payload(width, height);
+    write_obu(out, OBU_SEQUENCE_HEADER, &payload);
+}
+
+/// `tile_log2(blk_size, target)` from AV1 §5.9.15.
+fn tile_log2(blk_size: u32, target: u32) -> u32 {
+    let mut k = 0;
+    while (blk_size << k) < target {
+        k += 1;
+    }
+    k
+}
+
+/// Write a single-tile Keyframe `OBU_FRAME` (`frame_header_obu` + `byte_alignment` + tile bytes).
+pub(crate) fn write_keyframe_obu(
+    out: &mut Vec<u8>,
+    width: u32,
+    height: u32,
+    base_q_idx: u8,
+    disable_cdf_update: bool,
+    tile_data: &[u8],
+) {
+    let mut w = BitWriter::with_capacity(32 + tile_data.len());
+    // show_existing_frame = 0
+    w.write_bit(false);
+    // frame_type = KEY_FRAME (0)
+    w.write_bits(0, 2);
+    // show_frame = 1 (implies showable_frame = 0, error_resilient_mode = 1, refresh_frame_flags = 0xFF)
+    w.write_bit(true);
+    // disable_cdf_update
+    w.write_bit(disable_cdf_update);
+    // allow_screen_content_tools = 0
+    w.write_bit(false);
+    // frame_size_override_flag = 0 (use sequence header max_frame_width/height)
+    w.write_bit(false);
+    // render_and_frame_size_different = 0
+    w.write_bit(false);
+    // disable_frame_end_update_cdf (only coded if !disable_cdf_update)
+    if !disable_cdf_update {
+        w.write_bit(false);
+    }
+
+    // tile_info() for 1x1 tile:
+    let mi_cols = 2 * width.div_ceil(8);
+    let mi_rows = 2 * height.div_ceil(8);
+    let sb_cols = mi_cols.div_ceil(16);
+    let sb_rows = mi_rows.div_ceil(16);
+    // MAX_TILE_WIDTH = 4096 = 64 superblocks of 64px -> min_log2_tile_cols = 0 for width <= 4096
+    let max_tile_cols_log2 = tile_log2(1, sb_cols).min(6);
+    let max_tile_rows_log2 = tile_log2(1, sb_rows).min(6);
+    // uniform_tile_spacing_flag = 1
+    w.write_bit(true);
+    // increment_tile_cols_log2 = 0 (stop at tile_cols_log2 = 0)
+    if max_tile_cols_log2 > 0 {
+        w.write_bit(false);
+    }
+    // increment_tile_rows_log2 = 0 (stop at tile_rows_log2 = 0)
+    if max_tile_rows_log2 > 0 {
+        w.write_bit(false);
+    }
+
+    // quantization_params():
+    w.write_bits(u32::from(base_q_idx), 8);
+    // DeltaQYDc = 0, DeltaQUDc = 0, DeltaQUAc = 0 (diff_coded = 0 each)
+    w.write_bit(false);
+    w.write_bit(false);
+    w.write_bit(false);
+    // using_qmatrix = 0
+    w.write_bit(false);
+
+    // segmentation_params(): segmentation_enabled = 0
+    w.write_bit(false);
+
+    // delta_q_params(): coded only if base_q_idx > 0
+    if base_q_idx > 0 {
+        // delta_q_present = 0
+        w.write_bit(false);
+    }
+
+    let coded_lossless = base_q_idx == 0;
+
+    // loop_filter_params(): coded only if !coded_lossless
+    if !coded_lossless {
+        w.write_bits(0, 6); // loop_filter_level[0] = 0
+        w.write_bits(0, 6); // loop_filter_level[1] = 0
+        w.write_bits(0, 3); // loop_filter_sharpness = 0
+        w.write_bit(false); // loop_filter_delta_enabled = 0
+    }
+
+    // cdef_params(): omitted (enable_cdef = 0)
+    // lr_params(): omitted (enable_restoration = 0)
+
+    // tx_mode(): coded only if !coded_lossless
+    if !coded_lossless {
+        // tx_mode_select = 0 -> TX_MODE_LARGEST
+        w.write_bit(false);
+    }
+
+    // reduced_tx_set = 1
+    w.write_bit(true);
+
+    // film_grain_params(): omitted (film_grain_params_present = 0)
+
+    // Byte-align before tile_group_obu() inside OBU_FRAME.
+    w.byte_align();
+    // Single tile: no tile_start_and_end_present_flag, no tile_size prefix.
+    w.write_bytes(tile_data);
+
+    let payload = w.into_bytes();
+    write_obu(out, OBU_FRAME, &payload);
+}

@@ -371,10 +371,9 @@ reads the Anthropic key from
 13, as `CODEX_API_KEY`. It reads the Gemini API key from
 `~/.config/agent-plus/paid-checks/google-api-key`, and gives it only to step
 21, as `GEMINI_API_KEY`. Nothing prints a key. Without its file, a step
-doesn't run. Claude Code runs on Haiku 5.5, `claude-haiku-5-5`, and Codex on
-GPT-6 Luna, `gpt-6-luna`, the cheapest model that each harness lists. The
-change that writes step 21's script names Antigravity's model, the cheapest
-that its CLI, `agy`, lists with a Gemini API key.
+doesn't run. Claude Code runs on Haiku 5.5, `claude-haiku-5-5`, Codex on
+GPT-6 Luna, `gpt-6-luna`, and Antigravity on Gemini 3.8 Flash (Low),
+`gemini-3.8-flash-low`, the cheapest model that each harness lists.
 
 T1 and T2 checks live in the packages `t1` and `t2`, so T0 leaves them out.
 T0 lints the whole workspace twice: once for Linux, and once for

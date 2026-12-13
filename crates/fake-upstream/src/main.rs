@@ -18,9 +18,17 @@
 //!
 //! Plain TCP answers a connection's first line with `upstream:<line>`.
 //! HTTPS answers every request with a 404, except a `POST` to a path that
-//! ends in `/responses` or `/v1/messages`, which it answers as a fake model.
+//! ends in `/responses`, `/v1/messages`, `:streamGenerateContent`, or
+//! `:generateContent`, which it answers as a fake model.
 //! The model's tool runs [`COMMAND`], or the text of `<directory>/command`
 //! when that file exists as the request arrives.
+//!
+//! At `:streamGenerateContent` and `:generateContent`, it answers as a model
+//! on Google's Gemini API: a call of Antigravity's `run_command` tool (or the
+//! raw `functionCall` JSON in `<directory>/tool` when that file exists) while
+//! the request offers tools and holds no `functionResponse`, and then a
+//! message. It streams as server-sent events for `:streamGenerateContent`, and
+//! sends JSON whole for `:generateContent`.
 //!
 //! At `/responses`, it answers as a model on OpenAI's Responses API: a call
 //! of Codex's code-mode `exec` tool while the request holds no tool's
@@ -83,6 +91,7 @@ struct Requests {
     directory: PathBuf,
     count: AtomicUsize,
     command: PathBuf,
+    tool: PathBuf,
     escalate: PathBuf,
     spawn: PathBuf,
 }
@@ -105,6 +114,8 @@ enum Api {
     Responses,
     /// Anthropic's Messages API, which Claude Code calls.
     Messages,
+    /// Google's Gemini API, which Antigravity calls.
+    Gemini { stream: bool },
 }
 
 fn main() -> ExitCode {
@@ -144,6 +155,7 @@ fn serve(directory: &Path) -> io::Result<()> {
         directory: directory.join("requests"),
         count: AtomicUsize::new(0),
         command: directory.join("command"),
+        tool: directory.join("tool"),
         escalate: directory.join("escalate"),
         spawn: directory.join("spawn"),
     });
@@ -234,6 +246,8 @@ fn https(
         let api = match line.starts_with("POST ") {
             true if path.ends_with("/responses") => Some(Api::Responses),
             true if path.ends_with("/v1/messages") => Some(Api::Messages),
+            true if path.ends_with(":streamGenerateContent") => Some(Api::Gemini { stream: true }),
+            true if path.ends_with(":generateContent") => Some(Api::Gemini { stream: false }),
             _ => None,
         };
         let mut request = line.into_bytes();
@@ -272,6 +286,10 @@ fn https(
                 model_answer(&item)
             }
             Some(Api::Messages) => messages_answer(body, &requests.command()?),
+            Some(Api::Gemini { stream }) => {
+                let tool = read(&requests.tool)?;
+                gemini_answer(body, &requests.command()?, tool.as_deref(), stream)
+            }
             None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
         };
         stream.get_mut().write_all(&answer)?;
@@ -455,6 +473,46 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
         ),
         ("message_stop", r#"{"type":"message_stop"}"#.to_owned()),
     ])
+}
+
+/// The fake model's answer on Google's Gemini API to a request with this body:
+/// a call of Antigravity's `run_command` tool that runs `command` (or the raw
+/// `functionCall` JSON in `tool` when present), while the request offers tools
+/// and holds no `functionResponse`, and then the text [`TEXT`]. Streams as
+/// server-sent events when `stream` is true, and sends JSON whole otherwise.
+fn gemini_answer(body: &[u8], command: &str, tool: Option<&str>, stream: bool) -> Vec<u8> {
+    let request = std::str::from_utf8(body).ok().and_then(json::parse);
+    let member = |name| request.as_ref().and_then(|request| request.get(name));
+    let contents = member("contents")
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    let offered = member("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty());
+    let result = (contents.iter())
+        .filter_map(|content| content.get("parts")?.as_array())
+        .flatten()
+        .any(|part| part.get("functionResponse").is_some());
+    let part = match (result, offered) {
+        (false, true) => {
+            let call = match tool {
+                Some(tool) => tool.trim().to_owned(),
+                None => format!(
+                    r#"{{"name":"run_command","args":{{"CommandLine":{},"WaitMsBeforeAsync":5000,"toolSummary":"Run command"}}}}"#,
+                    json::string(command)
+                ),
+            };
+            format!(r#"{{"functionCall":{call}}}"#)
+        }
+        _ => format!(r#"{{"text":{}}}"#, json::string(TEXT)),
+    };
+    let chunk = format!(
+        r#"{{"candidates":[{{"content":{{"role":"model","parts":[{part}]}},"finishReason":"STOP"}}],"usageMetadata":{{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}}}"#
+    );
+    match stream {
+        true => ok("text/event-stream", &format!("data: {chunk}\n\n")),
+        false => ok("application/json", &chunk),
+    }
 }
 
 /// An answer that streams `events`, each a name and its data, as

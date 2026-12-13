@@ -2,9 +2,9 @@
 //! `ap run` in a terminal of its own, and the fake upstream, which stands in
 //! for a harness's model.
 
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "the tests that use them need Linux")
+#![allow(
+    dead_code,
+    reason = "each integration test uses a subset of the shared helpers"
 )]
 
 use std::fs::{self, File};
@@ -165,8 +165,11 @@ pub struct Interactive {
     /// terminal.
     stop_reading: Option<PipeWriter>,
     reader: Option<thread::JoinHandle<()>>,
-    /// Both sides, kept open until the run is killed.
-    _terminal: (File, File),
+    /// The controller side of the terminal, kept open to send input until the
+    /// run is killed.
+    controller: File,
+    /// The guest side of the terminal, kept open until the run is killed.
+    _terminal: File,
 }
 
 impl Interactive {
@@ -204,8 +207,15 @@ impl Interactive {
             shown,
             stop_reading: Some(stop_reading),
             reader: Some(reader),
-            _terminal: (controller, terminal),
+            controller,
+            _terminal: terminal,
         }
+    }
+
+    /// Writes `bytes` to the terminal's input, as if you typed them.
+    pub fn send(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        self.controller.write_all(bytes).unwrap();
     }
 
     /// Everything the terminal has shown, escape sequences included.

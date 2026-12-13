@@ -744,6 +744,9 @@ pub fn resolved_file(
     if path == antigravity::SETTINGS.as_bytes() {
         return antigravity::added(contents, given, directory);
     }
+    if path == antigravity::MODE_SETTINGS.as_bytes() {
+        return antigravity::mode_settings_added(contents, directory);
+    }
     [claude::STATE, claude::LOGIN_STATE]
         .iter()
         .any(|state| path == state.as_bytes())

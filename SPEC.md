@@ -562,7 +562,9 @@ directory) and writes an image into the local store.
   even when the working directory goes through a symlink. OpenCode asks to
   trust no directory, so the OpenCode adapter marks none. OpenCode loads a
   project's configuration, agents, commands, and skills from its working
-  directory and every directory above it.
+  directory and every directory above it. Under Antigravity, a project's
+  `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run
+  without a trust question.
 - **Starting OpenCode.** An interactive run starts
   `opencode --standalone`, and a headless run starts
   `opencode run --standalone`, with its standard input closed, so each run
@@ -2097,6 +2099,9 @@ EFFORT high
 - With Codex, a subagent can still run at another effort when the model asks
   for one as it starts the subagent, or, when the working directory is a
   share, when an agent role that its `.codex` defines sets one.
+- Under Antigravity, some model names end in a level, such as
+  `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with
+  such a name at run time.
 
 ### MODE
 
@@ -2196,6 +2201,10 @@ default is `auto`.
   so, and goes on.
 - In a session, OpenCode takes its mode from the adapter's file, and never
   from its own session modes.
+- In a headless Antigravity run, a tool call that needs approval is denied,
+  and the run exits 0 with no answer.
+- Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own
+  sandbox, so the guest kernel has to support that sandbox.
 
 When the harness needs an approval, the request goes to whoever started the
 run: your terminal for `ap run`, or the control API client. A run that

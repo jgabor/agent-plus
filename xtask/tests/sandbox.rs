@@ -417,13 +417,17 @@ fn sandbox_timeout_is_independent_of_merge_timeout_and_clamps_zero() {
     );
 
     let repo = Repo::new("timeout-clamp-zero");
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
     let output = repo
-        .xtask(&["gate", "--sandbox"])
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
         .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "0")
         .output()
         .unwrap();
     let said = stderr(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("1 second timeout"), "{said}");
+    assert!(!stdout(&output).contains("here"), "{said}");
     assert!(
         repo.calls().iter().any(|call| {
             call == "1 fork bx_warm --no-env --no-snapshots --ttl 301 --wait --json"

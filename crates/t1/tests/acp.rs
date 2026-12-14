@@ -70,7 +70,13 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let expected = sessions
         .clone()
         .map(|session| [session, "sessions".to_owned()]);
-    assert_eq!(listed, expected, "{rows:?}");
+    assert_eq!(
+        listed,
+        expected,
+        "{rows:?}\nall: {:?}\nerrors: {}",
+        scratch.ap(&["ps", "-a"]),
+        fs::read_to_string(&errors).unwrap_or_default(),
+    );
 
     // The client ends `ap acp`'s input, and exits with its status once it
     // has ended, after each of its runs.
@@ -88,15 +94,15 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // An editor that ends its agent sends it a signal, and `ap acp` ends at
     // once, even while its session's process is stopped, and so can't stop
     // the session's run.
-    // The check adopts each process whose parent ends. So `ap acp`'s group,
-    // which holds the stopped session's process once `ap acp` has ended,
-    // keeps a parent outside it, and isn't orphaned: the kernel sends
-    // `SIGCONT` to an orphaned group that holds a stopped process. It holds
-    // for the rest of this test's process, so a second test here would adopt
-    // this one's processes too.
-    // SAFETY: the call takes no pointer.
-    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
-    let (mut client, pipe) = start_job(&scratch, "sessions");
+    // `ap acp` stays in this test's process group, because `SIGTERM` goes
+    // only to its PID. With `ap acp` and its session in the test's group,
+    // neither `ap acp`'s exit nor the session's reparenting can mark the
+    // group orphaned, so no subreaper is needed. If `ap acp` led a group of
+    // its own, Linux could still send `SIGHUP` and `SIGCONT` to the stopped
+    // session when the last thread of `ap acp` to drop the live count to
+    // zero wasn't the thread that forked the session, and checked for an
+    // orphaned group before the forking thread reparented it.
+    let (mut client, pipe) = start_acp(&scratch, "sessions", |_| {});
     let held = client.new_session("sessions", &project);
     let session = only_child(client.id());
     let stop = Stop::new(session);
@@ -106,9 +112,15 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let status = client.end();
     let listed = ps(&scratch, false);
     let held_still = still_stopped(session);
+    let session_status = (!held_still)
+        .then_some(())
+        .and_then(|()| fs::read_to_string(format!("/proc/{session}/status")).ok());
     drop(stop);
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
-    assert!(held_still, "the session's process went on before `ap ps`");
+    assert!(
+        held_still,
+        "the session's process went on before `ap ps`: {session_status:?}"
+    );
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0][0], held);
     // Once the session's process goes on, it stops the run.
@@ -118,7 +130,9 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // A Ctrl-C at your terminal goes to each process of the job, so here
     // the signal goes to each process of `ap acp`'s, its session's too,
     // which blocks it as `ap acp` does.
-    let (mut client, pipe) = start_job(&scratch, "sessions");
+    let (mut client, pipe) = start_acp(&scratch, "sessions", |command| {
+        command.process_group(0);
+    });
     let last = client.new_session("sessions", &project);
     send(-pid(client.id()), libc::SIGINT);
     // Let the signal end `ap acp` before `client.end()` closes its input.
@@ -132,14 +146,17 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     assert_eq!(ended(&scratch, &last), ["exited", "143"], "{errors}");
 }
 
-/// Starts `ap acp` for `agent` in `scratch`, leading a process group of its
-/// own, as a job that your shell starts does, so that the check can send the
-/// group what a Ctrl-C at your terminal sends. A job is out of reach of a
-/// kill of the test's process group, so `ap acp` dies with the thread that
-/// starts it. It has no `timeout` around it, which would take the group's
-/// signal itself. Returns the client and the end of a pipe that `ap acp` and
-/// each process it starts write their errors to.
-fn start_job(scratch: &Scratch, agent: &str) -> (Client, PipeReader) {
+/// Starts `ap acp` for `agent` in `scratch`, with no `timeout` around it,
+/// which would take a group's signal itself, once `with` has changed its
+/// command (such as putting it in a process group of its own for Ctrl-C).
+/// A job is out of reach of a kill of the test's process group, so `ap acp`
+/// dies with the thread that starts it. Returns the client and the end of a
+/// pipe that `ap acp` and each process it starts write their errors to.
+fn start_acp(
+    scratch: &Scratch,
+    agent: &str,
+    with: impl FnOnce(&mut Command),
+) -> (Client, PipeReader) {
     let (pipe, written) = io::pipe().unwrap();
     let mut command = Command::new(guest_binary::ap());
     command
@@ -147,8 +164,8 @@ fn start_job(scratch: &Scratch, agent: &str) -> (Client, PipeReader) {
         .env_clear()
         .env("HOME", &scratch.home)
         .env("XDG_RUNTIME_DIR", &scratch.runtime)
-        .process_group(0)
         .stderr(written);
+    with(&mut command);
     // SAFETY: `prctl` takes and returns plain integers.
     unsafe {
         command.pre_exec(|| {

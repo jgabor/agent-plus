@@ -466,19 +466,16 @@ pub fn read_file(image: &[u8], path: &[u8]) -> Option<Vec<u8>> {
         Some((get16(inode, 4) & S_IFMT, data))
     };
 
-    let mut parts = path.split(|&b| b == b'/').filter(|part| !part.is_empty());
     let mut found = inode(u64::from(get16(sb, 14)))?;
-    let mut named = false;
-    for want in &mut parts {
+    for want in path.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
         let (kind, data) = found;
         if kind != S_IFDIR {
             return None;
         }
         found = inode(lookup_dir(data, block, want)?)?;
-        named = true;
     }
     let (kind, data) = found;
-    (named && kind == S_IFREG).then(|| data.to_vec())
+    (kind == S_IFREG).then(|| data.to_vec())
 }
 
 fn lookup_dir(data: &[u8], block: usize, want: &[u8]) -> Option<u64> {

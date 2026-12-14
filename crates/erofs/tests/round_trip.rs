@@ -465,7 +465,7 @@ fn edge_cases_round_trip() {
 }
 
 /// `erofs::read_file` gives each regular file's bytes as the reader here
-/// reads them, and nothing for a directory, a link, or a missing path.
+/// reads them, and nothing for a directory, a link, or a missing name.
 fn reads_each_file(img: &[u8], tree: &Tree) {
     fn walk(img: &[u8], tree: &Tree, path: &mut Vec<u8>) {
         let read = erofs::read_file(img, path);
@@ -474,6 +474,10 @@ fn reads_each_file(img: &[u8], tree: &Tree) {
             Tree::Symlink(..) => assert_eq!(read, None, "{path:?}"),
             Tree::Dir(_, entries) => {
                 assert_eq!(read, None, "{path:?}");
+                let len = path.len();
+                path.extend_from_slice(b"/\0");
+                assert_eq!(erofs::read_file(img, path), None, "{path:?}");
+                path.truncate(len);
                 for (name, entry) in entries {
                     let len = path.len();
                     path.push(b'/');
@@ -485,7 +489,6 @@ fn reads_each_file(img: &[u8], tree: &Tree) {
         }
     }
     walk(img, tree, &mut Vec::new());
-    assert_eq!(erofs::read_file(img, b"/\0"), None, "a missing path");
     assert_eq!(erofs::read_file(b"not erofs", b"/a"), None);
 }
 

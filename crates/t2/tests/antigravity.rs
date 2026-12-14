@@ -1647,12 +1647,11 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     let mut files = 0;
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_symlink() {
-                continue;
-            } else if path.is_dir() {
+            let entry = entry.unwrap();
+            let (kind, path) = (entry.file_type().unwrap(), entry.path());
+            if kind.is_dir() {
                 dirs.push(path);
-            } else {
+            } else if kind.is_file() {
                 files += 1;
                 let bytes = fs::read(&path).unwrap();
                 assert!(

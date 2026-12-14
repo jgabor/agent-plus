@@ -2630,6 +2630,10 @@ Rules:
   environment and places the file at every run's start, over any persisted
   home, for interactive, headless, and session runs, and passes no servers
   in `session/new`.
+- Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to
+  nothing, `${VAR:-default}` expands to the default when the variable isn't
+  set or is empty, a `${` that doesn't start a variable's name stays as
+  written, and what a variable expands to isn't expanded again.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the

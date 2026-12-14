@@ -1638,16 +1638,30 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let stopped = scratch.ap(&["stop", &rname]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
-    // Host persisted home must not store the expanded config contents.
-    let host_mcp = scratch
+    // The persisted home on the host holds no expanded value.
+    let kept = scratch
         .root
-        .join("home/.local/share/ap/home/agy-home/tree/.gemini/config/mcp_config.json");
-    if let Ok(on_disk) = fs::read_to_string(&host_mcp) {
-        assert!(
-            !on_disk.contains("first-val"),
-            "expanded mcp_config.json leaked into persisted home on disk: {on_disk}"
-        );
+        .join("home/.local/share/ap/state/agy-home/home");
+    let mut dirs = vec![kept.clone()];
+    let mut files = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_symlink() {
+                continue;
+            } else if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files += 1;
+                let bytes = fs::read(&path).unwrap();
+                assert!(
+                    !bytes.windows(9).any(|w| w == b"first-val"),
+                    "the expanded value reached the persisted home: {path:?}"
+                );
+            }
+        }
     }
+    assert!(files > 0, "nothing in the persisted home at {kept:?}");
 
     // Build 2: rebuild with MCP ./mcp-b replaces alpha with beta in the persisted home.
     scratch.build(

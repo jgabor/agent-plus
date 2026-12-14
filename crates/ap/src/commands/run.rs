@@ -2637,7 +2637,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             })
             .transpose()
             .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))?
-            .and_then(|image| erofs::read_file(&image, ap::adapter::antigravity::MCP_CONFIG));
+            .and_then(|image| {
+                erofs::read_file(&image, ap::adapter::antigravity::MCP_CONFIG.as_bytes())
+            });
         if let Some(raw) = configured {
             let expanded = ap::adapter::antigravity::expand_mcp(&raw, &guest_env).unwrap_or(raw);
             written.push((ap::adapter::antigravity::MCP_CONFIG, expanded));

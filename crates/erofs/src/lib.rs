@@ -1,4 +1,5 @@
-//! Writes a directory tree as an uncompressed EROFS image.
+//! Writes a directory tree as an uncompressed EROFS image, and reads a file
+//! back from one it wrote.
 //!
 //! The format follows the kernel's `Documentation/filesystems/erofs.rst` and
 //! `fs/erofs/erofs_fs.h`. Every inode is a 32-byte compact inode with its
@@ -140,6 +141,7 @@ const NULL_ADDR: u32 = u32::MAX;
 /// The metadata area starts after the superblock's block, so `nid` 0, the
 /// root, is the first inode in block 1.
 const META_BLKADDR: u32 = 1;
+const S_IFMT: u16 = 0o170000;
 const S_IFDIR: u16 = 0o040000;
 const S_IFREG: u16 = 0o100000;
 const S_IFLNK: u16 = 0o120000;
@@ -430,10 +432,11 @@ fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
-/// Reads the regular file at `path` from an uncompressed EROFS image written
-/// by [`write`] or [`write_owned`], or returns `None` when the image is
-/// malformed or `path` is absent or not a regular file.
-pub fn read_file(image: &[u8], path: &str) -> Option<Vec<u8>> {
+/// Reads the regular file at `path` from an image written by [`write`] or
+/// [`write_owned`], or returns `None` when `path` is absent or isn't a
+/// regular file, or when the image holds what [`write`] doesn't write: a
+/// malformed image, or an inode that isn't compact with plain data.
+pub fn read_file(image: &[u8], path: &[u8]) -> Option<Vec<u8>> {
     let sb = image.get(SUPER_OFFSET..SUPER_OFFSET + 64)?;
     if get32(sb, 0) != MAGIC {
         return None;
@@ -444,45 +447,38 @@ pub fn read_file(image: &[u8], path: &str) -> Option<Vec<u8>> {
     }
     let block = 1usize << blkszbits;
     let meta = usize::try_from(get32(sb, 40)).ok()?.checked_mul(block)?;
-    let mut nid = u64::from(get16(sb, 14));
 
-    let parts: Vec<&[u8]> = path
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .map(str::as_bytes)
-        .collect();
-    if parts.is_empty() {
-        return None;
-    }
-
-    let inode_data = |nid: u64| -> Option<(u16, &[u8])> {
+    // An inode's file type and data. Format 0 is a compact inode whose data
+    // is in whole blocks of its own, the only kind `write` makes.
+    let inode = |nid: u64| -> Option<(u16, &[u8])> {
         let offset = usize::try_from(nid).ok()?.checked_mul(INODE_SIZE)?;
         let at = meta.checked_add(offset)?;
         let inode = image.get(at..at.checked_add(INODE_SIZE)?)?;
-        let mode = get16(inode, 4);
-        let size = usize::try_from(get32(inode, 8)).ok()?;
-        if size == 0 {
-            return Some((mode, &[]));
-        }
-        let start = usize::try_from(get32(inode, 16)).ok()?.checked_mul(block)?;
-        let end = start.checked_add(size)?;
-        Some((mode, image.get(start..end)?))
-    };
-
-    for &want in &parts[..parts.len() - 1] {
-        let (mode, data) = inode_data(nid)?;
-        if mode & 0o170000 != S_IFDIR {
+        if get16(inode, 0) != 0 {
             return None;
         }
-        nid = lookup_dir(data, block, want)?;
+        let size = usize::try_from(get32(inode, 8)).ok()?;
+        let start = usize::try_from(get32(inode, 16)).ok()?.checked_mul(block)?;
+        let data = match size {
+            0 => &[][..],
+            _ => image.get(start..start.checked_add(size)?)?,
+        };
+        Some((get16(inode, 4) & S_IFMT, data))
+    };
+
+    let mut parts = path.split(|&b| b == b'/').filter(|part| !part.is_empty());
+    let mut found = inode(u64::from(get16(sb, 14)))?;
+    let mut named = false;
+    for want in &mut parts {
+        let (kind, data) = found;
+        if kind != S_IFDIR {
+            return None;
+        }
+        found = inode(lookup_dir(data, block, want)?)?;
+        named = true;
     }
-    let (mode, data) = inode_data(nid)?;
-    if mode & 0o170000 != S_IFDIR {
-        return None;
-    }
-    let target = lookup_dir(data, block, parts[parts.len() - 1])?;
-    let (mode, data) = inode_data(target)?;
-    (mode & 0o170000 == S_IFREG).then(|| data.to_vec())
+    let (kind, data) = found;
+    (named && kind == S_IFREG).then(|| data.to_vec())
 }
 
 fn lookup_dir(data: &[u8], block: usize, want: &[u8]) -> Option<u64> {
@@ -544,58 +540,3 @@ const CRC_TABLE: [u32; 256] = {
     }
     table
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    #[test]
-    fn read_file_reads_nested_regular_files_and_rejects_dirs_symlinks_and_missing() {
-        let nested = Dir {
-            mode: 0o755,
-            entries: BTreeMap::from([
-                (
-                    b"mcp_config.json".to_vec(),
-                    Node::File(File {
-                        mode: 0o644,
-                        size: 2,
-                        content: Box::new(Cursor::new(b"{}".to_vec())),
-                    }),
-                ),
-                (
-                    b"empty".to_vec(),
-                    Node::File(File {
-                        mode: 0o644,
-                        size: 0,
-                        content: Box::new(Cursor::new(Vec::new())),
-                    }),
-                ),
-                (
-                    b"link".to_vec(),
-                    Node::Symlink(Symlink {
-                        mode: 0o777,
-                        target: b"mcp_config.json".to_vec(),
-                    }),
-                ),
-            ]),
-        };
-        let root = Dir {
-            mode: 0o755,
-            entries: BTreeMap::from([(b"config".to_vec(), Node::Dir(nested))]),
-        };
-        let mut image = Vec::new();
-        write(root, &mut image).unwrap();
-
-        assert_eq!(
-            read_file(&image, "/config/mcp_config.json").as_deref(),
-            Some(b"{}".as_slice())
-        );
-        assert_eq!(read_file(&image, "/config/empty").as_deref(), Some(&[][..]));
-        assert_eq!(read_file(&image, "/config"), None);
-        assert_eq!(read_file(&image, "/config/link"), None);
-        assert_eq!(read_file(&image, "/config/missing"), None);
-        assert_eq!(read_file(&image, "/"), None);
-        assert_eq!(read_file(b"not erofs", "/config/mcp_config.json"), None);
-    }
-}

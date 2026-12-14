@@ -326,12 +326,16 @@ impl Size {
     /// A line of the three values and their changes, and one of the room under
     /// the general contract's target when it has one.
     fn lines(&self) -> String {
-        let [promises, general, unproven] = [0, 1, 2].map(|i| {
-            let sign = if self.grew[i] < 0 { "" } else { "+" };
-            format!("{} ({sign}{})", grouped(self.now[i]), grouped(self.grew[i]))
-        });
-        let mut text =
-            format!("spec {promises} promises, {general} general, {unproven} unproven\n");
+        let values: Vec<String> = ["promises", "general", "unproven"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let sign = if self.grew[i] < 0 { "" } else { "+" };
+                let (now, grew) = (grouped(self.now[i]), grouped(self.grew[i]));
+                format!("{now} {name} ({sign}{grew})")
+            })
+            .collect();
+        let mut text = format!("spec {}\n", values.join(", "));
         let Some(target) = self.target else {
             return text;
         };

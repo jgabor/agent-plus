@@ -42,6 +42,13 @@ use acp::{
     ToolCallUpdate, VERSION, Value,
 };
 use extensions::json;
+use std::time::Duration;
+
+/// How long after a harness's session opens its first prompt waits for the
+/// MCP servers that [`crate::protocol::PassThroughConfig::servers`] names,
+/// as long as Antigravity 1.5.30 waits before it answers a `session/new`
+/// that names a server that never starts.
+pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 
 /// What each side of a session sends a driver, and what that sends.
 pub trait Drive {

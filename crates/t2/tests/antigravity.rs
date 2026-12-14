@@ -1199,12 +1199,15 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
 
 /// An MCP stdio server script that records its `pwd`, arguments, and env vars
 /// to `/tmp/notes-info.txt` on `tools/call` and answers `note` with `"noted-ok"`.
+/// With `HOLD` in its environment, it answers `initialize` that many seconds
+/// late.
 const RECORDING_MCP_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
   [ -n "$id" ] || continue
   case $line in
     *'"method":"initialize"'*)
+      [ -z "$HOLD" ] || sleep "$HOLD"
       version=$(printf '%s' "$line" | sed -nE 's/.*"protocolVersion":"([^"]*)".*/\1/p')
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"notes","version":"0"}}}\n' "$id" "$version" ;;
     *'"method":"tools/list"'*)
@@ -1577,6 +1580,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
 
 // spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
+// spec(PERSIST): Under `AGENT antigravity`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp` in the same way, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
 #[test]
 fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebuilds() {
     let scratch = Scratch::new("antigravity-mcp-calls");
@@ -1819,6 +1823,16 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let cfg_text = String::from_utf8(cfg.stdout).unwrap();
         assert!(cfg_text.contains("\"alpha\""), "{cfg_text}");
         assert!(cfg_text.contains("\"first-val\""), "{cfg_text}");
+        let wrote = scratch.ap(&[
+            "exec",
+            &rname,
+            "sh",
+            "-c",
+            "mkdir -p ~/.gemini/antigravity-cli/mcp/alpha \
+             && echo old > ~/.gemini/antigravity-cli/mcp/alpha/old.json \
+             && echo kept > ~/.gemini/antigravity-cli/kept.txt",
+        ]);
+        assert_eq!(wrote.status.code(), Some(0), "{wrote:?}");
         let stopped = scratch.ap(&["stop", &rname]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
@@ -1826,6 +1840,10 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     let kept = scratch
         .root
         .join("home/.local/share/ap/state/agy-home/home");
+    // It keeps no list of started MCP servers, and keeps what is beside it.
+    let upper = kept.join("tree/upper/.gemini/antigravity-cli");
+    assert!(upper.join("kept.txt").is_file(), "{upper:?}");
+    assert!(!upper.join("mcp").exists(), "{upper:?}");
     let mut dirs = vec![kept.clone()];
     let mut files = 0;
     while let Some(dir) = dirs.pop() {
@@ -1864,6 +1882,15 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let list_text = String::from_utf8_lossy(&list.stdout);
         assert!(list_text.contains("beta"), "{list_text}");
         assert!(!list_text.contains("alpha"), "{list_text}");
+        let stale = scratch.ap(&[
+            "exec",
+            &rname,
+            "sh",
+            "-c",
+            "test ! -e ~/.gemini/antigravity-cli/mcp/alpha && cat ~/.gemini/antigravity-cli/kept.txt",
+        ]);
+        assert_eq!(stale.status.code(), Some(0), "{stale:?}");
+        assert_eq!(stale.stdout, b"kept\n", "{stale:?}");
         let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
         assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
         let cfg_text = String::from_utf8(cfg.stdout).unwrap();
@@ -1897,6 +1924,69 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let stopped = scratch.ap(&["stop", &rname]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
+}
+
+/// An `mcp.json` with the fixture server as `notes`, which answers
+/// `initialize` `hold` seconds late, and as `stuck`, which never answers it
+/// in a check, when `stuck` is set.
+fn held_manifest(hold: u32, stuck: bool) -> String {
+    let server = |name: &str, hold: u32| {
+        format!(r#""{name}": {{"command": "./server.sh", "env": {{"HOLD": "{hold}"}}}}"#)
+    };
+    let mut servers = vec![server("notes", hold)];
+    if stuck {
+        servers.push(server("stuck", 100_000));
+    }
+    format!(r#"{{"mcpServers": {{{}}}}}"#, servers.join(", "))
+}
+
+/// Whether the model requests in `requests` list the MCP server `name` in
+/// Antigravity's system prompt, which gives each server a `# <name>` line.
+fn lists_server(requests: &str, name: &str) -> bool {
+    requests.contains(&format!(r"\n# {name}\n"))
+}
+
+// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of the session opening, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP): A server that doesn't start holds the first prompt for those 15 seconds, as long as Antigravity waits for a server that `session/new` names.
+#[test]
+fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
+    let scratch = Scratch::new("antigravity-mcp-ready");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    set_tool(&upstream, None);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    // `notes` starts 5 seconds after Antigravity starts it, which is after
+    // Antigravity answers `session/new`. The order can't be forced, because
+    // nothing outside the guest sees the driver hold the prompt.
+    write_mcp_fixture(&scratch.root.join("agy-held/mcp"), &held_manifest(5, false));
+    // `ap`'s own server, which `POLICY` gives a tool, is an HTTP server.
+    build_antigravity(&scratch, port, "agy-held", "MODE full\nPOLICY +helper\nMCP ./mcp\n");
+    forget_requests(&upstream);
+    let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-held"));
+    let session = client.new_session("agy-held", &project);
+    prompt_end_turn(&mut client, &session, "Say done.");
+    let first = requests(&upstream).concat();
+    assert!(lists_server(&first, "ap"), "{first}");
+    assert!(lists_server(&first, "notes"), "{first}");
+    client.hang_up();
+
+    // `stuck` never starts, so the first prompt waits the whole limit, and
+    // then goes on without it.
+    write_mcp_fixture(&scratch.root.join("agy-stuck/mcp"), &held_manifest(0, true));
+    build_antigravity(&scratch, port, "agy-stuck", "MODE full\nMCP ./mcp\n");
+    forget_requests(&upstream);
+    let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-stuck"));
+    let session = client.new_session("agy-stuck", &project);
+    let opened = std::time::Instant::now();
+    prompt_end_turn(&mut client, &session, "Say done.");
+    let waited = opened.elapsed();
+    assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");
+    let first = requests(&upstream).concat();
+    assert!(lists_server(&first, "notes"), "{first}");
+    assert!(!lists_server(&first, "stuck"), "{first}");
+    client.hang_up();
 }
 
 /// Concatenates the text of every `agent_message_chunk` update in `messages`.

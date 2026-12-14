@@ -3,7 +3,8 @@
 #![cfg(target_os = "linux")]
 
 use guest::agent::{self, Split};
-use guest::protocol::{GuestFile, MAX_OUTPUT, ProtocolError, ToGuest, ToHost};
+use guest::protocol::{GuestFile, MAX_OUTPUT, ProtocolError, Servers, ToGuest, ToHost};
+use guest::session;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -516,4 +517,75 @@ fn a_file_the_host_gives_isnt_written_through_a_symlink() {
     std::os::unix::fs::symlink(&target, root.join("home/agent/.claude.json")).unwrap();
     assert!(agent::place(&root, &guest_file("/home/agent/.claude.json", b"{}\n")).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"kept");
+}
+
+/// A `mcp_config.json` in `dir` that names `notes` and `ap`, and the
+/// servers to wait for, with their directories in `dir/mcp`.
+fn servers_in(dir: &Path) -> Servers {
+    fs::create_dir_all(dir).unwrap();
+    let config = dir.join("mcp_config.json");
+    fs::write(&config, br#"{"mcpServers": {"notes": {}, "ap": {}}}"#).unwrap();
+    Servers {
+        config: config.to_str().unwrap().to_owned(),
+        started: dir.join("mcp").to_str().unwrap().to_owned(),
+    }
+}
+
+// spec(MCP): A server that doesn't start holds the first prompt for those 15 seconds.
+#[test]
+fn the_wait_for_servers_lasts_the_limit_when_one_never_starts() {
+    assert_eq!(session::SERVERS_WITHIN, Duration::from_secs(15));
+    let dir = fresh_root("servers-stuck");
+    let servers = servers_in(&dir);
+    fs::create_dir_all(dir.join("mcp/ap")).unwrap();
+    let within = Duration::from_millis(300);
+    let start = Instant::now();
+    agent::wait_for_servers(&servers, within);
+    assert!(start.elapsed() >= within, "{:?}", start.elapsed());
+}
+
+// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of the session opening, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+#[test]
+fn the_wait_for_servers_ends_once_each_has_its_directory() {
+    let dir = fresh_root("servers-started");
+    let servers = servers_in(&dir);
+    fs::create_dir_all(dir.join("mcp/ap")).unwrap();
+    // The limit only guards against a hang: the directory ends the wait.
+    let within = Duration::from_secs(60);
+    let waiting = std::thread::spawn({
+        let servers = servers.clone();
+        move || {
+            let start = Instant::now();
+            agent::wait_for_servers(&servers, within);
+            start.elapsed()
+        }
+    });
+    fs::create_dir_all(dir.join("mcp/notes")).unwrap();
+    let waited = waiting.join().unwrap();
+    assert!(waited < within, "{waited:?}");
+}
+
+#[test]
+fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
+    let within = Duration::from_secs(60);
+    let dir = fresh_root("servers-unread");
+    let servers = servers_in(&dir);
+    // A symlink to the file isn't followed, and a FIFO isn't waited on.
+    let link = dir.join("link.json");
+    std::os::unix::fs::symlink(&servers.config, &link).unwrap();
+    let fifo = dir.join("fifo.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for config in [dir.join("missing.json"), link, fifo] {
+        let unread = Servers {
+            config: config.to_str().unwrap().to_owned(),
+            ..servers.clone()
+        };
+        let start = Instant::now();
+        agent::wait_for_servers(&unread, within);
+        assert!(start.elapsed() < within, "{config:?}");
+    }
 }

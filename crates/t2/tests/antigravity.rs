@@ -1952,7 +1952,7 @@ fn lists_server(requests: &str, name: &str) -> bool {
 }
 
 // spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of the session opening, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
-// spec(MCP): A server that doesn't start holds the first prompt for those 15 seconds, as long as Antigravity waits for a server that `session/new` names.
+// spec(MCP): A server that doesn't start holds the first prompt for those 15 seconds.
 #[test]
 fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     let scratch = Scratch::new("antigravity-mcp-ready");

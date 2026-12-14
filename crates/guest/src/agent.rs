@@ -1668,42 +1668,48 @@ fn converse(
     }
 }
 
-/// How often [`await_servers`] looks for the servers' directories.
+/// How often [`wait_for_servers`] looks for the servers' directories.
 const SERVERS_EVERY: Duration = Duration::from_millis(10);
 
-/// Waits on a thread of its own until each of `servers` has its directory,
-/// or for [`session::SERVERS_WITHIN`], and then passes
-/// [`Update::ServersStarted`] to `updates`. Their file is read without
-/// following a symlink, and a file it can't read at once names no server,
-/// so no FIFO the agent put there holds the session up.
+/// Waits on a thread of its own for [`wait_for_servers`], for
+/// [`session::SERVERS_WITHIN`], and then passes [`Update::ServersStarted`]
+/// to `updates`.
 fn await_servers(servers: Servers, updates: Arc<Mutex<Option<SyncSender<Update>>>>) {
     thread::spawn(move || {
-        let until = Instant::now() + session::SERVERS_WITHIN;
-        let mut config = Vec::new();
-        let read = (File::options().read(true))
-            .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-            .open(&servers.config)
-            .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut config));
-        if read.is_err() {
-            config.clear();
-        }
-        let started = Path::new(&servers.started);
-        let directories: Vec<PathBuf> = (session::server_names(&config).iter())
-            .map(|name| started.join(name))
-            .collect();
-        while !directories.iter().all(|directory| directory.is_dir()) {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the harness says nothing when a server starts, and neither its directory nor their parent need exist yet, so a look every few milliseconds costs less than a watch on each level"
-            )]
-            thread::sleep(left.min(SERVERS_EVERY));
-        }
+        wait_for_servers(&servers, session::SERVERS_WITHIN);
         pass(&updates, Update::ServersStarted);
     });
+}
+
+/// Returns once each server that `servers.config` names has its directory
+/// in `servers.started`, or once `within` has passed. The file is read
+/// without following a symlink, and a file it can't read at once names no
+/// server, so no FIFO the agent put there holds the session up.
+pub fn wait_for_servers(servers: &Servers, within: Duration) {
+    let until = Instant::now() + within;
+    let mut config = Vec::new();
+    let read = (File::options().read(true))
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(&servers.config)
+        .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut config));
+    if read.is_err() {
+        config.clear();
+    }
+    let started = Path::new(&servers.started);
+    let directories: Vec<PathBuf> = (session::server_names(&config).iter())
+        .map(|name| started.join(name))
+        .collect();
+    while !directories.iter().all(|directory| directory.is_dir()) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the harness says nothing when a server starts, and neither its directory nor their parent need exist yet, so a look every few milliseconds costs less than a watch on each level"
+        )]
+        thread::sleep(left.min(SERVERS_EVERY));
+    }
 }
 
 /// Passes what the host sends to the program's input, as `input` says, and

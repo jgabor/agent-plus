@@ -1139,6 +1139,35 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
     }
 }
 
+// spec(PERSIST): Under `AGENT antigravity`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp` in the same way, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
+#[test]
+fn antigravity_s_kept_home_leaves_out_the_tools_of_earlier_servers() {
+    assert_eq!(
+        antigravity::MCP_STARTED,
+        "/home/agent/.gemini/antigravity-cli/mcp"
+    );
+    for harness in [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::Antigravity,
+    ] {
+        for login in [false, true] {
+            let (kept, _) = ap::adapter::persisted(harness, login, false, true);
+            let left_out = kept.iter().find_map(|kept| match &kept.keeps {
+                ap::adapter::Keeps::Home(left_out) => Some(left_out),
+                _ => None,
+            });
+            let left_out = left_out.unwrap_or_else(|| panic!("{kept:?}"));
+            let leaves = left_out.contains(&".gemini/antigravity-cli/mcp".into());
+            assert_eq!(
+                leaves,
+                harness == agentfile::Harness::Antigravity,
+                "{kept:?}"
+            );
+        }
+    }
+}
+
 // spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 #[test]
 fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {

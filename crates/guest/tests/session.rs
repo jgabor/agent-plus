@@ -542,6 +542,7 @@ fn pass_through_rejects_permissions_internally_when_configured() {
     );
 }
 
+// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of the session opening, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
 #[test]
 fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
     let servers = Servers {

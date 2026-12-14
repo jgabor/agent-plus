@@ -2691,8 +2691,7 @@ Rules:
   file that starts within 15 seconds of the session opening, because `ap`
   holds the prompt until Antigravity lists each server's tools in
   `~/.gemini/antigravity-cli/mcp`. A server that doesn't start holds the
-  first prompt for those 15 seconds, as long as Antigravity waits for a
-  server that `session/new` names.
+  first prompt for those 15 seconds.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the

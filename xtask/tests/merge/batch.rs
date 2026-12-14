@@ -175,6 +175,11 @@ fn queued_merges_are_proven_with_the_merge_in_the_slot_and_squashed_in_order() {
         let body = repo.edited_body(number);
         assert_eq!(body.as_ref(), Some(&scored), "PR {number}\n{calls}");
     }
+    // No agent holds an issue once its PR merged, whichever run squashed it.
+    for issue in [7, 10, 11, 12, 13] {
+        let release = unlabels(issue, "in-progress");
+        assert!(calls.contains(&release), "issue {issue}\n{calls}");
+    }
     for head in &fetched {
         let said = posted_on(&repo, head);
         assert!(

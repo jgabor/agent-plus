@@ -77,6 +77,9 @@ fn assert_webm_decodes_bit_exact(
     cmd.args([
         "-fps_mode",
         "passthrough",
+        // Keeps frames 1 ms apart distinct in the raw output too.
+        "-enc_time_base",
+        "1:1000",
         "-f",
         "rawvideo",
         "-pix_fmt",

@@ -757,11 +757,7 @@ fn add_to_kept(
     directories: &[&[u8]],
     resolved: Resolved,
 ) -> io::Result<bool> {
-    let kept = File::options()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | linux::O_NONBLOCK)
-        .open(path);
-    let kept = match kept {
+    let kept = match open_unfollowed(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(true),
         kept => kept?,
@@ -783,6 +779,14 @@ fn add_to_kept(
         place_by_rename(path, &contents, metadata.mode() & 0o777, true)?;
     }
     Ok(true)
+}
+
+/// Opens `path` to read, without following a symlink at its end, so an
+/// open of one fails with `ELOOP`, and without waiting on a FIFO.
+fn open_unfollowed(path: &Path) -> io::Result<File> {
+    (File::options().read(true))
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)
 }
 
 /// What the root has at each of `paths` beneath `directory`, with the path
@@ -1688,9 +1692,7 @@ fn await_servers(servers: Servers, updates: Arc<Mutex<Option<SyncSender<Update>>
 pub fn wait_for_servers(servers: &Servers, within: Duration) {
     let until = Instant::now() + within;
     let mut config = Vec::new();
-    let read = (File::options().read(true))
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(&servers.config)
+    let read = open_unfollowed(Path::new(&servers.config))
         .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut config));
     if read.is_err() {
         config.clear();

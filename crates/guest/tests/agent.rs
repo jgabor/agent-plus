@@ -13,9 +13,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Tests run on threads of one process, and a running `serve` reaps any child
-/// of it, so they take turns.
+/// of it, so they take turns with it, and with any test that starts a child.
+static TURN: Mutex<()> = Mutex::new(());
+
 fn serve(channel: &mut impl Split) -> Result<(), ProtocolError> {
-    static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     agent::serve(channel, None, |_, _, _| None)
 }
@@ -531,7 +532,7 @@ fn servers_in(dir: &Path) -> Servers {
     }
 }
 
-// spec(MCP): A server that doesn't start holds the first prompt for those 15 seconds.
+// spec(MCP): A server that doesn't start holds the first prompt until those 15 seconds have passed.
 #[test]
 fn the_wait_for_servers_lasts_the_limit_when_one_never_starts() {
     assert_eq!(session::SERVERS_WITHIN, Duration::from_secs(15));
@@ -544,7 +545,7 @@ fn the_wait_for_servers_lasts_the_limit_when_one_never_starts() {
     assert!(start.elapsed() >= within, "{:?}", start.elapsed());
 }
 
-// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of the session opening, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
 #[test]
 fn the_wait_for_servers_ends_once_each_has_its_directory() {
     let dir = fresh_root("servers-started");
@@ -574,10 +575,12 @@ fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
     let link = dir.join("link.json");
     std::os::unix::fs::symlink(&servers.config, &link).unwrap();
     let fifo = dir.join("fifo.json");
+    let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let made = std::process::Command::new("mkfifo")
         .arg(&fifo)
         .status()
         .unwrap();
+    drop(turn);
     assert!(made.success());
     for config in [dir.join("missing.json"), link, fifo] {
         let unread = Servers {

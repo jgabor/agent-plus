@@ -1580,7 +1580,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
 
 // spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
-// spec(PERSIST): Under `AGENT antigravity`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp` in the same way, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
+// spec(PERSIST): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` also leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
 #[test]
 fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebuilds() {
     let scratch = Scratch::new("antigravity-mcp-calls");
@@ -1951,8 +1951,8 @@ fn lists_server(requests: &str, name: &str) -> bool {
     requests.contains(&format!(r"\n# {name}\n"))
 }
 
-// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of the session opening, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
-// spec(MCP): A server that doesn't start holds the first prompt for those 15 seconds.
+// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP): A server that doesn't start holds the first prompt until those 15 seconds have passed.
 #[test]
 fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     let scratch = Scratch::new("antigravity-mcp-ready");
@@ -1988,8 +1988,10 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     build_antigravity(&scratch, port, "agy-stuck", "MODE full\nMCP ./mcp\n");
     forget_requests(&upstream);
     let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-stuck"));
-    let session = client.new_session("agy-stuck", &project);
+    // The guest starts its wait only after the client asks for the
+    // session, so the time from that ask is at least the wait.
     let opened = std::time::Instant::now();
+    let session = client.new_session("agy-stuck", &project);
     prompt_end_turn(&mut client, &session, "Say done.");
     let waited = opened.elapsed();
     assert!(waited >= guest::session::SERVERS_WITHIN, "{waited:?}");

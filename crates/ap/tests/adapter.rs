@@ -1139,7 +1139,7 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
     }
 }
 
-// spec(PERSIST): Under `AGENT antigravity`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp` in the same way, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
+// spec(PERSIST): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` also leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
 #[test]
 fn antigravity_s_kept_home_leaves_out_the_tools_of_earlier_servers() {
     assert_eq!(

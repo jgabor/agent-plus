@@ -2687,11 +2687,11 @@ Rules:
   nothing, `${VAR:-default}` expands to the default when the variable isn't
   set or is empty, any other `${` stays as written, and what a variable
   expands to isn't expanded again.
-- In an Antigravity session, the first prompt sees every server in that
-  file that starts within 15 seconds of the session opening, because `ap`
+- In an Antigravity session, the first prompt sees every server in that file
+  that starts within 15 seconds of Antigravity opening its session, because `ap`
   holds the prompt until Antigravity lists each server's tools in
-  `~/.gemini/antigravity-cli/mcp`. A server that doesn't start holds the
-  first prompt for those 15 seconds.
+  `~/.gemini/antigravity-cli/mcp`. A server that doesn't start holds the first
+  prompt until those 15 seconds have passed.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the
@@ -3510,10 +3510,10 @@ writing a new copy and moving it over the old one, and writes others in place.
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.
-- Under `AGENT antigravity`, `PERSIST home` leaves out
-  `~/.gemini/antigravity-cli/mcp` in the same way, because Antigravity
-  lists there the tools of each MCP server it starts, and a list from an
-  earlier run would pass for a server that has started.
+- Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` also
+  leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there
+  the tools of each MCP server it starts, and a list from an earlier run would
+  pass for a server that has started.
 - With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you
   sign in again after you add `PERSIST home`, and a run after you remove
   `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes

@@ -4810,7 +4810,8 @@ mod tests {
                 "auto",
                 "--settings",
                 "/etc/antigravity-settings.json",
-                "--continue",
+                "--resume",
+                "id",
                 "--",
             ]
         );
@@ -4834,7 +4835,8 @@ mod tests {
                 "--sandbox",
                 "--settings",
                 "/etc/antigravity-settings.json",
-                "--continue",
+                "--resume",
+                "id",
                 "-p",
             ]
         );

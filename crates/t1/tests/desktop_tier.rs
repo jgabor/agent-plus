@@ -690,7 +690,7 @@ fn an_interactive_run_with_a_window_records_its_desktop() {
         rows: 24,
         columns: 80,
     };
-    let (_controller, terminal) = open_terminal(size).unwrap();
+    let (mut controller, terminal) = open_terminal(size).unwrap();
     let mut command = Command::new(guest_binary::ap());
     command
         .args(["run", "watched", "--gui", "--record=watched.webm"])
@@ -701,11 +701,17 @@ fn an_interactive_run_with_a_window_records_its_desktop() {
         .env("WAYLAND_DISPLAY", "wayland-0")
         .stdin(terminal.try_clone().unwrap())
         .stdout(terminal.try_clone().unwrap())
-        .stderr(terminal.try_clone().unwrap());
+        .stderr(terminal);
     // SAFETY: `take_terminal` only makes system calls.
     unsafe { command.pre_exec(take_terminal) };
     let mut run = Started(command.spawn().unwrap());
+    // The terminal ends with `ap run`'s last use of it.
     drop(command);
+    // Read, so that `ap run` never waits to show what the harness shows.
+    thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(1..) = controller.read(&mut buffer) {}
+    });
 
     // Opening the window starts the desktop, and the recording.
     wait_for_windows(&display, 1);

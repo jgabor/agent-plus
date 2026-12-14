@@ -168,8 +168,8 @@ pub struct Kept {
 const LOGIN_FILES: [(&str, &[&str]); 4] = [
     (claude::CONFIG_DIR, claude::CREDENTIALS),
     (codex::HOME_DIRECTORY, codex::SIGNED_IN),
-    antigravity::SIGN_IN[0],
-    antigravity::SIGN_IN[1],
+    antigravity::SIGNED_IN[0],
+    antigravity::SIGNED_IN[1],
 ];
 
 /// Whether a run of `harness` with `PERSIST sessions` holds its session
@@ -214,7 +214,7 @@ pub fn persisted(
             codex::SESSIONS,
         ),
         Harness::Antigravity => (
-            antigravity::SIGN_IN,
+            antigravity::SIGNED_IN,
             &[
                 antigravity::INSTRUCTIONS,
                 antigravity::SKILLS,

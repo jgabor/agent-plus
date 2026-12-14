@@ -766,10 +766,14 @@ const SQUASH_WAITS: [Duration; 4] = [
 ];
 
 /// GitHub can reject a squash right after the push and the status, before it
-/// has finished working out that the PR can merge.
+/// has finished working out that the PR can merge, or before the ruleset on
+/// the base branch has seen the green status.
 fn squash_can_pass_later(problem: &Problem) -> bool {
     problem.0.contains("Pull Request is not mergeable")
         || problem.0.contains("Base branch was modified")
+        || problem
+            .0
+            .contains("the base branch policy prohibits the merge")
 }
 
 /// Tries a squash again while GitHub rejects it with a message that can pass
@@ -811,6 +815,12 @@ mod tests {
                     "GraphQL: Pull Request is not mergeable (mergePullRequest)",
                 ],
                 &[SQUASH_WAITS[0], SQUASH_WAITS[1]],
+            ),
+            (
+                &[
+                    "X Pull request o/r#9 is not mergeable: the base branch policy prohibits the merge.",
+                ],
+                &[SQUASH_WAITS[0]],
             ),
         ];
         for (errors, expected_waits) in cases {

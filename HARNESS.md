@@ -236,6 +236,9 @@ each step as the last journey ran it.
 | `ap --version` | none | 20% or 2 ms, whichever is larger |
 | The pinned `OS minimal` layer | none | none |
 | The pinned guest kernel | none | none |
+| Promises in SPEC.md | none | none |
+| Promises in SPEC.md outside its `Harnesses` section | none | none |
+| Promises in SPEC.md that no passing check quotes | none | 20 promises |
 
 `harness/budgets.toml` holds the targets and bands. A budget with no band is
 recorded and can't fail.
@@ -259,6 +262,9 @@ with the value in its base record. A value more than the band above it fails
 `merge` and `prepare`, unless the PR body has a `Budget reason:` line. The
 failure names the budget, both values, and the band, and the reason goes into
 the record's `reason`. A base record without the value compares nothing.
+`spec_promises` and `spec_general` have no target and no band yet.
+`spec_unproven` has a band of 20 promises and no target, so it is never
+missed.
 
 The bench runs 15 interleaved pairs of base and candidate runs. The candidate's
 value is its median, and the base's is that less the median difference within a

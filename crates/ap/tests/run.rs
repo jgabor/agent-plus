@@ -792,6 +792,27 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     // The run's own directory beside the sign-in went with the run.
     let runs = fs::read_dir(state.join("signed/runs")).unwrap();
     assert_eq!(runs.count(), 0);
+
+    // Antigravity keeps its sign-in across two directories under `login/antigravity/`.
+    let agy = "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\n";
+    scratch.build("agy-signed", &format!("{agy}AUTH login\nPERSIST sessions\n"));
+    past_checks(&scratch.ap(&["run", "agy-signed", "-p", "hi"], &[]));
+    for kept in [
+        "agy-signed/sessions/antigravity/agent",
+        "agy-signed/login/antigravity/gemini-antigravity-cli",
+        "agy-signed/login/antigravity/config-antigravity",
+    ] {
+        let kept = state.join(kept);
+        assert!(kept.is_dir(), "{kept:?}");
+        let mut dir = kept.as_path();
+        while dir != state.parent().unwrap() {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{dir:?}");
+            dir = dir.parent().unwrap();
+        }
+    }
+    let runs = fs::read_dir(state.join("agy-signed/runs")).unwrap();
+    assert_eq!(runs.count(), 0);
 }
 
 // spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
@@ -820,6 +841,40 @@ fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
         records.ends_with("DELETE \"upper/.claude/.credentials.json\"\n"),
         "{records}"
     );
+
+    // Antigravity's three login files are removed from a persisted home too.
+    scratch.build(
+        "agy-home",
+        "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\nPERSIST home\n",
+    );
+    past_checks(&scratch.ap(&["run", "agy-home", "-p", "hi"], &[]));
+    let agy_home = scratch.home.join(".local/share/ap/state/agy-home/home");
+    let agy_files = [
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+        ".config/antigravity/credential-user-scope",
+    ];
+    let mut agy_records = String::new();
+    for rel in agy_files {
+        let left = agy_home.join("tree/upper").join(rel);
+        fs::create_dir_all(left.parent().unwrap()).unwrap();
+        fs::write(&left, "token\n").unwrap();
+        agy_records.push_str(&format!("FILE \"upper/{rel}\"\n"));
+    }
+    fs::write(agy_home.join("records"), &agy_records).unwrap();
+    refused(
+        &scratch.ap(&["run", "--resume", "agy-home", "-p", "hi"], &[]),
+        "agent agy-home has no session in /home/agent to resume",
+    );
+    let records = fs::read_to_string(agy_home.join("records")).unwrap();
+    for rel in agy_files {
+        let left = agy_home.join("tree/upper").join(rel);
+        assert!(!left.exists(), "{left:?}");
+        assert!(
+            records.contains(&format!("DELETE \"upper/{rel}\"\n")),
+            "{rel}: {records}"
+        );
+    }
 }
 
 /// A session's ID, as Claude Code names one.
@@ -858,6 +913,26 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
         .join(".local/share/ap/state/home/sessions/claude/agent/tree");
     claude_session(&history.join("-home-agent"), "/home/agent");
     past_checks(&scratch.ap(&["run", "--resume", "home", "-p", "hi"], &[]));
+
+    // Antigravity `--resume` needs a `<uuid>.db` SQLite database in its history.
+    scratch.build(
+        "agy-kept",
+        "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\nPERSIST sessions\n",
+    );
+    refused(
+        &scratch.ap(&["run", "--resume", "agy-kept", "-p", "hi"], &[]),
+        "agent agy-kept has no session in /home/agent to resume",
+    );
+    let agy_history = scratch
+        .home
+        .join(".local/share/ap/state/agy-kept/sessions/antigravity/agent/tree");
+    fs::create_dir_all(&agy_history).unwrap();
+    fs::write(
+        agy_history.join(format!("{SESSION}.db")),
+        b"SQLite format 3\0",
+    )
+    .unwrap();
+    past_checks(&scratch.ap(&["run", "--resume", "agy-kept", "-p", "hi"], &[]));
 
     scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
     let none = "agent kept has no session in /home/agent to resume";

@@ -12,7 +12,7 @@
 use guest::mcp::{Carried, Offered, Tool};
 use guest::protocol::{
     Call, Computer, ConfigKey, ConfigSetting, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT,
-    PassThroughConfig, ProtocolError, ToCompositor, ToGuest, ToHost,
+    PassThroughConfig, ProtocolError, Servers, ToCompositor, ToGuest, ToHost,
 };
 use guest::session::Drive;
 use std::cell::Cell;
@@ -2170,10 +2170,26 @@ const TARGETS: [Target; 44] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}"#,
             ),
+            // A prompt that waits for the session and then for the harness's
+            // servers, which drops the update the harness sends meanwhile.
+            concat!(
+                "@servers\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"early"}}}}"#,
+                "\n~\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
+            ),
         ],
         words: &[
             "\n",
             "@auth=api-key mode=auto cat:model=alias reject\n",
+            "@servers\n",
+            "~",
             ">",
             ">!",
             "{",
@@ -3766,6 +3782,11 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
     for token in line.split_whitespace() {
         if token == "reject" {
             config.reject_permissions = true;
+        } else if token == "servers" {
+            config.servers = Some(Servers {
+                config: "/servers.json".to_owned(),
+                started: "/started".to_owned(),
+            });
         } else if let Some(auth) = token.strip_prefix("auth=")
             && !auth.is_empty()
         {
@@ -3798,7 +3819,8 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
 /// Plays `input` through the pass-through driver a line at a time, and then
 /// ends the host's input, unless a line that is just `>!` ended it earlier.
 /// An optional first line starting with `@` configures [`PassThroughConfig`].
-/// Any other line that starts with `>` is a message from the host, which
+/// A line that is just `~` ends the wait for the harness's servers. Any
+/// other line that starts with `>` is a message from the host, which
 /// sends none once its input ends, and any other line is the harness's
 /// output, which comes in two parts. Returns how many messages reached the
 /// host, and whether the session failed.
@@ -3821,6 +3843,7 @@ fn pass_through_input(input: &str) -> (usize, bool) {
     passed.check(input, sent);
     for line in lines {
         let sent = match line.strip_prefix('>') {
+            _ if line == "~" => driver.servers_started(),
             Some(_) if passed.host_ended => continue,
             Some("!") => {
                 passed.host_ended = true;
@@ -3878,6 +3901,8 @@ struct PassedThrough {
     ended: bool,
     /// Whether the driver has reported a model.
     model_reported: bool,
+    /// Whether the driver has asked to wait for the harness's servers.
+    awaited: bool,
 }
 
 impl PassedThrough {
@@ -4027,6 +4052,14 @@ impl PassedThrough {
                     );
                     self.opened = true;
                     self.ended = true;
+                }
+                // Once, between `session/new` and the session opening.
+                guest::session::Out::Await(_) => {
+                    assert!(
+                        !self.failed && !self.opened && !self.awaited && self.new_sessions > 0,
+                        "{input:?}"
+                    );
+                    self.awaited = true;
                 }
                 // Only a session that never opened fails, so no regular turn
                 // message has reached the host (at most `AUTH_REQUIRED` prompt
@@ -4213,6 +4246,7 @@ impl Drove {
                     self.ended = true;
                 }
                 guest::session::Out::Failed(why) => panic!("{why} from {input:?}"),
+                guest::session::Out::Await(_) => panic!("Claude Code awaited from {input:?}"),
             }
         }
         // A prompt waits only behind a turn, and a cancel ends those that
@@ -4471,6 +4505,7 @@ impl Coded {
                     assert!(!self.opened, "{input:?}");
                     self.failed = true;
                 }
+                guest::session::Out::Await(_) => panic!("Codex awaited from {input:?}"),
             }
         }
         if self.cancelling {
@@ -8536,6 +8571,7 @@ mod tests {
                 (0, true),
                 (1, false),
                 (1, true),
+                (1, false),
             ]
         );
     }

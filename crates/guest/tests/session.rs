@@ -3,8 +3,8 @@
 //! fake host, with no VM.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
-use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig};
-use guest::session::{Drive, Out, PassThrough};
+use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
+use guest::session::{self, Drive, Out, PassThrough};
 
 /// The driver's line for the harness.
 fn line(out: &Out) -> Message {
@@ -540,6 +540,67 @@ fn pass_through_rejects_permissions_internally_when_configured() {
         acp::Answer::read(acp::Method::RequestPermission, &result).unwrap(),
         acp::Answer::RequestPermission(acp::Outcome::Selected("deny-once".to_owned()))
     );
+}
+
+#[test]
+fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
+    let servers = Servers {
+        config: "/servers.json".to_owned(),
+        started: "/started".to_owned(),
+    };
+    let config = PassThroughConfig {
+        servers: Some(servers.clone()),
+        ..PassThroughConfig::default()
+    };
+    let (mut driver, _) = PassThrough::new("/work", config);
+    // Before the session opens, the end of the wait changes nothing.
+    assert_eq!(driver.servers_started(), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+    assert_eq!(driver.host_ended(), []);
+    let session = r#"{"sessionId":"harness","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"m","options":[{"value":"m","name":"M"}]}]}"#;
+    let sent = driver.harness_output(&result(1, session));
+    assert_eq!(sent, [Out::Await(servers)]);
+    // What the harness says meanwhile goes nowhere, and what the host sends
+    // still waits.
+    let update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"early"}}}}"#;
+    assert_eq!(driver.harness_output(format!("{update}\n").as_bytes()), []);
+    assert_eq!(driver.host_message(&prompt(8, "run", "next")), []);
+    // The model comes before the prompts, in their order, and then the end
+    // of the harness's input.
+    let sent = driver.servers_started();
+    let [Out::Model(model), first, second, Out::End] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(model, "m");
+    for (out, id) in [(first, 7), (second, 8)] {
+        let Message::Request {
+            id: got,
+            request: Request::Prompt { session_id, .. },
+        } = line(out)
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!((got, session_id.as_str()), (Id::Number(id), "harness"));
+    }
+    assert_eq!(driver.servers_started(), []);
+}
+
+#[test]
+fn server_names_are_the_keys_of_mcp_servers_that_name_a_file() {
+    let config = br#"{"mcpServers": {"notes": {}, "a.b:c-d_e": {}, "": {}, ".": {}, "..": {}, "x/y": {}, "ap": {"serverUrl": "u"}}}"#;
+    assert_eq!(
+        session::server_names(config),
+        ["notes", "a.b:c-d_e", "ap"]
+    );
+    for config in [
+        &b"not json"[..],
+        br#"{"mcpServers": []}"#,
+        br#"{"servers": {"notes": {}}}"#,
+        b"\xff",
+    ] {
+        assert_eq!(session::server_names(config), Vec::<String>::new());
+    }
 }
 
 // spec(ap acp): Antigravity writes the question of its `ask_question` tool as text in the turn, which then ends, and the next prompt answers it.

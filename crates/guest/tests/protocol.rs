@@ -1579,9 +1579,10 @@ fn a_session_is_its_driver_then_what_a_start_holds() {
     start(None).write(&mut started).unwrap();
     let mut wire = Vec::new();
     session(start(None)).write(&mut wire).unwrap();
-    // Driver 1 (PassThrough): flags=0, auth_method="", mode="", config_count=0.
-    assert_eq!(wire[4..13], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(wire[13..], started[5..]);
+    // Driver 1 (PassThrough): flags=0, auth_method="", mode="", config_count=0,
+    // no servers.
+    assert_eq!(wire[4..14], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(wire[14..], started[5..]);
     assert_eq!(
         u32::from_le_bytes(wire[..4].try_into().unwrap()) as usize,
         wire.len() - 4

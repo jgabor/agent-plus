@@ -2359,8 +2359,9 @@ reads it, whatever the target harness.
 An Antigravity plugin's skills come from `skills/` and the folders that its
 manifest's `skills` names, its subagents from the Markdown files directly in
 `agents/`, its hooks from `hooks.json`, and its MCP servers from
-`mcp_config.json`. Its `name` is its directory's when its manifest has none,
-and a hook in `hooks.json` that sets `enabled` to false is left out. A
+`mcp_config.json`. Its `name` is its directory's when its manifest has none
+or an empty one, and a hook in `hooks.json` that sets `enabled` to false is
+left out. A
 subagent with no `name` in its front matter is an error that names its file,
 because Antigravity loads none without one.
 
@@ -2472,6 +2473,8 @@ Each component goes where this table says:
   is a file of the skill, and stays.
 - A plugin rendered for Codex whose name a root `plugin.json` can't have is
   an error that names it.
+- A plugin rendered for Claude Code whose name `.claude-plugin/plugin.json`
+  can't have, such as one with a space, is an error that names it.
 - A plugin rendered for Antigravity, or read from Antigravity's manifest,
   whose name can't be the name of a folder, such as `..`, is an error that
   names it, because Antigravity keeps each plugin in a folder named after
@@ -2485,12 +2488,17 @@ Each component goes where this table says:
 - In a plugin rendered for Antigravity, the hooks go under one hook named
   after the plugin, in `hooks.json`. A hook on an event that takes no
   matcher, such as `SessionStart` or `Stop`, gets the handlers of each of
-  its groups, whatever their matchers. A hook on `PreToolUse` or
-  `PostToolUse` keeps its matcher as written.
+  its groups. A hook on `PreToolUse` or `PostToolUse` keeps its matcher as
+  written.
+- In a plugin rendered for Antigravity, a `SessionStart` group whose
+  matcher isn't empty, `*`, or one that names `startup` among its
+  `|`-separated names is left out with a build warning that names it,
+  because Antigravity runs a `SessionStart` hook only when a conversation
+  starts.
 - In a plugin rendered for Antigravity, a hook handler whose `type` isn't
   `command` is left out with a build warning that names it, because
-  Antigravity loads no hooks from a hooks file that has one. A hook left
-  with no handlers is left out too.
+  Antigravity runs only `command` handlers. A hook left with no handlers is
+  left out too.
 - In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for
   Codex, and the other way around for Claude Code. A stdio server's command
@@ -2501,13 +2509,15 @@ Each component goes where this table says:
 - In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
   MCP servers. In a hook's command, which Antigravity runs in the plugin's
-  folder, `${CLAUDE_PLUGIN_ROOT}` becomes `.`, as Antigravity's own import
-  of a Claude Code plugin writes it, and `${CLAUDE_PLUGIN_DATA}` becomes
-  `${PLUGIN_DATA}`. A stdio server's command that names a file in the
-  plugin becomes the file's path in the guest, below
-  `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no
-  variable in a command. An Agent Plugins 1.0 stdio server with no `cwd`
-  starts in the plugin on Antigravity too.
+  folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as
+  Antigravity's own import of a Claude Code plugin writes them, and
+  `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
+  A stdio server's command that names a file in the plugin becomes the
+  file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`,
+  because Antigravity expands no variable in a command. An Agent Plugins
+  1.0 stdio server with no `cwd` starts in the plugin on Antigravity too,
+  and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts
+  with `./` becomes a path below `${PLUGIN_ROOT}`.
 - A plugin's MCP server rendered for Antigravity with a `${VAR}` that
   Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
   in a stdio server's `args`, `env`, and `cwd`, produces a build warning

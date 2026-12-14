@@ -83,11 +83,11 @@ EOF
 
 # Builds the agent `$1`, for the harness `$1` at its pinned version, with
 # the pin as its lockfile, so a download that step 8 cached needs no
-# network, and with `agent_lines`. The plugin is written for the harness `$2`. A first build that
-# warns fails the step unless its warning has `$3`, and a first build that
-# doesn't warn fails it when `$3` is given. With `$3`, `ap build --strict`
-# has to fail first, name it, and store no agent. A second build has to be
-# a hit.
+# network, and with `agent_lines`. The plugin is written for the harness
+# `$2`. A first build that warns fails the step unless its warning has `$3`,
+# and a first build that doesn't warn fails it when `$3` is given. With
+# `$3`, `ap build --strict` has to fail first, name it, and store no agent.
+# A second build has to be a hit.
 build() {
   sources "$1" "$2"
   if ! grep "^HARNESS $1 " "$pins" >"$1/Agentfile.lock"; then

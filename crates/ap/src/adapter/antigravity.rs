@@ -391,6 +391,12 @@ pub fn session_driver(
     }
 }
 
+/// The directory in [`PLUGINS`] of the plugin named `name`, which
+/// Antigravity names after the plugin.
+pub fn plugin_dir(name: &str) -> String {
+    name.to_owned()
+}
+
 /// The transport of `transport`, if Antigravity doesn't have it. Antigravity
 /// 1.5.30 has stdio and Streamable HTTP only.
 pub fn missing_transport(transport: &Transport) -> Option<&'static str> {

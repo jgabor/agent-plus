@@ -716,12 +716,13 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// name and version. Its skills are in `skills/` and in the folders its
     /// `skills` names, its subagents in the Markdown files directly in
     /// `agents/`, its hooks in `hooks.json`, its servers in
-    /// `mcp_config.json`, and its rules in `rules/`. A missing `name` is the
-    /// directory's.
+    /// `mcp_config.json`, and its rules in `rules/`. A missing or empty
+    /// `name` is the directory's, as Antigravity names it.
     fn antigravity(&mut self, manifest: &Value, file: &str) -> Result<Named, Error> {
         let at = |problem| invalid(file, problem);
         once(manifest).map_err(at)?;
-        let name = match text(manifest, "name").map_err(at)? {
+        let name = text(manifest, "name").map_err(at)?;
+        let name = match name.filter(|name| !name.is_empty()) {
             Some(name) if antigravity_name(name) => name.to_string(),
             Some(name) => return Err(at(Problem::Name(name.to_string()))),
             None => self.directory_name(antigravity_name)?,
@@ -1406,7 +1407,7 @@ fn events(value: &Value) -> Result<Vec<Hook>, Problem> {
 /// A name Claude Code takes: not empty, with no whitespace, `@`, `:`, path
 /// separator, control character, or character that changes the direction
 /// of text.
-fn claude_name(name: &str) -> bool {
+pub fn claude_name(name: &str) -> bool {
     !name.is_empty()
         && !name.chars().any(|c| {
             c.is_whitespace()

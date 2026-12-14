@@ -2,10 +2,10 @@
 //! harness's own format, from SPEC.md's `PLUGIN` section: Claude Code's
 //! `.claude-plugin/plugin.json`, or Codex's root `plugin.json` in the Agent
 //! Plugins 1.0 format, or Codex's `.codex-plugin/plugin.json` for a plugin
-//! with a hook Codex fires, because Codex loads hooks only from that one, or
-//! Antigravity's `.antigravity-plugin/plugin.json`.
-//! Codex 0.171.0 does so, as `load_plugin_hooks` and its caller in
-//! `codex-rs/core-plugins/src/loader.rs` say at tag `rust-v0.171.0`. The
+//! with a hook Codex fires, because Codex loads hooks only from that one, as
+//! `load_plugin_hooks` and its caller in `codex-rs/core-plugins/src/loader.rs`
+//! say at tag `rust-v0.171.0`, or Antigravity's
+//! `.antigravity-plugin/plugin.json`. The
 //! plugin's files stay where they are, so a script that a server or a hook
 //! runs is still there, and the adapter takes out each place the harness
 //! would read a component from that the neutral model didn't read, and puts
@@ -77,8 +77,10 @@ const ANTIGRAVITY_LOCATIONS: [&str; 5] =
     ["skills", "agents", "hooks.json", "mcp_config.json", "rules"];
 
 /// The events Antigravity 1.5.30 fires a hook on, as the hooks guide it
-/// carries lists them. It takes only `command` handlers, and loads no hooks
-/// from a file with a handler of another type.
+/// carries lists them, and the only type of handler it runs, the only one
+/// `agy plugin import claude` converts. It says it doesn't support `prompt`
+/// handlers yet, and loads no hooks from a file with an `http` or `agent`
+/// one.
 const ANTIGRAVITY_EVENTS: [&str; 6] = [
     "SessionStart",
     "PreInvocation",
@@ -160,10 +162,6 @@ const CLAUDE_EVENTS: [&str; 34] = [
 /// `plugin.json`'s servers.
 const CLAUDE_VARIABLES: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"];
 const AGENT_PLUGINS_VARIABLES: [&str; 2] = ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"];
-/// What stands for each in an Antigravity hook's command. Antigravity 1.5.30
-/// sets `PLUGIN_ROOT` too, but its validator warns that older versions
-/// don't.
-const HOOK_VARIABLES: [&str; 2] = [".", "${PLUGIN_DATA}"];
 
 /// Whether a plugin read in `format` is in `harness`'s own format, so it is
 /// installed as it is.
@@ -254,16 +252,26 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         }
         let mut group = hook.group.clone();
         if harness == Harness::Antigravity {
-            // A hook runs in a shell in the plugin's folder, so `.` is the
-            // plugin, as `agy plugin import claude` writes it, and Antigravity
-            // sets `PLUGIN_DATA`.
+            if event == "SessionStart"
+                && let Some(matcher) = group.get("matcher").filter(|it| !at_startup(it))
+            {
+                let matcher = match matcher {
+                    Value::String(matcher) => matcher.clone(),
+                    other => extensions::json::text(other, Layout::Compact),
+                };
+                warn(format!(
+                    "{shown} runs `SessionStart` hooks only when a conversation starts, so `ap` \
+                     leaves out the plugin `{name}`'s `SessionStart` hooks for `{matcher}`"
+                ));
+                continue;
+            }
             for handler in handlers(&mut group).into_iter().flatten() {
                 let Value::Object(fields) = handler else {
                     continue;
                 };
                 for (key, value) in fields {
                     if let ("command", Value::String(command)) = (key.as_str(), value) {
-                        *command = replaced(command, &CLAUDE_VARIABLES, &HOOK_VARIABLES);
+                        *command = antigravity_command(command);
                     }
                 }
             }
@@ -367,6 +375,13 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     match harness {
         Harness::Claude => {
+            if !plugin::claude_name(name) {
+                return Err(format!(
+                    "the plugin `{name}` has a name that `.claude-plugin/plugin.json` can't have, \
+                     which Claude Code needs: one with no whitespace, `@`, `:`, `/`, `\\`, \
+                     control character, or character that changes the direction of text"
+                ));
+            }
             rendering.removed = CLAUDE_LOCATIONS.to_vec();
             rendering.written.push(claude::manifest(name));
             if !servers.is_empty() {
@@ -437,6 +452,55 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     Ok(rendering)
 }
 
+/// Whether a `SessionStart` group with `matcher` runs when a conversation
+/// starts, the only time Antigravity 1.5.30 runs one: with an empty matcher,
+/// `*`, or one that names `startup` among its `|`-separated names. Its own
+/// import of a Claude Code plugin keeps those too, and leaves out the rest.
+fn at_startup(matcher: &Value) -> bool {
+    match matcher {
+        Value::Null => true,
+        Value::String(matcher) => {
+            matches!(matcher.as_str(), "" | "*") || matcher.split('|').any(|it| it == "startup")
+        }
+        _ => false,
+    }
+}
+
+/// `command`, from a hook of a plugin written for another harness, as
+/// Antigravity runs it, in a shell in the plugin's folder: Claude Code's
+/// variable for the plugin's directory, braced or not, as `.`, as
+/// `agy plugin import claude` writes it, and the one for its data directory
+/// as `PLUGIN_DATA`, which Antigravity sets. Antigravity 1.5.30 sets
+/// `PLUGIN_ROOT` too, but its validator warns that older versions don't.
+fn antigravity_command(command: &str) -> String {
+    const NAMES: [(&str, &str); 2] = [
+        ("CLAUDE_PLUGIN_ROOT", "."),
+        ("CLAUDE_PLUGIN_DATA", "${PLUGIN_DATA}"),
+    ];
+    let mut out = String::new();
+    let mut rest = command;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let found = NAMES.iter().find_map(|&(name, to)| {
+            let braced = (rest.strip_prefix('{'))
+                .and_then(|it| it.strip_prefix(name))
+                .and_then(|it| it.strip_prefix('}'));
+            let bare = (rest.strip_prefix(name))
+                .filter(|it| !it.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            braced.or(bare).map(|after| (to, after))
+        });
+        match found {
+            Some((to, after)) => {
+                out.push_str(to);
+                rest = after;
+            }
+            None => out.push('$'),
+        }
+    }
+    out + rest
+}
+
 /// Takes out of `group` each handler whose `type` isn't one of `known`,
 /// and gives each such type, in order. The rest of the group stays as
 /// written.
@@ -505,14 +569,7 @@ fn for_claude(server: &Server, format: Format) -> Server {
         if let Some(path) = in_plugin(command) {
             *command = join(CLAUDE_VARIABLES[0], &path);
         }
-        *cwd = match (cwd.take(), format) {
-            (None, Format::AgentPlugins) => Some(CLAUDE_VARIABLES[0].to_string()),
-            (None, _) => None,
-            (Some(cwd), _) => Some(match cwd.strip_prefix("./") {
-                Some(path) => join(CLAUDE_VARIABLES[0], path.trim_end_matches('/')),
-                None => cwd,
-            }),
-        };
+        *cwd = plugin_cwd(cwd.take(), format, CLAUDE_VARIABLES[0]);
     }
     Server {
         name: server.name.clone(),
@@ -540,12 +597,7 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
         &AGENT_PLUGINS_VARIABLES,
     );
     if let Transport::Stdio { command, .. } = &mut transport {
-        let root = format!("{}/", AGENT_PLUGINS_VARIABLES[0]);
-        let path = match command.strip_prefix(&root) {
-            Some(path) => Some(path.to_string()),
-            None => in_plugin(command),
-        };
-        let started = match path {
+        let started = match plugin_path(command) {
             Some(path) => format!("./{path}"),
             None => command.clone(),
         };
@@ -577,7 +629,8 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
 /// it. Antigravity 1.5.30 expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` only
 /// in a stdio server's `args`, `env`, and `cwd`, so a command that names a
 /// file in the plugin gets its path in the guest. An Agent Plugins server
-/// with no `cwd` starts in the plugin, as Codex starts it.
+/// with no `cwd` starts in the plugin, as Codex starts it, and an Agent
+/// Plugins or Codex server's `./` `cwd` is in the plugin, as Codex reads it.
 fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server, String> {
     if let Some(missing) = antigravity::missing_transport(&server.transport) {
         return Err(format!("Antigravity has no `{missing}` transport"));
@@ -588,26 +641,45 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
         &AGENT_PLUGINS_VARIABLES,
     );
     if let Transport::Stdio { command, cwd, .. } = &mut transport {
-        let root = format!("{}/", AGENT_PLUGINS_VARIABLES[0]);
-        let path = match command.strip_prefix(&root) {
-            Some(path) if extensions::mcp::inside(path).is_some_and(|depth| depth > 0) => {
-                Some(path.to_string())
-            }
-            Some(_) => None,
-            None => in_plugin(command),
+        if let Some(path) = plugin_path(command) {
+            let dir = antigravity::plugin_dir(name);
+            *command = format!("{}/{dir}/{path}", antigravity::PLUGINS);
+        }
+        *cwd = match format {
+            Format::ClaudeCode => cwd.take(),
+            _ => plugin_cwd(cwd.take(), format, AGENT_PLUGINS_VARIABLES[0]),
         };
-        if let Some(path) = path {
-            // The plugin's folder, as `super::plugin_dir` names it.
-            *command = format!("{}/{name}/{path}", antigravity::PLUGINS);
-        }
-        if cwd.is_none() && format == Format::AgentPlugins {
-            *cwd = Some(AGENT_PLUGINS_VARIABLES[0].to_string());
-        }
     }
     Ok(Server {
         name: server.name.clone(),
         transport,
     })
+}
+
+/// The path in the plugin that a stdio server's `command` names after
+/// `${PLUGIN_ROOT}/`, or as [`in_plugin`] finds it.
+fn plugin_path(command: &str) -> Option<String> {
+    let root = format!("{}/", AGENT_PLUGINS_VARIABLES[0]);
+    match command.strip_prefix(&root) {
+        Some(path) => {
+            (extensions::mcp::inside(path).is_some_and(|depth| depth > 0)).then(|| path.to_string())
+        }
+        None => in_plugin(command),
+    }
+}
+
+/// A stdio server's `cwd`, read from a plugin in `format`, below `root`,
+/// which names the plugin: a `./` path from the plugin, and the plugin
+/// itself for an Agent Plugins server with none.
+fn plugin_cwd(cwd: Option<String>, format: Format, root: &str) -> Option<String> {
+    match (cwd, format) {
+        (None, Format::AgentPlugins) => Some(root.to_string()),
+        (None, _) => None,
+        (Some(cwd), _) => Some(match cwd.strip_prefix("./") {
+            Some(path) => join(root, path.trim_end_matches('/')),
+            None => cwd,
+        }),
+    }
 }
 
 /// The path in the plugin that a stdio server's `command` names, without

@@ -8021,14 +8021,15 @@ fn antigravity_plugin(dir: &Path, name: &str) {
 // spec(PLUGIN): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.
 // spec(PLUGIN): Of two subagents whose files have one name, the second is left out with a build warning that names it.
 // spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
-// spec(PLUGIN): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each of its groups, whatever their matchers.
+// spec(PLUGIN): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each of its groups.
+// spec(PLUGIN): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher isn't empty, `*`, or one that names `startup` among its `|`-separated names is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
-// spec(PLUGIN): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity loads no hooks from a hooks file that has one.
+// spec(PLUGIN): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity runs only `command` handlers.
 // spec(PLUGIN): A hook left with no handlers is left out too.
 // spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers.
-// spec(PLUGIN): In a hook's command, which Antigravity runs in the plugin's folder, `${CLAUDE_PLUGIN_ROOT}` becomes `.`, as Antigravity's own import of a Claude Code plugin writes it, and `${CLAUDE_PLUGIN_DATA}` becomes `${PLUGIN_DATA}`.
+// spec(PLUGIN): In a hook's command, which Antigravity runs in the plugin's folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as Antigravity's own import of a Claude Code plugin writes them, and `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
 // spec(PLUGIN): A stdio server's command that names a file in the plugin becomes the file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no variable in a command.
-// spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too.
+// spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too, and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts with `./` becomes a path below `${PLUGIN_ROOT}`.
 // spec(PLUGIN): A plugin's MCP server rendered for Antigravity with a `${VAR}` that Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in a stdio server's `args`, `env`, and `cwd`, produces a build warning that names it, and gets the text as it is.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): `ap build --strict` makes that an error.
@@ -8058,7 +8059,9 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
                 {"matcher": "startup", "hooks": [
                     {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/start.sh"}]},
                 {"matcher": "resume", "hooks": [
-                    {"type": "command", "command": "echo ${CLAUDE_PLUGIN_DATA}"}]}],
+                    {"type": "command", "command": "echo ${CLAUDE_PLUGIN_DATA}"}]},
+                {"matcher": "clear|startup", "hooks": [{"type": "command",
+                    "command": "echo $CLAUDE_PLUGIN_DATA \"$CLAUDE_PLUGIN_ROOT\"/x $CLAUDE_PLUGIN_ROOTS"}]}],
             "PreToolUse": [
                 {"matcher": "run_command", "hooks": [
                     {"type": "http", "url": "https://example.com/hook"},
@@ -8080,6 +8083,13 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     fs::rename(portable.join("skills/lint"), portable.join("skills/fmt")).unwrap();
     let skill = "---\nname: fmt\ndescription: Formats the code.\n---\n\nFormat.\n";
     fs::write(portable.join("skills/fmt/SKILL.md"), skill).unwrap();
+    fs::write(
+        portable.join("mcp.json"),
+        "{\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\", \
+         \"mcpServers\": {\"notes\": {\"type\": \"stdio\", \"command\": \"./server.sh\"}, \
+         \"cache\": {\"type\": \"stdio\", \"command\": \"cache\", \"cwd\": \"./work/\"}}}\n",
+    )
+    .unwrap();
 
     let warnings = [
         "Antigravity expands no `${KEY}` where the plugin `tools`'s MCP server `notes` has it, \
@@ -8089,6 +8099,8 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         "Antigravity has no commands, so `ap` leaves out the plugin `tools`'s command `hello`",
         "Antigravity reads subagents only from the files directly in `agents/`, and the plugin \
          `tools` has two named `helper.md`, so `ap` leaves out its subagent `review:audit`",
+        "Antigravity runs `SessionStart` hooks only when a conversation starts, so `ap` leaves \
+         out the plugin `tools`'s `SessionStart` hooks for `resume`",
         "Antigravity has no `http` hooks, so `ap` leaves out the plugin `tools`'s `http` hooks \
          on `PreToolUse`",
         "Antigravity has no `prompt` hooks, so `ap` leaves out the plugin `tools`'s `prompt` \
@@ -8141,7 +8153,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         file_text(&found, "hooks.json"),
         "{\n  \"tools\": {\n    \"SessionStart\": [{\"type\": \"command\", \"command\": \
          \"./start.sh\"}, {\"type\": \"command\", \"command\": \
-         \"echo ${PLUGIN_DATA}\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
+         \"echo ${PLUGIN_DATA} \\\".\\\"/x $CLAUDE_PLUGIN_ROOTS\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
          \"hooks\": [{\"type\": \"command\", \"command\": \"./check.sh\"}]}]\n  }\n}\n"
     );
     let mcp = file_text(&found, "mcp_config.json");
@@ -8165,15 +8177,20 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         "{\n  \"name\": \"portable\"\n}\n"
     );
     let mcp = file_text(&found, "mcp_config.json");
-    let server = extensions::json::parse(&mcp).unwrap();
-    let notes = server
-        .get("mcpServers")
-        .and_then(|it| it.get("notes"))
-        .unwrap();
+    let servers = extensions::json::parse(&mcp).unwrap();
+    let servers = servers.get("mcpServers").unwrap();
+    let server = |name| {
+        let server = servers.get(name).unwrap();
+        extensions::json::text(server, extensions::json::Layout::Compact)
+    };
     assert_eq!(
-        extensions::json::text(notes, extensions::json::Layout::Compact),
+        server("notes"),
         "{\"command\":\"/home/agent/.gemini/config/plugins/portable/server.sh\",\
          \"cwd\":\"${PLUGIN_ROOT}\"}"
+    );
+    assert_eq!(
+        server("cache"),
+        "{\"command\":\"cache\",\"cwd\":\"${PLUGIN_ROOT}/work\"}"
     );
 }
 
@@ -8323,6 +8340,32 @@ fn a_plugin_whose_name_cant_be_a_folder_s_fails_under_antigravity() {
         message.ends_with(
             "the plugin `..` has a name that can't be the name of a folder, which Antigravity \
              keeps each plugin in\n"
+        ),
+        "{message}"
+    );
+}
+
+// spec(PLUGIN): A plugin rendered for Claude Code whose name `.claude-plugin/plugin.json` can't have, such as one with a space, is an error that names it.
+#[test]
+fn a_plugin_whose_name_claude_code_cant_take_fails_under_claude() {
+    let scratch = Scratch::new("plugin-claude-name");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    antigravity_plugin(&dir.join("tools"), "my tools");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(
+        message.ends_with(
+            "the plugin `my tools` has a name that `.claude-plugin/plugin.json` can't have, \
+             which Claude Code needs: one with no whitespace, `@`, `:`, `/`, `\\`, control \
+             character, or character that changes the direction of text\n"
         ),
         "{message}"
     );

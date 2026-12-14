@@ -514,7 +514,7 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
     match harness {
         Harness::Claude => claude::plugin_dir(index),
         Harness::Codex => codex::plugin_dir(name),
-        Harness::Antigravity => name.to_owned(),
+        Harness::Antigravity => antigravity::plugin_dir(name),
     }
 }
 

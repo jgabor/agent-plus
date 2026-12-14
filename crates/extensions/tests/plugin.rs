@@ -545,11 +545,13 @@ fn an_antigravity_plugin_has_its_skills_subagents_hooks_and_servers() {
     }
 }
 
-// spec(PLUGIN): Its `name` is its directory's when its manifest has none, and a hook in `hooks.json` that sets `enabled` to false is left out.
+// spec(PLUGIN): Its `name` is its directory's when its manifest has none or an empty one, and a hook in `hooks.json` that sets `enabled` to false is left out.
 #[test]
 fn an_antigravity_plugin_with_no_name_is_named_after_its_directory() {
-    let source = Source::new(&[(ANTIGRAVITY, "{}"), ("skills/a/SKILL.md", &skill("a"))]);
-    assert_eq!(source.plugin(Harness::Antigravity).name, "source");
+    for manifest in ["{}", r#"{"name": ""}"#] {
+        let source = Source::new(&[(ANTIGRAVITY, manifest), ("skills/a/SKILL.md", &skill("a"))]);
+        assert_eq!(source.plugin(Harness::Antigravity).name, "source");
+    }
     let off = r#"{"h": {"enabled": false, "Stop": [{"command": "true"}]}}"#;
     let plugin = Source::new(&[(ANTIGRAVITY, "{}"), ("hooks.json", off)]).plugin(Harness::Claude);
     assert!(plugin.hooks.is_empty(), "{:?}", plugin.hooks);
@@ -558,7 +560,7 @@ fn an_antigravity_plugin_with_no_name_is_named_after_its_directory() {
 // spec(PLUGIN): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
 #[test]
 fn an_antigravity_plugin_whose_name_cant_be_a_folders_is_an_error() {
-    for name in ["..", ".", "a/b", "a\\b", "", &"x".repeat(256)] {
+    for name in ["..", ".", "a/b", "a\\b", &"x".repeat(256)] {
         let manifest = format!(r#"{{"name": {:?}}}"#, name);
         let source = Source::new(&[(ANTIGRAVITY, &manifest)]);
         for target in ALL {

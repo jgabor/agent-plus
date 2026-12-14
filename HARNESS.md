@@ -1510,11 +1510,15 @@ to be staged: teach the reader first, and change the file in a later PR.
    that fails leaves the body as it was. Post `xtask/gate` on the new head.
    `prepare` stops here, and so does `land` if merging would accept something,
    so the owner reads it.
-7. Squash-merge with `--match-head-commit`, and delete the branch. Remove
-   `in-progress` from the issue that the PR closes, because no agent holds it
-   once the PR merged, even when the worker that started the merge has
-   stopped. A failure there fails nothing, since the PR merged all the same,
-   so the merge says on stderr what it couldn't remove. Release the slot.
+7. Squash-merge with `--match-head-commit`, and delete the branch. If
+   `gh pr merge` fails, read the PR's state, trying once more two seconds later
+   if that read fails. When GitHub already merged the PR, as when deleting the
+   branch fails after the squash, treat the PR as merged and go on, alone or in
+   a batch. Remove `in-progress` from the issue that the PR closes, because no
+   agent holds it once the PR merged, even when the worker that started the
+   merge has stopped. A failure there fails nothing, since the PR merged all
+   the same, so the merge says on stderr what it couldn't remove. Release the
+   slot.
 
 A `merge` that holds the slot proves the first 3 queued merges with its own
 PR, as one batch, so a batch holds 4 PRs at most. It reads the queue in order,

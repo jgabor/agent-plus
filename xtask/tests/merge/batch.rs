@@ -394,3 +394,68 @@ fn a_batch_that_stops_partway_gives_the_rest_back_to_their_own_runs() {
     });
     assert!(given_back, "{calls}");
 }
+
+/// `gh pr merge` can fail after GitHub has squashed a PR in a batch. The PR
+/// merged all the same, so the batch says so, removes `in-progress` from its
+/// issue, keeps its green status, and goes on to the next PR.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_batch_goes_on_when_gh_fails_after_a_squash_lands() {
+    let repo = Repo::new("batch-late-failure");
+    let held = ["auto:merge", "in-progress"];
+    repo.set_held_issue(&held, "a", LIVE);
+    repo.other_pr(
+        10,
+        "8-y",
+        &Pr {
+            closes: &[10],
+            ..Pr::default()
+        },
+    );
+    repo.set_issue_of(10, &held, Some("b"));
+    fs::write(repo.bin.join("merge-fails-late"), "").unwrap();
+    let before = repo.origin(&["rev-parse", "refs/heads/main"]);
+    let (first, then) = during_with(
+        &repo,
+        &xtask(&repo),
+        &["merge", "9", "--thread", "a"],
+        &[&["merge", "10", "--thread", "b"]],
+        || {},
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    let [ten] = &then[..] else {
+        panic!("one waited")
+    };
+    assert_eq!(ten.status.code(), Some(0), "{}", stderr(ten));
+    assert!(
+        stdout(ten).contains("merge: PR 10 is already merged"),
+        "{}",
+        stdout(ten)
+    );
+    let printed = stdout(&first);
+    let head_nine = repo.head();
+    let head_ten = repo.head_of("8-y");
+    assert!(
+        printed.contains(&format!("merge: PR 9 merged at {head_nine}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("merge: PR 10 merged at {head_ten}")),
+        "{printed}"
+    );
+    let calls = repo.calls();
+    assert_eq!(proofs(&repo), 1, "{calls}");
+    assert_eq!(squashed(&repo, &before), ["Squash PR 9", "Squash PR 10"]);
+    for issue in [7, 10] {
+        assert!(
+            calls.contains(&unlabels(issue, "in-progress")),
+            "issue {issue}\n{calls}"
+        );
+    }
+    let said = posted_on(&repo, &head_ten);
+    assert!(
+        said.last()
+            .is_some_and(|post| post.starts_with("success spec ")),
+        "{said:?}\n{calls}"
+    );
+}

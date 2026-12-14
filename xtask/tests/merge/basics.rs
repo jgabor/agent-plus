@@ -224,6 +224,32 @@ fn a_merge_that_can_not_remove_in_progress_still_merges_and_says_so() {
     );
 }
 
+/// `gh pr merge` can fail after GitHub has squashed the PR, as when deleting
+/// the branch fails. The PR merged all the same, so the merge says so, exits
+/// 0, and removes `in-progress` from the issue.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_whose_squash_lands_before_gh_fails_still_merges_and_unclaims() {
+    let repo = Repo::new("late-failure");
+    fs::write(repo.bin.join("merge-fails-late"), "").unwrap();
+    let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+    assert_merged(&repo, &output);
+    let head = repo.head();
+    let printed = stdout(&output);
+    assert!(
+        printed.contains(&format!("merge: PR 9 merged at {head}")),
+        "{printed}"
+    );
+    let calls = repo.calls();
+    let squash = calls.find("gh pr merge 9 ");
+    let release = calls.find(&unlabels(7, "in-progress"));
+    assert!(squash.is_some() && squash < release, "{calls}");
+    assert_eq!(
+        posts(&repo).pop().unwrap(),
+        (head, "success spec 0 of 2, journey 1 of 1".to_string())
+    );
+}
+
 #[test]
 fn a_conflict_stops_the_merge_and_leaves_the_branch() {
     let repo = Repo::new("conflict");

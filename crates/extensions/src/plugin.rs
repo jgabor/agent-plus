@@ -1,6 +1,7 @@
 //! Reads a plugin's manifest and components into the neutral model that
-//! SPEC.md's `PLUGIN` describes, from a Claude Code, Agent Plugins 1.0, or
-//! Codex plugin. Each format follows its publisher, each read on 2026-11-30:
+//! SPEC.md's `PLUGIN` describes, from a Claude Code, Agent Plugins 1.0,
+//! Codex, or Antigravity plugin. Each format follows its publisher, each
+//! read on 2026-11-30, except Antigravity's:
 //!
 //! - Claude Code's `.claude-plugin/plugin.json` and default locations, in
 //!   <https://code.claude.com/docs/en/plugins-reference.md> and
@@ -22,6 +23,11 @@
 //!   `plugin.json`, though its docs show them there. That follows
 //!   `codex-rs/core-plugins/src/loader.rs` in openai/codex, at commit
 //!   9a8b299471fb645d2c2b6d6191d465bdfe4642e3.
+//! - Antigravity's `.antigravity-plugin/plugin.json`, or its root
+//!   `plugin.json`, and its `skills/`, `agents/`, `hooks.json`,
+//!   `mcp_config.json`, and `rules/`, as the `plugin` and hooks guides that
+//!   Antigravity 1.5.30 carries describe them, and as its `agy plugin
+//!   validate` and `agy plugin list` read them.
 //!
 //! Every byte comes from a stranger. Each JSON file may have no more than
 //! [`mcp::MAX_FILE`] bytes, a subagent's front matter no more than
@@ -44,9 +50,13 @@ pub const CLAUDE_CODE: &str = ".claude-plugin/plugin.json";
 pub const ROOT: &str = "plugin.json";
 /// Codex's compatibility manifest.
 pub const CODEX: &str = ".codex-plugin/plugin.json";
+/// Antigravity's manifest, which it reads before a root `plugin.json`.
+pub const ANTIGRAVITY: &str = ".antigravity-plugin/plugin.json";
 
 /// The value of an Agent Plugins 1.0.0 `plugin.json`'s `$schema`.
 pub const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+/// The value of an Antigravity root `plugin.json`'s `$schema`.
+pub const ANTIGRAVITY_SCHEMA: &str = "https://antigravity.google/schemas/v1/plugin.json";
 
 /// The most characters a plugin's name may have, in Agent Plugins and in
 /// Codex.
@@ -85,6 +95,14 @@ const CLAUDE_LEFT_OUT: [(Part, Option<&str>, &[&str]); 8] = [
 
 /// The file Codex reads apps from when no manifest names one.
 const APPS: &str = ".app.json";
+/// The file Antigravity reads a plugin's hooks from.
+const ANTIGRAVITY_HOOKS: &str = "hooks.json";
+/// The events whose handlers Antigravity takes in groups, each with a
+/// `matcher`. It takes the handlers of each other event in a flat list.
+pub const ANTIGRAVITY_GROUPED: [&str; 2] = ["PreToolUse", "PostToolUse"];
+
+/// A plugin's name, and its version, if its manifest sets one.
+type Named = (String, Option<String>);
 /// Where a Codex manifest names its onboarding skill.
 const ONBOARDING: &str = "extensions.com.openai.onboardingSkill";
 
@@ -97,6 +115,9 @@ pub enum Format {
     AgentPlugins,
     /// `.codex-plugin/plugin.json`, with no root `plugin.json`.
     Codex,
+    /// `.antigravity-plugin/plugin.json`, or a root `plugin.json` with
+    /// Antigravity's `$schema`.
+    Antigravity,
 }
 
 impl Format {
@@ -106,6 +127,7 @@ impl Format {
             Format::AgentPlugins => mcp::Format::AgentPlugins,
             Format::ClaudeCode => mcp::Format::ClaudeCode,
             Format::Codex => mcp::Format::Codex,
+            Format::Antigravity => mcp::Format::Antigravity,
         }
     }
 }
@@ -115,6 +137,8 @@ impl Format {
 pub struct Plugin {
     pub name: String,
     pub format: Format,
+    /// The `version` its manifest sets, when it is text.
+    pub version: Option<String>,
     pub skills: Vec<Skill>,
     pub commands: Vec<Command>,
     pub agents: Vec<Agent>,
@@ -143,6 +167,10 @@ pub enum Part {
     Hooks,
     Apps,
     OnboardingSkill,
+    // Antigravity's.
+    /// The rules in `rules/`, which Antigravity follows while the plugin is
+    /// on.
+    Rules,
 }
 
 /// A part the reader leaves out of the model, and where it is.
@@ -254,7 +282,8 @@ pub enum Problem {
     /// says.
     Kind(&'static str, &'static str),
     /// A root `plugin.json`, in a plugin with no other manifest, whose
-    /// `$schema` isn't Agent Plugins 1.0.0's, with the one it has.
+    /// `$schema` is neither Agent Plugins 1.0.0's nor Antigravity's, with the
+    /// one it has.
     Schema(Option<String>),
     /// The plugin's `name` breaks its format's rules.
     Name(String),
@@ -268,6 +297,8 @@ pub enum Problem {
     Bundle(String),
     /// The hooks on an event aren't a list of objects.
     Event(String),
+    /// A hook in Antigravity's `hooks.json` isn't an object of events.
+    Hook(String),
     /// A Codex hooks file has a key Codex doesn't define.
     Unknown(String),
     /// A command in the manifest's `commands` object that sets both
@@ -281,9 +312,11 @@ pub enum Problem {
 ///
 /// A plugin with several manifests is read from the one native to `target`,
 /// then from Agent Plugins', then from the others in the order Claude Code,
-/// Agent Plugins, Codex. A root `plugin.json` is Agent Plugins' only when
-/// its `$schema` is 1.0.0's. A source with no manifest is read from Claude
-/// Code's default locations, and is named after `directory`.
+/// Agent Plugins, Codex, Antigravity. A root `plugin.json` is Agent Plugins'
+/// only when its `$schema` is 1.0.0's, and Antigravity's only when its
+/// `$schema` is Antigravity's. Antigravity reads its own manifest before a
+/// root `plugin.json`. A source with no manifest is read from Claude Code's
+/// default locations, and is named after `directory`.
 ///
 /// `open` opens a file. No more than [`mcp::MAX_FILE`]` + 1` bytes of a JSON
 /// file are read, and no more than [`skill::MAX_FRONT_MATTER`]` + 1` of a
@@ -306,37 +339,50 @@ pub fn read<'a, R: io::Read>(
         true => Some(source.json(ROOT)),
         false => None,
     };
-    let agent_plugins = matches!(&root, Some(Ok(manifest)) if schema(manifest) == Some(SCHEMA));
+    let root_schema = match &root {
+        Some(Ok(manifest)) => schema(manifest),
+        _ => None,
+    };
+    let agent_plugins = root_schema == Some(SCHEMA);
+    let antigravity = match source.files.contains(ANTIGRAVITY) {
+        true => Some(ANTIGRAVITY),
+        false => (root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT),
+    };
+    use Format::{AgentPlugins, Antigravity, ClaudeCode, Codex};
     let order = match target {
-        Harness::Claude => [Format::ClaudeCode, Format::AgentPlugins, Format::Codex],
-        Harness::Codex => [Format::AgentPlugins, Format::Codex, Format::ClaudeCode],
-        Harness::Antigravity => [Format::AgentPlugins, Format::ClaudeCode, Format::Codex],
+        Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],
+        Harness::Codex => [AgentPlugins, Codex, ClaudeCode, Antigravity],
+        Harness::Antigravity => [Antigravity, AgentPlugins, ClaudeCode, Codex],
     };
     let found = order.into_iter().find(|format| match format {
-        Format::ClaudeCode => source.files.contains(CLAUDE_CODE),
-        Format::AgentPlugins => agent_plugins,
-        Format::Codex => source.files.contains(CODEX),
+        ClaudeCode => source.files.contains(CLAUDE_CODE),
+        AgentPlugins => agent_plugins,
+        Codex => source.files.contains(CODEX),
+        Antigravity => antigravity.is_some(),
     });
-    let name = match (found, root) {
-        (Some(Format::AgentPlugins), Some(Ok(manifest))) => source.agent_plugins(&manifest)?,
-        (Some(Format::ClaudeCode), _) => {
+    let name = match (found, root, antigravity) {
+        (Some(AgentPlugins), Some(Ok(manifest)), _) => source.agent_plugins(&manifest)?,
+        (Some(Antigravity), _, Some(file)) => {
+            let manifest = source.json(file)?;
+            source.antigravity(&manifest, file)?
+        }
+        (Some(ClaudeCode), ..) => {
             let manifest = source.json(CLAUDE_CODE)?;
             source.claude_code(Some(&manifest))?
         }
-        (Some(Format::Codex), _) => {
+        (Some(Codex), ..) => {
             let manifest = source.json(CODEX)?;
             source.codex(&manifest)?
         }
-        (_, Some(Err(error))) => return Err(error),
-        (_, Some(Ok(manifest))) => {
+        (_, Some(Err(error)), _) => return Err(error),
+        (_, Some(Ok(manifest)), _) => {
             let schema = schema(&manifest).map(str::to_string);
             return Err(invalid(ROOT, Problem::Schema(schema)));
         }
-        (_, None) => source.claude_code(None)?,
+        (..) => source.claude_code(None)?,
     };
-    source
-        .parts
-        .finish(name, found.unwrap_or(Format::ClaudeCode))
+    let (name, version) = name;
+    (source.parts).finish(name, version, found.unwrap_or(ClaudeCode))
 }
 
 /// What a plugin's components are read from, and what has been read.
@@ -385,10 +431,10 @@ struct Parts {
 
 impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// Reads a plugin with Claude Code's manifest, or with none, and returns
-    /// its name. Its `skills` adds to `skills/`, `commands` and `agents`
-    /// replace their folders, and `hooks` and `mcpServers` add to their
-    /// files.
-    fn claude_code(&mut self, manifest: Option<&Value>) -> Result<String, Error> {
+    /// its name and version. Its `skills` adds to `skills/`, `commands` and
+    /// `agents` replace their folders, and `hooks` and `mcpServers` add to
+    /// their files.
+    fn claude_code(&mut self, manifest: Option<&Value>) -> Result<Named, Error> {
         let at = |problem| invalid(CLAUDE_CODE, problem);
         let name = match manifest {
             Some(manifest) => {
@@ -494,6 +540,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         if let Some(value) = key("mcpServers") {
             self.claude_servers(value, CLAUDE_CODE)?;
         }
+        let version = manifest.and_then(version);
 
         for (part, default, keys) in CLAUDE_LEFT_OUT {
             let set: Vec<(&'static str, &Value)> = (keys.iter())
@@ -518,12 +565,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
         }
         if manifest.is_some() {
-            return Ok(name);
+            return Ok((name, version));
         }
         if self.parts.is_empty() {
             return Err(Error::Empty);
         }
-        self.directory_name(claude_name)
+        Ok((self.directory_name(claude_name)?, None))
     }
 
     /// The plugin's name when it comes from its directory, which must be a
@@ -536,8 +583,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// Reads a plugin with an Agent Plugins `plugin.json` at its root, as
-    /// Codex reads it, and returns its name.
-    fn agent_plugins(&mut self, manifest: &Value) -> Result<String, Error> {
+    /// Codex reads it, and returns its name and version.
+    fn agent_plugins(&mut self, manifest: &Value) -> Result<Named, Error> {
         let at = |problem| invalid(ROOT, problem);
         once(manifest).map_err(at)?;
         // §5.2: a key the schema doesn't have is reported and ignored, and
@@ -620,7 +667,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             .and_then(|value| value.get("apps"))
             .map(|value| (value, apps_key));
         self.codex_left_out(file, apps, onboarding, false);
-        Ok(name.to_string())
+        Ok((name.to_string(), version(manifest)))
     }
 
     /// Reads a plugin whose only manifest Codex reads is
@@ -629,7 +676,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// `skills/`, servers in `.mcp.json`, and hooks in `hooks/hooks.json`.
     /// Servers inline in the manifest replace `.mcp.json`. A blank or
     /// missing `name` is the directory's.
-    fn codex(&mut self, manifest: &Value) -> Result<String, Error> {
+    fn codex(&mut self, manifest: &Value) -> Result<Named, Error> {
         let at = |problem| invalid(CODEX, problem);
         once(manifest).map_err(at)?;
         let name = match text(manifest, "name").map_err(at)? {
@@ -662,7 +709,55 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         self.codex_hooks(manifest.get("hooks"))?;
         let apps = manifest.get("apps").map(|value| (value, "apps"));
         self.codex_left_out(CODEX, apps, onboarding(manifest), true);
-        Ok(name)
+        Ok((name, version(manifest)))
+    }
+
+    /// Reads a plugin with Antigravity's manifest in `file`, and returns its
+    /// name and version. Its skills are in `skills/` and in the folders its
+    /// `skills` names, its subagents in the Markdown files directly in
+    /// `agents/`, its hooks in `hooks.json`, its servers in
+    /// `mcp_config.json`, and its rules in `rules/`. A missing `name` is the
+    /// directory's.
+    fn antigravity(&mut self, manifest: &Value, file: &str) -> Result<Named, Error> {
+        let at = |problem| invalid(file, problem);
+        once(manifest).map_err(at)?;
+        let name = match text(manifest, "name").map_err(at)? {
+            Some(name) if antigravity_name(name) => name.to_string(),
+            Some(name) => return Err(at(Problem::Name(name.to_string()))),
+            None => self.directory_name(antigravity_name)?,
+        };
+        self.skills("skills", Scan::Children)?;
+        if let Some(value) = manifest.get("skills") {
+            for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
+                if let Some(dir) = self.dir(raw, false).map_err(at)? {
+                    self.skills(&dir, Scan::Itself)?;
+                }
+            }
+        }
+        let agents: Vec<&str> = (self.under("agents").into_iter())
+            .filter(|path| !path.contains('/') && path.ends_with(".md"))
+            .collect();
+        for agent in agents {
+            let file = join("agents", agent);
+            let bytes = self.bytes(&file, skill::MAX_FRONT_MATTER)?;
+            let name = skill::front_matter_name(&bytes).filter(|name| !name.is_empty());
+            let name = name.ok_or_else(|| invalid(&file, Problem::Missing("name")))?;
+            self.taken.insert(file.clone());
+            self.parts.agents.push(Agent { name, file });
+        }
+        if self.files.contains(ANTIGRAVITY_HOOKS) {
+            let value = self.json(ANTIGRAVITY_HOOKS)?;
+            let hooks = antigravity_hooks(&value).map_err(|p| invalid(ANTIGRAVITY_HOOKS, p))?;
+            self.parts.hooks.extend(hooks);
+        }
+        let mcp = mcp::Format::Antigravity;
+        if self.files.contains(mcp.file()) {
+            self.servers_file(mcp.file(), mcp)?;
+        }
+        if self.is_dir("rules") {
+            self.leave_out(Part::Rules, "rules", None);
+        }
+        Ok((name, version(manifest)))
     }
 
     /// Codex's apps, which `apps` declares in `file` under its key, or else
@@ -1069,7 +1164,12 @@ impl Parts {
     /// a command share names, because Claude Code runs both as
     /// `/<plugin>:<name>`. A subagent and an MCP server each have names of
     /// their own.
-    fn finish(self, name: String, format: Format) -> Result<Plugin, Error> {
+    fn finish(
+        self,
+        name: String,
+        version: Option<String>,
+        format: Format,
+    ) -> Result<Plugin, Error> {
         let skills = self.skills.iter().map(|skill| {
             let file = join(&skill.directory, "SKILL.md");
             (0, skill.name.as_str(), Kind::Skill, file)
@@ -1094,6 +1194,7 @@ impl Parts {
         let plugin = Plugin {
             name,
             format,
+            version,
             skills: self.skills,
             commands: self
                 .commands
@@ -1139,6 +1240,14 @@ fn onboarding(manifest: &Value) -> Option<&Value> {
 /// A manifest's `$schema`, if it is text.
 fn schema(manifest: &Value) -> Option<&str> {
     manifest.get("$schema").and_then(Value::as_str)
+}
+
+/// A manifest's `version`, if it is text.
+fn version(manifest: &Value) -> Option<String> {
+    manifest
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 fn invalid(path: &str, problem: Problem) -> Error {
@@ -1243,6 +1352,39 @@ fn wrapped(value: &Value, codex: bool) -> Result<Vec<Hook>, Problem> {
     }
 }
 
+/// The hooks in Antigravity's `hooks.json`: an object of named hooks, each
+/// an object of events, and `enabled`, which turns the hook off when it is
+/// false. A flat list of handlers is one group, with no matcher.
+fn antigravity_hooks(value: &Value) -> Result<Vec<Hook>, Problem> {
+    once(value)?;
+    let mut hooks = Vec::new();
+    for (name, events) in value.as_object().unwrap_or_default() {
+        let events = (events.as_object()).ok_or_else(|| Problem::Hook(name.clone()))?;
+        match events.iter().find(|(key, _)| key == "enabled") {
+            Some((_, Value::Bool(false))) => continue,
+            Some((_, Value::Bool(true))) | None => {}
+            Some(_) => return Err(Problem::Kind("enabled", "true or false")),
+        }
+        for (event, list) in events.iter().filter(|(key, _)| key != "enabled") {
+            let list = (list.as_array())
+                .filter(|list| list.iter().all(|item| item.as_object().is_some()))
+                .ok_or_else(|| Problem::Event(event.clone()))?;
+            let groups = match ANTIGRAVITY_GROUPED.contains(&event.as_str()) {
+                true => list.to_vec(),
+                false => {
+                    let handlers = Value::Array(list.to_vec());
+                    vec![Value::Object(vec![("hooks".to_string(), handlers)])]
+                }
+            };
+            hooks.extend(groups.into_iter().map(|group| Hook {
+                event: event.clone(),
+                group,
+            }));
+        }
+    }
+    Ok(hooks)
+}
+
 /// The hooks in an object of events, each with a list of groups.
 fn events(value: &Value) -> Result<Vec<Hook>, Problem> {
     let events = value
@@ -1272,6 +1414,18 @@ fn claude_name(name: &str) -> bool {
                 || matches!(c, '@' | ':' | '/' | '\\')
                 || agentfile::changes_direction(c)
         })
+}
+
+/// A name Antigravity takes, which can be the name of the folder it keeps
+/// the plugin in: not empty, `.`, or `..`, of no more than 255 bytes, with no
+/// path separator, control character, or character that changes the
+/// direction of text.
+pub fn antigravity_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.len() <= 255
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\') || agentfile::changes_direction(c))
 }
 
 /// A name Codex takes in `.codex-plugin/plugin.json`: one Claude Code takes,
@@ -1357,13 +1511,13 @@ impl fmt::Display for Problem {
             Problem::Kind(key, what) => write!(f, "`{key}` must be {what}"),
             Problem::Schema(None) => write!(
                 f,
-                "it has no `$schema`, so it isn't `{SCHEMA}`, and the plugin has no other \
-                 manifest"
+                "it has no `$schema`, so it is neither `{SCHEMA}` nor `{ANTIGRAVITY_SCHEMA}`, \
+                 and the plugin has no other manifest"
             ),
             Problem::Schema(Some(schema)) => write!(
                 f,
-                "its `$schema` is `{schema}`, not `{SCHEMA}`, and the plugin has no other \
-                 manifest"
+                "its `$schema` is `{schema}`, which is neither `{SCHEMA}` nor \
+                 `{ANTIGRAVITY_SCHEMA}`, and the plugin has no other manifest"
             ),
             Problem::Name(name) => {
                 write!(
@@ -1386,6 +1540,7 @@ impl fmt::Display for Problem {
             Problem::Event(event) => {
                 write!(f, "the hooks on `{event}` must be a list of objects")
             }
+            Problem::Hook(name) => write!(f, "the hook `{name}` must be an object of events"),
             Problem::Command(name) => write!(
                 f,
                 "the command `{name}` must be an object that sets one of `source` and `content`"

@@ -1704,8 +1704,9 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
 /// arguments, or Codex's configuration, then the layer's warnings. The
 /// plugin is written for `written_for`, in its own format, with the skill
 /// `lint` and the MCP server `notes`, and for Claude Code the command
-/// `hello`. With `hooked`, a Claude Code plugin has a hook on `Stop`, which
-/// both harnesses fire, and one on `Notification`, which Codex never fires.
+/// `hello`, and for Antigravity the subagent `reviewer`. With `hooked`, a
+/// Claude Code plugin has a hook on `Stop`, which each harness fires, and
+/// one on `Notification`, which Codex and Antigravity never fire.
 fn plugin_layer(
     written_for: agentfile::Harness,
     harness: agentfile::Harness,
@@ -1775,7 +1776,32 @@ fn plugin_layer(
             .unwrap();
             files.extend([("plugin.json", 0o644), ("mcp.json", 0o644)]);
         }
-        agentfile::Harness::Antigravity => {}
+        agentfile::Harness::Antigravity => {
+            fs::create_dir_all(tools.join(".antigravity-plugin")).unwrap();
+            fs::create_dir_all(tools.join("agents")).unwrap();
+            fs::write(
+                tools.join(".antigravity-plugin/plugin.json"),
+                "{\"name\": \"tools\", \"version\": \"1.0.0\"}\n",
+            )
+            .unwrap();
+            fs::write(
+                tools.join("mcp_config.json"),
+                "{\"mcpServers\": {\"notes\": {\"command\": \"./server.sh\"}}}\n",
+            )
+            .unwrap();
+            fs::write(
+                tools.join("agents/review.md"),
+                "---\nname: reviewer\ndescription: Reviews the code.\n---\n\nReview.\n",
+            )
+            .unwrap();
+            files.extend([
+                (".antigravity-plugin", 0o755),
+                (".antigravity-plugin/plugin.json", 0o644),
+                ("mcp_config.json", 0o644),
+                ("agents", 0o755),
+                ("agents/review.md", 0o644),
+            ]);
+        }
     }
     // The modes come from the host, so they don't depend on the umask.
     use std::os::unix::fs::PermissionsExt;
@@ -1813,9 +1839,27 @@ fn plugin_layer(
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
-    use agentfile::Harness::{Claude, Codex};
+    use agentfile::Harness::{Antigravity, Claude, Codex};
     golden("plugin.txt", &plugin_layer(Claude, Claude, false));
     golden_in("codex", "plugin.txt", &plugin_layer(Codex, Codex, false));
+    golden_in(
+        "antigravity",
+        "plugin.txt",
+        &plugin_layer(Antigravity, Antigravity, false),
+    );
+}
+
+// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
+// spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers and hooks.
+#[test]
+fn the_antigravity_adapter_translates_a_plugin_written_for_claude_code() {
+    use agentfile::Harness::{Antigravity, Claude};
+    golden_in(
+        "antigravity",
+        "translated.txt",
+        &plugin_layer(Claude, Antigravity, true),
+    );
 }
 
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.

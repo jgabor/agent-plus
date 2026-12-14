@@ -2361,9 +2361,8 @@ manifest's `skills` names, its subagents from the Markdown files directly in
 `agents/`, its hooks from `hooks.json`, and its MCP servers from
 `mcp_config.json`. Its `name` is its directory's when its manifest has none
 or an empty one, and a hook in `hooks.json` that sets `enabled` to false is
-left out. A
-subagent with no `name` in its front matter is an error that names its file,
-because Antigravity loads none without one.
+left out. A subagent with no `name` in its front matter is an error that
+names its file, because Antigravity loads none without one.
 
 A plugin with a broken component, such as a skill that breaks the Agent
 Skills specification, a hooks file that isn't one, or an MCP server that
@@ -2487,9 +2486,9 @@ Each component goes where this table says:
   warning that names it.
 - In a plugin rendered for Antigravity, the hooks go under one hook named
   after the plugin, in `hooks.json`. A hook on an event that takes no
-  matcher, such as `SessionStart` or `Stop`, gets the handlers of each of
-  its groups. A hook on `PreToolUse` or `PostToolUse` keeps its matcher as
-  written.
+  matcher, such as `SessionStart` or `Stop`, gets the handlers of each
+  group it keeps. A hook on `PreToolUse` or `PostToolUse` keeps its matcher
+  as written.
 - In a plugin rendered for Antigravity, a `SessionStart` group whose
   matcher isn't empty, `*`, or one that names `startup` among its
   `|`-separated names is left out with a build warning that names it,

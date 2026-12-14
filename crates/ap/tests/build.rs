@@ -8021,7 +8021,7 @@ fn antigravity_plugin(dir: &Path, name: &str) {
 // spec(PLUGIN): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.
 // spec(PLUGIN): Of two subagents whose files have one name, the second is left out with a build warning that names it.
 // spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
-// spec(PLUGIN): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each of its groups.
+// spec(PLUGIN): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each group it keeps.
 // spec(PLUGIN): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher isn't empty, `*`, or one that names `startup` among its `|`-separated names is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
 // spec(PLUGIN): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity runs only `command` handlers.
@@ -8038,7 +8038,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     let scratch = Scratch::new("plugin-to-antigravity");
     let dir = scratch.project(
         "notes",
-        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\n",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\n",
     );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
@@ -8061,7 +8061,9 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
                 {"matcher": "resume", "hooks": [
                     {"type": "command", "command": "echo ${CLAUDE_PLUGIN_DATA}"}]},
                 {"matcher": "clear|startup", "hooks": [{"type": "command",
-                    "command": "echo $CLAUDE_PLUGIN_DATA \"$CLAUDE_PLUGIN_ROOT\"/x $CLAUDE_PLUGIN_ROOTS"}]}],
+                    "command": "echo $CLAUDE_PLUGIN_DATA \"$CLAUDE_PLUGIN_ROOT\"/x $CLAUDE_PLUGIN_ROOTS"}]},
+                {"matcher": "*", "hooks": [{"type": "command", "command": "echo all"}]},
+                {"hooks": [{"type": "command", "command": "echo any"}]}],
             "PreToolUse": [
                 {"matcher": "run_command", "hooks": [
                     {"type": "http", "url": "https://example.com/hook"},
@@ -8088,6 +8090,19 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         "{\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\", \
          \"mcpServers\": {\"notes\": {\"type\": \"stdio\", \"command\": \"./server.sh\"}, \
          \"cache\": {\"type\": \"stdio\", \"command\": \"cache\", \"cwd\": \"./work/\"}}}\n",
+    )
+    .unwrap();
+    // A Codex plugin's relative `cwd` is from the plugin too.
+    let codex = dir.join("codex");
+    fs::create_dir_all(codex.join(".codex-plugin")).unwrap();
+    fs::write(
+        codex.join(".codex-plugin/plugin.json"),
+        "{\"name\": \"codex\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        codex.join(".mcp.json"),
+        "{\"mcpServers\": {\"cache\": {\"command\": \"cache\", \"cwd\": \"work\"}}}\n",
     )
     .unwrap();
 
@@ -8153,7 +8168,8 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         file_text(&found, "hooks.json"),
         "{\n  \"tools\": {\n    \"SessionStart\": [{\"type\": \"command\", \"command\": \
          \"./start.sh\"}, {\"type\": \"command\", \"command\": \
-         \"echo ${PLUGIN_DATA} \\\".\\\"/x $CLAUDE_PLUGIN_ROOTS\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
+         \"echo ${PLUGIN_DATA} \\\".\\\"/x $CLAUDE_PLUGIN_ROOTS\"}, {\"type\": \"command\", \
+         \"command\": \"echo all\"}, {\"type\": \"command\", \"command\": \"echo any\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
          \"hooks\": [{\"type\": \"command\", \"command\": \"./check.sh\"}]}]\n  }\n}\n"
     );
     let mcp = file_text(&found, "mcp_config.json");
@@ -8191,6 +8207,13 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     assert_eq!(
         server("cache"),
         "{\"command\":\"cache\",\"cwd\":\"${PLUGIN_ROOT}/work\"}"
+    );
+    let at = format!("{ANTIGRAVITY_PLUGINS}/codex");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./codex", &at);
+    assert_eq!(
+        file_text(&found, "mcp_config.json"),
+        "{\n  \"mcpServers\": {\n    \"cache\": {\n      \"command\": \"cache\",\n      \
+         \"cwd\": \"${PLUGIN_ROOT}/work\"\n    }\n  }\n}\n"
     );
 }
 

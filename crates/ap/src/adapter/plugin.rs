@@ -5,11 +5,11 @@
 //! with a hook Codex fires, because Codex loads hooks only from that one, as
 //! `load_plugin_hooks` and its caller in `codex-rs/core-plugins/src/loader.rs`
 //! say at tag `rust-v0.171.0`, or Antigravity's
-//! `.antigravity-plugin/plugin.json`. The
-//! plugin's files stay where they are, so a script that a server or a hook
-//! runs is still there, and the adapter takes out each place the harness
-//! would read a component from that the neutral model didn't read, and puts
-//! the model's components there instead.
+//! `.antigravity-plugin/plugin.json`. The plugin's files stay where they
+//! are, so a script that a server or a hook runs is still there, and the
+//! adapter takes out each place the harness would read a component from
+//! that the neutral model didn't read, and puts the model's components
+//! there instead.
 //!
 //! A component the harness has no equivalent for is a warning that names
 //! it.
@@ -455,7 +455,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
 /// Whether a `SessionStart` group with `matcher` runs when a conversation
 /// starts, the only time Antigravity 1.5.30 runs one: with an empty matcher,
 /// `*`, or one that names `startup` among its `|`-separated names. Its own
-/// import of a Claude Code plugin keeps those too, and leaves out the rest.
+/// import of a Claude Code plugin keeps those too, and a regex that matches
+/// `startup`, such as `start.*`, which `ap` has no engine for.
 fn at_startup(matcher: &Value) -> bool {
     match matcher {
         Value::Null => true,

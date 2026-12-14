@@ -58,7 +58,7 @@ pub const USER_CONFIG_DIR: &str = "/home/agent/.config/antigravity";
 pub const CONFIG_CREDENTIALS: &[&str] = &["credential-user-scope"];
 /// Each directory where Google sign-in writes, and the names in it that
 /// `AUTH login` keeps.
-pub const SIGNED_IN: &[(&str, &[&str])] = &[
+pub const SIGN_IN_DIRECTORIES: &[(&str, &[&str])] = &[
     (CLI_DIR, CLI_CREDENTIALS),
     (USER_CONFIG_DIR, CONFIG_CREDENTIALS),
 ];

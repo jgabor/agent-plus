@@ -2032,14 +2032,29 @@ fn antigravity_resumes_a_kept_conversation_with_only_its_history() {
     headless(&["run", "agy-resume", "-p", "The first turn's marker."]);
     forget_requests(&upstream);
     headless(&["run", "--resume", "agy-resume", "-p", "The second turn."]);
-    let resumed = requests(&upstream).concat();
-    assert!(resumed.contains("The second turn."), "{resumed}");
-    assert!(resumed.contains("The first turn's marker."), "{resumed}");
+    // Only the requests of the run's own turn count, whatever an earlier run
+    // sent after its answer.
+    let turn = |prompt: &str| -> Vec<String> {
+        let turn: Vec<_> = (requests(&upstream).into_iter())
+            .filter(|request| request.contains(prompt))
+            .collect();
+        assert!(!turn.is_empty(), "no request carries {prompt:?}");
+        turn
+    };
+    let resumed = turn("The second turn.");
+    assert!(
+        resumed
+            .iter()
+            .any(|r| r.contains("The first turn's marker.")),
+        "{resumed:?}"
+    );
 
     // A run without `--resume` starts a new conversation.
     forget_requests(&upstream);
     headless(&["run", "agy-resume", "-p", "A new conversation."]);
-    let fresh = requests(&upstream).concat();
-    assert!(fresh.contains("A new conversation."), "{fresh}");
-    assert!(!fresh.contains("The first turn's marker."), "{fresh}");
+    let fresh = turn("A new conversation.");
+    assert!(
+        !fresh.iter().any(|r| r.contains("The first turn's marker.")),
+        "{fresh:?}"
+    );
 }

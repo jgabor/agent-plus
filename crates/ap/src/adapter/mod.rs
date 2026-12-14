@@ -168,9 +168,11 @@ pub struct Kept {
 const LOGIN_FILES: [(&str, &[&str]); 4] = [
     (claude::CONFIG_DIR, claude::CREDENTIALS),
     (codex::HOME_DIRECTORY, codex::SIGNED_IN),
-    antigravity::SIGNED_IN[0],
-    antigravity::SIGNED_IN[1],
+    antigravity::SIGN_IN_DIRECTORIES[0],
+    antigravity::SIGN_IN_DIRECTORIES[1],
 ];
+// `LOGIN_FILES` names each of Antigravity's sign-in directories.
+const _: () = assert!(antigravity::SIGN_IN_DIRECTORIES.len() == 2);
 
 /// Whether a run of `harness` with `PERSIST sessions` holds its session
 /// history alone, because the harness opens the SQLite databases there with
@@ -214,7 +216,7 @@ pub fn persisted(
             codex::SESSIONS,
         ),
         Harness::Antigravity => (
-            antigravity::SIGNED_IN,
+            antigravity::SIGN_IN_DIRECTORIES,
             &[
                 antigravity::INSTRUCTIONS,
                 antigravity::SKILLS,

@@ -541,6 +541,66 @@ fn pass_through_rejects_permissions_internally_when_configured() {
     );
 }
 
+// spec(ap acp): Antigravity writes the question of its `ask_question` tool as text in the turn, which then ends, and the next prompt answers it.
+#[test]
+fn pass_through_offers_no_forms_forwards_question_text_and_next_prompt() {
+    // Real Antigravity proves `ask_question`'s behavior in T2. This checks the
+    // pass-through driver's part: `initialize` advertises no form or
+    // elicitation capabilities, and the question's text, turn end, and
+    // follow-up prompt pass through cleanly.
+    let (mut driver, sent) = PassThrough::new("/work", PassThroughConfig::default());
+    let [Out::Harness(init_line)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let init_text = std::str::from_utf8(init_line).unwrap();
+    assert!(
+        !init_text.contains("clientCapabilities"),
+        "pass-through must not advertise form or elicitation capabilities: {init_text}"
+    );
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    driver.harness_output(&result(1, r#"{"sessionId":"harness"}"#));
+
+    // Turn 1: harness writes the question as agent text and ends the turn.
+    let sent = driver.host_message(&prompt(10, "run", "Ask me which format to use."));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let question_chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\nWhich format?\n- [1] JSON\n- [2] CSV\n"}}}}"#;
+    let turn1_end = result(10, r#"{"stopReason":"end_turn"}"#);
+    let mut turn1_out = format!("{question_chunk}\n").into_bytes();
+    turn1_out.extend_from_slice(&turn1_end);
+    assert_eq!(
+        driver.harness_output(&turn1_out),
+        [
+            Out::Host(question_chunk.as_bytes().to_vec()),
+            Out::Host(turn1_end[..turn1_end.len() - 1].to_vec()),
+        ]
+    );
+
+    // Turn 2: host sends the answer as the next prompt, which reaches the
+    // harness under its session ID and returns the final reply.
+    let sent = driver.host_message(&prompt(11, "run", "Use CSV."));
+    assert_eq!(
+        sent.iter().map(line).collect::<Vec<_>>(),
+        [Message::Request {
+            id: Id::Number(11),
+            request: Request::Prompt {
+                session_id: "harness".to_owned(),
+                prompt: vec![Content::Text("Use CSV.".to_owned())],
+            },
+        }]
+    );
+    let reply_chunk = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}"#;
+    let turn2_end = result(11, r#"{"stopReason":"end_turn"}"#);
+    let mut turn2_out = format!("{reply_chunk}\n").into_bytes();
+    turn2_out.extend_from_slice(&turn2_end);
+    assert_eq!(
+        driver.harness_output(&turn2_out),
+        [
+            Out::Host(reply_chunk.as_bytes().to_vec()),
+            Out::Host(turn2_end[..turn2_end.len() - 1].to_vec()),
+        ]
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[path = "../../t1/src/guest_binary.rs"]
 #[allow(dead_code, reason = "the checks here build only the fake harness")]

@@ -74,7 +74,7 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
         listed,
         expected,
         "{rows:?}\nall: {:?}\nerrors: {}",
-        ps(&scratch, true),
+        scratch.ap(&["ps", "-a"]),
         fs::read_to_string(&errors).unwrap_or_default(),
     );
 
@@ -95,11 +95,14 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // once, even while its session's process is stopped, and so can't stop
     // the session's run.
     // `ap acp` stays in this test's process group, because `SIGTERM` goes
-    // only to its PID. If it led a group of its own, Linux could mark that
-    // group orphaned when a non-main thread of `ap acp` finished exiting
-    // before the main thread reparented the stopped session process to a
-    // subreaper, sending `SIGHUP` and `SIGCONT` to the group.
-    let (mut client, pipe) = start_acp(&scratch, "sessions", false);
+    // only to its PID. With `ap acp` and its session in the test's group,
+    // neither `ap acp`'s exit nor the session's reparenting can mark the
+    // group orphaned, so no subreaper is needed. If `ap acp` led a group of
+    // its own, Linux could still send `SIGHUP` and `SIGCONT` to the stopped
+    // session when the last thread of `ap acp` to drop the live count to
+    // zero wasn't the thread that forked the session, and checked for an
+    // orphaned group before the forking thread reparented it.
+    let (mut client, pipe) = start_acp(&scratch, "sessions", |_| {});
     let held = client.new_session("sessions", &project);
     let session = only_child(client.id());
     let stop = Stop::new(session);
@@ -109,8 +112,9 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let status = client.end();
     let listed = ps(&scratch, false);
     let held_still = still_stopped(session);
-    let session_status =
-        (!held_still).then(|| fs::read_to_string(format!("/proc/{session}/status")).ok());
+    let session_status = (!held_still)
+        .then_some(())
+        .and_then(|()| fs::read_to_string(format!("/proc/{session}/status")).ok());
     drop(stop);
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
     assert!(
@@ -126,7 +130,9 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // A Ctrl-C at your terminal goes to each process of the job, so here
     // the signal goes to each process of `ap acp`'s, its session's too,
     // which blocks it as `ap acp` does.
-    let (mut client, pipe) = start_acp(&scratch, "sessions", true);
+    let (mut client, pipe) = start_acp(&scratch, "sessions", |command| {
+        command.process_group(0);
+    });
     let last = client.new_session("sessions", &project);
     send(-pid(client.id()), libc::SIGINT);
     // Let the signal end `ap acp` before `client.end()` closes its input.
@@ -141,13 +147,16 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
 }
 
 /// Starts `ap acp` for `agent` in `scratch`, with no `timeout` around it,
-/// which would take a group's signal itself. With `own_group`, it leads a
-/// process group of its own, as a job that your shell starts does, so that
-/// the check can send the group what a Ctrl-C at your terminal sends. A job
-/// is out of reach of a kill of the test's process group, so `ap acp` dies
-/// with the thread that starts it. Returns the client and the end of a pipe
-/// that `ap acp` and each process it starts write their errors to.
-fn start_acp(scratch: &Scratch, agent: &str, own_group: bool) -> (Client, PipeReader) {
+/// which would take a group's signal itself, once `with` has changed its
+/// command (such as putting it in a process group of its own for Ctrl-C).
+/// A job is out of reach of a kill of the test's process group, so `ap acp`
+/// dies with the thread that starts it. Returns the client and the end of a
+/// pipe that `ap acp` and each process it starts write their errors to.
+fn start_acp(
+    scratch: &Scratch,
+    agent: &str,
+    with: impl FnOnce(&mut Command),
+) -> (Client, PipeReader) {
     let (pipe, written) = io::pipe().unwrap();
     let mut command = Command::new(guest_binary::ap());
     command
@@ -156,9 +165,7 @@ fn start_acp(scratch: &Scratch, agent: &str, own_group: bool) -> (Client, PipeRe
         .env("HOME", &scratch.home)
         .env("XDG_RUNTIME_DIR", &scratch.runtime)
         .stderr(written);
-    if own_group {
-        command.process_group(0);
-    }
+    with(&mut command);
     // SAFETY: `prctl` takes and returns plain integers.
     unsafe {
         command.pre_exec(|| {

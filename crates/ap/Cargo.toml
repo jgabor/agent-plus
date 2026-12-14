@@ -32,8 +32,10 @@ time = { version = "0.3", default-features = false }
 # parser keeps at most 1 KiB of a string that the guest sends.
 vt100 = { version = "0.18.1", default-features = false }
 
-# The window, which only a Wayland session has.
+# The window, which only a Wayland session has, and the recording, which
+# reads the same screen.
 [target.'cfg(target_os = "linux")'.dependencies]
+av1 = { path = "../av1" }
 wayrs-client = "1.3.1"
 wayrs-protocols = { version = "0.14.11", features = ["xdg-shell"] }
 

@@ -545,7 +545,7 @@ fn an_antigravity_plugin_has_its_skills_subagents_hooks_and_servers() {
     }
 }
 
-// spec(PLUGIN): Its `name` is its directory's when its manifest has none, and a hook that sets `enabled` to false is left out, as Antigravity reads them.
+// spec(PLUGIN): Its `name` is its directory's when its manifest has none, and a hook in `hooks.json` that sets `enabled` to false is left out.
 #[test]
 fn an_antigravity_plugin_with_no_name_is_named_after_its_directory() {
     let source = Source::new(&[(ANTIGRAVITY, "{}"), ("skills/a/SKILL.md", &skill("a"))]);
@@ -577,6 +577,7 @@ fn an_antigravity_plugin_whose_name_cant_be_a_folders_is_an_error() {
     assert!(plugin::antigravity_name("x_y.z"));
 }
 
+// spec(PLUGIN): A subagent with no `name` in its front matter is an error that names its file, because Antigravity loads none without one.
 #[test]
 fn a_broken_antigravity_component_is_an_error_that_names_its_file() {
     let broken = |path: &str, text: &str| {

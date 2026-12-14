@@ -344,6 +344,22 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
         }
     }
+    // Each subagent goes directly in `agents/`, which Claude Code reads, and
+    // the only folder Antigravity reads subagents from.
+    let mut files = Vec::new();
+    for agent in plugin.agents.iter().filter(|_| harness != Harness::Codex) {
+        let file = agent.file.rsplit('/').next().unwrap_or(&agent.file);
+        if files.contains(&file) {
+            rendering.warnings.push(format!(
+                "{shown} reads subagents only from the files directly in `agents/`, and the \
+                 plugin `{name}` has two named `{file}`, so `ap` leaves out its subagent `{}`",
+                agent.name
+            ));
+            continue;
+        }
+        files.push(file);
+        (rendering.copied).push((agent.file.clone(), format!("agents/{file}")));
+    }
     match harness {
         Harness::Claude => {
             rendering.removed = CLAUDE_LOCATIONS.to_vec();
@@ -394,22 +410,6 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                     "the plugin `{name}` has a name that can't be the name of a folder, which \
                      Antigravity keeps each plugin in"
                 ));
-            }
-            // Antigravity reads only the subagents directly in `agents/`.
-            let mut files = Vec::new();
-            for agent in &plugin.agents {
-                let file = agent.file.rsplit('/').next().unwrap_or(&agent.file);
-                if files.contains(&file) {
-                    rendering.warnings.push(format!(
-                        "{shown} reads subagents only from the files directly in `agents/`, and \
-                         the plugin `{name}` has two named `{file}`, so `ap` leaves out its \
-                         subagent `{}`",
-                        agent.name
-                    ));
-                    continue;
-                }
-                files.push(file);
-                (rendering.copied).push((agent.file.clone(), format!("agents/{file}")));
             }
             rendering.removed = ANTIGRAVITY_LOCATIONS.to_vec();
             let version = (plugin.version.as_deref())

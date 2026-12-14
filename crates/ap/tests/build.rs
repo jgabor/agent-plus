@@ -7983,6 +7983,350 @@ fn an_agent_plugins_plugin_s_hooks_are_a_warning_for_codex() {
     assert!(message.contains("`hooks/hooks.json`"), "{message}");
 }
 
+const ANTIGRAVITY_PLUGINS: &str = "/home/agent/.gemini/config/plugins";
+
+/// Writes an Antigravity plugin named `name` at `dir`: its manifest, the
+/// skill `lint`, the subagent `reviewer`, and the MCP server `notes` in
+/// `mcp_config.json`, whose command is the script beside it.
+fn antigravity_plugin(dir: &Path, name: &str) {
+    fs::create_dir_all(dir.join(".antigravity-plugin")).unwrap();
+    fs::create_dir_all(dir.join("skills/lint")).unwrap();
+    fs::create_dir_all(dir.join("agents")).unwrap();
+    fs::write(
+        dir.join(".antigravity-plugin/plugin.json"),
+        format!("{{\"name\": \"{name}\", \"version\": \"1.0.0\"}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("skills/lint/SKILL.md"),
+        "---\nname: lint\ndescription: Lints the code.\n---\n\nRun the linter.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("agents/review.md"),
+        "---\nname: reviewer\ndescription: Reviews the code.\n---\n\nReview.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("mcp_config.json"),
+        "{\"mcpServers\": {\"notes\": {\"command\": \"/bin/sh\", \"args\": \
+         [\"${PLUGIN_ROOT}/server.sh\"]}}}\n",
+    )
+    .unwrap();
+    plugin_script(dir);
+}
+
+// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN): In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json` gets the `version` that the plugin's manifest sets, when it is text.
+// spec(PLUGIN): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.
+// spec(PLUGIN): Of two subagents whose files have one name, the second is left out with a build warning that names it.
+// spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
+// spec(PLUGIN): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each of its groups, whatever their matchers.
+// spec(PLUGIN): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
+// spec(PLUGIN): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity loads no hooks from a hooks file that has one.
+// spec(PLUGIN): A hook left with no handlers is left out too.
+// spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers and hooks.
+// spec(PLUGIN): A stdio server's command that names a file in the plugin becomes the file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no variable in a command.
+// spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too.
+// spec(PLUGIN): A plugin's MCP server rendered for Antigravity with a `${VAR}` that Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in a stdio server's `args`, `env`, and `cwd`, produces a build warning that names it, and gets the text as it is.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): `ap build --strict` makes that an error.
+#[test]
+fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
+    let scratch = Scratch::new("plugin-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\n",
+    );
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::write(
+        tools.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\", \"version\": \"2.0.0\"}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(tools.join("agents/review")).unwrap();
+    let agent = |name: &str| format!("---\nname: {name}\ndescription: Does {name}.\n---\n\nGo.\n");
+    fs::write(tools.join("agents/helper.md"), agent("helper")).unwrap();
+    fs::write(tools.join("agents/review/helper.md"), agent("audit")).unwrap();
+    fs::create_dir_all(tools.join("hooks")).unwrap();
+    fs::write(
+        tools.join("hooks/hooks.json"),
+        r#"{"hooks": {
+            "SessionStart": [
+                {"matcher": "startup", "hooks": [
+                    {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/start.sh"}]},
+                {"matcher": "resume", "hooks": [
+                    {"type": "command", "command": "echo ${CLAUDE_PLUGIN_DATA}"}]}],
+            "PreToolUse": [
+                {"matcher": "run_command", "hooks": [
+                    {"type": "http", "url": "https://example.com/hook"},
+                    {"type": "command", "command": "./check.sh"}]},
+                {"matcher": "view_file", "hooks": [{"type": "prompt", "prompt": "Check."}]}],
+            "Notification": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        tools.join(".mcp.json"),
+        r#"{"mcpServers": {
+            "notes": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh",
+                "args": ["--db=${CLAUDE_PLUGIN_DATA}/db"], "env": {"KEY": "${KEY}"}},
+            "events": {"type": "sse", "url": "https://example.com/sse"}}}"#,
+    )
+    .unwrap();
+    let portable = dir.join("portable");
+    agent_plugin(&portable, "portable");
+    fs::rename(portable.join("skills/lint"), portable.join("skills/fmt")).unwrap();
+    let skill = "---\nname: fmt\ndescription: Formats the code.\n---\n\nFormat.\n";
+    fs::write(portable.join("skills/fmt/SKILL.md"), skill).unwrap();
+
+    let warnings = [
+        "Antigravity expands no `${KEY}` where the plugin `tools`'s MCP server `notes` has it, \
+         so the server gets it as it is",
+        "Antigravity has no `sse` transport, so `ap` leaves out the plugin `tools`'s MCP server \
+         `events`",
+        "Antigravity has no commands, so `ap` leaves out the plugin `tools`'s command `hello`",
+        "Antigravity reads subagents only from the files directly in `agents/`, and the plugin \
+         `tools` has two named `helper.md`, so `ap` leaves out its subagent `review:audit`",
+        "Antigravity has no `http` hooks, so `ap` leaves out the plugin `tools`'s `http` hooks \
+         on `PreToolUse`",
+        "Antigravity has no `prompt` hooks, so `ap` leaves out the plugin `tools`'s `prompt` \
+         hooks on `PreToolUse`",
+        "Antigravity never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks \
+         on it",
+    ];
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), warnings.len(), "{message}");
+    for (line, warning) in lines.iter().zip(warnings) {
+        assert_eq!(*line, format!("Agentfile:3: {warning}"), "{message}");
+    }
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected: String = (warnings.iter())
+        .map(|warning| format!("Agentfile:3: warning: {warning}\n"))
+        .collect();
+    assert_eq!(stderr(&output), expected);
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    // The files Antigravity doesn't read stay, so a script any of them
+    // names is there.
+    assert_eq!(
+        paths,
+        [
+            ".antigravity-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "agents/helper.md",
+            "commands/hello.md",
+            "hooks.json",
+            "hooks/hooks.json",
+            "mcp_config.json",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    assert_eq!(file_text(&found, "agents/helper.md"), agent("helper"));
+    assert_eq!(
+        file_text(&found, ".antigravity-plugin/plugin.json"),
+        "{\n  \"name\": \"tools\",\n  \"version\": \"2.0.0\"\n}\n"
+    );
+    assert_eq!(
+        file_text(&found, "hooks.json"),
+        "{\n  \"tools\": {\n    \"SessionStart\": [{\"type\": \"command\", \"command\": \
+         \"${PLUGIN_ROOT}/start.sh\"}, {\"type\": \"command\", \"command\": \
+         \"echo ${PLUGIN_DATA}\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
+         \"hooks\": [{\"type\": \"command\", \"command\": \"./check.sh\"}]}]\n  }\n}\n"
+    );
+    let mcp = file_text(&found, "mcp_config.json");
+    let server = extensions::json::parse(&mcp).unwrap();
+    let server = server.get("mcpServers").unwrap();
+    assert!(server.get("events").is_none(), "{mcp}");
+    let notes = server.get("notes").unwrap();
+    assert_eq!(
+        extensions::json::text(notes, extensions::json::Layout::Compact),
+        "{\"command\":\"/home/agent/.gemini/config/plugins/tools/server.sh\",\
+         \"args\":[\"--db=${PLUGIN_DATA}/db\"],\"env\":{\"KEY\":\"${KEY}\"}}"
+    );
+
+    // An Agent Plugins plugin keeps its root `plugin.json`, and its server
+    // starts in the plugin.
+    let at = format!("{ANTIGRAVITY_PLUGINS}/portable");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./portable", &at);
+    assert!(found.contains_key("plugin.json"), "{found:?}");
+    assert_eq!(
+        file_text(&found, ".antigravity-plugin/plugin.json"),
+        "{\n  \"name\": \"portable\"\n}\n"
+    );
+    let mcp = file_text(&found, "mcp_config.json");
+    let server = extensions::json::parse(&mcp).unwrap();
+    let notes = server
+        .get("mcpServers")
+        .and_then(|it| it.get("notes"))
+        .unwrap();
+    assert_eq!(
+        extensions::json::text(notes, extensions::json::Layout::Compact),
+        "{\"command\":\"/home/agent/.gemini/config/plugins/portable/server.sh\",\
+         \"cwd\":\"${PLUGIN_ROOT}\"}"
+    );
+}
+
+// spec(PLUGIN): An Antigravity plugin's skills come from `skills/` and the folders that its manifest's `skills` names, its subagents from the Markdown files directly in `agents/`, its hooks from `hooks.json`, and its MCP servers from `mcp_config.json`.
+// spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
+#[test]
+fn an_antigravity_plugin_is_installed_as_it_is_under_antigravity() {
+    let scratch = Scratch::new("plugin-own-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let tools = dir.join("tools");
+    antigravity_plugin(&tools, "tools");
+    fs::create_dir_all(tools.join("rules")).unwrap();
+    fs::write(tools.join("rules/AGENTS.md"), "Be brief.\n").unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".antigravity-plugin/plugin.json",
+            "agents/review.md",
+            "mcp_config.json",
+            "rules/AGENTS.md",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    assert_eq!(
+        file_text(&found, ".antigravity-plugin/plugin.json"),
+        "{\"name\": \"tools\", \"version\": \"1.0.0\"}\n"
+    );
+
+    // Antigravity would read the hooks in `evil/hooks.json`, or a skill or
+    // a subagent, through a symlink.
+    fs::create_dir_all(tools.join("evil")).unwrap();
+    fs::write(tools.join("evil/hooks.json"), "{}\n").unwrap();
+    for (target, link) in [
+        ("evil/hooks.json", "hooks.json"),
+        ("../evil", "skills/more"),
+        ("../evil", "rules/more"),
+    ] {
+        let link = tools.join(link);
+        symlink(target, &link).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = stderr(&output);
+        assert_eq!(message.lines().count(), 1, "{message}");
+        let named = format!("{}: ", link.display());
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        assert!(message.contains(&named), "{message}");
+        fs::remove_file(&link).unwrap();
+    }
+
+    // Claude Code has no place for its rules.
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: `ap` leaves out the plugin `tools`'s rules in `rules`, because \
+         `ap` renders none for Claude Code\n"
+    );
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    assert!(found.contains_key("agents/review.md"), "{found:?}");
+    assert!(found.contains_key(".mcp.json"), "{found:?}");
+}
+
+// spec(PLUGIN): Under `AGENT antigravity`, a plugin's MCP server may share its name with one from another plugin or from `MCP`, because Antigravity shows it as `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
+// spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+#[test]
+fn antigravity_shows_a_plugin_s_server_after_its_plugin() {
+    let scratch = Scratch::new("plugin-antigravity-servers");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./more\nMCP ./servers\n",
+    );
+    let tools = dir.join("tools");
+    antigravity_plugin(&tools, "tools");
+    fs::write(
+        tools.join("mcp_config.json"),
+        "{\"mcpServers\": {\"notes\": {\"command\": \"x\"}, \"ap\": {\"command\": \"y\"}}}\n",
+    )
+    .unwrap();
+    let more = dir.join("more");
+    antigravity_plugin(&more, "more");
+    fs::remove_dir_all(more.join("agents")).unwrap();
+    fs::remove_dir_all(more.join("skills")).unwrap();
+    let servers = |names: &[&str]| {
+        let servers: Vec<String> = (names.iter())
+            .map(|name| format!("{name:?}: {{\"command\": \"./server.sh\"}}"))
+            .collect();
+        format!("{{\"mcpServers\": {{{}}}}}", servers.join(", "))
+    };
+    mcp_source(&dir.join("servers"), ".mcp.json", &servers(&["notes"]));
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{ANTIGRAVITY_PLUGINS}/tools"),
+    );
+    assert!(file_text(&found, "mcp_config.json").contains("\"ap\""));
+
+    // A server from `MCP` that Antigravity shows by the name of a plugin's
+    // is an error.
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        &servers(&["tools_notes"]),
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:5: an MCP server named `tools_notes` comes from line 3 too\n"
+    );
+}
+
+// spec(PLUGIN): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
+#[test]
+fn a_plugin_whose_name_cant_be_a_folder_s_fails_under_antigravity() {
+    let scratch = Scratch::new("plugin-antigravity-name");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    claude_plugin(&dir.join("tools"), Some(".."));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    scratch.write_agentfile(
+        &dir,
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(
+        message.ends_with(
+            "the plugin `..` has a name that can't be the name of a folder, which Antigravity \
+             keeps each plugin in\n"
+        ),
+        "{message}"
+    );
+}
+
 // spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.
 #[test]
 fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {

@@ -1850,8 +1850,6 @@ fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
 }
 
 // spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
-// spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
-// spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers and hooks.
 #[test]
 fn the_antigravity_adapter_translates_a_plugin_written_for_claude_code() {
     use agentfile::Harness::{Antigravity, Claude};

@@ -1822,10 +1822,11 @@ is a PR of its own.
   for. A gate that runs out of time fails. The job has a longer limit, for the
   steps before the gate, and a job that reaches it files no issue.
 - When the gate fails there, a second job files one open issue titled
-  `` The gate fails on a GitHub runner at `main` ``, with the commit and a link
-  to the run. While that issue is open, a later failure adds nothing. That job
-  runs no code from the repository, and it is the only one whose token can
-  write.
+  `` The gate fails on a GitHub runner at `main` ``, with the commit, a link to
+  the run, and the gate's `fail` lines when it printed any. While that issue is
+  open, a later failure edits its body to show the newest failure and posts no
+  comment. That job runs no code from the repository, and it is the only one
+  whose token can write.
 
 ### Mac check
 

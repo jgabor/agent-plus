@@ -41,9 +41,27 @@ pub const BINARY: &str = "agy";
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.gemini/AGENTS.md";
-/// Antigravity's configuration directory, which holds [`INSTRUCTIONS`],
-/// [`SETTINGS`], [`SKILLS`], [`MCP_CONFIG`], [`PLUGINS`], and [`SESSIONS`].
-pub const CONFIG_DIR: &str = "/home/agent/.gemini";
+/// Where Antigravity stores CLI state, settings, conversations, and its
+/// unified OAuth token files.
+pub const CLI_DIR: &str = "/home/agent/.gemini/antigravity-cli";
+/// The names in [`CLI_DIR`] that `AUTH login` keeps, from SPEC.md's `PERSIST`
+/// table.
+pub const CLI_CREDENTIALS: &[&str] = &[
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
+];
+/// Antigravity's XDG configuration directory, where Google sign-in writes
+/// [`CONFIG_CREDENTIALS`].
+pub const USER_CONFIG_DIR: &str = "/home/agent/.config/antigravity";
+/// The names in [`USER_CONFIG_DIR`] that `AUTH login` keeps, from SPEC.md's
+/// `PERSIST` table.
+pub const CONFIG_CREDENTIALS: &[&str] = &["credential-user-scope"];
+/// Each directory where Google sign-in writes, and the names in it that
+/// `AUTH login` keeps.
+pub const SIGN_IN_DIRECTORIES: &[(&str, &[&str])] = &[
+    (CLI_DIR, CLI_CREDENTIALS),
+    (USER_CONFIG_DIR, CONFIG_CREDENTIALS),
+];
 /// The user settings, where Antigravity 1.5.30 reads `modelProvider`,
 /// `onboardingComplete`, and `trustedWorkspaces`.
 pub const SETTINGS: &str = "/home/agent/.gemini/antigravity-cli/settings.json";
@@ -85,8 +103,37 @@ pub const KEY_HOSTS: &[&str] = &["generativelanguage.googleapis.com"];
 /// `X-Goog-Api-Key`, in addition to `Authorization` and `X-Api-Key`.
 pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key", "X-Goog-Api-Key"];
 
-/// The hosts Antigravity connects to for its model.
-pub const HOSTS: &[&str] = &["generativelanguage.googleapis.com"];
+/// The hosts Antigravity connects to for its model API and Google sign-in.
+/// `generativelanguage.googleapis.com` serves the Gemini API key path;
+/// `oauth2.googleapis.com` and `www.googleapis.com` handle Google OAuth token
+/// exchange and userinfo; `aicode.googleapis.com`,
+/// `businessaicode.googleapis.com`, and `daily-cloudcode-pa.googleapis.com`
+/// serve Google-account sign-in and model requests. Telemetry
+/// (`play.googleapis.com`), plugin marketplace manifests (`www.gstatic.com`),
+/// and profile avatars (`lh3.googleusercontent.com`) are left out so a closed
+/// network denies them.
+pub const HOSTS: &[&str] = &[
+    "aicode.googleapis.com",
+    "businessaicode.googleapis.com",
+    "daily-cloudcode-pa.googleapis.com",
+    "generativelanguage.googleapis.com",
+    "oauth2.googleapis.com",
+    "www.googleapis.com",
+];
+
+/// The 16-byte header at the start of every SQLite 3 database file.
+const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
+
+/// The ID of the Antigravity conversation in the file named `name` in
+/// [`SESSIONS`], whose first bytes are `head`. Antigravity stores each
+/// conversation as `<uuid>.db`, a WAL-mode SQLite 3 database.
+pub fn session(name: &[u8], head: &[u8]) -> Option<String> {
+    let id = name.strip_suffix(b".db").filter(|id| super::uuid(id))?;
+    if !head.starts_with(SQLITE_HEADER) {
+        return None;
+    }
+    std::str::from_utf8(id).ok().map(str::to_owned)
+}
 
 /// The variables every run of Antigravity gets: [`DISABLE_AUTO_UPDATE`].
 pub fn environment() -> Vec<(String, String)> {

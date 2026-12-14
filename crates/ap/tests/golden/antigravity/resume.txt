@@ -1,1 +1,9 @@
-resume: ["--continue"]
+0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13.db: 0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13
+1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24.db: 1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24
+1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24.db-wal: none
+1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24.db-shm: none
+2d7e5c74-ab60-4e63-9f30-8b2c4d9ebf35.db: none
+notes.db: none
+nested/3e8f6d85-bc71-4f74-a041-9c3d5eafc046.db: 3e8f6d85-bc71-4f74-a041-9c3d5eafc046
+latest in /home/agent/project: 1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24
+resume: ["--resume", "1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24"]

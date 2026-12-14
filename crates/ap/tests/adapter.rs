@@ -1094,6 +1094,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     for (dir, harness) in [
         ("claude", agentfile::Harness::Claude),
         ("codex", agentfile::Harness::Codex),
+        ("antigravity", agentfile::Harness::Antigravity),
     ] {
         let login = persisted_start(harness, true, false, false);
         golden_in(dir, "login.txt", login.as_bytes());
@@ -1114,7 +1115,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     }
 }
 
-// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` |
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
@@ -1123,6 +1124,7 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
     for (dir, harness) in [
         ("claude", agentfile::Harness::Claude),
         ("codex", agentfile::Harness::Codex),
+        ("antigravity", agentfile::Harness::Antigravity),
     ] {
         let home = persisted_start(harness, false, false, true);
         golden_in(dir, "home.txt", home.as_bytes());
@@ -1190,29 +1192,57 @@ fn auth_appears_once_and_auth_key_works_under_either_harness() {
 }
 
 // spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
+// spec(AUTH): Under Antigravity, `AUTH login` keeps Antigravity's three credential files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`, without keeping `settings.json` unless `PERSIST home` is set (see [PERSIST](#persist)).
 #[test]
 fn auth_login_keeps_the_sign_in_under_either_harness() {
-    // Each harness's directory and credential file, from SPEC.md's
+    // Each harness's directories and credential files, from SPEC.md's
     // `PERSIST` table.
-    for (agent, directory, credentials) in [
-        ("claude", "/home/agent/.claude", ".credentials.json"),
-        ("codex", "/home/agent/.codex", "auth.json"),
-    ] {
+    type SignInDir<'a> = (&'a str, &'a [&'a str]);
+    let cases: [(&str, &[SignInDir<'_>]); 3] = [
+        ("claude", &[("/home/agent/.claude", &[".credentials.json"])]),
+        ("codex", &[("/home/agent/.codex", &["auth.json"])]),
+        (
+            "antigravity",
+            &[
+                (
+                    "/home/agent/.gemini/antigravity-cli",
+                    &[
+                        "antigravity-oauth-token-unified",
+                        "antigravity-oauth-token-unified-session",
+                    ],
+                ),
+                (
+                    "/home/agent/.config/antigravity",
+                    &["credential-user-scope"],
+                ),
+            ],
+        ),
+    ];
+    for (agent, expected) in cases {
         let source = format!("AGENT {agent}\nOS minimal\nAUTH login\n");
         let instructions = agentfile::parse_for(&source, ap::adapter::reserved).unwrap();
         let settings = agentfile::Settings::read(&instructions).unwrap();
         let auth = agentfile::Secrets::read(&instructions).unwrap().auth;
         assert_eq!(auth, Some(Auth::Login), "{agent}");
         let (kept, _) = ap::adapter::persisted(settings.agent.harness, true, false, false);
-        let [kept] = &kept[..] else {
-            panic!("{agent}: {kept:?}")
-        };
-        assert_eq!(kept.path, directory, "{agent}");
-        let ap::adapter::Keeps::SignIn(names) = &kept.keeps else {
-            panic!("{agent}: {kept:?}")
-        };
-        assert!(names.contains(&credentials), "{agent}: {names:?}");
+        assert_eq!(kept.len(), expected.len(), "{agent}: {kept:?}");
+        for (kept, (directory, credentials)) in kept.iter().zip(expected) {
+            assert_eq!(kept.path, *directory, "{agent}");
+            let ap::adapter::Keeps::SignIn(names) = &kept.keeps else {
+                panic!("{agent}: {kept:?}")
+            };
+            for credential in *credentials {
+                assert!(names.contains(credential), "{agent}: {names:?}");
+            }
+            if agent == "antigravity" {
+                assert!(!names.contains(&"settings.json"), "{agent}: {names:?}");
+            }
+        }
     }
+    let files = ap::adapter::run_files(agentfile::Harness::Antigravity, "/home/agent", None, true);
+    assert!(files.written.is_empty(), "{files:?}");
+    assert_eq!(files.absent.len(), 1, "{files:?}");
+    assert_eq!(files.absent[0].0, antigravity::SETTINGS);
 }
 
 // spec(AUTH): The adapter never turns off a sign-in method the harness offers.
@@ -1611,9 +1641,10 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
 
 // spec(NETWORK): | `https://api.anthropic.com/v1/messages` | allow | harness host |
 // spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
+// spec(NETWORK): Under Antigravity, the harness hosts are `aicode.googleapis.com`, `businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and `www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace manifests (`www.gstatic.com`), and profile avatars (`lh3.googleusercontent.com`) get no harness host.
 #[test]
 fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
-    use agentfile::Harness::{Claude, Codex};
+    use agentfile::Harness::{Antigravity, Claude, Codex};
     let anthropic = "https://api.anthropic.com/v1/messages";
     let openai = "https://api.openai.com/v1/responses";
     assert_eq!(worked_example(Claude, anthropic), "allow by harness host");
@@ -1621,6 +1652,38 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
     // Under `AGENT codex`, the hosts trade places.
     assert_eq!(worked_example(Codex, openai), "allow by harness host");
     assert_eq!(worked_example(Codex, anthropic), "deny by default");
+    // Under `AGENT antigravity`, the model and Google sign-in hosts stay allowed,
+    // while telemetry, marketplace manifests, avatars, and other harnesses' hosts
+    // are denied by default.
+    for host in [
+        "aicode.googleapis.com",
+        "businessaicode.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com",
+    ] {
+        let url = format!("https://{host}/v1");
+        assert_eq!(
+            worked_example(Antigravity, &url),
+            "allow by harness host",
+            "{host}"
+        );
+    }
+    for host in [
+        "play.googleapis.com",
+        "www.gstatic.com",
+        "lh3.googleusercontent.com",
+        "api.anthropic.com",
+        "api.openai.com",
+    ] {
+        let url = format!("https://{host}/v1");
+        assert_eq!(
+            worked_example(Antigravity, &url),
+            "deny by default",
+            "{host}"
+        );
+    }
 }
 
 /// What a `SKILL ./review` layer holds for `harness`, as one line for each
@@ -2360,7 +2423,18 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
                 ),
             ]
         }
-        agentfile::Harness::Antigravity => Vec::new(),
+        agentfile::Harness::Antigravity => {
+            let sqlite = "SQLite format 3\0placeholder".to_owned();
+            vec![
+                (format!("{a}.db"), sqlite.clone()),
+                (format!("{b}.db"), sqlite.clone()),
+                (format!("{b}.db-wal"), "\0".repeat(64)),
+                (format!("{b}.db-shm"), "shm bytes".to_owned()),
+                (format!("{c}.db"), "not sqlite".to_owned()),
+                ("notes.db".to_owned(), sqlite.clone()),
+                (format!("nested/{d}.db"), sqlite),
+            ]
+        }
     }
 }
 
@@ -2402,6 +2476,8 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
 }
 
 // spec(PERSIST): Under Claude Code and Codex, the latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
+// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
+// spec(PERSIST): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
@@ -2413,6 +2489,84 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         "codex",
         "resume.txt",
         resume_start(agentfile::Harness::Codex, "codex").as_bytes(),
+    );
+    golden_in(
+        "antigravity",
+        "resume.txt",
+        resume_start(agentfile::Harness::Antigravity, "antigravity").as_bytes(),
+    );
+    // An interrupted Antigravity turn can update only `<id>.db-wal`, so its
+    // mtime counts for `<id>.db` when it is a regular file (never a symlink).
+    let agy_wal = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/antigravity-wal");
+    let _ = fs::remove_dir_all(&agy_wal);
+    fs::create_dir_all(&agy_wal).unwrap();
+    let started = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let set_mtime = |path: &Path, secs: u64| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(started + std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    let older = agy_wal.join(format!("{}.db", IDS[0]));
+    let newer = agy_wal.join(format!("{}.db", IDS[1]));
+    fs::write(&older, b"SQLite format 3\0").unwrap();
+    fs::write(&newer, b"SQLite format 3\0").unwrap();
+    set_mtime(&older, 10);
+    set_mtime(&newer, 20);
+    assert_eq!(
+        ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
+            .unwrap()
+            .as_deref(),
+        Some(IDS[1])
+    );
+    // A write-ahead log holds a 32-byte header, then a frame per change.
+    let frames = [0u8; 64];
+    let older_wal = agy_wal.join(format!("{}.db-wal", IDS[0]));
+    fs::write(&older_wal, frames).unwrap();
+    set_mtime(&older_wal, 30);
+    assert_eq!(
+        ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
+            .unwrap()
+            .as_deref(),
+        Some(IDS[0])
+    );
+    // A symlink `-wal` isn't followed.
+    fs::remove_file(&older_wal).unwrap();
+    let target = agy_wal.join("target");
+    fs::write(&target, frames).unwrap();
+    set_mtime(&target, 40);
+    std::os::unix::fs::symlink(&target, &older_wal).unwrap();
+    assert_eq!(
+        ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
+            .unwrap()
+            .as_deref(),
+        Some(IDS[1])
+    );
+    // Antigravity opens every conversation's `-wal` when it starts, so an
+    // empty one, or one with only its header, changed later holds no change.
+    for empty in [&[][..], &frames[..32]] {
+        fs::remove_file(&older_wal).unwrap();
+        fs::write(&older_wal, empty).unwrap();
+        set_mtime(&older_wal, 50);
+        assert_eq!(
+            ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
+                .unwrap()
+                .as_deref(),
+            Some(IDS[1])
+        );
+    }
+    // Two `WORKDIR`s in the same Antigravity history see the same latest session.
+    assert_eq!(
+        ap::adapter::latest_session(
+            agentfile::Harness::Antigravity,
+            &agy_wal,
+            "/home/agent/project/sub"
+        )
+        .unwrap()
+        .as_deref(),
+        Some(IDS[1])
     );
     // Claude Code writes `-` for each UTF-16 unit of a character that isn't
     // an ASCII letter or digit, and shortens a long name with a hash, which
@@ -2433,18 +2587,24 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     assert_eq!(latest.as_deref(), Some(IDS[0]));
     // A history that is missing has no session, and nor does one whose
     // files are all in other directories.
-    for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
+    for harness in [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::Antigravity,
+    ] {
         let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/missing");
         assert_eq!(
             ap::adapter::latest_session(harness, &missing, RESUMED_IN).unwrap(),
             None
         );
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/claude");
-        let elsewhere = "/home/agent/elsewhere";
-        assert_eq!(
-            ap::adapter::latest_session(harness, &root, elsewhere).unwrap(),
-            None
-        );
+        if harness != agentfile::Harness::Antigravity {
+            let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/claude");
+            let elsewhere = "/home/agent/elsewhere";
+            assert_eq!(
+                ap::adapter::latest_session(harness, &root, elsewhere).unwrap(),
+                None
+            );
+        }
     }
 }
 
@@ -2666,7 +2826,7 @@ fn antigravity_settings_preset_onboarding_workspace_trust_and_model_provider() {
 }
 
 #[test]
-fn antigravity_interactive_and_resumed_start_match_golden() {
+fn antigravity_interactive_start_matches_golden() {
     let interactive = format!(
         "binary: {}\ninteractive: {:?}\nheadless: {:?}\nsession: {:?}\nenv: {:?}\n",
         antigravity::BINARY,
@@ -2676,14 +2836,6 @@ fn antigravity_interactive_and_resumed_start_match_golden() {
         antigravity::environment(),
     );
     golden_in("antigravity", "interactive.txt", interactive.as_bytes());
-    let resume = format!(
-        "resume: {:?}\n",
-        ap::adapter::resume(
-            agentfile::Harness::Antigravity,
-            "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13"
-        )
-    );
-    golden_in("antigravity", "resume.txt", resume.as_bytes());
 }
 
 // spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.

@@ -3042,6 +3042,11 @@ too, so `AUTH login` keeps that history (see [PERSIST](#persist)). You
 choose the provider to sign in to inside OpenCode, and `ap` never learns
 it.
 
+Under Antigravity, `AUTH login` keeps Antigravity's three credential
+files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`,
+without keeping `settings.json` unless `PERSIST home` is set (see
+[PERSIST](#persist)).
+
 **`AUTH key`** uses the harness's API key. On your host, `ap` reads
 `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and
 `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
@@ -3440,25 +3445,27 @@ Runs are ephemeral. `PERSIST` names the state that survives between runs.
 PERSIST sessions
 ```
 
-| Name | Keeps | Claude Code | Codex | OpenCode |
-|---|---|---|---|---|
-| `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.local/share/opencode/opencode.db` |
-| `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` |
+| Name | Keeps | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+| `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
 
 <!-- waived: vendor -->
 Each harness keeps its sign-in, its first-launch state, and its conversation
 history in its own files. <!-- waived: vendor -->It replaces some by rename,
 writing a new copy and moving it over the old one, and writes others in place.
 
-| State | Kept by | Claude Code | Codex | OpenCode |
-|---|---|---|---|---|
-| Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. OpenCode asks nothing at its first launch |
-| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in |
+| State | Kept by | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
+| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
+| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 
 - For Claude Code and Codex, the adapter maps each name to that harness's
   own files, so a `PERSIST` line still works after you change `AGENT` from
   one to the other.
+- The Antigravity adapter maps each name to Antigravity's own files too, and
+  keeps one history per host directory, as Claude Code and Codex do.
 - The OpenCode adapter maps each name to OpenCode's own files too. Under
   OpenCode, `PERSIST sessions` or `PERSIST home` without `AUTH login` is a
   build error, and the error says to add `AUTH login`. One database holds
@@ -3529,6 +3536,10 @@ writing a new copy and moving it over the old one, and writes others in place.
   index don't carry over to later runs.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
+- Under Antigravity, only one run of the agent can be active in a session
+  history at a time, because Antigravity opens the SQLite databases in
+  `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which
+  can't be shared between VMs; a second run in the same history fails.
 - With `PERSIST home`, only one run of the agent can be active at a time. A
   second run fails, and the error names the active one. Under OpenCode,
   that is so with `AUTH login` too, because OpenCode's database keeps a
@@ -3560,6 +3571,11 @@ writing a new copy and moving it over the old one, and writes others in place.
 - Under OpenCode, the latest session is the one that OpenCode's own session
   list shows first for that directory, which is the session that OpenCode
   updated last.
+- Under Antigravity, the latest session is the `<id>.db` SQLite database in
+  that history that changed last, counting its `-wal` file when it holds a
+  change. `ap` reads no conversation's directory, so `ap run --resume`
+  resumes the latest conversation in that history, whatever directory in it
+  the conversation ran in, and passes `--resume <id>` to `agy`.
 
 ### PERMISSIONS
 
@@ -3784,6 +3800,13 @@ provider, not their hosts.
   names the hosts the new provider adds, as a change of harness does.
 - OpenCode's other calls, such as to `models.opencode.ai` for its catalog
   of models, get no harness host, and a turn works without them.
+
+Under Antigravity, the harness hosts are `aicode.googleapis.com`,
+`businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`,
+`generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and
+`www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace
+manifests (`www.gstatic.com`), and profile avatars
+(`lh3.googleusercontent.com`) get no harness host.
 
 **Your host.** Services on your host's loopback interface are reachable
 only as `host.ap.internal`, and only when a `+` rule names it. The proxy

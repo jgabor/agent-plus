@@ -1967,6 +1967,12 @@ fn keep_pending(
     let mut made = false;
     let mut roots = Vec::new();
     let mut run_states = RunStates(Vec::new());
+    let names_shares = shares
+        .iter()
+        .filter(|opened| matches!(opened.mode, share::Mode::Names(_)))
+        .count();
+    let mut run_dir: Option<PathBuf> = None;
+    let mut names_slot = 0usize;
     for opened in shares {
         let mode = match opened.mode {
             share::Mode::ReadOnly => share::Mode::ReadOnly,
@@ -1974,9 +1980,27 @@ fn keep_pending(
             share::Mode::State => share::Mode::State,
             share::Mode::Names(names) => {
                 let beside = fail("can't keep the run's files beside the agent's state");
-                let dir = ap::store::run_state(root, agent, run).map_err(&beside)?;
+                let base = match &run_dir {
+                    Some(dir) => dir.clone(),
+                    None => {
+                        let dir = ap::store::run_state(root, agent, run).map_err(&beside)?;
+                        run_states.0.push(dir.clone());
+                        run_dir = Some(dir.clone());
+                        dir
+                    }
+                };
+                let dir = if names_shares > 1 {
+                    let sub = base.join(names_slot.to_string());
+                    names_slot += 1;
+                    DirBuilder::new()
+                        .mode(0o700)
+                        .create(&sub)
+                        .map_err(&beside)?;
+                    sub
+                } else {
+                    base
+                };
                 let directory = File::open(&dir);
-                run_states.0.push(dir);
                 let (names, ()) = names.into_parts();
                 let names = share::Names::new(names, directory.map_err(&beside)?);
                 share::Mode::Names(names.map_err(&beside)?)
@@ -2569,6 +2593,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // The sign-in, the history, and the home aren't part of the harness's
     // workspace.
     let (persisted, variables) = ap::adapter::persisted(harness, login, sessions, keeps_home);
+    let sign_in_shares = persisted
+        .iter()
+        .filter(|kept| matches!(kept.keeps, Keeps::SignIn(_)))
+        .count();
     let mut history = None;
     let mut kept_home = None;
     for kept in persisted {
@@ -2580,7 +2608,20 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                     (names.iter()).map(|name| CString::new(*name).map_err(io::Error::other));
                 let names = names.collect::<io::Result<_>>();
                 let mode = names.and_then(|names| share::Names::new(names, ()));
-                let host = ap::store::login(&root, &name, harness);
+                let mut host = ap::store::login(&root, &name, harness);
+                if sign_in_shares > 1 {
+                    let sub = kept
+                        .path
+                        .strip_prefix("/home/agent/")
+                        .unwrap_or(kept.path)
+                        .trim_start_matches(['/', '.'])
+                        .replace('/', "-");
+                    host = host.and_then(|dir| {
+                        let sub = dir.join(sub);
+                        DirBuilder::new().recursive(true).mode(0o700).create(&sub)?;
+                        Ok(sub)
+                    });
+                }
                 ("sign-in", host, mode.map(share::Mode::Names))
             }
             Keeps::Sessions => {
@@ -2678,14 +2719,22 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
         opened.rules = rules;
     }
+    let exclusive_sessions = ap::adapter::exclusive_sessions(harness);
     let held = |error: io::Error| fail(format!("can't hold the agent's sessions: {error}"));
     let active = (history.as_deref())
-        .map(|history| hold_state(history, args.resume))
+        .map(|history| hold_state(history, args.resume || exclusive_sessions))
         .transpose()
         .map_err(held)?;
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
-    // working directory, which no other run is active in.
+    // working directory, which no other run is active in. Under Antigravity,
+    // only one run can be active in a session history at a time.
     let resumed = match (args.resume, &history, &active) {
+        (false, _, Some(None)) => {
+            return Err(fail(format!(
+                "another run of agent {name} is active in {directory}, and only one run of an \
+                 Antigravity agent can use a session history at a time"
+            )));
+        }
         (false, _, _) => None,
         (true, _, Some(None)) => {
             return Err(fail(format!(
@@ -2709,7 +2758,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         history: active.flatten(),
         home: kept_home,
     };
-    if let Some(history) = &active.history {
+    if let Some(history) = &active.history
+        && !exclusive_sessions
+    {
         // Other runs in the directory can start from here.
         history.lock_shared().map_err(held)?;
     }
@@ -4759,7 +4810,8 @@ mod tests {
                 "auto",
                 "--settings",
                 "/etc/antigravity-settings.json",
-                "--continue",
+                "--resume",
+                "id",
                 "--",
             ]
         );
@@ -4783,7 +4835,8 @@ mod tests {
                 "--sandbox",
                 "--settings",
                 "/etc/antigravity-settings.json",
-                "--continue",
+                "--resume",
+                "id",
                 "-p",
             ]
         );

@@ -4025,8 +4025,8 @@ fn kept(path: &str, text: &str) -> (String, String) {
 }
 
 // spec(PERSIST): Runs are ephemeral.
-// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.local/share/opencode/opencode.db` |
-// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in |
+// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 // spec(PERSIST): It survives rebuilds.
 // spec(PERSIST): A run whose working directory isn't a share uses one history for the agent.
 // spec(PERSIST): Persisted state is readable by everything in the guest.
@@ -4180,8 +4180,8 @@ fn concurrent_runs_share_the_sessions_and_their_locks() {
     assert_eq!(freed.status.code(), Some(STATUS), "{freed:?}");
 }
 
-// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.local/share/opencode/opencode.db` |
-// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | The same database as the sign-in |
+// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 // spec(PERSIST): For Claude Code and Codex, the adapter maps each name to that harness's own files, so a `PERSIST` line still works after you change `AGENT` from one to the other.
 // spec(PERSIST): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
 // spec(PERSIST): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
@@ -4453,8 +4453,8 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
 // spec(AUTH): With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
 // spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL](#model)).
-// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST): With `AUTH login`, Claude Code writes these files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
 // spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
@@ -4720,8 +4720,8 @@ fn approving(state: &str, keys: &[&str]) -> String {
     approved
 }
 
-// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 #[test]
 fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
     let scratch = scratch("login-codex");
@@ -4853,8 +4853,8 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
     assert_eq!(session_holding(report, "first"), held, "{report}");
 }
 
-// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST): Only `PERSIST home` keeps the rest of what a harness writes, such as the prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`) and Claude Code's file snapshots for rewinding.
 // spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
@@ -5086,4 +5086,340 @@ fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory(
     let (status, _, said) = run_signed(&scratch, "both", "signed-in");
     assert_eq!(status, Some(STATUS), "{said}");
     assert_eq!(said, "signed in as before the home\n");
+}
+
+/// An Antigravity Agentfile using the fake harness, with `more` appended.
+fn fake_antigravity(more: &str) -> String {
+    format!(
+        "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}"
+    )
+}
+
+// spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
+// spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
+// spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
+// spec(AUTH): Under Antigravity, `AUTH login` keeps Antigravity's three credential files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`, without keeping `settings.json` unless `PERSIST home` is set (see [PERSIST](#persist)).
+// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
+#[test]
+fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
+    let scratch = scratch("login-antigravity");
+    scratch.build(
+        "signed",
+        &fake_antigravity("AUTH login\nSYSTEM Be careful.\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+
+    // Start an active run so we can write raw non-JSON credential bytes and
+    // verify that concurrent runs share them while ephemeral files vanish.
+    let (mut run, name, _) = start_reporting(&scratch, "signed", &[]);
+    assert_eq!(run_states(&scratch, "signed"), std::slice::from_ref(&name));
+    let initial_settings = scratch.exec(
+        &name,
+        &["cat", "/home/agent/.gemini/antigravity-cli/settings.json"],
+        b"",
+    );
+    assert_eq!(
+        initial_settings.status.code(),
+        Some(0),
+        "{initial_settings:?}"
+    );
+    let settings_text = String::from_utf8_lossy(&initial_settings.stdout);
+    assert!(
+        settings_text.contains("\"onboardingComplete\": true")
+            && settings_text.contains("\"/home/agent\""),
+        "{settings_text}"
+    );
+
+    let write_creds = "\
+        printf 'not json unified\\000bytes' > /home/agent/.gemini/antigravity-cli/antigravity-oauth-token-unified && \
+        printf 'not json session\\000bytes' > /home/agent/.gemini/antigravity-cli/antigravity-oauth-token-unified-session && \
+        printf 'not json scope\\000bytes' > /home/agent/.config/antigravity/credential-user-scope && \
+        printf 'ephemeral-log' > /home/agent/.gemini/antigravity-cli/cli.log && \
+        printf 'ephemeral-other' > /home/agent/.config/antigravity/other.txt && \
+        printf '{\"colorScheme\":\"dark\"}' > /home/agent/.gemini/antigravity-cli/settings.json";
+    printed(&scratch.exec(&name, &["sh", "-c", write_creds], b""), "");
+
+    // A second concurrent run with `AUTH login` alone shares the sign-in.
+    scratch.build(
+        "signed",
+        &fake_antigravity("AUTH login\nSYSTEM Be careful.\n"),
+    );
+    let second = scratch.run(&["signed", "-p", PROMPT]);
+    let files = array(&second, &["files"]);
+    for expected in [
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+        ".config/antigravity/credential-user-scope",
+        ".gemini/antigravity-cli/settings.json",
+        ".gemini/AGENTS.md",
+    ] {
+        assert!(
+            files.iter().any(|f| f == expected),
+            "missing {expected} in {second}"
+        );
+    }
+    for unkept in [
+        ".gemini/antigravity-cli/cli.log",
+        ".config/antigravity/other.txt",
+    ] {
+        assert!(
+            !files.iter().any(|f| f == unkept),
+            "unexpected {unkept} in {second}"
+        );
+    }
+
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
+
+    // The host store keeps the exact raw credential bytes, untouched.
+    let cli_tree = state(&scratch, "signed").join("login/antigravity/gemini-antigravity-cli/tree");
+    let config_tree = state(&scratch, "signed").join("login/antigravity/config-antigravity/tree");
+    assert_eq!(
+        fs::read(cli_tree.join("antigravity-oauth-token-unified")).unwrap(),
+        b"not json unified\x00bytes"
+    );
+    assert_eq!(
+        fs::read(cli_tree.join("antigravity-oauth-token-unified-session")).unwrap(),
+        b"not json session\x00bytes"
+    );
+    assert_eq!(
+        fs::read(config_tree.join("credential-user-scope")).unwrap(),
+        b"not json scope\x00bytes"
+    );
+    assert_eq!(
+        names_in(&cli_tree),
+        [
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-unified-session",
+        ]
+    );
+    assert_eq!(names_in(&config_tree), ["credential-user-scope"]);
+
+    // A later run still gets fresh `settings.json` (not the earlier run's edit).
+    scratch.build(
+        "signed",
+        &fake_antigravity("AUTH login\nSYSTEM Be careful.\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+    let (mut run, name, _) = start_reporting(&scratch, "signed", &[]);
+    let fresh_settings = scratch.exec(
+        &name,
+        &["cat", "/home/agent/.gemini/antigravity-cli/settings.json"],
+        b"",
+    );
+    let fresh_text = String::from_utf8_lossy(&fresh_settings.stdout);
+    assert!(
+        fresh_text.contains("\"onboardingComplete\": true") && !fresh_text.contains("colorScheme"),
+        "{fresh_text}"
+    );
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+}
+
+// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
+// spec(PERSIST): The Antigravity adapter maps each name to Antigravity's own files too, and keeps one history per host directory, as Claude Code and Codex do.
+// spec(PERSIST): Under Antigravity, only one run of the agent can be active in a session history at a time, because Antigravity opens the SQLite databases in `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which can't be shared between VMs; a second run in the same history fails.
+// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
+// spec(PERSIST): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
+#[test]
+fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
+    let scratch = scratch("sessions-antigravity");
+    scratch.build(
+        "kept",
+        &fake_antigravity("PERSIST sessions\nPROMPT built prompt\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+    let proj_a = scratch.root.join("proj-a");
+    let proj_b = scratch.root.join("proj-b");
+    fs::create_dir_all(&proj_a).unwrap();
+    fs::create_dir_all(&proj_b).unwrap();
+    let proj_a_str = proj_a.to_str().unwrap();
+    let proj_b_str = proj_b.to_str().unwrap();
+
+    // Without any conversation file, `--resume` fails.
+    let no_session = scratch.ap(&["run", "--resume", "kept", "-p", PROMPT]);
+    assert_eq!(no_session.status.code(), Some(FAILED), "{no_session:?}");
+    assert!(
+        String::from_utf8_lossy(&no_session.stderr)
+            .contains("agent kept has no session in /home/agent to resume"),
+        "{no_session:?}"
+    );
+
+    // Start a run in `/home/agent`, write two conversation SQLite files, and
+    // verify a second concurrent run in `/home/agent` is refused while a run
+    // in a separate host directory (`proj-a`) succeeds.
+    let (mut run, name, _) = start_reporting(&scratch, "kept", &[]);
+    let id1 = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
+    let id2 = "1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24";
+    let write_dbs = format!(
+        "printf 'SQLite format 3\\000one' > /home/agent/.gemini/antigravity-cli/conversations/{id1}.db && \
+         printf 'SQLite format 3\\000two' > /home/agent/.gemini/antigravity-cli/conversations/{id2}.db && \
+         touch -d '@1800000010' /home/agent/.gemini/antigravity-cli/conversations/{id1}.db && \
+         touch -d '@1800000020' /home/agent/.gemini/antigravity-cli/conversations/{id2}.db"
+    );
+    printed(&scratch.exec(&name, &["sh", "-c", &write_dbs], b""), "");
+
+    scratch.build(
+        "kept",
+        &fake_antigravity("PERSIST sessions\nPROMPT built prompt\n"),
+    );
+    let blocked = scratch.ap(&["run", "kept", "-p", PROMPT]);
+    assert_eq!(blocked.status.code(), Some(FAILED), "{blocked:?}");
+    let blocked_err = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        blocked_err.contains("another run of agent kept is active in /home/agent"),
+        "{blocked_err}"
+    );
+
+    // A different host share has its own history and can run concurrently.
+    let in_a = scratch.run(&["kept", "--share", proj_a_str, "-p", PROMPT]);
+    let in_a_files = array(&in_a, &["files"]);
+    assert!(
+        !in_a_files
+            .iter()
+            .any(|f| f.contains(id1) || f.contains(id2)),
+        "separate share must have its own history: {in_a}"
+    );
+
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+
+    // After the run stops, `--resume` picks `id2` (the newest `.db`), passes
+    // `--resume <id2>`, and does not submit `PROMPT`.
+    let resumed = scratch.run(&["--resume", "kept", "-p", "continue now"]);
+    let args = array(&resumed, &["arguments"]);
+    assert_eq!(
+        args[args.len() - 4..],
+        ["--resume", id2, "-p", "continue now"],
+        "{resumed}"
+    );
+    // Rebuilt with a `-wal` updating `id1`, `--resume` picks `id1`.
+    let tree = state(&scratch, "kept").join("sessions/antigravity/agent/tree");
+    let wal = tree.join(format!("{id1}.db-wal"));
+    // A 32-byte header, then a frame.
+    fs::write(&wal, [0u8; 64]).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&wal)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_030))
+        .unwrap();
+    let resumed_wal = scratch.run(&["--resume", "kept", "-p", "after wal"]);
+    let wal_args = array(&resumed_wal, &["arguments"]);
+    assert_eq!(
+        wal_args[wal_args.len() - 4..],
+        ["--resume", id1, "-p", "after wal"],
+        "{resumed_wal}"
+    );
+
+    // `proj-b` has no session of its own.
+    let no_b = scratch.ap(&[
+        "run", "--resume", "kept", "--share", proj_b_str, "-p", PROMPT,
+    ]);
+    assert_eq!(no_b.status.code(), Some(FAILED), "{no_b:?}");
+    assert!(
+        String::from_utf8_lossy(&no_b.stderr)
+            .contains("agent kept has no session in /home/agent/proj-b to resume"),
+        "{no_b:?}"
+    );
+}
+
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
+// spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
+// spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
+#[test]
+fn persist_home_for_antigravity_keeps_home_regenerates_managed_and_leaves_out_login() {
+    let scratch = scratch("persist-home-antigravity");
+    let skill_dir = scratch.root.join("both/skills/hello");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: hello\ndescription: Greet.\n---\n\nVersion 1.\n",
+    )
+    .unwrap();
+    let plugin_dir = scratch.root.join("both/plugins/demo");
+    fs::create_dir_all(plugin_dir.join(".antigravity-plugin")).unwrap();
+    fs::create_dir_all(plugin_dir.join("skills/p")).unwrap();
+    fs::write(
+        plugin_dir.join(".antigravity-plugin/plugin.json"),
+        r#"{"name":"demo","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("skills/p/SKILL.md"),
+        "---\nname: p\ndescription: P.\n---\n\nPlugin v1.\n",
+    )
+    .unwrap();
+    let base = "PERSIST home\nSYSTEM From v1.\nSKILL ./skills\nPLUGIN ./plugins/demo\n";
+    scratch.build("both", &fake_antigravity(&format!("AUTH login\n{base}")));
+    let first = [
+        "put notes.txt kept",
+        "put .gemini/antigravity-cli/antigravity-oauth-token-unified tok1",
+        "put .gemini/antigravity-cli/antigravity-oauth-token-unified-session tok2",
+        "put .config/antigravity/credential-user-scope tok3",
+        "put .gemini/antigravity-cli/settings.json {\"colorScheme\":\"dark\"}",
+    ];
+    scratch.run(&["both", "-p", &first.join("\n")]);
+
+    // With `AUTH login` + `PERSIST home`, the three login files and home files stay.
+    let kept_report = scratch.run(&["both", "-p", PROMPT]);
+    let files = array(&kept_report, &["files"]);
+    for expected in [
+        "notes.txt",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+        ".config/antigravity/credential-user-scope",
+    ] {
+        assert!(
+            files.iter().any(|f| f == expected),
+            "missing {expected} in {kept_report}"
+        );
+    }
+
+    // Rebuilding without `AUTH login` removes all three Antigravity login files
+    // from the home while keeping the rest of the home and regenerating managed files.
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: hello\ndescription: Greet.\n---\n\nVersion 2.\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("skills/p/SKILL.md"),
+        "---\nname: p\ndescription: P.\n---\n\nPlugin v2.\n",
+    )
+    .unwrap();
+    let v2 = "PERSIST home\nSYSTEM From v2.\nSKILL ./skills\nPLUGIN ./plugins/demo\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build("both", &fake_antigravity(v2));
+    let (mut run, name, report) = start_reporting(&scratch, "both", &[]);
+    let files = array(&report, &["files"]);
+    assert!(files.iter().any(|f| f == "notes.txt"), "{report}");
+    for removed in [
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+        ".config/antigravity/credential-user-scope",
+    ] {
+        assert!(
+            !files.iter().any(|f| f == removed),
+            "login file {removed} must be removed without AUTH login: {report}"
+        );
+    }
+    let cat = |path: &str| {
+        let out = scratch.exec(&name, &["cat", path], b"");
+        assert_eq!(out.status.code(), Some(0), "{path}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(cat("/home/agent/.gemini/AGENTS.md"), "From v2.\n");
+    assert!(cat("/home/agent/.gemini/config/skills/hello/SKILL.md").contains("Version 2."));
+    assert!(
+        cat("/home/agent/.gemini/config/plugins/demo/skills/p/SKILL.md").contains("Plugin v2.")
+    );
+    let settings = cat("/home/agent/.gemini/antigravity-cli/settings.json");
+    assert!(
+        settings.contains("\"colorScheme\": \"dark\"")
+            && settings.contains("\"onboardingComplete\": true")
+            && settings.contains("\"/home/agent\""),
+        "{settings}"
+    );
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
 }

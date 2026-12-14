@@ -11,7 +11,7 @@ use crate::json::{self, Json, quoted};
 use crate::limit::{self, Deadline};
 use crate::{Problem, Verdict, base, gate, lock, merge, work, workspace};
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -71,6 +71,9 @@ const FALLBACK_FILE: &str = "sandbox-fallback";
 /// Prefix of the per-PID file in the shared `xtask` directory that records an
 /// active fork while a `--sandbox` command runs.
 const FORK_FILE_PREFIX: &str = "sandbox-fork-";
+/// The JSONL file in the shared `xtask` directory that records each `--sandbox`
+/// command, including fallbacks and their reasons.
+const LOG_FILE: &str = "sandbox.log";
 /// Checks out the commit to test in the fork's clone, with `origin/main` at
 /// the one to compare it with, both from GitHub. The repository is public, so
 /// the fetch needs no secret. This, [`XTASK`], and [`CLEAN`] are one line
@@ -292,32 +295,141 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
 /// Runs `cargo xtask <arguments>` in a fork, at `HEAD`, and exits with its
 /// exit status there, as a merge's supervisor ends as the merge does. If no
 /// fork gives its exit status, says why, records the fallback for 30 minutes,
-/// and runs `here`.
+/// and runs `here`. Either way, appends one JSON record to [`LOG_FILE`].
 fn sandboxed(
     arguments: &[&str],
     here: impl FnOnce() -> Result<Verdict, Problem>,
 ) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commits = commits(&root)?;
+    let started = now_stamp();
+    let started_at = Instant::now();
+    let log = |fork: Option<&str>, exit: i32, reason: Option<&str>| {
+        record_run(
+            &root,
+            &RunRecord {
+                fork,
+                command: arguments,
+                commit: &commits.head,
+                started: &started,
+                duration_ms: elapsed_ms(started_at),
+                exit,
+                fallback: reason.is_some(),
+                reason,
+            },
+        );
+    };
     if let Some(active) = active_fallback(&root) {
-        say(&format!(
-            "skipping boat.dev since {} ({}), so the command runs here",
+        let reason = format!(
+            "skipping boat.dev since {} ({})",
             work::stamp(active.since),
             active.why
-        ));
-        return here();
+        );
+        say(&format!("{reason}, so the command runs here"));
+        let result = here();
+        log(None, result_exit(&result), Some(&reason));
+        return result;
     }
     match in_a_fork(&root, &commits, arguments) {
-        Ok(code) => {
+        Ok((fork, code)) => {
             clear_fallback(&root);
+            log(Some(&fork), code, None);
             process::exit(code);
         }
-        Err(why) => {
+        Err((fork, why)) => {
             record_fallback(&root, &why);
             say(&format!("{why}, so the command runs here"));
-            here()
+            let result = here();
+            log(fork.as_deref(), result_exit(&result), Some(&why));
+            result
         }
     }
+}
+
+struct RunRecord<'a> {
+    fork: Option<&'a str>,
+    command: &'a [&'a str],
+    commit: &'a str,
+    started: &'a str,
+    duration_ms: u64,
+    exit: i32,
+    fallback: bool,
+    reason: Option<&'a str>,
+}
+
+fn format_run_record(record: &RunRecord<'_>) -> String {
+    let fork = record.fork.map_or_else(|| "null".to_string(), quoted);
+    let reason = record
+        .reason
+        .map_or_else(|| "null".to_string(), |why| quoted(&single_line(why)));
+    format!(
+        "{{\"fork\":{fork},\"command\":[{}],\"commit\":{},\"started\":{},\"duration_ms\":{},\"exit\":{},\"fallback\":{},\"reason\":{reason}}}\n",
+        quoted_list(record.command),
+        quoted(record.commit),
+        quoted(record.started),
+        record.duration_ms,
+        record.exit,
+        record.fallback,
+    )
+}
+
+fn record_run(root: &Path, record: &RunRecord<'_>) {
+    let dir = match lock::directory(root) {
+        Ok(dir) => dir,
+        Err(Problem(why)) => {
+            say(&format!("couldn't write to {LOG_FILE}: {why}"));
+            return;
+        }
+    };
+    let path = dir.join(LOG_FILE);
+    let line = format_run_record(record);
+    if let Err(e) = append_locked(&path, &line) {
+        say(&format!("couldn't write to {}: {e}", path.display()));
+    }
+}
+
+fn append_locked(path: &Path, line: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.lock()?;
+    file.write_all(line.as_bytes())?;
+    let _ = file.unlock();
+    Ok(())
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn result_exit(result: &Result<Verdict, Problem>) -> i32 {
+    match result {
+        Ok(Verdict::Pass) => 0,
+        Ok(Verdict::Fail) => 1,
+        Err(Problem(_)) => 2,
+    }
+}
+
+fn utc_stamp(seconds: i64) -> String {
+    format!(
+        "{}:{:02}Z",
+        work::stamp(seconds).trim_end_matches('Z'),
+        seconds.rem_euclid(60)
+    )
+}
+
+fn now_stamp() -> String {
+    utc_stamp(work::now_seconds().unwrap_or(0))
+}
+
+fn quoted_list(items: &[&str]) -> String {
+    items
+        .iter()
+        .map(|item| quoted(item))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Records an active fork in a per-PID JSON file under `lock::directory` while
@@ -330,17 +442,11 @@ impl ActiveFork {
     fn record(root: &Path, fork: &str, arguments: &[&str], commit: &str) -> Option<ActiveFork> {
         let dir = lock::directory(root).ok()?;
         let pid = process::id();
-        let now = work::now_seconds().unwrap_or(0);
-        let started = format!(
-            "{}:{:02}Z",
-            work::stamp(now).trim_end_matches('Z'),
-            now.rem_euclid(60)
-        );
-        let command: Vec<String> = arguments.iter().map(|arg| quoted(arg)).collect();
+        let started = now_stamp();
         let body = format!(
             "{{\"fork\":{},\"command\":[{}],\"commit\":{},\"pid\":{pid},\"started\":{}}}\n",
             quoted(fork),
-            command.join(","),
+            quoted_list(arguments),
             quoted(commit),
             quoted(&started),
         );
@@ -407,7 +513,7 @@ fn record_fallback(root: &Path, why: &str) {
     let Ok(dir) = lock::directory(root) else {
         return;
     };
-    let clean: String = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = single_line(why);
     let body = format!("{{\"since\":{now},\"why\":{}}}\n", quoted(&clean));
     let tmp = dir.join(format!("{FALLBACK_FILE}.{}", process::id()));
     let path = dir.join(FALLBACK_FILE);
@@ -465,67 +571,84 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
 }
 
 /// Forks the warm sandbox, and runs `cargo xtask <arguments>` there at
-/// `commits`. Returns its exit status, or why no fork gave one. Only a
-/// transient error is tried again, and each try looks for the warm sandbox
-/// again, because the nightly job may have replaced it.
-fn in_a_fork(root: &Path, commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
+/// `commits`. Returns the fork id and exit status, or the last created fork id
+/// (if any) and why no fork gave an exit status. Only a transient error is
+/// tried again, and each try looks for the warm sandbox again, because the
+/// nightly job may have replaced it.
+fn in_a_fork(
+    root: &Path,
+    commits: &Commits,
+    arguments: &[&str],
+) -> Result<(String, i32), (Option<String>, String)> {
     let call_limit = call_timeout();
     let ready_limit = ready_timeout();
     let probe_limit = probe_timeout();
     let silence_limit = silence_timeout();
-    signed_in(call_limit)?;
+    signed_in(call_limit).map_err(|why| (None, why))?;
     let seconds = command_timeout();
     let lifetime = seconds.saturating_add(MARGIN_SECONDS);
     let fork_path = active_fork_path(root);
+    let mut last_fork = None;
     let mut last = String::new();
     for attempt in 1..=TRIES {
         let warm = match warm(call_limit) {
             Ok(Some(warm)) => warm,
-            Ok(None) => return Err(format!("no stopped sandbox is named {WARM}")),
-            Err(Fail::Permanent(why)) => return Err(why),
+            Ok(None) => return Err((last_fork, format!("no stopped sandbox is named {WARM}"))),
+            Err(Fail::Permanent(why)) => return Err((last_fork, why)),
             Err(Fail::Transient(why)) => {
                 say(&format!("try {attempt} of {TRIES} failed: {why}"));
                 last = why;
                 continue;
             }
         };
-        let mut guard = Guard::start(fork_path.as_deref())
-            .map_err(|e| format!("couldn't start the guard that deletes a fork: {e}"))?;
+        let mut guard = Guard::start(fork_path.as_deref()).map_err(|e| {
+            (
+                last_fork.clone(),
+                format!("couldn't start the guard that deletes a fork: {e}"),
+            )
+        })?;
         let mut active_fork = None;
         let forked = fork(&warm, lifetime, ready_limit, &mut guard, |id| {
+            last_fork = Some(id.to_string());
             active_fork = None;
             active_fork = ActiveFork::record(root, id, arguments, &commits.head);
         });
-        let ended = forked.as_ref().map(|fork| {
-            say(&format!(
-                "runs `cargo xtask {}` at {} in {fork}, a fork of {warm}",
-                arguments.join(" "),
-                commits.head
-            ));
-            command(
-                fork,
-                commits,
-                arguments,
-                seconds,
-                probe_limit,
-                silence_limit,
-            )
-        });
+        let ended = match forked {
+            Ok(fork) => {
+                say(&format!(
+                    "runs `cargo xtask {}` at {} in {fork}, a fork of {warm}",
+                    arguments.join(" "),
+                    commits.head
+                ));
+                let result = command(
+                    &fork,
+                    commits,
+                    arguments,
+                    seconds,
+                    probe_limit,
+                    silence_limit,
+                );
+                Ok((fork, result))
+            }
+            Err(fail) => Err(fail),
+        };
         guard.end(lifetime, call_limit);
         drop(active_fork);
         match ended {
-            Ok(ended) => return ended,
-            Err(Fail::Permanent(why)) => return Err(why.clone()),
+            Ok((fork, Ok(code))) => return Ok((fork, code)),
+            Ok((fork, Err(why))) => return Err((Some(fork), why)),
+            Err(Fail::Permanent(why)) => return Err((last_fork, why)),
             Err(Fail::Transient(why)) => {
                 say(&format!(
                     "try {attempt} of {TRIES} to fork {warm} failed: {why}"
                 ));
-                last = why.clone();
+                last = why;
             }
         }
     }
-    Err(format!(
-        "{TRIES} tries to fork the warm sandbox failed: {last}"
+    Err((
+        last_fork,
+        format!("{TRIES} tries to fork the warm sandbox failed: {last}"),
     ))
 }
 
@@ -1455,7 +1578,34 @@ impl Guard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fail, classify, has_code};
+    use super::{Fail, RunRecord, classify, format_run_record, has_code};
+    use crate::json::{self, Json};
+
+    #[test]
+    fn format_run_record_writes_single_line_json() {
+        let line = format_run_record(&RunRecord {
+            fork: None,
+            command: &["run", "sh", "-c", "echo \"hi\""],
+            commit: "abc123",
+            started: "2026-12-14T18:05:12Z",
+            duration_ms: 42,
+            exit: 1,
+            fallback: true,
+            reason: Some("line 1\n  line \"2\""),
+        });
+        assert!(line.ends_with('\n'));
+        assert_eq!(line.trim_end().lines().count(), 1);
+        let parsed = json::parse(line.trim_end()).expect("valid JSON");
+        assert_eq!(parsed.get("fork"), Some(&Json::Null));
+        assert_eq!(parsed.get("commit").and_then(Json::as_str), Some("abc123"));
+        assert_eq!(parsed.get("duration_ms").and_then(Json::as_u64), Some(42));
+        assert_eq!(parsed.get("exit").and_then(Json::as_u64), Some(1));
+        assert_eq!(parsed.get("fallback").and_then(Json::as_bool), Some(true));
+        assert_eq!(
+            parsed.get("reason").and_then(Json::as_str),
+            Some("line 1 line \"2\"")
+        );
+    }
 
     #[test]
     fn has_code_matches_only_standalone_numbers() {

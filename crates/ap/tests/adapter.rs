@@ -1197,7 +1197,8 @@ fn auth_appears_once_and_auth_key_works_under_either_harness() {
 fn auth_login_keeps_the_sign_in_under_either_harness() {
     // Each harness's directories and credential files, from SPEC.md's
     // `PERSIST` table.
-    let cases: [(&str, &[(&str, &[&str])]); 3] = [
+    type SignInDir<'a> = (&'a str, &'a [&'a str]);
+    let cases: [(&str, &[SignInDir<'_>]); 3] = [
         ("claude", &[("/home/agent/.claude", &[".credentials.json"])]),
         ("codex", &[("/home/agent/.codex", &["auth.json"])]),
         (

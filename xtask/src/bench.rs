@@ -5,7 +5,7 @@
 use crate::accepts::Budget;
 use crate::ledger::{self, Measured};
 use crate::toml::{self, Value};
-use crate::{Problem, Verdict, accepts, base, journey, limit, lock, merge, workspace};
+use crate::{Problem, Verdict, accepts, base, journey, limit, lock, merge, score, workspace};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -85,6 +85,9 @@ enum Measure {
     /// The size of a guest file that `guest/` pins. The file is the same on
     /// every machine, so every record reads it, and the bench doesn't.
     Pinned(Guest),
+    /// A count of the spec score of a record's commit, which `score.rs` names
+    /// and every record reads. The bench doesn't.
+    Spec,
 }
 
 impl Measure {
@@ -330,6 +333,7 @@ fn measure_of(key: &str) -> Option<Measure> {
         "desktop_idle_mib" => Some(Measure::DesktopIdle),
         "os_bytes" => Some(Measure::Pinned(Guest::Os)),
         "kernel_bytes" => Some(Measure::Pinned(Guest::Kernel)),
+        _ if score::count_of(key).is_some() => Some(Measure::Spec),
         _ => None,
     }
 }
@@ -743,7 +747,8 @@ pub fn export(root: &Path, commit: &str, tree: &Path) -> Result<(), Problem> {
     Ok(())
 }
 
-/// What the bench measured of a budget.
+/// A budget's value for the base and the candidate, as the bench measured
+/// it, or as two records read it from their spec scores.
 pub struct Row<'a> {
     pub budget: &'a Budget,
     /// `None` when the base can't be measured this way at all.
@@ -775,7 +780,7 @@ fn measure<'a>(
                 let harness = harness.expect("the fake harness is built for the runs");
                 runs(base, candidate, budget, harness, directory, copies)?
             }
-            Some(Measure::Pinned(_)) | None => continue,
+            Some(Measure::Pinned(_) | Measure::Spec) | None => continue,
         };
         rows.push(Row {
             budget,
@@ -1457,7 +1462,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 mod tests {
     use super::{
         Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
-        interleaved, interval, median,
+        interleaved, interval, median, parse_budgets,
     };
     use crate::Problem;
     use crate::accepts::{Band, Budget};
@@ -1466,6 +1471,19 @@ mod tests {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+
+    /// The spec counts come from the score, so any of them can have a
+    /// target, a band, both, or neither, unlike a pinned size.
+    #[test]
+    fn a_spec_count_can_have_a_target_a_band_both_or_neither() {
+        let text = "[[budget]]\nkey = \"spec_promises\"\nname = \"p\"\n\n[[budget]]\nkey = \"spec_general\"\nname = \"g\"\ntarget = 2000.0\n\n[[budget]]\nkey = \"spec_unproven\"\nname = \"u\"\ntarget = 500.0\nband_abs = 20.0\n";
+        let budgets = parse_budgets(text).unwrap_or_else(|Problem(e)| panic!("{e}"));
+        assert_eq!(budgets.len(), 3);
+        let banded = "[[budget]]\nkey = \"spec_general\"\nname = \"g\"\nband_pct = 5.0\n";
+        assert!(parse_budgets(banded).is_ok());
+        let unknown = "[[budget]]\nkey = \"spec_other\"\nname = \"o\"\n";
+        assert!(parse_budgets(unknown).is_err());
+    }
 
     #[test]
     fn a_store_fetched_only_the_pinned_files_it_gained_after_its_copies() {

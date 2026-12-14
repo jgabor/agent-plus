@@ -511,6 +511,8 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
     let scores = Scores {
         proven: score.proven,
         promises: score.promises.len(),
+        general: score.general,
+        unproven: score.unproven.len(),
         tested: true,
         passing,
         steps,
@@ -524,6 +526,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
         commit.trim(),
         measured_on.as_deref(),
         scores,
+        true,
     )?;
     println!("{}", store(&root, &record)?);
     Ok(Verdict::Pass)
@@ -533,6 +536,10 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
 pub struct Scores {
     pub proven: usize,
     pub promises: usize,
+    /// How many promises aren't under the `Harnesses` heading.
+    pub general: usize,
+    /// How many promises no passing check proves.
+    pub unproven: usize,
     pub tested: bool,
     pub passing: usize,
     pub steps: usize,
@@ -540,10 +547,12 @@ pub struct Scores {
 }
 
 /// The record for `commit`. Budgets that weren't measured keep their last
-/// values, and the bench's result is used only if it was for this commit. The
-/// sizes of the pinned guest files are read whenever the tests ran, which
-/// fetch them. Otherwise nothing that a test reads changed since the last
-/// record, the pins included, so its sizes stand.
+/// values, and the bench's result is used only if it was for this commit.
+/// Whenever the tests ran, the budgets that count the spec score are read from
+/// `scores`, and if `pinned`, the sizes of the pinned guest files are read from
+/// the copies that the tests fetched. Otherwise nothing that a test reads
+/// changed since the last record, SPEC.md and the pins included, so its values
+/// stand.
 pub fn compose(
     root: &Path,
     issue: usize,
@@ -551,6 +560,7 @@ pub fn compose(
     commit: &str,
     base: Option<&str>,
     scores: Scores,
+    pinned: bool,
 ) -> Result<Record, Problem> {
     let date = base::git_text(root, &["show", "-s", "--format=%cs", commit])?;
     let mut budgets = at_head(root)?.map_or_else(BTreeMap::new, |previous| previous.budgets);
@@ -560,7 +570,15 @@ pub fn compose(
         reason = measured.reason;
     }
     if scores.tested {
-        budgets.extend(bench::pinned_sizes(root, commit)?);
+        let counted = bench::budgets_at(root, commit)?.into_iter();
+        let counts = counted.filter_map(|budget| {
+            let count = score::count_of(&budget.key)?;
+            Some((budget.key, count.of(&scores) as f64))
+        });
+        budgets.extend(counts);
+        if pinned {
+            budgets.extend(bench::pinned_sizes(root, commit)?);
+        }
     }
     Ok(Record {
         issue,

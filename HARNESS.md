@@ -248,6 +248,18 @@ names, is a problem. A refreshed record reads them too, from the rebased tree.
 A record whose proof ran no test keeps its base record's, because its pins
 are that record's.
 
+Three budgets count the spec score of a record's commit, so the bench doesn't
+measure them either. `spec_promises` counts its promises, `spec_general` the
+promises that aren't under the `Harnesses` heading or a heading nested in it,
+and `spec_unproven` the promises that no passing check proves. Every record
+whose proof ran the tests reads each of them that its commit's budget file
+lists, and a record whose proof ran no test keeps its base record's. Each can
+have a target, a band, both, or neither. A band compares the record's value
+with the value in its base record. A value more than the band above it fails
+`merge` and `prepare`, unless the PR body has a `Budget reason:` line. The
+failure names the budget, both values, and the band, and the reason goes into
+the record's `reason`. A base record without the value compares nothing.
+
 The bench runs 15 interleaved pairs of base and candidate runs. The candidate's
 value is its median, and the base's is that less the median difference within a
 pair. The two runs of a pair are moments apart, so a machine that speeds up or
@@ -889,7 +901,7 @@ files = 2
 | `batch` | Only in a record whose proof covered other PRs too. `top` is the head that was gated, and `prs` are the PRs that its proof covered, in the order they merged. `base` is then the squash that merged the PR before it, or `main` for the first, so the record is [trusted](#merge-sequence). Its counts are those of its own level of the stack, which is `main` with the PRs before it and its own. `seconds` and `downloads` are those of the batch's proof |
 | `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
-| `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record whose proof ran the tests |
+| `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes and the counts of the spec score are read for every record whose proof ran the tests |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
 | `downloads` | What the journey and the bench fetched: the pinned OS layers their stores gained, and the other files that they and the journey's download cache gained |
 
@@ -919,9 +931,10 @@ base, or zero if there is none.
 
 When the bench runs, both budget counts come from that run: the candidate's
 from its values, and the base's from the values measured for the base. A
-budget the base can't be measured for isn't met for the base. When the bench
-doesn't run, both counts come from the ledger, the candidate's from its new
-record.
+budget the base can't be measured for isn't met for the base. A budget that
+the bench doesn't measure, such as a count of the spec score, comes from the
+base's record. When the bench doesn't run, both counts come from the ledger,
+the candidate's from its new record.
 
 ### Issue and status comment
 

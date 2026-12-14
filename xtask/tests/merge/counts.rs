@@ -286,6 +286,97 @@ fn a_slowdown_needs_a_reason_in_the_pr_body() {
     assert!(record.contains("reason = \"worth it\"\n"), "{record}");
 }
 
+/// A band of 1 on the promises that no passing check proves. The fixture's
+/// two promises have no check.
+const UNPROVEN_BUDGET: &str =
+    "[[budget]]\nkey = \"spec_unproven\"\nname = \"Unproven promises\"\nband_abs = 1.0\n";
+
+/// The record reads the count from its score, and its base's record says it
+/// was 0, so it rose by 2, past its band.
+#[cfg(target_os = "linux")]
+#[test]
+fn unproven_promises_that_rise_past_their_band_need_a_reason() {
+    let base = record(0, 1, "spec_unproven = 0\n");
+    let repo = Repo::with(
+        "unproven-band",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("harness/budgets.toml", UNPROVEN_BUDGET),
+        ],
+        &[("docs.txt", "x\n")],
+    );
+    for output in [repo.merge(), repo.prepare()] {
+        assert_refused(
+            &repo,
+            &output,
+            "budgets: `spec_unproven` rose from 0 to 2, more than its band of 1 allows",
+        );
+        assert!(stdout(&output).contains("fail band"), "{}", stdout(&output));
+    }
+    repo.set_pr(&Pr {
+        body: "Closes #7.\n\nHill: none, tooling.\n\nBudget reason: worth it\n",
+        ..Pr::default()
+    });
+    let output = repo.merge();
+    assert_merged(&repo, &output);
+    assert!(stdout(&output).contains("pass band"), "{}", stdout(&output));
+    let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+    assert!(record.contains("reason = \"worth it\"\n"), "{record}");
+    assert!(record.contains("\nspec_unproven = 2\n"), "{record}");
+}
+
+/// A base record without the count compares nothing, so the same rise passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_record_without_the_count_compares_nothing() {
+    let base = record(0, 1, "");
+    let repo = Repo::with(
+        "unproven-unrecorded",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("harness/budgets.toml", UNPROVEN_BUDGET),
+        ],
+        &[("docs.txt", "x\n")],
+    );
+    let output = repo.merge();
+    assert_merged(&repo, &output);
+    assert!(stdout(&output).contains("pass band"), "{}", stdout(&output));
+    let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+    assert!(record.contains("reason = \"\"\n"), "{record}");
+}
+
+/// The bench measures `version_ms` for the base, and the base's count of the
+/// promises comes from its record, so the target is met on both sides, no
+/// count rises, and the PR needs a `Hill: none` line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_spec_count_met_in_the_base_record_stays_met_when_the_bench_runs() {
+    let budgets = format!(
+        "{BUDGETS}\n[[budget]]\nkey = \"spec_promises\"\nname = \"Promises\"\ntarget = 100.0\n"
+    );
+    let base = record(0, 1, "spec_promises = 2\nversion_ms = 1\n");
+    let repo = Repo::with(
+        "spec-target-benched",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("harness/budgets.toml", budgets.as_str()),
+        ],
+        &[("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n")],
+    );
+    repo.set_pr(&Pr {
+        body: "Closes #7.\n",
+        ..Pr::default()
+    });
+    let output = repo.merge();
+    assert!(
+        stdout(&output).contains("bench: pass"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!stdout(&output).contains(" band\n"), "{}", stdout(&output));
+    assert_refused(&repo, &output, "hills: no count rose");
+}
+
 /// A PR that changes nothing the journey reads walks no step, and its record
 /// keeps its base record's journey counts, though a walk would raise them.
 #[cfg(target_os = "linux")]
@@ -371,8 +462,10 @@ fn a_change_the_journey_reads_since_the_base_record_walks_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_change_no_test_reads_runs_no_test() {
-    let base = record(1, 0, "kernel_bytes = 21\n");
-    let budgets = format!("{BUDGETS}\n[[budget]]\nkey = \"kernel_bytes\"\nname = \"Kernel\"\n");
+    let base = record(1, 0, "kernel_bytes = 21\nspec_unproven = 7\n");
+    let budgets = format!(
+        "{BUDGETS}\n[[budget]]\nkey = \"kernel_bytes\"\nname = \"Kernel\"\n\n{UNPROVEN_BUDGET}"
+    );
     let pin = "version = \"1\"\nsha256 = \"083c89b4717f7e0be368ddf18af5cc26fb24ccd6c4e7f070226d37225b35b1b2\"\n";
     let repo = Repo::with(
         "tests-unread",
@@ -422,6 +515,7 @@ fn a_change_no_test_reads_runs_no_test() {
         "{record}"
     );
     assert!(record.contains("\nkernel_bytes = 21\n"), "{record}");
+    assert!(record.contains("\nspec_unproven = 7\n"), "{record}");
     assert_eq!(last_post(&repo), "success spec 1 of 2, journey 0 of 1");
 }
 

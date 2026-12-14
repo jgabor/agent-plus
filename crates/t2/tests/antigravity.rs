@@ -1931,7 +1931,9 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
 /// in a check, when `stuck` is set.
 fn held_manifest(hold: u32, stuck: bool) -> String {
     let server = |name: &str, hold: u32| {
-        format!(r#""{name}": {{"command": "./server.sh", "env": {{"HOLD": "{hold}"}}}}"#)
+        format!(
+            r#""{name}": {{"type": "stdio", "command": "./server.sh", "env": {{"HOLD": "{hold}"}}}}"#
+        )
     };
     let mut servers = vec![server("notes", hold)];
     if stuck {

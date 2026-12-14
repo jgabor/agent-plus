@@ -648,21 +648,21 @@ mod tests {
     /// `normal`, `build`, or `dev`.
     type Edge<'a> = (&'a str, &'a str, &'a str);
 
-    /// A made-up workspace of `ap`, the compositor, `vmm`, and `av1`, with
-    /// `edges` as `(from, to, kind)`, where kind is `normal`, `build`, or
+    /// A made-up workspace of `ap`, the compositor, `vmm`, `av1`, and `fuzz`,
+    /// with `edges` as `(from, to, kind)`, where kind is `normal`, `build`, or
     /// `dev`. Each package has a directory of its own under the system's
     /// temporary directory, and `files` are paths in those directories, such
     /// as `smithay/probe.c`.
     fn findings_for(name: &str, edges: &[Edge<'_>], files: &[&str]) -> Vec<String> {
         let root = env::temp_dir().join(format!("xtask-floors-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm", "av1"];
+        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm", "av1", "fuzz"];
         for (from, to, _) in edges {
             names.extend([*from, *to]);
         }
         names.sort_unstable();
         names.dedup();
-        let members = ["ap", COMPOSITOR, "vmm", "av1"];
+        let members = ["ap", COMPOSITOR, "vmm", "av1", "fuzz"];
         let mut packages = Vec::new();
         let mut built = HashSet::new();
         for name in &names {
@@ -700,7 +700,7 @@ mod tests {
             })
             .collect();
         let metadata = format!(
-            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm","av1"],"resolve":{{"nodes":[{}]}}}}"#,
+            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm","av1","fuzz"],"resolve":{{"nodes":[{}]}}}}"#,
             packages.join(","),
             nodes.join(",")
         );
@@ -914,6 +914,30 @@ mod tests {
         // Other crates under dev-dependencies still can't hold assembly files.
         let other = [("av1", "other", "dev")];
         let findings = findings_for("other-dev-asm", &other, &["other/a.s", "other/b.S"]);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+    }
+
+    #[test]
+    fn fuzz_may_reach_nanocodec_dsp_assembly_as_a_normal_dependency() {
+        let tree = [
+            ("fuzz", "nanocodec", "normal"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let findings = findings_for("nanocodec-fuzz", &tree, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let combined = [
+            ("fuzz", "av1", "normal"),
+            ("fuzz", "nanocodec", "normal"),
+            ("av1", "nanocodec", "dev"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let findings = findings_for("nanocodec-fuzz-and-dev", &combined, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        // Other crates under fuzz still can't hold assembly files.
+        let other = [("fuzz", "other", "normal")];
+        let findings = findings_for("other-fuzz-asm", &other, &["other/a.s", "other/b.S"]);
         assert_eq!(findings.len(), 2, "{findings:?}");
     }
 

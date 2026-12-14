@@ -1898,3 +1898,108 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
 }
+
+/// Concatenates the text of every `agent_message_chunk` update in `messages`.
+fn agent_text(messages: &[Value]) -> String {
+    messages
+        .iter()
+        .filter(|msg| {
+            at(msg, &["params", "update", "sessionUpdate"]).as_deref()
+                == Some("agent_message_chunk")
+        })
+        .filter_map(|msg| at(msg, &["params", "update", "content", "text"]))
+        .collect()
+}
+
+// spec(ap acp): Antigravity writes the question of its `ask_question` tool as text in the turn, which then ends, and the next prompt answers it.
+#[test]
+fn antigravity_session_writes_ask_question_as_text_and_next_prompt_answers_it() {
+    let scratch = Scratch::new("antigravity-ask-question");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    build_antigravity(&scratch, port, "agy", "MODE ask\n");
+
+    let question = "Which format should the report use?";
+    let call = format!(
+        r#"{{"name":"ask_question","args":{{"questions":[{{"question":{},"options":["(Recommended) JSON","CSV"]}}]}}}}"#,
+        json::string(question),
+    );
+    set_tool(&upstream, Some(&call));
+
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut acp = acp_command(&scratch, &upstream, "agy");
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("agy", &project);
+
+    // First turn: model calls `ask_question`; `agy` writes the question as
+    // agent text and ends the turn without sending a permission or form
+    // request to the client or returning a `functionResponse` to the model.
+    forget_requests(&upstream);
+    let first = prompt_end_turn(&mut client, &session, "Ask me which format to use.");
+    let first_reqs = requests(&upstream).concat();
+    assert!(
+        first.iter().all(|msg| msg.get("id").is_none()),
+        "ask_question turn must not send a permission or form request to the client: {first:?}"
+    );
+    assert!(
+        !first_reqs.contains("\"functionResponse\""),
+        "ask_question turn must end before returning a functionResponse: {first_reqs}"
+    );
+    let first_text = agent_text(&first);
+    assert!(
+        first_text.contains(question)
+            && first_text.contains("(Recommended) JSON")
+            && first_text.contains("CSV"),
+        "question text or options missing from agent_message_chunk: text={first_text:?}\nfirst={first:?}\nreqs={first_reqs}"
+    );
+    assert!(
+        !first_text.contains("done"),
+        "ask_question turn must end before a model text completion: text={first_text:?}\nfirst={first:?}"
+    );
+
+    // Second turn: the client's next `session/prompt` reaches the fake Gemini
+    // model as `ask_question`'s `functionResponse` and finishes the turn with
+    // the model's plain text reply.
+    forget_requests(&upstream);
+    let answer = "Use CSV for the report.";
+    let second = prompt_end_turn(&mut client, &session, answer);
+    let second_req_list = requests(&upstream);
+    let second_reqs = second_req_list.concat();
+    assert!(
+        second.iter().all(|msg| msg.get("id").is_none()),
+        "follow-up turn must not send a permission or form request: {second:?}"
+    );
+    let answered_in_model_req = second_req_list.iter().any(|req| {
+        let Some((_, body)) = req.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let Some(parsed) = json::parse(body) else {
+            return false;
+        };
+        parsed
+            .get("contents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|content| content.get("parts")?.as_array())
+            .flatten()
+            .filter_map(|part| part.get("functionResponse"))
+            .any(|response| {
+                at(response, &["name"]).as_deref() == Some("ask_question")
+                    && at(response, &["response", "output"])
+                        .is_some_and(|output| output.contains(answer))
+            })
+    });
+    assert!(
+        answered_in_model_req,
+        "follow-up prompt did not reach fake Gemini model as ask_question functionResponse: {second_reqs}"
+    );
+    let second_text = agent_text(&second);
+    assert_eq!(
+        second_text, "done",
+        "expected plain text answer on follow-up turn: second={second:?}\nreqs={second_reqs}"
+    );
+
+    client.hang_up();
+}

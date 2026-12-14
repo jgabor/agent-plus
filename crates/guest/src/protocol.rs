@@ -249,6 +249,20 @@ pub struct PassThroughConfig {
     /// When true, answer every harness `session/request_permission` with
     /// `reject_once` inside the driver so none reaches the host.
     pub reject_permissions: bool,
+    /// The MCP servers that the harness starts on its own, which the host's
+    /// first prompt waits for, as [`crate::session`] says.
+    pub servers: Option<Servers>,
+}
+
+/// Where a harness lists the MCP servers that it starts on its own, and
+/// where it shows that it has started one. No value holds a NUL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Servers {
+    /// The JSON file whose `mcpServers` object names each server.
+    pub config: String,
+    /// The directory where the harness makes a directory with a server's
+    /// name once it has started that server.
+    pub started: String,
 }
 
 /// How [`crate::session::PassThrough`] matches a harness configuration option.
@@ -304,6 +318,17 @@ impl Driver {
                     out.extend_from_slice(setting.value.as_bytes());
                     out.push(0);
                 }
+                match &config.servers {
+                    None => out.push(0),
+                    Some(servers) => {
+                        check_texts([&servers.config, &servers.started])?;
+                        out.push(1);
+                        for text in [&servers.config, &servers.started] {
+                            out.extend_from_slice(text.as_bytes());
+                            out.push(0);
+                        }
+                    }
+                }
                 Ok(out)
             }
             Driver::Claude => Ok(vec![2]),
@@ -344,12 +369,27 @@ impl Driver {
                     config_options.push(ConfigSetting { key, value });
                     rest = after_value;
                 }
+                let (has_servers, rest) = rest.split_first().ok_or(ProtocolError::Malformed)?;
+                let (servers, rest) = match *has_servers {
+                    0 => (None, rest),
+                    1 => {
+                        let (config, rest) = split_nul(rest)?;
+                        let (started, rest) = split_nul(rest)?;
+                        let servers = Servers {
+                            config: read_text(config)?,
+                            started: read_text(started)?,
+                        };
+                        (Some(servers), rest)
+                    }
+                    _ => return Err(ProtocolError::Malformed),
+                };
                 Ok((
                     Driver::PassThrough(PassThroughConfig {
                         auth_method,
                         mode,
                         config_options,
                         reject_permissions,
+                        servers,
                     }),
                     rest,
                 ))

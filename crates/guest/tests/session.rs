@@ -334,6 +334,7 @@ fn pass_through_authenticates_only_when_offered_or_requested_and_skips_unoffered
             },
         ],
         reject_permissions: false,
+        servers: None,
     };
     let (mut driver, _) = PassThrough::new("/work", config);
     let sent = driver.harness_output(&result(
@@ -1048,6 +1049,7 @@ mod harness {
                 },
             ],
             reject_permissions: false,
+            servers: None,
         };
         let mut host = Host::start_with_env(
             &harness,

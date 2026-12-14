@@ -58,6 +58,7 @@ fn write(harness: &str, played: &mut String, sent: Vec<Out>) {
             Out::Model(model) => format!("model: {model}"),
             Out::Failed(why) => format!("failed: {why}"),
             Out::End => "end".to_string(),
+            Out::Await(servers) => format!("await: {} {}", servers.config, servers.started),
         };
         played.push_str(&format!("  {line}\n"));
     }

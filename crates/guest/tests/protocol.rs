@@ -3,7 +3,7 @@
 use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
-    Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    Servers, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -351,6 +351,10 @@ fn every_message_survives_the_wire() {
                     },
                 ],
                 reject_permissions: true,
+                servers: Some(Servers {
+                    config: "/home/agent/.gemini/config/mcp_config.json".to_owned(),
+                    started: "/home/agent/.gemini/antigravity-cli/mcp".to_owned(),
+                }),
             }),
         ),
         driven(start(None), Driver::Claude),

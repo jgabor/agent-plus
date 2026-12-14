@@ -19,6 +19,14 @@
 //! harness's session is open; if setup fails with `AUTH_REQUIRED`, prompts
 //! receive that error before the session fails.
 //!
+//! A harness that starts MCP servers on its own can answer `session/new`
+//! before they have started, and a prompt it takes then doesn't show the
+//! model those servers. So when the adapter names the
+//! [`Servers`](crate::protocol::Servers), the session opens only once the
+//! guest says that each has started, with [`Out::Await`] and
+//! [`Drive::servers_started`], which it says by [`SERVERS_WITHIN`] at the
+//! latest.
+//!
 //! Then it passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
 //! harness's permission requests (unless configured to answer permission
@@ -34,7 +42,7 @@
 
 use crate::claude::Claude;
 use crate::codex::Codex;
-use crate::protocol::{ConfigKey, Driver, PassThroughConfig};
+use crate::protocol::{ConfigKey, Driver, PassThroughConfig, Servers};
 use acp::{
     Answer, ConfigOption, ConfigOptionKind, ConfigOptionValue, Content, Error, Id, Invalid,
     MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind, Outcome, PermissionOption,
@@ -45,10 +53,27 @@ use extensions::json;
 use std::time::Duration;
 
 /// How long after a harness's session opens its first prompt waits for the
-/// MCP servers that [`crate::protocol::PassThroughConfig::servers`] names,
-/// as long as Antigravity 1.5.30 waits before it answers a `session/new`
-/// that names a server that never starts.
+/// MCP servers that [`PassThroughConfig::servers`] names, as long as
+/// Antigravity 1.5.30 waits before it answers a `session/new` that names a
+/// server that never starts.
 pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
+
+/// The name of each server in `config`, the contents of a [`Servers`]
+/// file, that can have a directory of its own: every key of its
+/// `mcpServers` object that is a file name, so not empty, `.`, or `..`, and
+/// with no `/`. None, if `config` isn't JSON with such an object.
+pub fn server_names(config: &[u8]) -> Vec<String> {
+    let servers = (std::str::from_utf8(config).ok())
+        .and_then(json::parse)
+        .and_then(|config| config.get("mcpServers").cloned());
+    let Some(Value::Object(servers)) = servers else {
+        return Vec::new();
+    };
+    (servers.into_iter())
+        .map(|(name, _)| name)
+        .filter(|name| !matches!(name.as_str(), "" | "." | "..") && !name.contains(['/', '\0']))
+        .collect()
+}
 
 /// What each side of a session sends a driver, and what that sends.
 pub trait Drive {
@@ -61,6 +86,10 @@ pub trait Drive {
     /// What the end of the harness's process sends, once all of its output
     /// has been read.
     fn harness_ended(&mut self) -> Vec<Out> {
+        Vec::new()
+    }
+    /// What the end of the wait that [`Out::Await`] asked for sends.
+    fn servers_started(&mut self) -> Vec<Out> {
         Vec::new()
     }
 }
@@ -90,6 +119,10 @@ pub enum Out {
     Host(Vec<u8>),
     /// The model that the harness reported as the session started.
     Model(String),
+    /// Call [`Drive::servers_started`] once the harness has made a
+    /// directory for each server that these name, or [`SERVERS_WITHIN`]
+    /// from now, whichever comes first.
+    Await(Servers),
     /// The session couldn't open, for this reason, and the harness's input
     /// ends.
     Failed(String),
@@ -139,6 +172,12 @@ enum Stage {
         id: i64,
         session_id: String,
         next_option: usize,
+    },
+    /// The harness's session would be open, with this ID, and the model it
+    /// reported, but waits for its servers to start.
+    Starting {
+        session_id: String,
+        model: Option<String>,
     },
     /// The harness's session is open, with this ID.
     Open(String),
@@ -193,7 +232,8 @@ impl Drive for PassThrough {
             | Stage::Authenticating { .. }
             | Stage::Opening { .. }
             | Stage::SettingMode { .. }
-            | Stage::SettingOption { .. } => {
+            | Stage::SettingOption { .. }
+            | Stage::Starting { .. } => {
                 self.held.push(message.to_vec());
                 return Vec::new();
             }
@@ -279,6 +319,7 @@ impl Drive for PassThrough {
             | Stage::Opening { .. }
             | Stage::SettingMode { .. }
             | Stage::SettingOption { .. }
+            | Stage::Starting { .. }
             | Stage::Failed => Vec::new(),
         }
     }
@@ -303,8 +344,19 @@ impl Drive for PassThrough {
             | Stage::Opening { .. }
             | Stage::SettingMode { .. }
             | Stage::SettingOption { .. }
+            | Stage::Starting { .. }
             | Stage::Open(_)
             | Stage::Failed => Vec::new(),
+        }
+    }
+
+    fn servers_started(&mut self) -> Vec<Out> {
+        match std::mem::replace(&mut self.stage, Stage::Failed) {
+            Stage::Starting { session_id, model } => self.finish_open(session_id, model),
+            stage => {
+                self.stage = stage;
+                Vec::new()
+            }
         }
     }
 }
@@ -579,7 +631,8 @@ impl PassThrough {
                 Some((index, offered.id.clone(), setting.value.clone()))
             });
         let Some((index, config_id, value)) = next else {
-            return self.finish_open(session_id, &config_options);
+            let model = config_options.iter().find_map(ConfigOption::model);
+            return self.start(session_id, model.map(str::to_owned));
         };
         let id = self.next_request_id();
         let request = Message::Request {
@@ -603,16 +656,24 @@ impl PassThrough {
         }
     }
 
-    /// Marks the session open, reports the final `model` configuration option
-    /// before any prompt, and flushes held host messages.
-    fn finish_open(&mut self, session_id: String, config_options: &[ConfigOption]) -> Vec<Out> {
+    /// Opens the session, or waits for its servers first when the adapter
+    /// names them.
+    fn start(&mut self, session_id: String, model: Option<String>) -> Vec<Out> {
+        match self.config.servers.clone() {
+            Some(servers) => {
+                self.stage = Stage::Starting { session_id, model };
+                vec![Out::Await(servers)]
+            }
+            None => self.finish_open(session_id, model),
+        }
+    }
+
+    /// Marks the session open, reports `model`, the final `model`
+    /// configuration option, before any prompt, and flushes held host
+    /// messages.
+    fn finish_open(&mut self, session_id: String, model: Option<String>) -> Vec<Out> {
         self.stage = Stage::Open(session_id);
-        let mut sent: Vec<Out> = config_options
-            .iter()
-            .find_map(ConfigOption::model)
-            .map(|model| Out::Model(model.to_owned()))
-            .into_iter()
-            .collect();
+        let mut sent: Vec<Out> = model.map(Out::Model).into_iter().collect();
         let held = std::mem::take(&mut self.held);
         sent.extend(held.iter().flat_map(|message| self.host_message(message)));
         sent.extend(self.ended.then_some(Out::End));

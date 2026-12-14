@@ -3082,8 +3082,17 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
                 Out::Model(model) => format!("model: {model}"),
                 Out::Failed(why) => format!("failed: {why}"),
                 Out::End => "end".to_owned(),
+                Out::Await(servers) => format!("await: {} {}", servers.config, servers.started),
             })
             .collect()
+    };
+    // What `outs` sends, with what the end of the wait for servers sends
+    // after it, when `outs` asks for one.
+    let started = |session: &mut Box<dyn session::Drive>, mut outs: Vec<Out>| {
+        if outs.iter().any(|out| matches!(out, Out::Await(_))) {
+            outs.extend(session.servers_started());
+        }
+        outs
     };
 
     let mut transcript = String::new();
@@ -3119,6 +3128,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         let mut line = reply.to_vec();
         line.push(b'\n');
         let outs = session.harness_output(&line);
+        let outs = started(&mut session, outs);
         for out in &outs {
             if let Out::Model(model) = out {
                 reported = Some(model.clone());
@@ -3155,7 +3165,8 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
     for reply in read_setup {
         let mut line = reply.to_vec();
         line.push(b'\n');
-        for line in format_out(&read_session.harness_output(&line)) {
+        let outs = read_session.harness_output(&line);
+        for line in format_out(&started(&mut read_session, outs)) {
             if line.starts_with("model:") {
                 transcript.push_str(&format!("{line}\n"));
             }

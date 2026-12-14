@@ -15,7 +15,11 @@
 //! `agy acp` with `--add-dir` and, for `full`, `--dangerously-skip-permissions`,
 //! and pass `AUTH key`, mode, `MODEL`, `EFFORT`, and `MODE read` refusals
 //! through [`session_driver`], because `agy acp` takes none of those CLI flags
-//! and ignores `agentMode` in settings files. Its environment turns automatic
+//! and ignores `agentMode` in settings files. The session driver also holds
+//! the first prompt until each server in [`MCP_CONFIG`] has its directory in
+//! [`MCP_STARTED`], because `agy acp` answers `session/new` before it has
+//! started them, and `PERSIST home` leaves [`MCP_STARTED`] out, so a
+//! directory from an earlier run doesn't count. Its environment turns automatic
 //! updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity
 //! 1.5.30 still spawns its background updater when the variable is `"1"`.
 //!
@@ -30,7 +34,7 @@
 use agentfile::{Auth, Effort, Mode};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
-use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig};
+use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 
 use super::effort_name;
 
@@ -73,6 +77,10 @@ pub const MODE_SETTINGS: &str = "/etc/antigravity-settings.json";
 pub const SKILLS: &str = "/home/agent/.gemini/config/skills";
 /// Where Antigravity reads user MCP servers.
 pub const MCP_CONFIG: &str = "/home/agent/.gemini/config/mcp_config.json";
+/// Where Antigravity 1.5.30 makes a directory for each MCP server it has
+/// started, named for the server, with a file for each of its tools. It
+/// leaves directories from earlier runs there.
+pub const MCP_STARTED: &str = "/home/agent/.gemini/antigravity-cli/mcp";
 /// Where Antigravity reads user plugins.
 pub const PLUGINS: &str = "/home/agent/.gemini/config/plugins";
 /// Where Antigravity stores conversations.
@@ -400,8 +408,10 @@ pub fn session_arguments(
 /// for every mode except `full` (`default` for `read` and `ask`, `accept-edits`
 /// for `edit` and for `auto`'s fallback under `AUTH key`, and `auto` for `auto`
 /// where the session offers it), `session/set_config_option` for `model` and
-/// `thought_level` in that order, and driver-side `reject_once` under
-/// `MODE read`.
+/// `thought_level` in that order, driver-side `reject_once` under
+/// `MODE read`, and the servers in [`MCP_CONFIG`], which Antigravity 1.5.30
+/// starts on its own after it answers `session/new`, to wait for in
+/// [`MCP_STARTED`].
 pub fn session_driver(
     version_text: &str,
     model: Option<&str>,
@@ -435,6 +445,10 @@ pub fn session_driver(
         mode: session_mode,
         config_options,
         reject_permissions: effective == Mode::Read,
+        servers: Some(Servers {
+            config: MCP_CONFIG.to_owned(),
+            started: MCP_STARTED.to_owned(),
+        }),
     }
 }
 

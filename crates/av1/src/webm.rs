@@ -44,8 +44,8 @@ impl<W: Write + Seek> WebmWriter<W> {
     }
 
     /// Writes one temporal unit from the encoder, `timestamp_ms` after the
-    /// recording started. A unit that holds a Sequence Header, as the
-    /// encoder's keyframes do, is marked as a keyframe. A frame whose time
+    /// recording started. A unit that starts with a Sequence Header, as only
+    /// the encoder's keyframes do, is marked as a keyframe. A frame whose time
     /// isn't after the previous frame's is written 1 ms after it, because a
     /// WebM track holds at most one frame per millisecond.
     pub fn write_frame(
@@ -161,6 +161,47 @@ mod tests {
         let flags = |tu: &[u8]| file[find(&file, &tu[TEMPORAL_DELIMITER.len()..]).unwrap() - 1];
         assert_eq!(flags(&key), 0x80);
         assert_eq!(flags(&inter), 0x00);
+    }
+
+    #[test]
+    fn finish_writes_one_cue_point_for_each_keyframe() {
+        let mut enc = encoder(64, 64);
+        let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
+        for (ms, key) in [(0, true), (40, false), (6_000, true), (6_040, false)] {
+            let xrgb = [ms as u8; 64 * 64 * 4];
+            let tu = if key {
+                enc.encode_keyframe_xrgb(&xrgb).unwrap()
+            } else {
+                enc.encode_inter_xrgb(&xrgb, &[u64::MAX]).unwrap()
+            };
+            webm.write_frame(&tu, ms).unwrap();
+        }
+        let file = webm.finish().unwrap().into_inner();
+
+        // An EBML size: the length marker's leading zeros, then the value.
+        let size = |at: usize| {
+            let len = file[at].leading_zeros() as usize + 1;
+            let first = u64::from(file[at] & (0xFF >> len));
+            let value = file[at + 1..at + len]
+                .iter()
+                .fold(first, |v, &b| (v << 8) | u64::from(b));
+            (value as usize, len)
+        };
+        // The Cues end the file.
+        const CUES: [u8; 4] = [0x1C, 0x53, 0xBB, 0x6B];
+        const CUE_POINT: u8 = 0xBB;
+        let cues = file.windows(4).rposition(|w| w == CUES).unwrap() + CUES.len();
+        let (len, size_len) = size(cues);
+        let mut at = cues + size_len;
+        assert_eq!(at + len, file.len());
+        let mut points = 0;
+        while at < file.len() {
+            assert_eq!(file[at], CUE_POINT);
+            let (len, size_len) = size(at + 1);
+            at += 1 + size_len + len;
+            points += 1;
+        }
+        assert_eq!(points, 2);
     }
 
     #[test]

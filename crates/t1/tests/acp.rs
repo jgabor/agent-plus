@@ -1,8 +1,9 @@
 //! `ap acp` with the static `ap` in a scratch home, and the fake client in
 //! place of an editor, which starts `ap acp` as its agent. The client opens
 //! two sessions, takes two turns in the first, and then ends its input, as
-//! an editor that quits does. Then a signal ends `ap acp` twice: once from
-//! an editor, and once as a Ctrl-C at your terminal would.
+//! an editor that quits does. Then the check starts `ap acp` itself, and a
+//! signal ends it twice: once as an editor sends it, and once as a Ctrl-C
+//! at your terminal would.
 
 #![cfg(target_os = "linux")]
 
@@ -198,7 +199,7 @@ fn send(to: libc::pid_t, signal: libc::c_int) {
 fn wait_stopped_or_ended(id: u32) {
     let deadline = Instant::now() + LINE_WAIT;
     while !stopped(id) {
-        assert!(Instant::now() < deadline, "process {id} didn't stop");
+        assert!(Instant::now() < deadline, "process {id} didn't stop or end");
         #[expect(
             clippy::disallowed_methods,
             reason = "polls for the condition it waits for"

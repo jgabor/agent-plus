@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 mod common;
+#[allow(dead_code, reason = "tests use only the JSON parser and value helpers")]
+#[path = "../src/json.rs"]
+mod json;
 
 /// The fake `boat`. It records each call with its `BOAT_NO_UPDATE`, and
 /// answers from the files beside it. A file whose name ends in the number of
@@ -1175,4 +1178,238 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
         Some("1 delete bx_new --yes --json"),
         "{calls:#?}"
     );
+}
+
+fn sandbox_log_path(repo: &Repo) -> PathBuf {
+    repo.root.join(".git/xtask/sandbox.log")
+}
+
+fn sandbox_records(repo: &Repo) -> Vec<json::Json> {
+    let path = sandbox_log_path(repo);
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("couldn't read {}: {e}", path.display()));
+    text.lines()
+        .map(|line| json::parse(line).unwrap_or_else(|e| panic!("bad JSON {line:?}: {e}")))
+        .collect()
+}
+
+fn assert_utc_stamp(value: Option<&str>) {
+    let stamp = value.expect("started timestamp");
+    let bytes = stamp.as_bytes();
+    assert_eq!(bytes.len(), 20, "unexpected timestamp {stamp:?}");
+    assert!(stamp.starts_with("20"), "unexpected timestamp {stamp:?}");
+    assert_eq!(bytes[4], b'-', "unexpected timestamp {stamp:?}");
+    assert_eq!(bytes[7], b'-', "unexpected timestamp {stamp:?}");
+    assert_eq!(bytes[10], b'T', "unexpected timestamp {stamp:?}");
+    assert_eq!(bytes[13], b':', "unexpected timestamp {stamp:?}");
+    assert_eq!(bytes[16], b':', "unexpected timestamp {stamp:?}");
+    assert_eq!(bytes[19], b'Z', "unexpected timestamp {stamp:?}");
+}
+
+fn command_words(record: &json::Json) -> Vec<&str> {
+    record
+        .get("command")
+        .and_then(json::Json::as_arr)
+        .expect("command array")
+        .iter()
+        .map(|item| item.as_str().expect("command word"))
+        .collect()
+}
+
+#[test]
+fn sandbox_runs_in_a_fork_leave_a_record_in_sandbox_log() {
+    let repo = Repo::new("log-fork");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+
+    // 1. Passing `gate --sandbox`.
+    let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    // 2. Failing `run --sandbox`.
+    repo.answer("exec", &format!("{PRINTED}{}", common::exited(1)));
+    let output = repo
+        .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+
+    // 3. Refused command (dirty worktree) writes no record.
+    common::write(&repo.root, "work.txt", "dirty\n");
+    let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+
+    let records = sandbox_records(&repo);
+    assert_eq!(records.len(), 2, "{records:?}");
+
+    assert_eq!(records[0].get("fork").and_then(json::Json::as_str), Some("bx_fork"));
+    assert_eq!(command_words(&records[0]), ["gate"]);
+    assert_eq!(
+        records[0].get("commit").and_then(json::Json::as_str),
+        Some(head.as_str())
+    );
+    assert_utc_stamp(records[0].get("started").and_then(json::Json::as_str));
+    assert!(
+        records[0]
+            .get("duration_ms")
+            .and_then(json::Json::as_u64)
+            .is_some(),
+        "{:?}",
+        records[0]
+    );
+    assert_eq!(records[0].get("exit").and_then(json::Json::as_u64), Some(0));
+    assert_eq!(
+        records[0].get("fallback").and_then(json::Json::as_bool),
+        Some(false)
+    );
+    assert_eq!(records[0].get("reason"), Some(&json::Json::Null));
+
+    assert_eq!(records[1].get("fork").and_then(json::Json::as_str), Some("bx_fork"));
+    assert_eq!(
+        command_words(&records[1]),
+        ["run", "cargo", "test", "--workspace"]
+    );
+    assert_eq!(
+        records[1].get("commit").and_then(json::Json::as_str),
+        Some(head.as_str())
+    );
+    assert_utc_stamp(records[1].get("started").and_then(json::Json::as_str));
+    assert!(
+        records[1]
+            .get("duration_ms")
+            .and_then(json::Json::as_u64)
+            .is_some(),
+        "{:?}",
+        records[1]
+    );
+    assert_eq!(records[1].get("exit").and_then(json::Json::as_u64), Some(1));
+    assert_eq!(
+        records[1].get("fallback").and_then(json::Json::as_bool),
+        Some(false)
+    );
+    assert_eq!(records[1].get("reason"), Some(&json::Json::Null));
+}
+
+#[test]
+fn sandbox_fallbacks_record_the_fallback_and_its_reason() {
+    // 1. Primary fallback before any fork, then cooldown-skipped fallback.
+    let repo = Repo::new("log-fallback-cooldown");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.answer("status", "1\n");
+
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "exit 1"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+
+    let records = sandbox_records(&repo);
+    assert_eq!(records.len(), 2, "{records:?}");
+
+    assert_eq!(records[0].get("fork"), Some(&json::Json::Null));
+    assert_eq!(
+        command_words(&records[0]),
+        ["run", "sh", "-c", "echo here"]
+    );
+    assert_eq!(
+        records[0].get("commit").and_then(json::Json::as_str),
+        Some(head.as_str())
+    );
+    assert_utc_stamp(records[0].get("started").and_then(json::Json::as_str));
+    assert!(
+        records[0]
+            .get("duration_ms")
+            .and_then(json::Json::as_u64)
+            .is_some(),
+        "{:?}",
+        records[0]
+    );
+    assert_eq!(records[0].get("exit").and_then(json::Json::as_u64), Some(0));
+    assert_eq!(
+        records[0].get("fallback").and_then(json::Json::as_bool),
+        Some(true)
+    );
+    let reason0 = records[0]
+        .get("reason")
+        .and_then(json::Json::as_str)
+        .expect("fallback reason");
+    assert!(reason0.contains("signed in"), "{reason0}");
+
+    assert_eq!(records[1].get("fork"), Some(&json::Json::Null));
+    assert_eq!(command_words(&records[1]), ["run", "sh", "-c", "exit 1"]);
+    assert_eq!(records[1].get("exit").and_then(json::Json::as_u64), Some(1));
+    assert_eq!(
+        records[1].get("fallback").and_then(json::Json::as_bool),
+        Some(true)
+    );
+    let reason1 = records[1]
+        .get("reason")
+        .and_then(json::Json::as_str)
+        .expect("cooldown fallback reason");
+    assert!(reason1.contains("skipping boat.dev since 20"), "{reason1}");
+    assert!(reason1.contains("signed in"), "{reason1}");
+
+    // 2. Fallback after a fork was created keeps the fork id and the loss reason.
+    let lost_repo = Repo::new("log-fallback-lost");
+    lost_repo.answer("exec", &format!("{PRINTED}{LOST}"));
+    lost_repo.answer("exec.status", "1\n");
+    let output = lost_repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let records = sandbox_records(&lost_repo);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(
+        records[0].get("fork").and_then(json::Json::as_str),
+        Some("bx_fork")
+    );
+    assert_eq!(records[0].get("exit").and_then(json::Json::as_u64), Some(0));
+    assert_eq!(
+        records[0].get("fallback").and_then(json::Json::as_bool),
+        Some(true)
+    );
+    let lost_reason = records[0]
+        .get("reason")
+        .and_then(json::Json::as_str)
+        .expect("lost fork reason");
+    assert!(lost_reason.contains("lost"), "{lost_reason}");
+    assert!(lost_reason.contains("HTTP error! status: 404"), "{lost_reason}");
+
+    // 3. Fallback on `gate --sandbox` whose local run returns exit 2.
+    let gate_repo = Repo::new("log-fallback-gate");
+    gate_repo.answer("status", "1\n");
+    let output = gate_repo
+        .xtask(&["gate", "--sandbox"])
+        .env("RUSTC", "no-such-rustc")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let records = sandbox_records(&gate_repo);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].get("fork"), Some(&json::Json::Null));
+    assert_eq!(command_words(&records[0]), ["gate"]);
+    assert_eq!(records[0].get("exit").and_then(json::Json::as_u64), Some(2));
+    assert_eq!(
+        records[0].get("fallback").and_then(json::Json::as_bool),
+        Some(true)
+    );
+    let gate_reason = records[0]
+        .get("reason")
+        .and_then(json::Json::as_str)
+        .expect("gate fallback reason");
+    assert!(gate_reason.contains("signed in"), "{gate_reason}");
+
+    // 4. Write failure on `sandbox.log` warns on stderr and preserves exit status.
+    let err_repo = Repo::new("log-write-error");
+    fs::create_dir_all(sandbox_log_path(&err_repo)).unwrap();
+    let output = err_repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("sandbox.log"), "{said}");
 }

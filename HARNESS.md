@@ -664,8 +664,8 @@ users, so a test that assumes 022 fails on every host.
 **Fuzzing.** The nightly job fuzzes the Agentfile parser, network rule
 matching, and device input from the guest. A target for code with an oracle
 compares the two, and a difference fails like a crash. An oracle counts
-toward the C floor, whether a crate keeps it as a dev-dependency or
-`crates/fuzz` builds it as a normal dependency.
+toward the C floor, as a dev-dependency or as a normal dependency of
+`crates/fuzz`.
 
 **Flaky tests.** A busy machine can make a test slower, but can't change its
 result. A test waits for the condition it needs, and never for a set time. It

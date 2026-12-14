@@ -1284,6 +1284,16 @@ directory on the Linux machine.
   shared `xtask` directory, so operators and tools can inspect live runs with
   `boat history` even when the command's output is buffered. It removes the
   file when the command exits, and the guard removes it if `xtask` is killed.
+- When each `--sandbox` command ends, `xtask` appends one JSON line to
+  `sandbox.log` in the shared `xtask` directory under an exclusive file lock.
+  Each record holds `fork` (the fork id, or `null` if no fork was made),
+  `command` (the `xtask` arguments as an array of strings), `commit` (`HEAD`),
+  `started` (UTC timestamp, `YYYY-MM-DDTHH:MM:SSZ`), `duration_ms` (elapsed
+  milliseconds), `exit` (the command's exit status), `fallback` (boolean), and
+  `reason` (why the command fell back, or `null` when it ran in a fork).
+  Commands refused before trying boat.dev, such as for a dirty worktree or an
+  unpushed `HEAD`, write no record. A write that fails says so on stderr, and
+  the command still exits with its status.
 - When no sandbox gives an exit status, the command says why on stderr, and
   runs on the Linux machine as it would without `--sandbox`, so the worker
   waits for a place as before. That happens when `boat` is missing or isn't

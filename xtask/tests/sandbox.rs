@@ -248,11 +248,14 @@ impl Repo {
     }
 
     /// Whether this run took a place, a lock, or a target directory here, or
-    /// left any file behind in `.git/xtask`.
+    /// left any file behind in `.git/xtask` other than `sandbox.log`.
     fn took_anything_here(&self) -> bool {
-        let xtask_nonempty = fs::read_dir(self.root.join(".git/xtask"))
-            .is_ok_and(|mut entries| entries.next().is_some());
-        xtask_nonempty || self.root.join("target").exists()
+        let other_xtask_file = fs::read_dir(self.root.join(".git/xtask"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.file_name() != "sandbox.log");
+        other_xtask_file || self.root.join("target").exists()
     }
 }
 
@@ -1241,7 +1244,10 @@ fn sandbox_runs_in_a_fork_leave_a_record_in_sandbox_log() {
     let records = sandbox_records(&repo);
     assert_eq!(records.len(), 2, "{records:?}");
 
-    assert_eq!(records[0].get("fork").and_then(json::Json::as_str), Some("bx_fork"));
+    assert_eq!(
+        records[0].get("fork").and_then(json::Json::as_str),
+        Some("bx_fork")
+    );
     assert_eq!(command_words(&records[0]), ["gate"]);
     assert_eq!(
         records[0].get("commit").and_then(json::Json::as_str),
@@ -1263,7 +1269,10 @@ fn sandbox_runs_in_a_fork_leave_a_record_in_sandbox_log() {
     );
     assert_eq!(records[0].get("reason"), Some(&json::Json::Null));
 
-    assert_eq!(records[1].get("fork").and_then(json::Json::as_str), Some("bx_fork"));
+    assert_eq!(
+        records[1].get("fork").and_then(json::Json::as_str),
+        Some("bx_fork")
+    );
     assert_eq!(
         command_words(&records[1]),
         ["run", "cargo", "test", "--workspace"]
@@ -1312,10 +1321,7 @@ fn sandbox_fallbacks_record_the_fallback_and_its_reason() {
     assert_eq!(records.len(), 2, "{records:?}");
 
     assert_eq!(records[0].get("fork"), Some(&json::Json::Null));
-    assert_eq!(
-        command_words(&records[0]),
-        ["run", "sh", "-c", "echo here"]
-    );
+    assert_eq!(command_words(&records[0]), ["run", "sh", "-c", "echo here"]);
     assert_eq!(
         records[0].get("commit").and_then(json::Json::as_str),
         Some(head.as_str())
@@ -1379,7 +1385,10 @@ fn sandbox_fallbacks_record_the_fallback_and_its_reason() {
         .and_then(json::Json::as_str)
         .expect("lost fork reason");
     assert!(lost_reason.contains("lost"), "{lost_reason}");
-    assert!(lost_reason.contains("HTTP error! status: 404"), "{lost_reason}");
+    assert!(
+        lost_reason.contains("HTTP error! status: 404"),
+        "{lost_reason}"
+    );
 
     // 3. Fallback on `gate --sandbox` whose local run returns exit 2.
     let gate_repo = Repo::new("log-fallback-gate");

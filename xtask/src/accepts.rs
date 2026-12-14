@@ -598,9 +598,8 @@ pub struct Judged {
 
 /// Whether the rows pass, as the bench's measurements or as the spec counts of
 /// two records. A value over its band fails them, unless the PR's body has a
-/// `Budget reason:` line. A merge passes
-/// the body it read. Otherwise the body comes from this branch's open PR, and
-/// it is read only when a value is over.
+/// `Budget reason:` line. A merge passes the body it read. Otherwise the body
+/// comes from this branch's open PR, and it is read only when a value is over.
 pub fn judge(root: &Path, pr_body: Option<&str>, rows: &[Row]) -> Result<Judged, Problem> {
     let over: Vec<bool> = rows
         .iter()
@@ -1298,8 +1297,12 @@ fn base_values(
         return below.cloned();
     };
     let read = (below.into_iter().flatten()).filter(|(key, _)| score::count_of(key).is_some());
+    // The record's spec counts come last, so they win over any value the
+    // bench gave the same key.
     Some(
-        read.chain(measured)
+        measured
+            .iter()
+            .chain(read)
             .map(|(key, value)| (key.clone(), *value))
             .collect(),
     )

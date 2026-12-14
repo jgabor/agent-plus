@@ -2016,7 +2016,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 |---|---|---|
 | Session lost or context compacted | Status comment and branch | The next agent resumes from them |
 | Host reboot | Expired lease | Dispatch starts a new worker |
-| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked; the planner and workers skip confirmed-blocked drafter and reviewer targets the same way, unless `to11y`'s result is stale. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
+| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked. The planner and workers skip confirmed-blocked drafter and reviewer targets by the same [Dispatch](#dispatch) rule. A stale reading (exit 0 or 3) still counts as confirmed blocked when `local_activity_since` is `false` and the target's scope in `last_known.scopes` has `"blocked": true` and a future `depleted_until`; any other stale result isn't treated as blocked. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
 | GitHub rate limit | API error | Fall back to REST, and wait for the reset |
 | No progress | Attempt or time limit | The worker parks the issue |
 | PR growth | Review round limit | Extra work becomes new issues |

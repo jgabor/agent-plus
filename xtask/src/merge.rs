@@ -10,6 +10,7 @@ use crate::accepts::{
 };
 use crate::forge::{Gh, PullRequest};
 use crate::lock::{self, Hold};
+use crate::work::IN_PROGRESS;
 use crate::{Problem, Verdict, base, bench, group, journey, ledger, testrun, waits, workspace};
 use std::env;
 use std::fs;
@@ -361,7 +362,20 @@ fn sequence(
     gh.merge_pr(number, &recorded, &slot)?;
     batch::merged(&root, number);
     println!("{command}: PR {number} merged at {recorded}");
+    release(&gh, command, number, issue);
     Ok(Verdict::Pass)
+}
+
+/// Removes `in-progress` from the issue that PR `number` closes, once the PR
+/// merged, because no agent holds the issue then, even when the worker that
+/// started the merge has stopped. The PR merged all the same, so a failure
+/// only says what is left.
+fn release(gh: &Gh, command: &str, number: u64, issue: u64) {
+    if let Err(Problem(message)) = gh.remove_label(issue, IN_PROGRESS) {
+        eprintln!(
+            "{command}: PR {number} merged, but issue {issue} keeps `{IN_PROGRESS}`: {message}"
+        );
+    }
 }
 
 /// Where the proof's time went, and what it fetched, which it prints. A proof
@@ -2495,7 +2509,7 @@ mod batch {
     use super::{
         Early, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
         drop_earlier_record, fetch_main, green, head, post_gate, post_green, push, rebase, refuse,
-        report_slot, resolve, score, tell_supervisor, wanted_layer, write_score,
+        release, report_slot, resolve, score, tell_supervisor, wanted_layer, write_score,
     };
     use crate::accepts::{self, Decision, Mode, Proof, Scoring, decide, prove};
     use crate::forge::{Gh, PullRequest};
@@ -2857,6 +2871,7 @@ mod batch {
             }
             merged(self.root, number);
             println!("merge: PR {number} merged at {recorded}");
+            release(self.gh, Mode::Merge.command(), number, scoring.issue);
             Ok(Ok(recorded))
         }
 

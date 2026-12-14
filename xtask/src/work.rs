@@ -9,7 +9,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LEASE_SECONDS: i64 = 12 * 3600;
-const IN_PROGRESS: &str = "in-progress";
+/// What marks an issue that an agent holds.
+pub const IN_PROGRESS: &str = "in-progress";
 /// What parks an issue: a PR ready to merge, or a question waiting for an answer.
 pub const LAND_NEEDED: &str = "land-needed";
 pub const ANSWER_NEEDED: &str = "answer-needed";

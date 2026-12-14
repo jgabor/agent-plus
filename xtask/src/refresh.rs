@@ -4,7 +4,7 @@
 
 use crate::forge::{Gh, OpenPr};
 use crate::lock::Hold;
-use crate::work::LAND_NEEDED;
+use crate::work::{IN_PROGRESS, LAND_NEEDED};
 use crate::{Problem, Verdict, accepts, base, group, lock, merge, workspace};
 use std::collections::BTreeSet;
 use std::env;
@@ -267,11 +267,15 @@ fn merge_if_armed(gh: &Gh, pr: &OpenPr, head: &str, slot: &Hold) -> Result<Lande
     }
     // Every step gets a try, so this doesn't stop at the first failure.
     let mut left = Vec::new();
-    // So that the merge waits for no `mirror-labels` run.
-    let labeled = pr.closing_issues.iter().map(|n| ("issue", *n));
-    for (kind, number) in labeled.chain([("PR", number)]) {
-        if let Err(Problem(message)) = gh.remove_label(number, LAND_NEEDED) {
-            left.push(format!("{kind} {number} keeps `{LAND_NEEDED}`: {message}"));
+    // So that the merge waits for no `mirror-labels` run. No agent holds an
+    // issue once its PR merged, as a merge has it.
+    let labeled = pr
+        .closing_issues
+        .iter()
+        .flat_map(|n| [LAND_NEEDED, IN_PROGRESS].map(|label| ("issue", *n, label)));
+    for (kind, number, label) in labeled.chain([("PR", number, LAND_NEEDED)]) {
+        if let Err(Problem(message)) = gh.remove_label(number, label) {
+            left.push(format!("{kind} {number} keeps `{label}`: {message}"));
         }
     }
     // Nor for GitHub to close the issues of the PR, which it may not.

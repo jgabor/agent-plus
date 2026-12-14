@@ -8,7 +8,7 @@
 //! refresh, and `forge.rs` runs `gh`. A change to this file waits for the
 //! owner, as `waits.rs` says.
 
-use crate::bench::{Row, Source};
+use crate::bench::Row;
 use crate::forge::{self, Forge, Gh, OpenPr, PullRequest};
 use crate::gate::{self, Failed, Merging, Tested};
 use crate::json::{self, Json};
@@ -1010,8 +1010,8 @@ impl<'s, 'a> Stack<'s, 'a> {
             // A pinned size is the same on every machine, and the spec score
             // is the rebased tree's, so those of the rebased tree stand, and
             // the bench's results are kept.
-            let measured =
-                (kept.budgets.iter()).filter(|(key, _)| bench::source(key) == Some(Source::Bench));
+            let measured = (kept.budgets.iter())
+                .filter(|(key, _)| !bench::is_pinned(key) && score::count_of(key).is_none());
             top.budgets
                 .extend(measured.map(|(key, value)| (key.clone(), *value)));
             top.reason = kept.reason.clone();
@@ -1020,10 +1020,8 @@ impl<'s, 'a> Stack<'s, 'a> {
         for (at, score) in lower.iter().enumerate() {
             let mut record = self.compose(tree, at, score, walked, false)?;
             let measured = bencher.is_some_and(|bencher| at >= bencher);
-            let taken = (top.budgets.iter()).filter(|(key, _)| match bench::source(key) {
-                Some(Source::Pinned) => true,
-                Some(Source::Bench) => measured,
-                _ => false,
+            let taken = (top.budgets.iter()).filter(|(key, _)| {
+                bench::is_pinned(key) || (measured && score::count_of(key).is_none())
             });
             record
                 .budgets
@@ -1287,10 +1285,10 @@ fn compare_counts(
     })
 }
 
-/// The budget values below. Those that the bench measures are what this run's
-/// bench measured for the base, if it ran, and the rest are the record
-/// below's. A budget the bench couldn't measure for the base has no value, so
-/// it isn't met, whatever the record says.
+/// The budget values below. Those that count the spec score are the record
+/// below's. The rest are what this run's bench measured for the base, if it
+/// ran, or else the record below's. A budget the bench couldn't measure for
+/// the base has no value, so it isn't met, whatever the record says.
 fn base_values(
     measured: Option<&BTreeMap<String, f64>>,
     below: Option<&Record>,
@@ -1299,8 +1297,7 @@ fn base_values(
     let Some(measured) = measured else {
         return below.cloned();
     };
-    let read =
-        (below.into_iter().flatten()).filter(|(key, _)| bench::source(key) != Some(Source::Bench));
+    let read = (below.into_iter().flatten()).filter(|(key, _)| score::count_of(key).is_some());
     Some(
         read.chain(measured)
             .map(|(key, value)| (key.clone(), *value))
@@ -1317,9 +1314,8 @@ fn score_rows<'b>(
     below: Option<&BTreeMap<String, f64>>,
     values: &BTreeMap<String, f64>,
 ) -> Vec<Row<'b>> {
-    let scored = (budgets.iter()).filter(|budget| {
-        budget.band.is_some() && bench::source(&budget.key) == Some(Source::Score)
-    });
+    let scored = (budgets.iter())
+        .filter(|budget| budget.band.is_some() && score::count_of(&budget.key).is_some());
     scored
         .filter_map(|budget| {
             Some(Row {

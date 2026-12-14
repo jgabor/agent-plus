@@ -570,7 +570,15 @@ pub fn compose(
         reason = measured.reason;
     }
     if scores.tested {
-        budgets.extend(bench::read_for_record(root, commit, &scores, pinned)?);
+        let counted = bench::budgets_at(root, commit)?.into_iter();
+        let counts = counted.filter_map(|budget| {
+            let count = score::count_of(&budget.key)?;
+            Some((budget.key, count.of(&scores) as f64))
+        });
+        budgets.extend(counts);
+        if pinned {
+            budgets.extend(bench::pinned_sizes(root, commit)?);
+        }
     }
     Ok(Record {
         issue,

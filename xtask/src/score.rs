@@ -18,6 +18,38 @@ pub type Sentence = (String, String);
 /// The promises under it, or under a heading nested in it, aren't general.
 const HARNESSES: &str = "Harnesses";
 
+/// What a budget that counts the spec score counts. Every record whose proof
+/// ran the tests reads it, and the bench doesn't measure it.
+#[derive(Clone, Copy)]
+pub enum Count {
+    /// Every promise.
+    Promises,
+    /// The promises that aren't under `HARNESSES`.
+    General,
+    /// The promises that no passing check proves.
+    Unproven,
+}
+
+/// What the budget `key` counts, if it counts the spec score.
+pub fn count_of(key: &str) -> Option<Count> {
+    match key {
+        "spec_promises" => Some(Count::Promises),
+        "spec_general" => Some(Count::General),
+        "spec_unproven" => Some(Count::Unproven),
+        _ => None,
+    }
+}
+
+impl Count {
+    pub fn of(self, scores: &ledger::Scores) -> usize {
+        match self {
+            Count::Promises => scores.promises,
+            Count::General => scores.general,
+            Count::Unproven => scores.unproven,
+        }
+    }
+}
+
 pub struct Score {
     pub proven: usize,
     pub promises: HashSet<Sentence>,

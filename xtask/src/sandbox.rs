@@ -593,8 +593,8 @@ fn in_a_fork(
     for attempt in 1..=TRIES {
         let warm = match warm(call_limit) {
             Ok(Some(warm)) => warm,
-            Ok(None) => return Err((None, format!("no stopped sandbox is named {WARM}"))),
-            Err(Fail::Permanent(why)) => return Err((None, why)),
+            Ok(None) => return Err((last_fork, format!("no stopped sandbox is named {WARM}"))),
+            Err(Fail::Permanent(why)) => return Err((last_fork, why)),
             Err(Fail::Transient(why)) => {
                 say(&format!("try {attempt} of {TRIES} failed: {why}"));
                 last = why;
@@ -603,14 +603,13 @@ fn in_a_fork(
         };
         let mut guard = Guard::start(fork_path.as_deref()).map_err(|e| {
             (
-                None,
+                last_fork.clone(),
                 format!("couldn't start the guard that deletes a fork: {e}"),
             )
         })?;
         let mut active_fork = None;
-        let mut created_fork = None;
         let forked = fork(&warm, lifetime, ready_limit, &mut guard, |id| {
-            created_fork = Some(id.to_string());
+            last_fork = Some(id.to_string());
             active_fork = None;
             active_fork = ActiveFork::record(root, id, arguments, &commits.head);
         });
@@ -635,13 +634,10 @@ fn in_a_fork(
         };
         guard.end(lifetime, call_limit);
         drop(active_fork);
-        if created_fork.is_some() {
-            last_fork = created_fork.clone();
-        }
         match ended {
             Ok((fork, Ok(code))) => return Ok((fork, code)),
             Ok((fork, Err(why))) => return Err((Some(fork), why)),
-            Err(Fail::Permanent(why)) => return Err((created_fork, why)),
+            Err(Fail::Permanent(why)) => return Err((last_fork, why)),
             Err(Fail::Transient(why)) => {
                 say(&format!(
                     "try {attempt} of {TRIES} to fork {warm} failed: {why}"

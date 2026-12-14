@@ -767,21 +767,6 @@ pub fn resolved_file(
         .flatten()
 }
 
-/// The guest paths whose contents the guest expands against the run's
-/// environment via [`expand_file`] before mounting shares.
-pub const EXPANDED_FILES: &[&str] = &[antigravity::MCP_CONFIG];
-
-/// What an image file at `path`, holding `contents`, holds once expanded
-/// against the run's environment `env`, or `None` when it holds the same:
-/// Antigravity's `mcp_config.json` expands `${VAR}` and `${VAR:-default}`
-/// references from `env`.
-pub fn expand_file(path: &[u8], contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
-    if path == antigravity::MCP_CONFIG.as_bytes() {
-        return antigravity::expand_mcp(contents, env);
-    }
-    None
-}
-
 /// The value of the last member of `members` named `name`, which is the one
 /// that JavaScript's and Go's JSON decoders keep, or `made` as a new last
 /// member.

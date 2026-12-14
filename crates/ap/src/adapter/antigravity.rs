@@ -5,9 +5,9 @@
 //! hours when it offers a tool) in [`MCP_CONFIG`], and the user settings that
 //! mark onboarding complete, trust the run's working directory, and pick the
 //! Gemini API provider under `AUTH key`. Because Antigravity 1.5.30 reads no
-//! other MCP file and expands no `${VAR}` there, the guest expands `${VAR}`
-//! and `${VAR:-default}` against its environment via [`expand_mcp`] at every
-//! run's start and bind-mounts [`MCP_CONFIG`] over any persisted home. At
+//! other MCP file and expands no `${VAR}` there, the adapter expands `${VAR}`
+//! and `${VAR:-default}` against the guest environment via [`expand_mcp`] at
+//! every run's start and bind-mounts [`MCP_CONFIG`] over any persisted home. At
 //! every interactive or headless run's start, it also writes [`MODE_SETTINGS`]
 //! and passes it with `--settings`, together with `--model`, `--effort`,
 //! `--mode`, `--sandbox`, `--dangerously-skip-permissions`, and `--add-dir`,
@@ -409,8 +409,8 @@ pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
 /// A server with a [`super::tool_limit`] gets it in whole seconds as
 /// `timeoutSeconds`, replacing Antigravity's 180-second limit.
 ///
-/// Values keep `${VAR}` references as written here; the guest expands them
-/// against the run's environment via [`expand_mcp`] at every run's start.
+/// Values keep `${VAR}` references as written here; the adapter expands them
+/// against the guest environment via [`expand_mcp`] at every run's start.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     let entries: Vec<(String, Value)> = (servers.iter())
         .filter_map(|server| {
@@ -468,9 +468,9 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
 /// `env`, returning the updated JSON when any value changed, or `None` when
 /// nothing changed or `contents` isn't a valid `mcp_config.json` object.
 ///
-/// Antigravity 1.5.30 expands no `${VAR}` in `mcp_config.json`, so the guest
-/// runs this once the run's environment (including `ENV` values and hidden
-/// `SECRET` placeholders) is ready, before mounting shares.
+/// Antigravity 1.5.30 expands no `${VAR}` in `mcp_config.json`, so `ap run`
+/// runs this once the guest environment (including `ENV` values and hidden
+/// `SECRET` placeholders) is assembled, before starting the guest.
 pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(contents).ok()?;
     let mut root = json::parse(text)?;

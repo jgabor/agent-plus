@@ -2626,10 +2626,10 @@ Rules:
 - Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`,
   with `command` for a stdio server and `serverUrl` for an HTTP server.
   Because Antigravity reads no other file and expands no `${VAR}` there,
-  the guest expands `${VAR}` and `${VAR:-default}` against its environment
-  and places the file at every run's start, over any persisted home, for
-  interactive, headless, and session runs, and passes no servers in
-  `session/new`.
+  the adapter expands `${VAR}` and `${VAR:-default}` against the guest
+  environment and places the file at every run's start, over any persisted
+  home, for interactive, headless, and session runs, and passes no servers
+  in `session/new`.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the

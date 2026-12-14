@@ -2983,7 +2983,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
 }
 
 // spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
-// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the guest expands `${VAR}` and `${VAR:-default}` against its environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
+// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
 // spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
 #[test]
 fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_config() {
@@ -3045,9 +3045,7 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
     .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
     .collect();
 
-    let expanded =
-        ap::adapter::expand_file(antigravity::MCP_CONFIG.as_bytes(), &rendered[0].1, &env)
-            .expect("variables should expand");
+    let expanded = antigravity::expand_mcp(&rendered[0].1, &env).expect("variables should expand");
     let parsed = extensions::json::parse(std::str::from_utf8(&expanded).unwrap()).unwrap();
     let mcp = parsed.get("mcpServers").unwrap();
 
@@ -3125,19 +3123,9 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
         Some(&extensions::json::Value::Number("86400".to_owned()))
     );
 
-    // Expanding a file with no variable references returns None, as does another path.
-    assert_eq!(
-        ap::adapter::expand_file(
-            antigravity::MCP_CONFIG.as_bytes(),
-            &antigravity::mcp(&[]),
-            &env
-        ),
-        None
-    );
-    assert_eq!(
-        ap::adapter::expand_file(antigravity::SETTINGS.as_bytes(), &rendered[0].1, &env),
-        None
-    );
+    // Expanding a file with no variable references or malformed JSON returns None.
+    assert_eq!(antigravity::expand_mcp(&antigravity::mcp(&[]), &env), None);
+    assert_eq!(antigravity::expand_mcp(b"not json", &env), None);
 
     // `PERSIST home` keeps `mcp_config.json` from the image so rebuilds reach it.
     let (kept_home, _) =

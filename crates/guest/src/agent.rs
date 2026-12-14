@@ -292,36 +292,11 @@ pub type Connect = fn(u32) -> io::Result<File>;
 /// place of it.
 pub type Resolved = fn(&GuestFile, &[u8], &[u8]) -> Option<Vec<u8>>;
 
-/// Returns the expanded contents for `(path, contents, env)`, or `None` when
-/// the file stays as it is.
-pub type Transform = fn(&[u8], &[u8], &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>>;
-
-/// Image files that the guest expands against the run's environment before
-/// mounting shares, so both ephemeral and persisted-home runs see the expanded
-/// values without writing secrets into a persisted home.
-#[derive(Clone, Copy)]
-pub struct Expand {
-    /// Absolute guest paths to check in the image's root. Missing paths are
-    /// skipped.
-    pub paths: &'static [&'static str],
-    /// Transforms a file's bytes against the run's environment.
-    pub transform: Transform,
-}
-
-impl Expand {
-    /// Expands no files.
-    pub const NONE: Expand = Expand {
-        paths: &[],
-        transform: |_, _, _| None,
-    };
-}
-
 /// Serves requests until the host hangs up, or until a harness has ended.
 /// With `connect`, a harness that starts can have commands run beside it,
 /// and a harness in a terminal can take keys. Without it, a harness in a
 /// terminal fails to start. `resolved` gives what the host's files hold
-/// when the working directory resolves to another path. `expand` transforms
-/// image files against the run's environment before shares are mounted.
+/// when the working directory resolves to another path.
 ///
 /// A refused frame ends the service. The caller powers off, and a program
 /// still running goes with the machine.
@@ -329,7 +304,6 @@ pub fn serve(
     channel: &mut impl Split,
     connect: Option<Connect>,
     resolved: Resolved,
-    expand: Expand,
 ) -> Result<(), ProtocolError> {
     while let Some(request) = ToGuest::read(channel)? {
         let (mut start, driver) = match request {
@@ -385,10 +359,7 @@ pub fn serve(
                 if desktop || calls {
                     serve_mcp(offered, Arc::clone(&context))?;
                 }
-                Ok((
-                    harness(&start, driver.is_some(), resolved, expand)?,
-                    context,
-                ))
+                Ok((harness(&start, driver.is_some(), resolved)?, context))
             });
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
             offer_exec(Arc::clone(context), connect);
@@ -1208,41 +1179,10 @@ fn start_on_connection(socket: &UnixListener, mut x11: Option<UnixListener>, com
     }
 }
 
-/// Creates any missing directories above `path` in `root`, giving newly
-/// created directories beneath [`HOME`] to `agent`.
-fn ensure_parent(root: &Path, path: &Path) -> io::Result<()> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    let home = root.join(HOME.trim_start_matches('/'));
-    let mut missing = Vec::new();
-    let mut cursor = parent;
-    while !cursor.exists() {
-        missing.push(cursor.to_path_buf());
-        let Some(up) = cursor.parent() else {
-            break;
-        };
-        cursor = up;
-    }
-    for dir in missing.into_iter().rev() {
-        fs::create_dir(&dir)?;
-        if dir.starts_with(&home) {
-            chown(&dir, Some(ID), Some(ID))?;
-        }
-    }
-    Ok(())
-}
-
 /// The harness's command, as `agent`, or why it can't start. `resolved`
 /// gives what the host's files hold when the working directory resolves to
-/// another path, and `expand` transforms image files against the run's
-/// environment before shares are mounted.
-fn harness(
-    start: &Start,
-    session: bool,
-    resolved: Resolved,
-    expand: Expand,
-) -> Result<Command, String> {
+/// another path.
+fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, String> {
     add_account(Path::new("/")).map_err(|error| format!("can't add the user agent: {error}"))?;
     // Before the shares, so the program is in the run's own root.
     place_opener().map_err(|error| format!("can't put {OPENER} in place: {error}"))?;
@@ -1251,30 +1191,10 @@ fn harness(
     let mut written = Vec::new();
     for file in &start.files {
         let path = OsStr::from_bytes(&file.path).to_string_lossy();
-        let handle = ensure_parent(Path::new("/"), Path::new(OsStr::from_bytes(&file.path)))
-            .and_then(|()| place(Path::new("/"), file))
+        let handle = place(Path::new("/"), file)
             .and_then(|handle| fchown(&handle, Some(ID), Some(ID)).map(|()| handle))
             .map_err(|error| format!("can't write {path}: {error}"))?;
         written.push(handle);
-    }
-    // Expand configured image files against the run's environment before
-    // `keep_from_image` opens them, so persisted-home bind-mounts show the
-    // expanded file from the run's ephemeral root.
-    for path in expand.paths {
-        let contents = match fs::read(path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("can't read {path}: {error}")),
-        };
-        if let Some(expanded) = (expand.transform)(path.as_bytes(), &contents, &start.env) {
-            let file = GuestFile {
-                path: path.as_bytes().to_vec(),
-                contents: expanded,
-            };
-            place(Path::new("/"), &file)
-                .and_then(|handle| fchown(&handle, Some(ID), Some(ID)))
-                .map_err(|error| format!("can't write {path}: {error}"))?;
-        }
     }
     // After the account, which would try to give the agent a share's root.
     // The overlays first, so every other share shows over them.
@@ -1300,7 +1220,6 @@ fn harness(
         let path = Path::new(OsStr::from_bytes(&share.path));
         let _ = linux::make_mountpoint(path, share.file.is_some());
     }
-    let mut shown = Vec::new();
     for ((index, share), kept) in shares.into_iter().zip(images) {
         let path = Path::new(OsStr::from_bytes(&share.path));
         let tag = crate::share::tag(index);
@@ -1316,7 +1235,6 @@ fn harness(
             plain_beneath(&target, &mounted)
                 .and_then(|()| show_from_image(&image, &target))
                 .map_err(|error| format!("can't show the image's {}: {error}", target.display()))?;
-            shown.push(target);
         }
     }
     let directory = OsStr::from_bytes(&start.directory);
@@ -1348,8 +1266,7 @@ fn harness(
     }
     // A file the agent keeps gets what the run adds to it, for the
     // working directory, and for the path that resolves to. One written in
-    // the root beneath an overlay is one the agent can keep there, unless it
-    // is already shown from the image over that overlay.
+    // the root beneath an overlay is one the agent can keep there.
     let mut directories = vec![directory.as_bytes()];
     if moved {
         directories.push(real.as_os_str().as_bytes());
@@ -1357,7 +1274,6 @@ fn harness(
     let beneath = (start.files.iter()).filter(|file| {
         let path = Path::new(OsStr::from_bytes(&file.path));
         mounted.iter().any(|overlay| path.starts_with(overlay))
-            && !shown.iter().any(|bound| bound == path)
     });
     for file in start.absent_files.iter().chain(beneath) {
         let contents = resolve(file);

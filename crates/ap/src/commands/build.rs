@@ -2366,6 +2366,12 @@ fn configuration(
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
     }
+    if settings.agent.harness == Harness::Antigravity {
+        // Ensure `~/.gemini/config` exists in the image so a run can always
+        // place `mcp_config.json` there (including an empty one under
+        // `PERSIST home` after MCP lines are removed).
+        dir_at(&mut root, "/home/agent/.gemini/config");
+    }
     for (path, content) in
         ap::adapter::extension_files(settings.agent.harness, (settings.os, calls), mcp, plugins)
     {

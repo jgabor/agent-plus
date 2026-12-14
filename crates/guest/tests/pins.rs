@@ -68,13 +68,7 @@ fn run_once(stop: &Path) {
         from_host: Cursor::new(wire),
         to_host: Vec::new(),
     };
-    serve(
-        &mut channel,
-        None,
-        |_, _, _| None,
-        guest::agent::Expand::NONE,
-    )
-    .unwrap();
+    serve(&mut channel, None, |_, _, _| None).unwrap();
 
     let mut stdout = Vec::new();
     let mut frames = channel.to_host.as_slice();

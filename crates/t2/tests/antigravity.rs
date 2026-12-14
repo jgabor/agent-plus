@@ -1243,7 +1243,7 @@ fn mcp_tool_call(server: &str, tool: &str) -> String {
 // spec(MCP): MCP servers run inside the guest, never on your host.
 // spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
 // spec(MCP): Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
-// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the guest expands `${VAR}` and `${VAR:-default}` against its environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
+// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
 // spec(MCP): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, such a server gets the same warning, and isn't registered.
 // spec(Agents calling agents): | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
 #[test]

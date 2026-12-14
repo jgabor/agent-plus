@@ -2542,19 +2542,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
-    // Under `PERSIST home`, bind-mount an empty `mcp_config.json` when a
-    // rebuild removes all MCP servers and `ap`'s own server offers no tool, so
-    // an earlier run's file or mountpoint doesn't linger in the persisted home.
-    if harness == Harness::Antigravity
-        && keeps_home
-        && !mcp
-        && !ap::adapter::has_own_server(settings.os, calls)
-    {
-        written.push((
-            ap::adapter::antigravity::MCP_CONFIG,
-            ap::adapter::antigravity::mcp(&[]),
-        ));
-    }
     // A `PLUGIN` line installs one plugin, or one for each name it picks
     // from a marketplace.
     let plugins = (sources.plugin.iter())
@@ -2626,6 +2613,40 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     for (key, value) in variables {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
+    }
+    // Antigravity expands no `${VAR}` in `mcp_config.json` and reads no other
+    // MCP file, so expand it here against the guest's environment and place it
+    // at every run's start (over any persisted home via `from_image`).
+    if harness == Harness::Antigravity {
+        let mut guest_env: Vec<(Vec<u8>, Vec<u8>)> =
+            env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        guest::agent::name_bundle(&mut guest_env);
+        if settings.os == Os::Desktop {
+            guest::agent::name_display(&mut guest_env);
+        }
+        let configured = record
+            .layers
+            .iter()
+            .rev()
+            .find(|layer| layer.instruction == "harness configuration")
+            .map(|layer| {
+                let mut file = ::store::Layers::new(&root).open(&layer.digest)?;
+                let mut image = Vec::new();
+                file.read_to_end(&mut image)?;
+                Ok::<_, io::Error>(image)
+            })
+            .transpose()
+            .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))?
+            .and_then(|image| erofs::read_file(&image, ap::adapter::antigravity::MCP_CONFIG));
+        if let Some(raw) = configured {
+            let expanded = ap::adapter::antigravity::expand_mcp(&raw, &guest_env).unwrap_or(raw);
+            written.push((ap::adapter::antigravity::MCP_CONFIG, expanded));
+        } else if keeps_home {
+            written.push((
+                ap::adapter::antigravity::MCP_CONFIG,
+                ap::adapter::antigravity::mcp(&[]),
+            ));
+        }
     }
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use agentfile::Harness;
+use extensions::marketplace;
 use extensions::mcp::{self, MAX_FILE};
 use extensions::plugin::{
     self, ANTIGRAVITY, ANTIGRAVITY_SCHEMA, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, LeftOut,
@@ -359,8 +360,15 @@ fn a_plugin_with_several_manifests_is_read_from_the_targets_first() {
 
 // spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.
 // spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as a fallback | none |
 #[test]
 fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
+    assert_eq!(ANTIGRAVITY, ".antigravity-plugin/plugin.json");
+    assert_eq!(ROOT, "plugin.json");
+    assert_eq!(
+        ANTIGRAVITY_SCHEMA,
+        "https://antigravity.google/schemas/v1/plugin.json"
+    );
     let antigravity_root = format!(r#"{{"$schema": "{ANTIGRAVITY_SCHEMA}", "name": "from-root"}}"#);
     let all = Source::new(&[
         (CLAUDE_CODE, &named("from-claude")),
@@ -414,7 +422,24 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
         (ROOT, &antigravity_root),
         (ANTIGRAVITY, &named("from-antigravity")),
     ]);
-    assert_eq!(read(&both, Harness::Antigravity).0, "from-antigravity");
+    for target in ALL {
+        assert_eq!(
+            read(&both, target),
+            ("from-antigravity".into(), Format::Antigravity)
+        );
+    }
+
+    // Antigravity has no marketplace manifest, so a source with only its
+    // manifests holds no marketplace's file, and is one plugin. A format
+    // added to `marketplace::Format` must be matched here.
+    for format in [marketplace::Format::ClaudeCode, marketplace::Format::Codex] {
+        let file = match format {
+            marketplace::Format::ClaudeCode | marketplace::Format::Codex => format.file(),
+        };
+        for source in [&only, &root_only, &both] {
+            assert!(!source.0.contains_key(file), "{file}");
+        }
+    }
 }
 
 // spec(PLUGIN): A root `plugin.json` with neither the Agent Plugins 1.0 `$schema` nor Antigravity's, in a plugin with no other manifest, is an error that names the `$schema` it has, if any.

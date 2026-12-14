@@ -1677,6 +1677,8 @@ fn listed(image: &[u8]) -> String {
 }
 
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(SKILL): Under `AGENT antigravity`, that is `~/.gemini/config/skills`.
+// spec(SKILL): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
 #[test]
 fn each_adapter_puts_a_skill_in_its_skills_directory() {
     golden("skill.txt", &skill_layer(agentfile::Harness::Claude));
@@ -1684,6 +1686,16 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
         "codex",
         "skill.txt",
         &skill_layer(agentfile::Harness::Codex),
+    );
+    golden_in(
+        "antigravity",
+        "skill.txt",
+        &skill_layer(agentfile::Harness::Antigravity),
+    );
+    assert!(!ap::adapter::nested_skills(agentfile::Harness::Antigravity));
+    assert_eq!(
+        ap::adapter::unloaded(agentfile::Harness::Antigravity, "synced"),
+        None
     );
 }
 
@@ -1866,6 +1878,8 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
 }
 
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
+// spec(MCP): Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
+// spec(MCP): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, such a server gets the same warning, and isn't registered.
 #[test]
 fn each_adapter_writes_mcp_servers_to_its_file() {
     let servers = mcp_servers();
@@ -1879,17 +1893,39 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
     let (path, codex_file) = ap::adapter::mcp_file(agentfile::Harness::Codex, &servers);
     assert_eq!(path, "/etc/codex/config.toml");
     golden_in("codex", "mcp.toml", &codex_file);
+    let (path, antigravity_file) = ap::adapter::mcp_file(agentfile::Harness::Antigravity, &servers);
+    assert_eq!(path, "/home/agent/.gemini/config/mcp_config.json");
+    golden_in("antigravity", "mcp.json", &antigravity_file);
     let events = &servers[2];
     assert_eq!(
         ap::adapter::unregistered(agentfile::Harness::Codex, events).as_deref(),
         Some("Codex has no `sse` transport, so the MCP server `events` isn't registered")
     );
     assert_eq!(
+        ap::adapter::unregistered(agentfile::Harness::Antigravity, events).as_deref(),
+        Some("Antigravity has no `sse` transport, so the MCP server `events` isn't registered")
+    );
+    let socket = extensions::mcp::Server {
+        name: "live".to_owned(),
+        transport: extensions::mcp::Transport::WebSocket {
+            url: "wss://mcp.example.com/ws".to_owned(),
+            headers: Default::default(),
+        },
+    };
+    assert_eq!(
+        ap::adapter::unregistered(agentfile::Harness::Antigravity, &socket).as_deref(),
+        Some("Antigravity has no `ws` transport, so the MCP server `live` isn't registered")
+    );
+    assert_eq!(
         ap::adapter::unregistered(agentfile::Harness::Claude, events),
         None
     );
-    // With no servers, Claude Code's file still names none.
+    // With no servers, Claude Code's and Antigravity's files still name none.
     assert_eq!(claude::mcp(&[]), b"{\n  \"mcpServers\": {}\n}\n".to_vec());
+    assert_eq!(
+        antigravity::mcp(&[]),
+        b"{\n  \"mcpServers\": {}\n}\n".to_vec()
+    );
 }
 
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
@@ -1897,7 +1933,7 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
 // spec(MCP): When `ap`'s own server would offer no tool, the adapter leaves it out of that file.
 #[test]
 fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
-    use agentfile::Harness::{Claude, Codex};
+    use agentfile::Harness::{Antigravity, Claude, Codex};
     use agentfile::Os::{Desktop, Minimal, Standard};
     use extensions::mcp::{Server, Transport};
     let docs = [Server {
@@ -1912,7 +1948,11 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
         let instructions = agentfile::parse(&format!("AGENT claude\n{policy}")).unwrap();
         agentfile::Policy::read(&instructions).unwrap().allows_any()
     };
-    for (harness, dir, extension) in [(Claude, "claude", "json"), (Codex, "codex", "toml")] {
+    for (harness, dir, extension) in [
+        (Claude, "claude", "json"),
+        (Codex, "codex", "toml"),
+        (Antigravity, "antigravity", "json"),
+    ] {
         let (path, _) = ap::adapter::mcp_file(harness, &[]);
         // The `desktop` tier has it for its computer-use tools, and every
         // tier has it for an agent that may call an agent.
@@ -1958,9 +1998,10 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
 // spec(Agents calling agents): Where the harness still ends a tool call at a time limit, `start_agent`, `message_agent`, and `wait_agent` return before it, with `stop` set to `null`, and `wait_agent` waits for the rest.
 // spec(Agents calling agents): | `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
 // spec(Agents calling agents): | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
+// spec(Agents calling agents): | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
 #[test]
 fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
-    use agentfile::Harness::{Claude, Codex};
+    use agentfile::Harness::{Antigravity, Claude, Codex};
     use agentfile::Os;
     use extensions::json::Value;
     use extensions::mcp::{Server, Transport};
@@ -1996,18 +2037,32 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
     // Claude Code reads `timeout` in milliseconds.
     let claude = file(Claude);
     let parsed = extensions::json::parse(&claude).expect(&claude);
-    let timeout = |name: &str| {
+    let timeout = |parsed: &Value, name: &str, key: &str| {
         let server = parsed
             .get("mcpServers")
             .and_then(|servers| servers.get(name));
-        server.expect(name).get("timeout").cloned()
+        server.expect(name).get(key).cloned()
     };
     assert_eq!(
-        timeout("ap"),
+        timeout(&parsed, "ap", "timeout"),
         Some(Value::Number(run.as_millis().to_string())),
         "{claude}"
     );
-    assert_eq!(timeout("docs"), None, "{claude}");
+    assert_eq!(timeout(&parsed, "docs", "timeout"), None, "{claude}");
+
+    // Antigravity reads `timeoutSeconds` in seconds.
+    let agy = file(Antigravity);
+    let agy_parsed = extensions::json::parse(&agy).expect(&agy);
+    assert_eq!(
+        timeout(&agy_parsed, "ap", "timeoutSeconds"),
+        Some(Value::Number(run.as_secs().to_string())),
+        "{agy}"
+    );
+    assert_eq!(
+        timeout(&agy_parsed, "docs", "timeoutSeconds"),
+        None,
+        "{agy}"
+    );
 
     // A plugin's server may have the name `ap`, and keeps the harness's own
     // limit, because it isn't `ap`'s own server.
@@ -2019,6 +2074,8 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
     assert!(limits(&codex).is_empty(), "{codex}");
     let claude = String::from_utf8(claude::mcp(&named)).unwrap();
     assert!(!claude.contains("\"timeout\""), "{claude}");
+    let agy = String::from_utf8(antigravity::mcp(&named)).unwrap();
+    assert!(!agy.contains("\"timeoutSeconds\""), "{agy}");
 }
 
 /// What `git credential fill` prints for `https://<host>` with `config` as
@@ -2923,4 +2980,171 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
     }
 
     golden_in("antigravity", "model-report.txt", transcript.as_bytes());
+}
+
+// spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
+// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
+// spec(MCP): Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to nothing, `${VAR:-default}` expands to the default when the variable isn't set or is empty, any other `${` stays as written, and what a variable expands to isn't expanded again.
+// spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
+#[test]
+fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_config() {
+    use extensions::mcp::{Server, Transport};
+    let text = |pairs: &[(&str, &str)]| {
+        (pairs.iter())
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let servers = vec![
+        Server {
+            name: "notes".to_owned(),
+            transport: Transport::Stdio {
+                command: "${BIN_DIR}/server.sh".to_owned(),
+                args: vec![
+                    "--root".to_owned(),
+                    "${NOTES_ROOT}".to_owned(),
+                    "--mode".to_owned(),
+                    "${MODE_OPT:-strict}".to_owned(),
+                    "--empty".to_owned(),
+                    "${EMPTY_OPT:-fallback}".to_owned(),
+                    "--unset".to_owned(),
+                    "${MISSING}".to_owned(),
+                    "--literal".to_owned(),
+                    "${not-a-var}".to_owned(),
+                    "${NOTES_ROOT:+x}".to_owned(),
+                ],
+                env: text(&[("TOKEN", "${NOTES_TOKEN}"), ("CHAIN", "${CONTAINS_VAR}")]),
+                cwd: Some("${WORK_DIR}/sub".to_owned()),
+            },
+        },
+        Server {
+            name: "docs".to_owned(),
+            transport: Transport::Http {
+                url: "https://${DOCS_HOST}/mcp".to_owned(),
+                headers: text(&[("Authorization", "Bearer ${DOCS_TOKEN}")]),
+            },
+        },
+    ];
+    let rendered = ap::adapter::extension_files(
+        agentfile::Harness::Antigravity,
+        (agentfile::Os::Minimal, true),
+        Some(&servers),
+        &[],
+    );
+    assert_eq!(rendered.len(), 1);
+    assert_eq!(rendered[0].0, antigravity::MCP_CONFIG);
+
+    let env: Vec<(Vec<u8>, Vec<u8>)> = [
+        ("BIN_DIR", "/usr/local/lib/ap/mcp/1"),
+        ("NOTES_ROOT", "/home/agent/notes"),
+        ("EMPTY_OPT", ""),
+        ("NOTES_TOKEN", "placeholder-hex-0123"),
+        ("CONTAINS_VAR", "${NOTES_TOKEN}"),
+        ("WORK_DIR", "/home/agent/work"),
+        ("DOCS_HOST", "mcp.example.com"),
+        ("DOCS_TOKEN", "placeholder-docs-4567"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+    .collect();
+
+    let expanded = antigravity::expand_mcp(&rendered[0].1, &env).expect("variables should expand");
+    let parsed = extensions::json::parse(std::str::from_utf8(&expanded).unwrap()).unwrap();
+    let mcp = parsed.get("mcpServers").unwrap();
+
+    let notes = mcp.get("notes").unwrap();
+    assert_eq!(
+        notes
+            .get("command")
+            .and_then(extensions::json::Value::as_str),
+        Some("/usr/local/lib/ap/mcp/1/server.sh")
+    );
+    assert_eq!(
+        notes.get("cwd").and_then(extensions::json::Value::as_str),
+        Some("/home/agent/work/sub")
+    );
+    let args: Vec<&str> = notes
+        .get("args")
+        .and_then(extensions::json::Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(extensions::json::Value::as_str)
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "--root",
+            "/home/agent/notes",
+            "--mode",
+            "strict",
+            "--empty",
+            "fallback",
+            "--unset",
+            "",
+            "--literal",
+            "${not-a-var}",
+            "${NOTES_ROOT:+x}",
+        ]
+    );
+    let notes_env = notes.get("env").unwrap();
+    assert_eq!(
+        notes_env
+            .get("TOKEN")
+            .and_then(extensions::json::Value::as_str),
+        Some("placeholder-hex-0123")
+    );
+    // Single-pass expansion: a variable value containing `${...}` isn't re-expanded.
+    assert_eq!(
+        notes_env
+            .get("CHAIN")
+            .and_then(extensions::json::Value::as_str),
+        Some("${NOTES_TOKEN}")
+    );
+
+    let docs = mcp.get("docs").unwrap();
+    assert_eq!(
+        docs.get("serverUrl")
+            .and_then(extensions::json::Value::as_str),
+        Some("https://mcp.example.com/mcp")
+    );
+    assert_eq!(
+        docs.get("headers")
+            .and_then(|h| h.get("Authorization"))
+            .and_then(extensions::json::Value::as_str),
+        Some("Bearer placeholder-docs-4567")
+    );
+
+    // `ap`'s own server keeps its `serverUrl` and `timeoutSeconds`.
+    let ap_server = mcp.get("ap").unwrap();
+    assert_eq!(
+        ap_server
+            .get("serverUrl")
+            .and_then(extensions::json::Value::as_str),
+        Some("http://127.0.0.1:999/mcp")
+    );
+    assert_eq!(
+        ap_server.get("timeoutSeconds"),
+        Some(&extensions::json::Value::Number("86400".to_owned()))
+    );
+
+    // Expanding a file with no variable references or malformed JSON returns None.
+    assert_eq!(antigravity::expand_mcp(&antigravity::mcp(&[]), &env), None);
+    assert_eq!(antigravity::expand_mcp(b"not json", &env), None);
+
+    // `PERSIST home` keeps `mcp_config.json` from the image so rebuilds reach it.
+    let (kept_home, _) =
+        ap::adapter::persisted(agentfile::Harness::Antigravity, false, false, true);
+    assert!(
+        kept_home
+            .iter()
+            .any(|k| k.from_image.contains(&".gemini/config/mcp_config.json")),
+        "{kept_home:?}"
+    );
+
+    // No mode adds a permission allow rule for `ap`'s own MCP server.
+    for mode in MODES {
+        let settings = antigravity::mode_settings("1.5.30", mode, None, "/home/agent/work", &[]);
+        let text = String::from_utf8(settings).unwrap();
+        assert!(!text.contains("call_mcp_tool"), "{mode:?}: {text}");
+        assert!(!text.contains("list_agents"), "{mode:?}: {text}");
+    }
 }

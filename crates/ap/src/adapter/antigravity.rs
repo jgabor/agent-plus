@@ -1,25 +1,35 @@
 //! The Antigravity adapter.
 //!
-//! Its files are the global instructions from `SYSTEM`, and the user settings
-//! that mark onboarding complete, trust the run's working directory, and pick
-//! the Gemini API provider under `AUTH key`. At every interactive or headless
-//! run's start, it also writes [`MODE_SETTINGS`] and passes it with
-//! `--settings`, together with `--model`, `--effort`, `--mode`, `--sandbox`,
-//! `--dangerously-skip-permissions`, and `--add-dir`, so an earlier run or a
-//! project file can't keep another mode. Sessions start `agy acp` with
-//! `--add-dir` and, for `full`, `--dangerously-skip-permissions`, and pass
-//! `AUTH key`, mode, `MODEL`, `EFFORT`, and `MODE read` refusals through
-//! [`session_driver`], because `agy acp` takes none of those CLI flags and
-//! ignores `agentMode` in settings files. Its environment turns automatic
+//! Its files are the global instructions from `SYSTEM`, skills in [`SKILLS`],
+//! MCP servers (including `ap`'s own server with `timeoutSeconds` set to 24
+//! hours when it offers a tool) in [`MCP_CONFIG`], and the user settings that
+//! mark onboarding complete, trust the run's working directory, and pick the
+//! Gemini API provider under `AUTH key`. Because Antigravity 1.5.30 reads no
+//! other MCP file and expands no `${VAR}` there, the adapter expands `${VAR}`
+//! and `${VAR:-default}` against the guest environment via [`expand_mcp`] at
+//! every run's start and bind-mounts [`MCP_CONFIG`] over any persisted home. At
+//! every interactive or headless run's start, it also writes [`MODE_SETTINGS`]
+//! and passes it with `--settings`, together with `--model`, `--effort`,
+//! `--mode`, `--sandbox`, `--dangerously-skip-permissions`, and `--add-dir`,
+//! so an earlier run or a project file can't keep another mode. Sessions start
+//! `agy acp` with `--add-dir` and, for `full`, `--dangerously-skip-permissions`,
+//! and pass `AUTH key`, mode, `MODEL`, `EFFORT`, and `MODE read` refusals
+//! through [`session_driver`], because `agy acp` takes none of those CLI flags
+//! and ignores `agentMode` in settings files. Its environment turns automatic
 //! updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity
 //! 1.5.30 still spawns its background updater when the variable is `"1"`.
 //!
 //! Antigravity 1.5.30 accepts all five `EFFORT` levels (`low` to `max`) on
-//! `--effort`, and refuses `--mode auto` with a Gemini API key (`AUTH key`),
-//! so the adapter falls back to `edit`'s settings with a build warning.
+//! `--effort`, honors `cwd` natively for stdio MCP servers, supports only
+//! `stdio` and `http` MCP transports (so `sse` and `ws` warn and are skipped),
+//! loads no nested skills and skips no skill named `synced`, adds no
+//! permission allow rules for `ap`'s own MCP server (matching Claude Code and
+//! Codex), and refuses `--mode auto` with a Gemini API key (`AUTH key`), so
+//! the adapter falls back to `edit`'s settings with a build warning.
 
 use agentfile::{Auth, Effort, Mode};
 use extensions::json::{self, Layout, Value};
+use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig};
 
 use super::effort_name;
@@ -379,6 +389,180 @@ pub fn session_driver(
         config_options,
         reject_permissions: effective == Mode::Read,
     }
+}
+
+/// The transport of `transport`, if Antigravity doesn't have it. Antigravity
+/// 1.5.30 has stdio and Streamable HTTP only.
+pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
+    match transport {
+        Transport::Sse { .. } => Some("sse"),
+        Transport::WebSocket { .. } => Some("ws"),
+        Transport::Stdio { .. } | Transport::Http { .. } => None,
+    }
+}
+
+/// What [`MCP_CONFIG`] holds for `servers`, in their order, in Antigravity's
+/// `mcp_config.json` shape: `command` (with optional `args`, `cwd`, and `env`)
+/// for a stdio server, and `serverUrl` (with optional `headers`) for an HTTP
+/// server. Antigravity 1.5.30 honors `cwd` natively and has neither `sse` nor
+/// `ws`, so a server whose transport [`missing_transport`] names is left out.
+/// A server with a [`super::tool_limit`] gets it in whole seconds as
+/// `timeoutSeconds`, replacing Antigravity's 180-second limit.
+///
+/// Values keep `${VAR}` references as written here; the adapter expands them
+/// against the guest environment via [`expand_mcp`] at every run's start.
+pub fn mcp(servers: &[Server]) -> Vec<u8> {
+    let entries: Vec<(String, Value)> = (servers.iter())
+        .filter_map(|server| {
+            let mut fields = match &server.transport {
+                Transport::Stdio {
+                    command,
+                    args,
+                    env,
+                    cwd,
+                } => {
+                    let mut fields = vec![("command".to_owned(), Value::String(command.clone()))];
+                    if !args.is_empty() {
+                        let args = args.iter().cloned().map(Value::String).collect();
+                        fields.push(("args".to_owned(), Value::Array(args)));
+                    }
+                    if let Some(cwd) = cwd {
+                        fields.push(("cwd".to_owned(), Value::String(cwd.clone())));
+                    }
+                    if !env.is_empty() {
+                        let env = env
+                            .iter()
+                            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                            .collect();
+                        fields.push(("env".to_owned(), Value::Object(env)));
+                    }
+                    fields
+                }
+                Transport::Http { url, headers } => {
+                    let mut fields = vec![("serverUrl".to_owned(), Value::String(url.clone()))];
+                    if !headers.is_empty() {
+                        let headers = headers
+                            .iter()
+                            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                            .collect();
+                        fields.push(("headers".to_owned(), Value::Object(headers)));
+                    }
+                    fields
+                }
+                Transport::Sse { .. } | Transport::WebSocket { .. } => return None,
+            };
+            if let Some(limit) = super::tool_limit(server) {
+                fields.push((
+                    "timeoutSeconds".to_owned(),
+                    Value::Number(limit.as_secs().to_string()),
+                ));
+            }
+            Some((server.name.clone(), Value::Object(fields)))
+        })
+        .collect();
+    let root = Value::Object(vec![("mcpServers".to_owned(), Value::Object(entries))]);
+    format!("{}\n", json::text(&root, Layout::Indented)).into_bytes()
+}
+
+/// Expands `${VAR}` and `${VAR:-default}` references in [`MCP_CONFIG`] against
+/// `env`, returning the updated JSON when any value changed, or `None` when
+/// nothing changed or `contents` isn't a valid `mcp_config.json` object.
+///
+/// Antigravity 1.5.30 expands no `${VAR}` in `mcp_config.json`, so `ap run`
+/// runs this once the guest environment (including `ENV` values and hidden
+/// `SECRET` placeholders) is assembled, before starting the guest.
+pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(contents).ok()?;
+    let mut root = json::parse(text)?;
+    let after = &text[text.trim_ascii_end().len()..];
+    let Value::Object(top) = &mut root else {
+        return None;
+    };
+    let servers = top
+        .iter_mut()
+        .rfind(|(key, _)| key == "mcpServers")
+        .and_then(|(_, value)| match value {
+            Value::Object(servers) => Some(servers),
+            _ => None,
+        })?;
+    let lookup = |name: &str| -> Option<&str> {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k.as_slice() == name.as_bytes())
+            .and_then(|(_, v)| std::str::from_utf8(v).ok())
+    };
+    let mut changed = false;
+    for (_, server) in servers.iter_mut() {
+        let Value::Object(fields) = server else {
+            continue;
+        };
+        for (key, value) in fields.iter_mut() {
+            match (key.as_str(), value) {
+                ("command" | "cwd" | "serverUrl", Value::String(text)) => {
+                    changed |= expand_string(text, lookup);
+                }
+                ("args", Value::Array(items)) => {
+                    for item in items.iter_mut() {
+                        if let Value::String(text) = item {
+                            changed |= expand_string(text, lookup);
+                        }
+                    }
+                }
+                ("env" | "headers", Value::Object(pairs)) => {
+                    for (_, pair_value) in pairs.iter_mut() {
+                        if let Value::String(text) = pair_value {
+                            changed |= expand_string(text, lookup);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    changed.then(|| format!("{}{after}", json::text(&root, Layout::Indented)).into_bytes())
+}
+
+/// Replaces `${VAR}` and `${VAR:-default}` references in `text` in a single
+/// pass using `lookup`, returning whether `text` changed.
+fn expand_string<'a>(text: &mut String, lookup: impl Fn(&str) -> Option<&'a str>) -> bool {
+    if !text.contains("${") {
+        return false;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    let mut changed = false;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(close) = after_open.find('}') else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let inner = &after_open[..close];
+        let replacement = match inner.split_once(":-") {
+            Some((name, default)) if agentfile::is_variable_name(name) => Some(
+                lookup(name)
+                    .filter(|val| !val.is_empty())
+                    .unwrap_or(default),
+            ),
+            None if agentfile::is_variable_name(inner) => Some(lookup(inner).unwrap_or("")),
+            _ => None,
+        };
+        if let Some(value) = replacement {
+            out.push_str(value);
+            rest = &after_open[close + 1..];
+            changed = true;
+        } else {
+            out.push_str("${");
+            rest = after_open;
+        }
+    }
+    out.push_str(rest);
+    if changed {
+        *text = out;
+    }
+    changed
 }
 
 /// The arguments that add `directories`, from [`super::workspace`], to the

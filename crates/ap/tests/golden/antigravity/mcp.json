@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "/usr/local/lib/ap/mcp/1/server.sh",
+      "args": [
+        "--root",
+        "${NOTES_ROOT}"
+      ],
+      "env": {
+        "NOTES_TOKEN": "${NOTES_TOKEN}"
+      }
+    },
+    "docs": {
+      "serverUrl": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DOCS_TOKEN}"
+      }
+    }
+  }
+}

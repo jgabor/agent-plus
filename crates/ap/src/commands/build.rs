@@ -1940,7 +1940,7 @@ fn plan(
     .map_err(|error| vec![fail(line, error.to_string())])?;
     planned.push(Planned {
         line,
-        label: "harness configuration".to_string(),
+        label: CONFIGURATION.to_string(),
         key: configuration_key(&image),
         level,
         content: Content::Image(image),
@@ -2338,6 +2338,10 @@ fn in_source(
     Ok(server)
 }
 
+/// The label of the layer that holds the harness's configuration files,
+/// which `ap run` reads one back from.
+pub const CONFIGURATION: &str = "harness configuration";
+
 /// The harness configuration layer, as an uncompressed EROFS image, for
 /// the agent's `settings`, whose `POLICY` allows it to call an agent if
 /// `calls`: the files the harness's adapter renders, the MCP servers in the
@@ -2365,6 +2369,12 @@ fn configuration(
     };
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
+    }
+    if settings.agent.harness == Harness::Antigravity {
+        // Ensure `~/.gemini/config` exists in the image so a run can always
+        // place `mcp_config.json` there (including an empty one under
+        // `PERSIST home` after MCP lines are removed).
+        dir_at(&mut root, "/home/agent/.gemini/config");
     }
     for (path, content) in
         ap::adapter::extension_files(settings.agent.harness, (settings.os, calls), mcp, plugins)

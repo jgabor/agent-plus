@@ -1196,3 +1196,522 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
     assert_eq!(full_file.stdout, b"ok\n", "{full_file:?}");
     client.hang_up();
 }
+
+/// An MCP stdio server script that records its `pwd`, arguments, and env vars
+/// to `/tmp/notes-info.txt` on `tools/call` and answers `note` with `"noted-ok"`.
+const RECORDING_MCP_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  [ -n "$id" ] || continue
+  case $line in
+    *'"method":"initialize"'*)
+      version=$(printf '%s' "$line" | sed -nE 's/.*"protocolVersion":"([^"]*)".*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"notes","version":"0"}}}\n' "$id" "$version" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"note","description":"Takes a note.","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf 'PWD=%s\nARGS=%s\nTOKEN=%s\nDATA=%s\n' "$(pwd)" "$*" "$NOTES_TOKEN" "$PLUGIN_DATA" > /tmp/notes-info.txt
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"noted-ok"}]}}\n' "$id" ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// Writes a local `MCP` directory at `dir` with `mcp.json`, `server.sh`, and
+/// `work/` subdirectory.
+fn write_mcp_fixture(dir: &Path, manifest: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir.join("work")).unwrap();
+    fs::write(dir.join("mcp.json"), manifest).unwrap();
+    fs::write(dir.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
+    fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `call_mcp_tool` call JSON for `server` and `tool`.
+fn mcp_tool_call(server: &str, tool: &str) -> String {
+    format!(
+        r#"{{"name":"call_mcp_tool","args":{{"ServerName":{},"ToolName":{},"Arguments":{{}}}}}}"#,
+        json::string(server),
+        json::string(tool),
+    )
+}
+
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(SKILL): Under `AGENT antigravity`, that is `~/.gemini/config/skills`.
+// spec(SKILL): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
+// spec(MCP): MCP servers run inside the guest, never on your host.
+// spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
+// spec(MCP): Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
+// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
+// spec(MCP): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, such a server gets the same warning, and isn't registered.
+// spec(Agents calling agents): | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
+#[test]
+fn antigravity_lists_installed_skills_and_mcp_servers_with_no_credentials() {
+    let scratch = Scratch::new("antigravity-extensions");
+    let pin = pin("antigravity");
+    let dir = scratch.root.join("extended");
+
+    // Skills: normal `tidy-notes`, a nested `SKILL.md` inside it, and `synced`.
+    fs::create_dir_all(dir.join("skills/tidy-notes/nested")).unwrap();
+    fs::create_dir_all(dir.join("skills/synced")).unwrap();
+    fs::write(
+        dir.join("skills/tidy-notes/SKILL.md"),
+        "---\nname: tidy-notes\ndescription: Tidies notes.\n---\nTidy the notes.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("skills/tidy-notes/nested/SKILL.md"),
+        "---\nname: nested-note\ndescription: Nested skill.\n---\nNested.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("skills/synced/SKILL.md"),
+        "---\nname: synced\ndescription: Synced skill.\n---\nSynced.\n",
+    )
+    .unwrap();
+
+    // MCP source with stdio server (relative cwd, ${CLAUDE_PLUGIN_ROOT}, ${PLUGIN_DATA},
+    // ${VAR}, ${VAR:-default}, hidden SECRET placeholder) plus an SSE server that is skipped.
+    let manifest = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "notes": {
+      "type": "stdio",
+      "command": "./server.sh",
+      "args": ["--root", "${NOTES_ROOT}", "--mode", "${OPT_MODE:-strict}"],
+      "env": {
+        "NOTES_TOKEN": "${NOTES_TOKEN}",
+        "DATA_DIR": "${PLUGIN_DATA}"
+      },
+      "cwd": "./work"
+    },
+    "events": {
+      "type": "sse",
+      "url": "https://mcp.example.com/sse"
+    }
+  }
+}"#;
+    write_mcp_fixture(&dir.join("mcp"), manifest);
+
+    let agentfile = format!(
+        "AGENT antigravity:{}\nOS minimal\nAUTH key\nNETWORK -\nNETWORK +mcp.example.com\n\
+         MODE full\nPOLICY +helper\n\
+         ENV NOTES_ROOT /home/agent/notes\nSECRET NOTES_TOKEN @mcp.example.com\n\
+         SKILL ./skills\nMCP ./mcp\n",
+        pin.version
+    );
+    scratch.build("extended", &agentfile, &pin.lock);
+
+    // Start offline with a made-up dummy key (no real credentials, NETWORK -).
+    let mut command = scratch.run("extended");
+    command
+        .env("GEMINI_API_KEY", FAKE_KEY)
+        .env("NOTES_TOKEN", "super-secret-token-value");
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+
+    // 1. Offline `/skills`: lists `tidy-notes` and `synced`, ignores nested `nested-note`.
+    let skills = scratch.ap(&["exec", &name, "agy", "-p", "/skills"]);
+    assert_eq!(skills.status.code(), Some(0), "{skills:?}");
+    let skills_out = String::from_utf8_lossy(&skills.stdout);
+    assert!(skills_out.contains("tidy-notes"), "{skills_out}");
+    assert!(skills_out.contains("synced"), "{skills_out}");
+    assert!(!skills_out.contains("nested-note"), "{skills_out}");
+
+    // 2. Offline `agy mcp list`: lists `notes` and `ap`, skips `events` (SSE).
+    let mcp = scratch.ap(&["exec", &name, "agy", "mcp", "list"]);
+    assert_eq!(mcp.status.code(), Some(0), "{mcp:?}");
+    let mcp_out = String::from_utf8_lossy(&mcp.stdout);
+    assert!(mcp_out.contains("notes"), "{mcp_out}");
+    assert!(mcp_out.contains("http://127.0.0.1:999/mcp"), "{mcp_out}");
+    assert!(!mcp_out.contains("events"), "{mcp_out}");
+
+    // 3. Guest `mcp_config.json` has expanded ENV, default, hidden SECRET placeholder,
+    //    resolved cwd, PLUGIN_DATA, and `ap` with `timeoutSeconds: 86400`.
+    let raw = scratch.ap(&["exec", &name, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+    assert_eq!(raw.status.code(), Some(0), "{raw:?}");
+    let config_text = String::from_utf8(raw.stdout).unwrap();
+    assert!(
+        !config_text.contains("super-secret-token-value"),
+        "hidden secret leaked into mcp_config.json: {config_text}"
+    );
+    let parsed = json::parse(&config_text).expect(&config_text);
+    let servers = parsed.get("mcpServers").expect(&config_text);
+    assert!(servers.get("events").is_none(), "{config_text}");
+
+    let notes = servers.get("notes").expect(&config_text);
+    assert_eq!(
+        notes.get("command").and_then(Value::as_str),
+        Some("/usr/local/lib/ap/mcp/1/server.sh")
+    );
+    assert_eq!(
+        notes.get("cwd").and_then(Value::as_str),
+        Some("/usr/local/lib/ap/mcp/1/work")
+    );
+    let args: Vec<&str> = notes
+        .get("args")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(args, ["--root", "/home/agent/notes", "--mode", "strict"]);
+    let notes_env = notes.get("env").unwrap();
+    let token = notes_env
+        .get("NOTES_TOKEN")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(
+        token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+        "expected 32-hex secret placeholder, got {token:?}"
+    );
+    let data_dir = notes_env
+        .get("PLUGIN_DATA")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(
+        data_dir.starts_with("/home/agent/.local/share/ap/mcp/"),
+        "{data_dir}"
+    );
+    assert_eq!(
+        notes_env.get("DATA_DIR").and_then(Value::as_str),
+        Some(data_dir)
+    );
+    let exists = scratch.ap(&["exec", &name, "test", "-d", data_dir]);
+    assert_eq!(exists.status.code(), Some(0), "{data_dir}");
+
+    let ap_server = servers.get("ap").expect(&config_text);
+    assert_eq!(
+        ap_server.get("serverUrl").and_then(Value::as_str),
+        Some("http://127.0.0.1:999/mcp")
+    );
+    assert_eq!(
+        ap_server.get("timeoutSeconds"),
+        Some(&Value::Number("86400".to_owned()))
+    );
+}
+
+// spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
+#[test]
+fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebuilds() {
+    let scratch = Scratch::new("antigravity-mcp-calls");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("antigravity");
+
+    let manifest = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "notes": {
+      "type": "stdio",
+      "command": "./server.sh",
+      "args": ["--root", "${NOTES_ROOT}"],
+      "env": { "NOTES_TOKEN": "${NOTES_TOKEN}" },
+      "cwd": "./work"
+    }
+  }
+}"#;
+    let extra = "MODE full\nPOLICY +helper\nNETWORK +mcp.example.com\n\
+                 ENV NOTES_ROOT /home/agent/notes\n\
+                 SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n";
+    write_mcp_fixture(&scratch.root.join("agy-mcp/mcp"), manifest);
+    build_antigravity(&scratch, port, "agy-mcp", extra);
+
+    let mut command = scratch.run("agy-mcp");
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused")
+        .env("GEMINI_API_KEY", FAKE_KEY)
+        .env("NOTES_TOKEN", "top-secret-value");
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+
+    // 1. Headless MODE full: calls `notes:note` (verifying cwd + expanded args + placeholder)
+    //    and calls `ap:list_agents`.
+    forget_requests(&upstream);
+    set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
+    let (code, stdout, stderr, _) = exec_agy(
+        &scratch,
+        &name,
+        Run {
+            cwd: "/home/agent",
+            model: None,
+            effort: None,
+            mode: Mode::Full,
+            auth: Some(Auth::Key),
+            workspace: &[],
+        },
+    );
+    assert_eq!(code, Some(0), "notes full: out={stdout} err={stderr}");
+    assert!(stdout.contains("done"), "out={stdout} err={stderr}");
+    let reqs = requests(&upstream).concat();
+    assert!(reqs.contains("noted-ok"), "missing noted-ok: {reqs}");
+    let info = scratch.ap(&["exec", &name, "cat", "/tmp/notes-info.txt"]);
+    let info_text = String::from_utf8_lossy(&info.stdout);
+    assert!(
+        info_text.contains("PWD=/usr/local/lib/ap/mcp/1/work\n"),
+        "{info_text}"
+    );
+    assert!(
+        info_text.contains("ARGS=--root /home/agent/notes\n"),
+        "{info_text}"
+    );
+    assert!(!info_text.contains("top-secret-value"), "{info_text}");
+    assert!(!info_text.contains("${NOTES_TOKEN}"), "{info_text}");
+
+    forget_requests(&upstream);
+    set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
+    let (code, stdout, stderr, _) = exec_agy(
+        &scratch,
+        &name,
+        Run {
+            cwd: "/home/agent",
+            model: None,
+            effort: None,
+            mode: Mode::Full,
+            auth: Some(Auth::Key),
+            workspace: &[],
+        },
+    );
+    assert_eq!(code, Some(0), "ap full: out={stdout} err={stderr}");
+    assert!(stdout.contains("done"), "out={stdout} err={stderr}");
+    let reqs = requests(&upstream).concat();
+    assert!(reqs.contains("\"functionResponse\""), "{reqs}");
+
+    // 2. Headless MODE read, ask, edit: `ap:list_agents` is denied (exits 0, empty stdout).
+    for mode in [Mode::Read, Mode::Ask, Mode::Edit] {
+        forget_requests(&upstream);
+        set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
+        let (code, stdout, stderr, _) = exec_agy(
+            &scratch,
+            &name,
+            Run {
+                cwd: "/home/agent",
+                model: None,
+                effort: None,
+                mode,
+                auth: Some(Auth::Key),
+                workspace: &[],
+            },
+        );
+        assert_eq!(code, Some(0), "{mode:?}: out={stdout} err={stderr}");
+        assert_eq!(stdout, "", "{mode:?} must deny ap MCP call: {stdout}");
+        let reqs = requests(&upstream).concat();
+        assert!(
+            !reqs.contains("\"functionResponse\""),
+            "{mode:?} should not run ap MCP tool: {reqs}"
+        );
+    }
+    drop(run);
+
+    // 3. Session (`ap acp`): a tool call in the first prompt right after
+    //    `session/new` reaches `notes`, and tools ask per mode. `agy` holds a
+    //    call until its server has started, so this passes in either order.
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    // 3a. MODE full session: `notes:note` on first prompt, then `ap:list_agents`.
+    forget_requests(&upstream);
+    set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
+    let mut acp = acp_command(&scratch, &upstream, "agy-mcp");
+    acp.env("NOTES_TOKEN", "top-secret-value");
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("agy-mcp", &project);
+    let first = prompt_end_turn(&mut client, &session, "Call notes.");
+    assert!(
+        !event_kinds(&first)
+            .iter()
+            .any(|k| k == "session/request_permission"),
+        "MODE full session must not ask for MCP tool: {first:?}"
+    );
+    let reqs = requests(&upstream).concat();
+    assert!(
+        reqs.contains("noted-ok"),
+        "first prompt after session/new must reach notes MCP server: {reqs}"
+    );
+    client.hang_up();
+
+    // 3b. MODE ask session: `ap:list_agents` emits permission request, succeeds once allowed.
+    write_mcp_fixture(&scratch.root.join("agy-mcp-ask/mcp"), manifest);
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-mcp-ask",
+        "MODE ask\nPOLICY +helper\nNETWORK +mcp.example.com\nENV NOTES_ROOT /home/agent/notes\n\
+         SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n",
+    );
+    forget_requests(&upstream);
+    set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
+    let mut acp = acp_command(&scratch, &upstream, "agy-mcp-ask");
+    acp.env("NOTES_TOKEN", "top-secret-value");
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("agy-mcp-ask", &project);
+    let (events, answer) = client.prompt_answering(&session, "Call ap.", "allow");
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{events:?}\nanswer={answer:?}"
+    );
+    assert!(
+        event_kinds(&events)
+            .iter()
+            .any(|k| k == "session/request_permission"),
+        "MODE ask session must ask before calling ap MCP tool: {events:?}"
+    );
+    let reqs = requests(&upstream).concat();
+    assert!(reqs.contains("\"functionResponse\""), "{reqs}");
+    client.hang_up();
+
+    // 3c. MODE read session: `ap:list_agents` is refused in driver, never reaches client.
+    write_mcp_fixture(&scratch.root.join("agy-mcp-read/mcp"), manifest);
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-mcp-read",
+        "MODE read\nPOLICY +helper\nNETWORK +mcp.example.com\nENV NOTES_ROOT /home/agent/notes\n\
+         SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n",
+    );
+    forget_requests(&upstream);
+    set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
+    let mut acp = acp_command(&scratch, &upstream, "agy-mcp-read");
+    acp.env("NOTES_TOKEN", "top-secret-value");
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("agy-mcp-read", &project);
+    let events = prompt_end_turn(&mut client, &session, "Call ap.");
+    assert!(
+        !event_kinds(&events)
+            .iter()
+            .any(|k| k == "session/request_permission"),
+        "MODE read session must reject ap MCP call inside driver: {events:?}"
+    );
+    let reqs = requests(&upstream).concat();
+    assert!(
+        !reqs.contains("\"functionResponse\""),
+        "MODE read session must not execute ap MCP call: {reqs}"
+    );
+    client.hang_up();
+
+    // 4. `PERSIST home` rebuilds reach the persisted home without writing secrets to disk.
+    let persisted_dir = scratch.root.join("agy-home");
+    let alpha_manifest = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "alpha": {
+      "type": "stdio",
+      "command": "./server.sh",
+      "args": ["${FLAG}"]
+    }
+  }
+}"#;
+    let beta_manifest = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "beta": {
+      "type": "stdio",
+      "command": "./server.sh",
+      "args": ["${FLAG}"]
+    }
+  }
+}"#;
+    write_mcp_fixture(&persisted_dir.join("mcp-a"), alpha_manifest);
+    write_mcp_fixture(&persisted_dir.join("mcp-b"), beta_manifest);
+
+    // Build 1: PERSIST home + MCP ./mcp-a
+    scratch.build(
+        "agy-home",
+        &format!(
+            "AGENT antigravity:{}\nOS minimal\nNETWORK -\nPERSIST home\n\
+             ENV FLAG first-val\nMCP ./mcp-a\n",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    {
+        let mut run = Interactive::start(scratch.run("agy-home"));
+        let rname = listed(&scratch, &mut run);
+        let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+        assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
+        let cfg_text = String::from_utf8(cfg.stdout).unwrap();
+        assert!(cfg_text.contains("\"alpha\""), "{cfg_text}");
+        assert!(cfg_text.contains("\"first-val\""), "{cfg_text}");
+        let stopped = scratch.ap(&["stop", &rname]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    }
+    // The persisted home on the host holds no expanded value.
+    let kept = scratch
+        .root
+        .join("home/.local/share/ap/state/agy-home/home");
+    let mut dirs = vec![kept.clone()];
+    let mut files = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let (kind, path) = (entry.file_type().unwrap(), entry.path());
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() {
+                files += 1;
+                let bytes = fs::read(&path).unwrap();
+                assert!(
+                    !bytes.windows(9).any(|w| w == b"first-val"),
+                    "the expanded value reached the persisted home: {path:?}"
+                );
+            }
+        }
+    }
+    assert!(files > 0, "nothing in the persisted home at {kept:?}");
+
+    // Build 2: rebuild with MCP ./mcp-b replaces alpha with beta in the persisted home.
+    scratch.build(
+        "agy-home",
+        &format!(
+            "AGENT antigravity:{}\nOS minimal\nNETWORK -\nPERSIST home\n\
+             ENV FLAG second-val\nMCP ./mcp-b\n",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    {
+        let mut run = Interactive::start(scratch.run("agy-home"));
+        let rname = listed(&scratch, &mut run);
+        let list = scratch.ap(&["exec", &rname, "agy", "mcp", "list"]);
+        assert_eq!(list.status.code(), Some(0), "{list:?}");
+        let list_text = String::from_utf8_lossy(&list.stdout);
+        assert!(list_text.contains("beta"), "{list_text}");
+        assert!(!list_text.contains("alpha"), "{list_text}");
+        let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+        assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
+        let cfg_text = String::from_utf8(cfg.stdout).unwrap();
+        assert!(cfg_text.contains("\"second-val\""), "{cfg_text}");
+        let stopped = scratch.ap(&["stop", &rname]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    }
+
+    // Build 3: rebuild removing all MCP lines clears mcp_config.json cleanly.
+    scratch.build(
+        "agy-home",
+        &format!(
+            "AGENT antigravity:{}\nOS minimal\nNETWORK -\nPERSIST home\n",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    {
+        let mut run = Interactive::start(scratch.run("agy-home"));
+        let rname = listed(&scratch, &mut run);
+        let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+        assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
+        assert_eq!(
+            String::from_utf8(cfg.stdout).unwrap(),
+            "{\n  \"mcpServers\": {}\n}\n"
+        );
+        let list = scratch.ap(&["exec", &rname, "agy", "mcp", "list"]);
+        assert_eq!(list.status.code(), Some(0), "{list:?}");
+        let list_text = String::from_utf8_lossy(&list.stdout);
+        assert!(!list_text.contains("beta"), "{list_text}");
+        let stopped = scratch.ap(&["stop", &rname]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    }
+}

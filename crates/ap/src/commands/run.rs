@@ -2614,6 +2614,42 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     for (key, value) in variables {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
+    // Antigravity expands no `${VAR}` in `mcp_config.json` and reads no other
+    // MCP file, so expand it here against the guest's environment and place it
+    // at every run's start (over any persisted home via `from_image`).
+    if harness == Harness::Antigravity {
+        let mut guest_env: Vec<(Vec<u8>, Vec<u8>)> =
+            env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        guest::agent::name_bundle(&mut guest_env);
+        if settings.os == Os::Desktop {
+            guest::agent::name_display(&mut guest_env);
+        }
+        let configured = record
+            .layers
+            .iter()
+            .rev()
+            .find(|layer| layer.instruction == super::build::CONFIGURATION)
+            .map(|layer| {
+                let mut file = ::store::Layers::new(&root).open(&layer.digest)?;
+                let mut image = Vec::new();
+                file.read_to_end(&mut image)?;
+                Ok::<_, io::Error>(image)
+            })
+            .transpose()
+            .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))?
+            .and_then(|image| {
+                erofs::read_file(&image, ap::adapter::antigravity::MCP_CONFIG.as_bytes())
+            });
+        if let Some(raw) = configured {
+            let expanded = ap::adapter::antigravity::expand_mcp(&raw, &guest_env).unwrap_or(raw);
+            written.push((ap::adapter::antigravity::MCP_CONFIG, expanded));
+        } else if keeps_home {
+            written.push((
+                ap::adapter::antigravity::MCP_CONFIG,
+                ap::adapter::antigravity::mcp(&[]),
+            ));
+        }
+    }
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.
     let mounts: Vec<Mount> = (shares.iter().zip(&roots))

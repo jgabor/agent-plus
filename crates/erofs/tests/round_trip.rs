@@ -406,8 +406,10 @@ fn seeded_random_trees_round_trip() {
     let mut total = Cover::default();
     for seed in 1..=400u64 {
         let tree = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).tree(0);
-        let (read, cover) = Reader::read_covering(&image(&tree));
+        let img = image(&tree);
+        let (read, cover) = Reader::read_covering(&img);
         assert_eq!(read, tree, "seed {seed}");
+        reads_each_file(&img, &read);
         total.empty_files += cover.empty_files;
         total.block_files += cover.block_files;
         total.multi_block_dirs += cover.multi_block_dirs;
@@ -457,7 +459,37 @@ fn edge_cases_round_trip() {
     ]);
     let tree = Tree::Dir(0o755, entries);
     let img = image(&tree);
-    assert_eq!(Reader::read(&img), tree);
+    let read = Reader::read(&img);
+    assert_eq!(read, tree);
+    reads_each_file(&img, &read);
+}
+
+/// `erofs::read_file` gives each regular file's bytes as the reader here
+/// reads them, and nothing for a directory, a link, or a missing name.
+fn reads_each_file(img: &[u8], tree: &Tree) {
+    fn walk(img: &[u8], tree: &Tree, path: &mut Vec<u8>) {
+        let read = erofs::read_file(img, path);
+        match tree {
+            Tree::File(_, data) => assert_eq!(read.as_ref(), Some(data), "{path:?}"),
+            Tree::Symlink(..) => assert_eq!(read, None, "{path:?}"),
+            Tree::Dir(_, entries) => {
+                assert_eq!(read, None, "{path:?}");
+                let len = path.len();
+                path.extend_from_slice(b"/\0");
+                assert_eq!(erofs::read_file(img, path), None, "{path:?}");
+                path.truncate(len);
+                for (name, entry) in entries {
+                    let len = path.len();
+                    path.push(b'/');
+                    path.extend_from_slice(name);
+                    walk(img, entry, path);
+                    path.truncate(len);
+                }
+            }
+        }
+    }
+    walk(img, tree, &mut Vec::new());
+    assert_eq!(erofs::read_file(b"not erofs", b"/a"), None);
 }
 
 #[test]

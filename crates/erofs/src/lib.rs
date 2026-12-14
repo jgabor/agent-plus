@@ -1,4 +1,5 @@
-//! Writes a directory tree as an uncompressed EROFS image.
+//! Writes a directory tree as an uncompressed EROFS image, and reads a file
+//! back from one it wrote.
 //!
 //! The format follows the kernel's `Documentation/filesystems/erofs.rst` and
 //! `fs/erofs/erofs_fs.h`. Every inode is a 32-byte compact inode with its
@@ -140,6 +141,7 @@ const NULL_ADDR: u32 = u32::MAX;
 /// The metadata area starts after the superblock's block, so `nid` 0, the
 /// root, is the first inode in block 1.
 const META_BLKADDR: u32 = 1;
+const S_IFMT: u16 = 0o170000;
 const S_IFDIR: u16 = 0o040000;
 const S_IFREG: u16 = 0o100000;
 const S_IFLNK: u16 = 0o120000;
@@ -428,6 +430,92 @@ fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
         crc = CRC_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
     }
     crc
+}
+
+/// Reads the regular file at `path` from an image written by [`write`] or
+/// [`write_owned`], or returns `None` when `path` is absent or isn't a
+/// regular file, or when the image holds what [`write`] doesn't write: a
+/// malformed image, or an inode that isn't compact with plain data.
+pub fn read_file(image: &[u8], path: &[u8]) -> Option<Vec<u8>> {
+    let sb = image.get(SUPER_OFFSET..SUPER_OFFSET + 64)?;
+    if get32(sb, 0) != MAGIC {
+        return None;
+    }
+    let blkszbits = sb[12];
+    if blkszbits >= usize::BITS as u8 {
+        return None;
+    }
+    let block = 1usize << blkszbits;
+    let meta = usize::try_from(get32(sb, 40)).ok()?.checked_mul(block)?;
+
+    // An inode's file type and data. Format 0 is a compact inode whose data
+    // is in whole blocks of its own, the only kind `write` makes.
+    let inode = |nid: u64| -> Option<(u16, &[u8])> {
+        let offset = usize::try_from(nid).ok()?.checked_mul(INODE_SIZE)?;
+        let at = meta.checked_add(offset)?;
+        let inode = image.get(at..at.checked_add(INODE_SIZE)?)?;
+        if get16(inode, 0) != 0 {
+            return None;
+        }
+        let size = usize::try_from(get32(inode, 8)).ok()?;
+        let start = usize::try_from(get32(inode, 16)).ok()?.checked_mul(block)?;
+        let data = match size {
+            0 => &[][..],
+            _ => image.get(start..start.checked_add(size)?)?,
+        };
+        Some((get16(inode, 4) & S_IFMT, data))
+    };
+
+    let mut found = inode(u64::from(get16(sb, 14)))?;
+    for want in path.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
+        let (kind, data) = found;
+        if kind != S_IFDIR {
+            return None;
+        }
+        found = inode(lookup_dir(data, block, want)?)?;
+    }
+    let (kind, data) = found;
+    (kind == S_IFREG).then(|| data.to_vec())
+}
+
+fn lookup_dir(data: &[u8], block: usize, want: &[u8]) -> Option<u64> {
+    for chunk in data.chunks(block) {
+        if chunk.len() < DIRENT_SIZE {
+            return None;
+        }
+        let nameoff0 = usize::from(get16(chunk, 8));
+        if nameoff0 % DIRENT_SIZE != 0 || nameoff0 > chunk.len() {
+            return None;
+        }
+        let count = nameoff0 / DIRENT_SIZE;
+        for k in 0..count {
+            let entry = &chunk[k * DIRENT_SIZE..(k + 1) * DIRENT_SIZE];
+            let start = usize::from(get16(entry, 8));
+            let end = if k + 1 < count {
+                usize::from(get16(chunk, (k + 1) * DIRENT_SIZE + 8))
+            } else {
+                let tail = chunk.get(start..)?;
+                start + tail.iter().position(|&b| b == 0).unwrap_or(tail.len())
+            };
+            let name = chunk.get(start..end)?;
+            if name == want {
+                return Some(get64(entry, 0));
+            }
+        }
+    }
+    None
+}
+
+fn get16(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(b[at..at + 2].try_into().unwrap())
+}
+
+fn get32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+fn get64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
 const CRC_TABLE: [u32; 256] = {

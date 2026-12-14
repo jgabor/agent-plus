@@ -2548,6 +2548,9 @@ SKILL ./skills/my-skill
   after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins
   over one with the same name in those. A skill with that name in a
   project's `.opencode/skills` still wins over it.
+- Under `AGENT antigravity`, that is `~/.gemini/config/skills`. Antigravity
+  loads no nested `SKILL.md` inside a skill and skips no skill named
+  `synced`.
 - Under `AGENT claude`, a skill named `synced` produces a build warning
   that names it, because Claude Code skips it, and is still installed.
 - Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
@@ -2620,6 +2623,17 @@ Rules:
   file, a plugin's included, so OpenCode offers the server's tools to the
   model as tools of their own, as Claude Code does, and not through
   OpenCode's `execute` tool.
+- Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`,
+  with `command` for a stdio server and `serverUrl` for an HTTP server.
+  Because Antigravity reads no other file and expands no `${VAR}` there,
+  the adapter expands `${VAR}` and `${VAR:-default}` against the guest
+  environment and places the file at every run's start, over any persisted
+  home, for interactive, headless, and session runs, and passes no servers
+  in `session/new`.
+- Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to
+  nothing, `${VAR:-default}` expands to the default when the variable isn't
+  set or is empty, any other `${` stays as written, and what a variable
+  expands to isn't expanded again.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the
@@ -2677,6 +2691,8 @@ Rules:
   --strict` makes that an error.
 - OpenCode has neither `sse` nor `ws`, so under OpenCode, such a server gets
   the same warning, and isn't registered.
+- Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`,
+  such a server gets the same warning, and isn't registered.
 - On Codex, a server whose name the locked version won't start fails the
   build, and the error names the server. Codex 0.152.0 and later start a
   name made of ASCII letters, digits, and `_-:@/.`, and older versions
@@ -3996,6 +4012,11 @@ for this server, are these:
 | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
 | `opencode` | 12 hours | 24 hours, the time limit of a run, as the server's `timeout.execution` |
 
+- Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP
+  server in any mode, so its tools ask in `read`, `ask`, and `edit` (and
+  are refused in headless runs and `read` sessions), stay under
+  Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and
+  run without asking in `full`.
 - `message_agent` to a run whose turn goes on is an error.
 - A `prompt` longer than 32 KiB is an error, and starts or messages
   nothing.

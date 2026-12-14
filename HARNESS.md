@@ -1080,18 +1080,17 @@ claim race exits.
 
 The dispatcher learns whether each worker target is blocked from `to11y
 rate_limit_status`, which reads limits from the sign-in it already has. It
-checks all three targets: `--harness antigravity --profile
-t3-4ffd12` (scope `gemini`) for `antigravity_jg`, `--harness antigravity
---profile t3-ac0a3d` (scope `gemini`) for `antigravity`, and `--harness
-claude-code` (scope `all`) for `claudeAgent`. A target is confirmed blocked
-when `to11y` exits 0 with no `stale` entry and its scope has `"blocked":
-true`, or when `to11y` exits 0 or 3 with a `stale` entry whose
-`local_activity_since` is `false` and the target's scope in
-`last_known.scopes` has `"blocked": true` and a `depleted_until` still in the
-future. The dispatcher skips any confirmed-blocked target and stops only when
-all three are confirmed blocked. A command needs no MCP setup in the session
-that runs it, and it shows in the transcript. When `to11y` is missing, exits
-with any other status, or gives any other stale result, that target isn't
+checks all three targets: `--harness antigravity --profile t3-4ffd12` (scope
+`gemini`) for `antigravity_jg`, `--harness antigravity --profile t3-ac0a3d`
+(scope `gemini`) for `antigravity`, and `--harness claude-code` (scope `all`)
+for `claudeAgent`. A target is confirmed blocked when `to11y` exits 0 with no
+`stale` entry and its scope has `"blocked": true`, or when `to11y` exits 0 or 3
+with a `stale` entry whose `local_activity_since` is `false` and the target's
+scope in `last_known.scopes` has `"blocked": true` and a `depleted_until` still
+in the future. The dispatcher skips any confirmed-blocked target and stops only
+when all three are confirmed blocked. A command needs no MCP setup in the
+session that runs it, and it shows in the transcript. When `to11y` is missing,
+exits with any other status, or gives any other stale result, that target isn't
 treated as blocked, and a worker started against a limit stops at its first
 turn, as before. `to11y` gives a `stale` entry when it can't renew a reading.
 Unless no local activity happened since and the old reading stays blocked with a

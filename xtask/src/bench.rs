@@ -85,6 +85,31 @@ enum Measure {
     /// The size of a guest file that `guest/` pins. The file is the same on
     /// every machine, so every record reads it, and the bench doesn't.
     Pinned(Guest),
+    /// A count of the spec score, which every record reads, and the bench
+    /// doesn't.
+    Spec(Count),
+}
+
+/// What a spec budget counts.
+#[derive(Clone, Copy)]
+enum Count {
+    /// Every promise.
+    Promises,
+    /// The promises that aren't under the `Harnesses` heading.
+    General,
+    /// The promises that no passing check proves.
+    Unproven,
+}
+
+/// Where a record's value for a budget comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// The bench, which measures the budget against the base.
+    Bench,
+    /// The tree's copy of a guest file that `guest/` pins.
+    Pinned,
+    /// The spec score of the record's commit.
+    Score,
 }
 
 impl Measure {
@@ -330,6 +355,9 @@ fn measure_of(key: &str) -> Option<Measure> {
         "desktop_idle_mib" => Some(Measure::DesktopIdle),
         "os_bytes" => Some(Measure::Pinned(Guest::Os)),
         "kernel_bytes" => Some(Measure::Pinned(Guest::Kernel)),
+        "spec_promises" => Some(Measure::Spec(Count::Promises)),
+        "spec_general" => Some(Measure::Spec(Count::General)),
+        "spec_unproven" => Some(Measure::Spec(Count::Unproven)),
         _ => None,
     }
 }
@@ -376,20 +404,41 @@ fn parse_budgets(text: &str) -> Result<Vec<Budget>, Problem> {
     Ok(budgets)
 }
 
-/// Whether `key` is the size of a guest file that `guest/` pins, which a
-/// record reads from its tree on any machine.
-pub fn is_pinned(key: &str) -> bool {
-    matches!(measure_of(key), Some(Measure::Pinned(_)))
+/// Where a record's value for the budget `key` comes from, if this program
+/// can measure it.
+pub fn source(key: &str) -> Option<Source> {
+    measure_of(key).map(|measure| match measure {
+        Measure::Pinned(_) => Source::Pinned,
+        Measure::Spec(_) => Source::Score,
+        _ => Source::Bench,
+    })
 }
 
-/// The sizes of the guest files that `commit` pins, for its budgets that
-/// record them. They come from the copies that the T1 tests fetch, which a
-/// record follows, and each must have the digest its pin names.
-pub fn pinned_sizes(root: &Path, commit: &str) -> Result<BTreeMap<String, f64>, Problem> {
-    let mut sizes = BTreeMap::new();
+/// The values that a record of `commit` reads itself, for the budgets that
+/// `commit` lists: the counts of its spec score, `scores`, and the sizes of
+/// the guest files it pins if `pinned`. The sizes come from the copies that
+/// the T1 tests fetch, which a record follows, and each must have the digest
+/// its pin names.
+pub fn read_values(
+    root: &Path,
+    commit: &str,
+    scores: &ledger::Scores,
+    pinned: bool,
+) -> Result<BTreeMap<String, f64>, Problem> {
+    let mut values = BTreeMap::new();
     for budget in budgets_at(root, commit)? {
-        let Some(Measure::Pinned(guest)) = measure_of(&budget.key) else {
-            continue;
+        let guest = match measure_of(&budget.key) {
+            Some(Measure::Spec(count)) => {
+                let value = match count {
+                    Count::Promises => scores.promises,
+                    Count::General => scores.general,
+                    Count::Unproven => scores.promises.saturating_sub(scores.proven),
+                };
+                values.insert(budget.key, value as f64);
+                continue;
+            }
+            Some(Measure::Pinned(guest)) if pinned => guest,
+            _ => continue,
         };
         let pin = guest.pin();
         let text = base::git_text(root, &["show", &format!("{commit}:{pin}")]).map_err(|_| {
@@ -407,9 +456,9 @@ pub fn pinned_sizes(root: &Path, commit: &str) -> Result<BTreeMap<String, f64>, 
                 copy.display()
             )));
         }
-        sizes.insert(budget.key, size(&copy)?);
+        values.insert(budget.key, size(&copy)?);
     }
-    Ok(sizes)
+    Ok(values)
 }
 
 /// The digest that the pin file `pin`, which holds `text`, names.
@@ -775,7 +824,7 @@ fn measure<'a>(
                 let harness = harness.expect("the fake harness is built for the runs");
                 runs(base, candidate, budget, harness, directory, copies)?
             }
-            Some(Measure::Pinned(_)) | None => continue,
+            Some(Measure::Pinned(_) | Measure::Spec(_)) | None => continue,
         };
         rows.push(Row {
             budget,
@@ -1456,8 +1505,8 @@ fn median(mut values: Vec<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
-        interleaved, interval, median,
+        Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, Source, asked, choose_temp,
+        interleaved, interval, median, parse_budgets, source,
     };
     use crate::Problem;
     use crate::accepts::{Band, Budget};
@@ -1466,6 +1515,23 @@ mod tests {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+
+    /// The spec counts come from the score, so any of them can have a
+    /// target, a band, both, or neither, unlike a pinned size.
+    #[test]
+    fn a_spec_count_can_have_a_target_a_band_both_or_neither() {
+        let text = "[[budget]]\nkey = \"spec_promises\"\nname = \"p\"\n\n[[budget]]\nkey = \"spec_general\"\nname = \"g\"\ntarget = 2000.0\n\n[[budget]]\nkey = \"spec_unproven\"\nname = \"u\"\ntarget = 500.0\nband_abs = 20.0\n";
+        let budgets = parse_budgets(text).unwrap_or_else(|Problem(e)| panic!("{e}"));
+        assert_eq!(budgets.len(), 3);
+        let banded = "[[budget]]\nkey = \"spec_general\"\nname = \"g\"\nband_pct = 5.0\n";
+        assert!(parse_budgets(banded).is_ok());
+        for key in ["spec_promises", "spec_general", "spec_unproven"] {
+            assert_eq!(source(key), Some(Source::Score));
+        }
+        assert_eq!(source("os_bytes"), Some(Source::Pinned));
+        assert_eq!(source("boot_ms"), Some(Source::Bench));
+        assert_eq!(source("spec_other"), None);
+    }
 
     #[test]
     fn a_store_fetched_only_the_pinned_files_it_gained_after_its_copies() {

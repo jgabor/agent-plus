@@ -193,6 +193,38 @@ fn record_writes_the_sizes_of_the_pinned_guest_files() {
     );
 }
 
+/// The budgets that count the spec score, and a spec with a `Harnesses`
+/// section. One of its five promises is proven, and two are under the section
+/// or a heading nested in it.
+const SPEC_BUDGETS: &str = "[[budget]]\nkey = \"spec_promises\"\nname = \"p\"\n\n[[budget]]\nkey = \"spec_general\"\nname = \"g\"\ntarget = 2000.0\n\n[[budget]]\nkey = \"spec_unproven\"\nname = \"u\"\nband_abs = 20.0\n";
+const HARNESS_SPEC: &str =
+    "# A\n\nOne. Two.\n\n# Harnesses\n\nThree.\n\n## Under one\n\nFour.\n\n# B\n\nFive.\n";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn record_reads_the_counts_of_the_spec_score_that_its_budgets_list() {
+    let previous = record_text(5, "spec_promises = 1\n");
+    let repo = Repo::new(
+        "spec-counts",
+        &[
+            ("SPEC.md", HARNESS_SPEC),
+            ("harness/budgets.toml", SPEC_BUDGETS),
+            ("harness/ledger/5.toml", previous.as_str()),
+        ],
+    );
+    let output = repo.record("6");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = fs::read_to_string(repo.root.join("harness/ledger/6.toml")).unwrap();
+    assert!(
+        text.contains("spec = { proven = 1, promises = 5 }\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("[budgets]\nspec_general = 3\nspec_promises = 5\nspec_unproven = 4\n"),
+        "{text}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn record_refuses_a_guest_file_that_isnt_what_its_pin_names() {

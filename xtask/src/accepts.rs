@@ -8,7 +8,7 @@
 //! refresh, and `forge.rs` runs `gh`. A change to this file waits for the
 //! owner, as `waits.rs` says.
 
-use crate::bench::Row;
+use crate::bench::{Row, Source};
 use crate::forge::{self, Forge, Gh, OpenPr, PullRequest};
 use crate::gate::{self, Failed, Merging, Tested};
 use crate::json::{self, Json};
@@ -933,7 +933,8 @@ impl<'s, 'a> Stack<'s, 'a> {
     }
 
     /// The record of the PR at `at`, with its own level's counts and the
-    /// base's budgets, and the pinned sizes of its own tree if `pinned`.
+    /// base's budgets. When the tests ran, it reads the budgets that count its
+    /// own level's spec score, and the pinned sizes of the tree if `pinned`.
     fn compose(
         &self,
         tree: &Path,
@@ -947,7 +948,8 @@ impl<'s, 'a> Stack<'s, 'a> {
         let scores = Scores {
             proven: score.proven,
             promises: score.promises.len(),
-            tested: pinned,
+            general: score.general,
+            tested: !self.untested,
             passing,
             steps,
             walked,
@@ -961,6 +963,7 @@ impl<'s, 'a> Stack<'s, 'a> {
             scoring.gated,
             Some(&level.below),
             scores,
+            pinned,
         )
     }
 
@@ -977,12 +980,12 @@ impl<'s, 'a> Stack<'s, 'a> {
         }
     }
 
-    /// Gives each PR its record, with its own level's spec score, and judges
-    /// its counts against the level below it. The PR that can change a
-    /// budget, and each PR above it, get the top's budgets, with what the
-    /// bench measured there, and the rest keep the base's. Each gets the top's
-    /// pinned sizes, because the top's tests fetched the pinned files, and a
-    /// level below may pin files that the tree doesn't hold.
+    /// Gives each PR its record, with its own level's spec score and the
+    /// budgets that count it, and judges its counts against the level below
+    /// it. The PR that can change a budget, and each PR above it, get what the
+    /// bench measured on the top, and the rest keep the base's. Each gets the
+    /// top's pinned sizes, because the top's tests fetched the pinned files,
+    /// and a level below may pin files that the tree doesn't hold.
     fn judge_counts(
         &self,
         tree: &Path,
@@ -999,14 +1002,13 @@ impl<'s, 'a> Stack<'s, 'a> {
             None
         };
         let (top_score, lower) = scores.split_last().expect("a stack has a PR");
-        let mut top = self.compose(tree, lower.len(), top_score, walked, !self.untested)?;
+        let mut top = self.compose(tree, lower.len(), top_score, walked, true)?;
         if let Some(kept) = self.top().kept {
-            // A pinned size is the same on every machine, so the rebased
-            // tree's stands, and the bench's results are kept.
-            let measured = kept
-                .budgets
-                .iter()
-                .filter(|(key, _)| !bench::is_pinned(key));
+            // A pinned size is the same on every machine, and the spec score
+            // is the rebased tree's, so those of the rebased tree stand, and
+            // the bench's results are kept.
+            let measured =
+                (kept.budgets.iter()).filter(|(key, _)| bench::source(key) == Some(Source::Bench));
             top.budgets
                 .extend(measured.map(|(key, value)| (key.clone(), *value)));
             top.reason = kept.reason.clone();
@@ -1014,9 +1016,12 @@ impl<'s, 'a> Stack<'s, 'a> {
         let mut records = Vec::new();
         for (at, score) in lower.iter().enumerate() {
             let mut record = self.compose(tree, at, score, walked, false)?;
-            record.tested = !self.untested;
             let measured = bencher.is_some_and(|bencher| at >= bencher);
-            let taken = (top.budgets.iter()).filter(|(key, _)| measured || bench::is_pinned(key));
+            let taken = (top.budgets.iter()).filter(|(key, _)| match bench::source(key) {
+                Some(Source::Pinned) => true,
+                Some(Source::Bench) => measured,
+                _ => false,
+            });
             record
                 .budgets
                 .extend(taken.map(|(key, value)| (key.clone(), *value)));
@@ -1027,6 +1032,7 @@ impl<'s, 'a> Stack<'s, 'a> {
         }
         records.push(top);
         let mut lists = Vec::new();
+        let mut reasons = Vec::new();
         let mut failed = Failed::new();
         for (at, (level, record)) in self.levels.iter().zip(&records).enumerate() {
             self.introduce(level);
@@ -1035,8 +1041,9 @@ impl<'s, 'a> Stack<'s, 'a> {
                 None => self.base.as_ref(),
             };
             let measured = measured_base.as_ref().filter(|_| bencher == Some(at));
-            match compare_counts(&budgets, below, measured, record, level.scoring) {
-                Ok(fell) => {
+            match compare_counts(tree, &budgets, below, measured, record, level.scoring)? {
+                Ok((fell, reason)) => {
+                    reasons.push(reason);
                     let mut accepted = level.waiting.clone();
                     accepted.extend(fell);
                     if revert {
@@ -1052,6 +1059,11 @@ impl<'s, 'a> Stack<'s, 'a> {
         }
         if !failed.is_empty() {
             return Ok(Err(failed));
+        }
+        for (record, reason) in records.iter_mut().zip(reasons) {
+            if let Some(reason) = reason {
+                record.reason = reason;
+            }
         }
         let proofs = records.into_iter().zip(lists);
         Ok(Ok(proofs
@@ -1195,25 +1207,43 @@ pub fn joins(tree: &Path, stack: &[Scoring]) -> Result<Option<String>, Problem> 
 
 /// The spec count is compared by the gate. This compares the two that need the
 /// journey and the bench with those of the record `below`, the level below the
-/// PR, and then asks whether anything rose. Returns the counts that fell and
-/// are allowed to, or the checks that the PR fails here.
+/// PR, judges the budgets that count the spec score against their bands, and
+/// then asks whether anything rose. Returns the counts that fell and are
+/// allowed to, with the `Budget reason:` that a value over its band needs, or
+/// the checks that the PR fails here.
 ///
 /// When the bench measured the PR, `measured` holds what it measured for the
-/// base, which the budgets below come from, so a loaded machine slows both
-/// builds alike. Otherwise they come from the record below, as the
+/// base, which the budgets it measures below come from, so a loaded machine
+/// slows both builds alike. Otherwise they come from the record below, as the
 /// candidate's come from its record.
 fn compare_counts(
+    tree: &Path,
     budgets: &[Budget],
     below: Option<&Record>,
     measured: Option<&BTreeMap<String, f64>>,
     record: &Record,
     scoring: &Scoring,
-) -> Result<Vec<String>, Failed> {
+) -> Result<Result<(Vec<String>, Option<String>), Failed>, Problem> {
     let (proven, passing) = below.map_or((0, 0), |below| (below.proven, below.passing));
-    let budgets_met = base_values(measured, below).map_or(0, |values| met(budgets, values).0);
+    let budgets_met = base_values(measured, below).map_or(0, |values| met(budgets, &values).0);
     let met_now = met(budgets, &record.budgets).0;
 
     let mut failed = Failed::new();
+    let rows = score_rows(budgets, below.map(|below| &below.budgets), &record.budgets);
+    let judged = judge(tree, Some(&scoring.pr.body), &rows)?;
+    for (row, standing) in rows.iter().zip(&judged.standings) {
+        if *standing == Standing::Fail {
+            let base = row.base.expect("a row over its band has a base");
+            let band = row.budget.band.expect("a row over its band has one");
+            eprintln!(
+                "budgets: `{}` rose from {base} to {}, more than its band of {} allows. Lower it, or add a `Budget reason: <text>` line to the PR body",
+                row.budget.key,
+                row.candidate,
+                band.allowance(base)
+            );
+        }
+    }
+    gate::record("band", judged.verdict == Verdict::Pass, &mut failed);
     let mut accepted = Vec::new();
     if record.proven < proven {
         accepted.push(format!("spec fell from {proven} to {}", record.proven));
@@ -1241,21 +1271,55 @@ fn compare_counts(
         );
         gate::record("hill-line", false, &mut failed);
     }
-    if failed.is_empty() {
-        Ok(accepted)
+    Ok(if failed.is_empty() {
+        Ok((accepted, judged.reason))
     } else {
         Err(failed)
-    }
+    })
 }
 
-/// The budget values below: what this run's bench measured for the base, or
-/// else the record below. A budget the bench couldn't measure for the base has
-/// no value, so it isn't met, whatever the record says.
-fn base_values<'a>(
-    measured: Option<&'a BTreeMap<String, f64>>,
-    below: Option<&'a Record>,
-) -> Option<&'a BTreeMap<String, f64>> {
-    measured.or(below.map(|below| &below.budgets))
+/// The budget values below. Those that the bench measures are what this run's
+/// bench measured for the base, if it ran, and the rest are the record
+/// below's. A budget the bench couldn't measure for the base has no value, so
+/// it isn't met, whatever the record says.
+fn base_values(
+    measured: Option<&BTreeMap<String, f64>>,
+    below: Option<&Record>,
+) -> Option<BTreeMap<String, f64>> {
+    let below = below.map(|below| &below.budgets);
+    let Some(measured) = measured else {
+        return below.cloned();
+    };
+    let read =
+        (below.into_iter().flatten()).filter(|(key, _)| bench::source(key) != Some(Source::Bench));
+    Some(
+        read.chain(measured)
+            .map(|(key, value)| (key.clone(), *value))
+            .collect(),
+    )
+}
+
+/// A row for each budget with a band whose value a record reads from its
+/// spec score, as the bench makes one for each budget it measures, so that
+/// `judge` judges both alike. The base is the value below, and a budget with
+/// no value in `values` has no row.
+fn score_rows<'b>(
+    budgets: &'b [Budget],
+    below: Option<&BTreeMap<String, f64>>,
+    values: &BTreeMap<String, f64>,
+) -> Vec<Row<'b>> {
+    let scored = (budgets.iter()).filter(|budget| {
+        budget.band.is_some() && bench::source(&budget.key) == Some(Source::Score)
+    });
+    scored
+        .filter_map(|budget| {
+            Some(Row {
+                budget,
+                base: below.and_then(|below| below.get(&budget.key).copied()),
+                candidate: *values.get(&budget.key)?,
+            })
+        })
+        .collect()
 }
 
 fn declares_no_hill(body: &str) -> bool {
@@ -1405,14 +1469,16 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
 #[cfg(test)]
 mod tests {
     use super::{
-        BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, UNTESTED, acceptance,
-        acceptances, affects_a_budget, approved, covers, joins, over_band, prove, unapproved,
+        BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, Standing, UNTESTED,
+        acceptance, acceptances, affects_a_budget, approved, budgets_in, covers, joins, judge,
+        over_band, prove, score_rows, unapproved,
     };
     use crate::Problem;
     use crate::forge::PullRequest;
     use crate::gate::{Failed, Tested};
     use crate::testrun::Results;
     use crate::{score, workspace};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Component, Path, PathBuf};
     use std::process::Command;
@@ -1429,6 +1495,40 @@ mod tests {
         assert!(over_band(100.0, 120.5, band));
         assert!(!over_band(1.0, 3.0, band));
         assert!(over_band(1.0, 3.5, band));
+    }
+
+    /// A budget that counts the spec score is judged against the value below
+    /// it, as the bench judges what it measures. One with no band, or with no
+    /// value below, compares nothing.
+    #[test]
+    fn a_spec_count_over_its_band_needs_a_reason() {
+        let text = "[[budget]]\nkey = \"spec_unproven\"\nname = \"u\"\nband_abs = 20.0\n\n[[budget]]\nkey = \"spec_promises\"\nname = \"p\"\n\n[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_abs = 1.0\n";
+        let budgets = budgets_in(text).unwrap();
+        let values = |unproven: f64| {
+            let all = [("spec_unproven", unproven), ("spec_promises", 0.0)];
+            let all = all.into_iter().chain([("version_ms", 0.0)]);
+            all.map(|(key, value)| (key.to_string(), value))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let below = values(416.0);
+        let standing = |unproven: f64, body: &str| {
+            let now = values(unproven);
+            let rows = score_rows(&budgets, Some(&below), &now);
+            assert_eq!(rows.len(), 1);
+            let judged = judge(Path::new("/nonexistent"), Some(body), &rows).unwrap();
+            (judged.standings[0].word(), judged.reason)
+        };
+        assert_eq!(standing(436.0, ""), ("pass", None));
+        assert_eq!(standing(437.0, ""), ("fail", None));
+        let reason = Some("worth it".to_string());
+        assert_eq!(
+            standing(437.0, "Budget reason: worth it\n"),
+            ("over", reason)
+        );
+        let rows = score_rows(&budgets, Some(&BTreeMap::new()), &values(1000.0));
+        let judged = judge(Path::new("/nonexistent"), Some(""), &rows).unwrap();
+        assert!(judged.standings == [Standing::Pass]);
+        assert!(score_rows(&budgets, None, &BTreeMap::new()).is_empty());
     }
 
     #[test]

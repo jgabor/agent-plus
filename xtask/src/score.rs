@@ -14,9 +14,15 @@ use std::path::{Path, PathBuf};
 /// A SPEC.md heading, and a unit's text under it.
 pub type Sentence = (String, String);
 
+/// The heading of what only one harness does, or what compares harnesses.
+/// The promises under it, or under a heading nested in it, aren't general.
+const HARNESSES: &str = "Harnesses";
+
 pub struct Score {
     pub proven: usize,
     pub promises: HashSet<Sentence>,
+    /// How many of the promises are general: not under `HARNESSES`.
+    pub general: usize,
     /// How many checks quote each sentence.
     pub quoted: HashMap<Sentence, usize>,
     pub findings: Vec<String>,
@@ -208,9 +214,14 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
         .into_iter()
         .filter(|sentence| promises.contains(sentence) && !proven.contains(sentence))
         .collect();
+    let harnesses = spec::nested_in(&text, HARNESSES);
+    let general = (promises.iter())
+        .filter(|(heading, _)| !harnesses.contains(heading))
+        .count();
     Ok(Score {
         proven: proven.len(),
         promises,
+        general,
         quoted,
         findings,
         unproven,

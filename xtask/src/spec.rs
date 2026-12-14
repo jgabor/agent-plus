@@ -401,6 +401,33 @@ pub fn headings(spec: &str) -> HashSet<String> {
     titles.map(|(_, title, _)| title.to_string()).collect()
 }
 
+/// The depth of the heading `title` among `headings`, and the headings nested
+/// in it, which run to the next heading at its depth or above. `None` if there
+/// is no such heading.
+fn section<'h, 'a>(
+    headings: &'h [(usize, &'a str, usize)],
+    title: &str,
+) -> Option<(usize, &'h [(usize, &'a str, usize)])> {
+    let at = headings.iter().position(|(_, found, _)| *found == title)?;
+    let depth = headings[at].0;
+    let after = &headings[at + 1..];
+    let end = (after.iter())
+        .position(|(nested, _, _)| *nested <= depth)
+        .unwrap_or(after.len());
+    Some((depth, &after[..end]))
+}
+
+/// The heading `title`, if SPEC.md has it, and each heading nested in it.
+pub fn nested_in(spec: &str, title: &str) -> HashSet<String> {
+    let lines: Vec<&str> = spec.lines().collect();
+    let headings = headings_of(&lines, &fenced(&lines));
+    let Some((_, nested)) = section(&headings, title) else {
+        return HashSet::new();
+    };
+    let titles = nested.iter().map(|(_, nested, _)| nested.to_string());
+    titles.chain([title.to_string()]).collect()
+}
+
 /// The commands, in document order. A command is a heading one level below
 /// Commands, and its entry runs to the next heading. Fenced lines are examples,
 /// and aren't part of an entry.
@@ -408,35 +435,33 @@ pub fn commands(spec: &str) -> Vec<Command> {
     let lines: Vec<&str> = spec.lines().collect();
     let fenced = fenced(&lines);
     let headings = headings_of(&lines, &fenced);
+    let Some((parent, nested)) = section(&headings, COMMANDS) else {
+        return Vec::new();
+    };
     let mut commands = Vec::new();
-    let mut inside = None;
-    for (at, (depth, title, line)) in headings.iter().enumerate() {
-        match inside {
-            None if *title == COMMANDS => inside = Some(*depth),
-            None => {}
-            Some(parent) if *depth <= parent => break,
-            Some(parent) if *depth == parent + 1 => {
-                let end = headings.get(at + 1).map_or(lines.len(), |next| next.2);
-                let words: Vec<&str> = (line + 1..end)
-                    .filter(|at| !fenced[*at])
-                    .flat_map(|at| lines[at].split_whitespace())
-                    .collect();
-                let entry = words.join(" ");
-                let arrives = if entry.starts_with("**Planned.**") {
-                    Arrives::Later
-                } else if entry.starts_with("*Proposed") {
-                    Arrives::Proposal
-                } else {
-                    Arrives::V010
-                };
-                commands.push(Command {
-                    name: title.to_string(),
-                    arrives,
-                    specified_by: specified_by(&entry),
-                });
-            }
-            Some(_) => {}
+    for (depth, title, line) in nested {
+        if *depth != parent + 1 {
+            continue;
         }
+        let next = headings.iter().find(|(_, _, next)| next > line);
+        let end = next.map_or(lines.len(), |next| next.2);
+        let words: Vec<&str> = (line + 1..end)
+            .filter(|at| !fenced[*at])
+            .flat_map(|at| lines[at].split_whitespace())
+            .collect();
+        let entry = words.join(" ");
+        let arrives = if entry.starts_with("**Planned.**") {
+            Arrives::Later
+        } else if entry.starts_with("*Proposed") {
+            Arrives::Proposal
+        } else {
+            Arrives::V010
+        };
+        commands.push(Command {
+            name: title.to_string(),
+            arrives,
+            specified_by: specified_by(&entry),
+        });
     }
     commands
 }
@@ -636,6 +661,17 @@ mod tests {
     fn a_marker_inside_a_leading_fence_marks_nothing() {
         let spec = "## Commands\n\n### ap x\n\n```\n**Planned.** Later.\n```\n\nOne.\n";
         assert_eq!(commands(spec), [command("ap x", Arrives::V010, &[])]);
+    }
+
+    /// A section runs to the next heading at its depth or above, so a deeper
+    /// heading after a shallower one inside it is in it too.
+    #[test]
+    fn a_heading_and_those_nested_in_it_are_its_section() {
+        let spec = "# A\n\n## Harnesses\n\n### B\n\n#### C\n\n### D\n\n```\n# Fenced\n```\n\n## E\n\n# F\n";
+        let nested = ["Harnesses", "B", "C", "D"].map(String::from);
+        assert_eq!(nested_in(spec, "Harnesses"), HashSet::from(nested));
+        assert_eq!(nested_in(spec, "F"), HashSet::from(["F".to_string()]));
+        assert_eq!(nested_in(spec, "Missing"), HashSet::new());
     }
 
     #[test]

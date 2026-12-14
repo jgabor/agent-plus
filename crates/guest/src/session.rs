@@ -21,11 +21,10 @@
 //!
 //! A harness that starts MCP servers on its own can answer `session/new`
 //! before they have started, and a prompt it takes then doesn't show the
-//! model those servers. So when the adapter names the
-//! [`Servers`](crate::protocol::Servers), the session opens only once the
-//! guest says that each has started, with [`Out::Await`] and
-//! [`Drive::servers_started`], which it says by [`SERVERS_WITHIN`] at the
-//! latest.
+//! model those servers. So when the adapter names the [`Servers`], the
+//! session opens only once the guest says that each has started, with
+//! [`Out::Await`] and [`Drive::servers_started`], which it says by
+//! [`SERVERS_WITHIN`] at the latest.
 //!
 //! Then it passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the

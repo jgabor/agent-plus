@@ -1967,7 +1967,12 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     // nothing outside the guest sees the driver hold the prompt.
     write_mcp_fixture(&scratch.root.join("agy-held/mcp"), &held_manifest(5, false));
     // `ap`'s own server, which `POLICY` gives a tool, is an HTTP server.
-    build_antigravity(&scratch, port, "agy-held", "MODE full\nPOLICY +helper\nMCP ./mcp\n");
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-held",
+        "MODE full\nPOLICY +helper\nMCP ./mcp\n",
+    );
     forget_requests(&upstream);
     let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-held"));
     let session = client.new_session("agy-held", &project);

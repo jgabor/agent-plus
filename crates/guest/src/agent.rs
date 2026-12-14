@@ -1696,6 +1696,10 @@ fn await_servers(servers: Servers, updates: Arc<Mutex<Option<SyncSender<Update>>
             if left.is_zero() {
                 break;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the harness says nothing when a server starts, and neither its directory nor their parent need exist yet, so a look every few milliseconds costs less than a watch on each level"
+            )]
             thread::sleep(left.min(SERVERS_EVERY));
         }
         pass(&updates, Update::ServersStarted);

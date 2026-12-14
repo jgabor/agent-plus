@@ -589,10 +589,7 @@ fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
 #[test]
 fn server_names_are_the_keys_of_mcp_servers_that_name_a_file() {
     let config = br#"{"mcpServers": {"notes": {}, "a.b:c-d_e": {}, "": {}, ".": {}, "..": {}, "x/y": {}, "ap": {"serverUrl": "u"}}}"#;
-    assert_eq!(
-        session::server_names(config),
-        ["notes", "a.b:c-d_e", "ap"]
-    );
+    assert_eq!(session::server_names(config), ["notes", "a.b:c-d_e", "ap"]);
     for config in [
         &b"not json"[..],
         br#"{"mcpServers": []}"#,

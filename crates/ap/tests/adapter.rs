@@ -2666,7 +2666,11 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
         b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Default\"}]},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gemini-3.1-pro\",\"options\":[{\"value\":\"gemini-3.1-pro\",\"name\":\"Gemini 3.1 Pro\"}]}]}}\n",
     );
     let out = agy.harness_output(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n");
-    assert_eq!(out, [Out::Model("gemini-3.1-pro".to_owned())]);
+    assert!(matches!(&out[..], [Out::Await(_)]), "{out:?}");
+    assert_eq!(
+        agy.servers_started(),
+        [Out::Model("gemini-3.1-pro".to_owned())]
+    );
 }
 
 // spec(SYSTEM): | `antigravity` | `~/.gemini/AGENTS.md` |

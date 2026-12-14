@@ -3,7 +3,7 @@
 use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
-    Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    Servers, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -351,6 +351,10 @@ fn every_message_survives_the_wire() {
                     },
                 ],
                 reject_permissions: true,
+                servers: Some(Servers {
+                    config: "/home/agent/.gemini/config/mcp_config.json".to_owned(),
+                    started: "/home/agent/.gemini/antigravity-cli/mcp".to_owned(),
+                }),
             }),
         ),
         driven(start(None), Driver::Claude),
@@ -1575,9 +1579,10 @@ fn a_session_is_its_driver_then_what_a_start_holds() {
     start(None).write(&mut started).unwrap();
     let mut wire = Vec::new();
     session(start(None)).write(&mut wire).unwrap();
-    // Driver 1 (PassThrough): flags=0, auth_method="", mode="", config_count=0.
-    assert_eq!(wire[4..13], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(wire[13..], started[5..]);
+    // Driver 1 (PassThrough): flags=0, auth_method="", mode="", config_count=0,
+    // no servers.
+    assert_eq!(wire[4..14], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(wire[14..], started[5..]);
     assert_eq!(
         u32::from_le_bytes(wire[..4].try_into().unwrap()) as usize,
         wire.len() - 4

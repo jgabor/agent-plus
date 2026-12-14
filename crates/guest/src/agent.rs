@@ -112,11 +112,13 @@
 //! [`exec_as_agent`] and then execs the harness, or as [`EXEC_AS_AGENT`]
 //! for a command beside it.
 
-use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
+use crate::linux::{
+    self, O_NOFOLLOW, O_NONBLOCK, bytes_waiting, program_has_ended, readable_within,
+};
 use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
-    ProtocolError, Size, Start, ToCompositor, ToGuest, ToHost,
+    ProtocolError, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
 };
 use crate::session::{self, Drive, Out};
 use std::ffi::{OsStr, OsString};
@@ -755,11 +757,7 @@ fn add_to_kept(
     directories: &[&[u8]],
     resolved: Resolved,
 ) -> io::Result<bool> {
-    let kept = File::options()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | linux::O_NONBLOCK)
-        .open(path);
-    let kept = match kept {
+    let kept = match open_unfollowed(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(true),
         kept => kept?,
@@ -781,6 +779,14 @@ fn add_to_kept(
         place_by_rename(path, &contents, metadata.mode() & 0o777, true)?;
     }
     Ok(true)
+}
+
+/// Opens `path` to read, without following a symlink at its end, so an
+/// open of one fails with `ELOOP`, and without waiting on a FIFO.
+fn open_unfollowed(path: &Path) -> io::Result<File> {
+    (File::options().read(true))
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)
 }
 
 /// What the root has at each of `paths` beneath `directory`, with the path
@@ -1446,6 +1452,8 @@ enum Update {
     /// An ACP message of a session's from the host, or `None` at the end of
     /// the host's input.
     Acp(Option<Vec<u8>>),
+    /// The wait that a session's driver asked for with [`Out::Await`] ended.
+    ServersStarted,
 }
 
 /// What the host sends while a program with pipes runs.
@@ -1565,7 +1573,7 @@ fn run(
     match session {
         None => report(&received, channel, relays),
         Some((driver, passed, to_harness)) => {
-            converse(&received, channel, driver, &passed, &to_harness, relays)
+            converse(&received, channel, driver, passed, &to_harness, relays)
         }
     }
 }
@@ -1598,7 +1606,7 @@ fn converse(
     received: &Receiver<Update>,
     channel: &mut impl Write,
     (mut driver, mut sent): (Box<dyn Drive>, Vec<Out>),
-    passed: &Mutex<Option<SyncSender<Update>>>,
+    passed: Arc<Mutex<Option<SyncSender<Update>>>>,
     to_harness: &Sender<Option<Vec<u8>>>,
     relays: Option<&Relays>,
 ) -> Result<(), ProtocolError> {
@@ -1624,6 +1632,7 @@ fn converse(
                     drop(to_harness.send(None));
                 }
                 Out::End => drop(to_harness.send(None)),
+                Out::Await(servers) => await_servers(servers, Arc::clone(&passed)),
             }
         }
         sent = match received.recv() {
@@ -1634,6 +1643,7 @@ fn converse(
             }
             Ok(Update::Acp(Some(message))) => driver.host_message(&message),
             Ok(Update::Acp(None)) => driver.host_ended(),
+            Ok(Update::ServersStarted) => driver.servers_started(),
             Ok(Update::Ended(ended)) => {
                 status = Some(ended?);
                 // The updates end once the forwarding threads finish.
@@ -1650,7 +1660,7 @@ fn converse(
             Out::Failed(reason) => {
                 failed.get_or_insert(reason);
             }
-            Out::Harness(_) | Out::Model(_) | Out::End => {}
+            Out::Harness(_) | Out::Model(_) | Out::End | Out::Await(_) => {}
         }
     }
     if let Some(relays) = relays {
@@ -1659,6 +1669,48 @@ fn converse(
     match failed {
         Some(reason) => ToHost::Failed(reason.into_bytes()).write(channel),
         None => ToHost::Exited(status_of_exit(status)).write(channel),
+    }
+}
+
+/// How often [`wait_for_servers`] looks for the servers' directories.
+const SERVERS_EVERY: Duration = Duration::from_millis(10);
+
+/// Waits on a thread of its own for [`wait_for_servers`], for
+/// [`session::SERVERS_WITHIN`], and then passes [`Update::ServersStarted`]
+/// to `updates`.
+fn await_servers(servers: Servers, updates: Arc<Mutex<Option<SyncSender<Update>>>>) {
+    thread::spawn(move || {
+        wait_for_servers(&servers, session::SERVERS_WITHIN);
+        pass(&updates, Update::ServersStarted);
+    });
+}
+
+/// Returns once each server that `servers.config` names has its directory
+/// in `servers.started`, or once `within` has passed. The file is read
+/// without following a symlink, and a file it can't read at once names no
+/// server, so no FIFO the agent put there holds the session up.
+pub fn wait_for_servers(servers: &Servers, within: Duration) {
+    let until = Instant::now() + within;
+    let mut config = Vec::new();
+    let read = open_unfollowed(Path::new(&servers.config))
+        .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut config));
+    if read.is_err() {
+        config.clear();
+    }
+    let started = Path::new(&servers.started);
+    let directories: Vec<PathBuf> = (session::server_names(&config).iter())
+        .map(|name| started.join(name))
+        .collect();
+    while !directories.iter().all(|directory| directory.is_dir()) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the harness says nothing when a server starts, and neither its directory nor their parent need exist yet, so a look every few milliseconds costs less than a watch on each level"
+        )]
+        thread::sleep(left.min(SERVERS_EVERY));
     }
 }
 
@@ -1814,8 +1866,9 @@ fn report(
         match received.recv() {
             Ok(Update::Output(output)) => output.write(channel)?,
             Ok(Update::Ended(status)) => break status?,
-            // Only a session takes the host's ACP messages, in `converse`.
-            Ok(Update::Acp(_)) => {}
+            // Only a session takes the host's ACP messages, and waits for
+            // its servers, in `converse`.
+            Ok(Update::Acp(_) | Update::ServersStarted) => {}
             Err(_) => return Err(io::Error::other("the program's waiter stopped").into()),
         }
     };

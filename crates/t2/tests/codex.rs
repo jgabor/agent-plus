@@ -1135,6 +1135,7 @@ impl Driven {
                 }
                 Out::Host(message) => to_host.push(acp::read(&message).unwrap()),
                 Out::Model(_) => {}
+                Out::Await(_) => panic!("Codex's driver waited for servers"),
                 Out::Failed(why) => panic!("the session failed: {why}"),
                 Out::End => drop(self.input.take()),
             }

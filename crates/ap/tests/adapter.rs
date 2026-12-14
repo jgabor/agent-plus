@@ -1139,6 +1139,35 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
     }
 }
 
+// spec(PERSIST): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` also leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
+#[test]
+fn antigravity_s_kept_home_leaves_out_the_tools_of_earlier_servers() {
+    assert_eq!(
+        antigravity::MCP_STARTED,
+        "/home/agent/.gemini/antigravity-cli/mcp"
+    );
+    for harness in [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::Antigravity,
+    ] {
+        for login in [false, true] {
+            let (kept, _) = ap::adapter::persisted(harness, login, false, true);
+            let left_out = kept.iter().find_map(|kept| match &kept.keeps {
+                ap::adapter::Keeps::Home(left_out) => Some(left_out),
+                _ => None,
+            });
+            let left_out = left_out.unwrap_or_else(|| panic!("{kept:?}"));
+            let leaves = left_out.contains(&".gemini/antigravity-cli/mcp".into());
+            assert_eq!(
+                leaves,
+                harness == agentfile::Harness::Antigravity,
+                "{kept:?}"
+            );
+        }
+    }
+}
+
 // spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 #[test]
 fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
@@ -2666,7 +2695,11 @@ fn each_adapter_defines_how_its_harness_reports_the_model_it_uses() {
         b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\",\"name\":\"Default\"}]},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gemini-3.1-pro\",\"options\":[{\"value\":\"gemini-3.1-pro\",\"name\":\"Gemini 3.1 Pro\"}]}]}}\n",
     );
     let out = agy.harness_output(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n");
-    assert_eq!(out, [Out::Model("gemini-3.1-pro".to_owned())]);
+    assert!(matches!(&out[..], [Out::Await(_)]), "{out:?}");
+    assert_eq!(
+        agy.servers_started(),
+        [Out::Model("gemini-3.1-pro".to_owned())]
+    );
 }
 
 // spec(SYSTEM): | `antigravity` | `~/.gemini/AGENTS.md` |
@@ -3082,8 +3115,17 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
                 Out::Model(model) => format!("model: {model}"),
                 Out::Failed(why) => format!("failed: {why}"),
                 Out::End => "end".to_owned(),
+                Out::Await(servers) => format!("await: {} {}", servers.config, servers.started),
             })
             .collect()
+    };
+    // What `outs` sends, with what the end of the wait for servers sends
+    // after it, when `outs` asks for one.
+    let started = |session: &mut Box<dyn session::Drive>, mut outs: Vec<Out>| {
+        if outs.iter().any(|out| matches!(out, Out::Await(_))) {
+            outs.extend(session.servers_started());
+        }
+        outs
     };
 
     let mut transcript = String::new();
@@ -3119,6 +3161,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         let mut line = reply.to_vec();
         line.push(b'\n');
         let outs = session.harness_output(&line);
+        let outs = started(&mut session, outs);
         for out in &outs {
             if let Out::Model(model) = out {
                 reported = Some(model.clone());
@@ -3155,7 +3198,8 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
     for reply in read_setup {
         let mut line = reply.to_vec();
         line.push(b'\n');
-        for line in format_out(&read_session.harness_output(&line)) {
+        let outs = read_session.harness_output(&line);
+        for line in format_out(&started(&mut read_session, outs)) {
             if line.starts_with("model:") {
                 transcript.push_str(&format!("{line}\n"));
             }

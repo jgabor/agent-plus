@@ -1506,8 +1506,9 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     }
     drop(run);
 
-    // 3. Session (`ap acp`): first prompt immediately after `session/new` sees both
-    //    `notes` and `ap`, and calls tools per mode.
+    // 3. Session (`ap acp`): a tool call in the first prompt right after
+    //    `session/new` reaches `notes`, and tools ask per mode. `agy` holds a
+    //    call until its server has started, so this passes in either order.
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
 

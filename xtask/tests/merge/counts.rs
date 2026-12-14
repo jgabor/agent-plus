@@ -373,6 +373,7 @@ fn a_spec_count_met_in_the_base_record_stays_met_when_the_bench_runs() {
         "{}",
         stdout(&output)
     );
+    assert!(!stdout(&output).contains("band"), "{}", stdout(&output));
     assert_refused(&repo, &output, "hills: no count rose");
 }
 

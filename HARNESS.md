@@ -1552,9 +1552,10 @@ GitHub can fail a call that it takes a moment later. So once the proof has
 passed, each call in steps 5 and 6 that can fail is tried once more, two
 seconds later, and a comment that a failed call posted all the same isn't
 posted again. The squash in step 7 is tried up to four more times, after 2, 4,
-8, and 16 seconds, when GitHub rejects it with `Pull Request is not mergeable`
-or `Base branch was modified`, because GitHub can still be working out that
-the PR can merge after the push and the status.
+8, and 16 seconds, when GitHub rejects it with `Pull Request is not mergeable`,
+`Base branch was modified`, or `the base branch policy prohibits the merge`,
+because GitHub can still be working out that the PR can merge after the push
+and the status, and the ruleset on `main` may not have seen the status yet.
 
 The description of `xtask/gate` says what the merge waits for, what the proof
 is doing, and then how it ended. A merge that doesn't wait posts no `Waiting:`

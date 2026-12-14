@@ -2428,7 +2428,7 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
             vec![
                 (format!("{a}.db"), sqlite.clone()),
                 (format!("{b}.db"), sqlite.clone()),
-                (format!("{b}.db-wal"), "wal bytes".to_owned()),
+                (format!("{b}.db-wal"), "\0".repeat(64)),
                 (format!("{b}.db-shm"), "shm bytes".to_owned()),
                 (format!("{c}.db"), "not sqlite".to_owned()),
                 ("notes.db".to_owned(), sqlite.clone()),

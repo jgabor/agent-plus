@@ -56,6 +56,12 @@ pub const USER_CONFIG_DIR: &str = "/home/agent/.config/antigravity";
 /// The names in [`USER_CONFIG_DIR`] that `AUTH login` keeps, from SPEC.md's
 /// `PERSIST` table.
 pub const CONFIG_CREDENTIALS: &[&str] = &["credential-user-scope"];
+/// Each directory where Google sign-in writes, and the names in it that
+/// `AUTH login` keeps.
+pub const SIGN_IN: &[(&str, &[&str])] = &[
+    (CLI_DIR, CLI_CREDENTIALS),
+    (USER_CONFIG_DIR, CONFIG_CREDENTIALS),
+];
 /// The user settings, where Antigravity 1.5.30 reads `modelProvider`,
 /// `onboardingComplete`, and `trustedWorkspaces`.
 pub const SETTINGS: &str = "/home/agent/.gemini/antigravity-cli/settings.json";

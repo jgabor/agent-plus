@@ -3040,7 +3040,9 @@ Under OpenCode, the sign-in lives in OpenCode's database,
 `~/.local/share/opencode/opencode.db`, which holds the conversation history
 too, so `AUTH login` keeps that history (see [PERSIST](#persist)). You
 choose the provider to sign in to inside OpenCode, and `ap` never learns
-it. Under Antigravity, `AUTH login` keeps Antigravity's three credential
+it.
+
+Under Antigravity, `AUTH login` keeps Antigravity's three credential
 files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`,
 without keeping `settings.json` unless `PERSIST home` is set (see
 [PERSIST](#persist)).

@@ -6,7 +6,7 @@ use crate::forge::{Forge, Gh, OpenIssue};
 use crate::json::quoted;
 use crate::ledger::{self, Record};
 use crate::work::PARKED;
-use crate::{Problem, Verdict, accepts, base, journey, spec, waits, workspace};
+use crate::{Problem, Verdict, accepts, base, journey, roadmap, spec, waits, workspace};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -17,6 +17,9 @@ const HEADING: &str = "# Nightly report for `";
 const WINDOW: &str = "--since=24.hours";
 const SPEC: &str = "SPEC.md";
 const RULES: [&str; 2] = ["AGENTS.md", "HARNESS.md"];
+/// The spec's size in a record's budgets: its promises, its general contract,
+/// and its promises that no check proves.
+const SIZES: [&str; 3] = ["spec_promises", "spec_general", "spec_unproven"];
 
 struct Scores {
     proven: usize,
@@ -25,6 +28,14 @@ struct Scores {
     steps: usize,
     met: usize,
     targets: usize,
+}
+
+/// The spec's size in the newest record that gives it, and how much each value
+/// grew in the last week.
+struct Size {
+    now: [i64; 3],
+    grew: [i64; 3],
+    target: Option<i64>,
 }
 
 struct Merge {
@@ -94,6 +105,7 @@ pub struct Report {
     /// The repository's page, which each link starts with.
     url: String,
     scores: Option<Scores>,
+    size: Option<Size>,
     left_out: usize,
     merged: Vec<Merge>,
     regressed: Vec<Regression>,
@@ -153,6 +165,7 @@ pub fn build(root: &Path) -> Result<Report, Problem> {
             .to_string(),
         url: String::new(),
         scores,
+        size: size(root, &budgets)?,
         left_out: journey::left_out(root)?,
         merged: Vec::new(),
         regressed: Vec::new(),
@@ -234,6 +247,120 @@ pub fn build(root: &Path) -> Result<Report, Problem> {
         changes(root, commit, source, &mut report)?;
     }
     Ok(report)
+}
+
+/// The spec's size in the newest record in the history of HEAD that gives all
+/// of it, and how much it grew in the week before HEAD: since the newest such
+/// record from before the week, or the oldest in it when there is none.
+fn size(root: &Path, budgets: &[accepts::Budget]) -> Result<Option<Size>, Problem> {
+    if !root.join(".git").exists() || !base::commit_exists(root, "HEAD")? {
+        return Ok(None);
+    }
+    let pattern = format!(":(glob){}/*.toml", ledger::DIRECTORY);
+    let args = ["log", "--format=%H %ct", "HEAD", "--", &pattern];
+    let log = base::git_text(root, &args)?;
+    let since = roadmap::week_start(root)?;
+    let (mut newest, mut oldest): (Option<[i64; 3]>, Option<[i64; 3]>) = (None, None);
+    for line in log.lines() {
+        let Some((commit, written)) = line.split_once(' ') else {
+            return Err(Problem(format!("`git log` printed `{line}`")));
+        };
+        let written: u64 = written
+            .parse()
+            .map_err(|e| Problem(format!("couldn't read the commit time {written:?}: {e}")))?;
+        let Some(record) = ledger::of_commit(root, commit)? else {
+            continue;
+        };
+        if ledger::merged_after_main_moved(root, commit, &record)? {
+            continue;
+        }
+        let values = SIZES.map(|key| record.budgets.get(key).map(|value| value.round() as i64));
+        let [Some(promises), Some(general), Some(unproven)] = values else {
+            continue;
+        };
+        let sizes = [promises, general, unproven];
+        newest.get_or_insert(sizes);
+        oldest = Some(sizes);
+        // The first record from before the week is where the week started,
+        // and a newest record from before it means nothing changed in it.
+        if written < since {
+            break;
+        }
+    }
+    let (Some(now), Some(then)) = (newest, oldest) else {
+        return Ok(None);
+    };
+    let target = budgets
+        .iter()
+        .find(|budget| budget.key == SIZES[1])
+        .and_then(|budget| budget.target)
+        .map(|target| target.round() as i64);
+    Ok(Some(Size {
+        now,
+        grew: [0, 1, 2].map(|i| now[i] - then[i]),
+        target,
+    }))
+}
+
+/// A whole number with a comma between each group of three digits.
+fn grouped(number: i64) -> String {
+    let digits = number.unsigned_abs().to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    match number < 0 {
+        true => format!("-{text}"),
+        false => text,
+    }
+}
+
+impl Size {
+    /// A line of the three values and their changes, and one of the room under
+    /// the general contract's target when it has one.
+    fn lines(&self) -> String {
+        let values: Vec<String> = ["promises", "general", "unproven"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let sign = if self.grew[i] < 0 { "" } else { "+" };
+                let (now, grew) = (grouped(self.now[i]), grouped(self.grew[i]));
+                format!("{now} {name} ({sign}{grew})")
+            })
+            .collect();
+        let mut text = format!("spec {}\n", values.join(", "));
+        let Some(target) = self.target else {
+            return text;
+        };
+        let (room, grew) = (target - self.now[1], self.grew[1]);
+        text.push_str(&match room {
+            ..0 => format!(
+                "general is {} over its target of {}\n",
+                grouped(-room),
+                grouped(target)
+            ),
+            0 => format!("general is at its target of {}\n", grouped(target)),
+            _ if grew <= 0 => format!(
+                "general has {} under its target of {}\n",
+                grouped(room),
+                grouped(target)
+            ),
+            _ => {
+                let days = ((room * 7) as f64 / grew as f64).round().max(1.0) as i64;
+                let unit = if days == 1 { "day" } else { "days" };
+                format!(
+                    "general has {} under its target of {}, about {} {unit} at this pace\n",
+                    grouped(room),
+                    grouped(target),
+                    grouped(days)
+                )
+            }
+        });
+        text
+    }
 }
 
 /// A squashed commit's subject without the ` (#n)` GitHub adds to the PR's
@@ -607,6 +734,9 @@ impl Report {
                 s.proven, s.promises, s.passing, s.steps, s.met, s.targets
             )),
             None => text.push_str("No record in the ledger yet, so there are no scores.\n"),
+        }
+        if let Some(size) = &self.size {
+            text.push_str(&size.lines());
         }
         text.push_str(&format!(
             "\nJourney steps that spend money, and weren't run: {}\n",

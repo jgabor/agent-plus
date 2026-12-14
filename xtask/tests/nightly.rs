@@ -179,6 +179,8 @@ struct Recorded<'a> {
     passing: usize,
     version_ms: f64,
     reason: &'a str,
+    /// `spec_promises`, `spec_general`, and `spec_unproven`, if it has them.
+    sizes: Option<[usize; 3]>,
 }
 
 /// Where the owner puts each paid-check key, under `HOME`.
@@ -198,6 +200,7 @@ const CLEAN: Recorded = Recorded {
     passing: 1,
     version_ms: 100.0,
     reason: "",
+    sizes: None,
 };
 
 /// Logs its arguments, and enforces the time limit as a real scope would.
@@ -396,10 +399,15 @@ impl Repo {
 
     /// Commits a ledger record, dated this many hours ago.
     fn merge(&self, subject: &str, age_hours: u64, record: &Recorded) {
+        let sizes = record.sizes.map_or(String::new(), |[promises, general, unproven]| {
+            format!(
+                "spec_general = {general}\nspec_promises = {promises}\nspec_unproven = {unproven}\n"
+            )
+        });
         self.write(
             &format!("harness/ledger/{}.toml", record.issue),
             &format!(
-                "issue = {}\npr = {}\ncommit = \"gated\"\ndate = \"2026-01-01\"\nhost = \"h\"\nspec = {{ proven = {}, promises = 7 }}\njourney = {{ passing = {}, steps = 4 }}\nreason = \"{}\"\n\n[budgets]\nversion_ms = {}\n",
+                "issue = {}\npr = {}\ncommit = \"gated\"\ndate = \"2026-01-01\"\nhost = \"h\"\nspec = {{ proven = {}, promises = 7 }}\njourney = {{ passing = {}, steps = 4 }}\nreason = \"{}\"\n\n[budgets]\n{sizes}version_ms = {}\n",
                 record.issue,
                 record.pr,
                 record.proven,
@@ -686,6 +694,110 @@ fn a_level_day_has_no_regression() {
     repo.merge("Same (#9)", 2, &CLEAN);
     let report = repo.report();
     assert!(!report.contains("## Regressed"), "{report}");
+}
+
+/// `harness/budgets.toml` with a target for `spec_general`.
+fn general_target(target: &str) -> String {
+    format!(
+        "{BUDGETS}\n[[budget]]\nkey = \"spec_general\"\nname = \"General\"\ntarget = {target}\n"
+    )
+}
+
+/// A record with spec sizes, which has its own issue and PR.
+fn sized(issue: usize, sizes: [usize; 3]) -> Recorded<'static> {
+    Recorded {
+        issue,
+        pr: issue + 100,
+        sizes: Some(sizes),
+        ..CLEAN
+    }
+}
+
+/// The sizes come from the newest record that has them, and each change is
+/// since the newest record from before the last 7 days. The room under the target lasts as
+/// long as the week's growth of the general contract says.
+#[test]
+fn the_report_gives_the_spec_size_and_its_room() {
+    let repo = Repo::new("spec-size");
+    repo.write("harness/budgets.toml", &general_target("2000.0"));
+    repo.merge("Long before (#101)", 300, &sized(1, [1000, 900, 300]));
+    repo.merge("Before the week (#102)", 200, &sized(2, [1764, 1544, 416]));
+    repo.merge("In the week (#103)", 150, &sized(3, [1800, 1600, 400]));
+    repo.merge("Newest sized (#104)", 2, &sized(4, [1912, 1640, 398]));
+    repo.merge("No sizes (#9)", 1, &CLEAN);
+    let report = repo.report();
+    assert!(
+        report.contains(
+            "budgets 1 of 2\nspec 1,912 promises (+148), 1,640 general (+96), 398 unproven (-18)\ngeneral has 360 under its target of 2,000, about 26 days at this pace\n\nJourney steps"
+        ),
+        "{report}"
+    );
+}
+
+/// With no record from before the week, each change is since the oldest in
+/// it. With no target there is no line for one. A general contract that
+/// didn't grow gives its room and no days.
+#[test]
+fn the_room_needs_a_target_and_its_days_need_growth() {
+    let repo = Repo::new("spec-flat");
+    repo.merge(
+        "First of the week (#101)",
+        150,
+        &sized(1, [1764, 1544, 416]),
+    );
+    repo.merge("Newest (#102)", 2, &sized(2, [1800, 1544, 420]));
+    let report = repo.report();
+    assert!(
+        report.contains(
+            "budgets 1 of 1\nspec 1,800 promises (+36), 1,544 general (+0), 420 unproven (+4)\n\nJourney steps"
+        ),
+        "{report}"
+    );
+    repo.write("harness/budgets.toml", &general_target("2000.0"));
+    repo.commit("Give general a target", 1);
+    let report = repo.report();
+    assert!(
+        report.contains("420 unproven (+4)\ngeneral has 456 under its target of 2,000\n\nJourney"),
+        "{report}"
+    );
+}
+
+/// A newest record older than the week changed nothing in it. A general
+/// contract past its target says how far, and one at it says so.
+#[test]
+fn a_spec_size_older_than_the_week_changed_nothing() {
+    let repo = Repo::new("spec-old");
+    repo.write("harness/budgets.toml", &general_target("5.0"));
+    repo.merge("Old (#101)", 200, &sized(1, [10, 8, 2]));
+    repo.merge("No sizes (#9)", 1, &CLEAN);
+    let report = repo.report();
+    assert!(
+        report.contains(
+            "spec 10 promises (+0), 8 general (+0), 2 unproven (+0)\ngeneral is 3 over its target of 5\n\nJourney"
+        ),
+        "{report}"
+    );
+    repo.write("harness/budgets.toml", &general_target("8.0"));
+    repo.commit("Raise the target", 1);
+    let report = repo.report();
+    assert!(
+        report.contains("(+0)\ngeneral is at its target of 8\n\nJourney"),
+        "{report}"
+    );
+}
+
+/// Room that the week's pace uses up in under a day still counts as one.
+#[test]
+fn room_for_less_than_a_day_is_about_one_day() {
+    let repo = Repo::new("spec-tight");
+    repo.write("harness/budgets.toml", &general_target("1001.0"));
+    repo.merge("First of the week (#101)", 150, &sized(1, [100, 100, 0]));
+    repo.merge("Newest (#102)", 2, &sized(2, [1000, 1000, 0]));
+    let report = repo.report();
+    assert!(
+        report.contains("general has 1 under its target of 1,001, about 1 day at this pace\n"),
+        "{report}"
+    );
 }
 
 #[test]

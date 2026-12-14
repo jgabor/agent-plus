@@ -336,7 +336,7 @@ allowed only where every path to them comes through the compositor, so a
 crate that depends on it shares the exception. `ap`'s tree holds neither
 `smithay` nor `xkbcommon`.
 
-**The dev-oracle exception.** `nanocodec-dsp` may hold `.s` and `.S` files
+**The oracle exception.** `nanocodec-dsp` may hold `.s` and `.S` files
 only when every path to it from a workspace member starts with a dev
 dependency or a normal dependency of `fuzz`, so it never enters `ap`'s non-dev
 tree or any other normal or build dependency tree. `crates/fuzz` builds its
@@ -663,8 +663,9 @@ users, so a test that assumes 022 fails on every host.
 
 **Fuzzing.** The nightly job fuzzes the Agentfile parser, network rule
 matching, and device input from the guest. A target for code with an oracle
-compares the two, and a difference fails like a crash. An oracle kept as a
-dev-dependency counts toward the C floor.
+compares the two, and a difference fails like a crash. An oracle counts
+toward the C floor, whether a crate keeps it as a dev-dependency or
+`crates/fuzz` builds it as a normal dependency.
 
 **Flaky tests.** A busy machine can make a test slower, but can't change its
 result. A test waits for the condition it needs, and never for a set time. It

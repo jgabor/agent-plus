@@ -1,27 +1,28 @@
 //! `ap acp` with the static `ap` in a scratch home, and the fake client in
 //! place of an editor, which starts `ap acp` as its agent. The client opens
 //! two sessions, takes two turns in the first, and then ends its input, as
-//! an editor that quits does. Then a signal ends `ap acp` twice: once from
-//! an editor, and once as a Ctrl-C at your terminal would.
+//! an editor that quits does. Then the check starts `ap acp` itself, and a
+//! signal ends it twice: once as an editor sends it, and once as a Ctrl-C
+//! at your terminal would.
 
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
 use std::io::{self, PipeReader, Read};
-use std::process::{Command, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use extensions::json;
 use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
-use t1::os;
 use t1::scratch::Scratch;
 use t1::started::{children, still_stopped, stopped};
+use t1::{guest_binary, os};
 
-/// How long each `ap` that the check runs may take, `ap acp` too, which
-/// runs for the whole check: a guard against a hang, far past the slowest
-/// run seen.
+/// How long each `ap` that runs under `timeout` may take: a guard against a
+/// hang, far past the slowest run seen.
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// A Claude Code agent that reaches nothing.
 const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
@@ -87,25 +88,26 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // An editor that ends its agent sends it a signal, and `ap acp` ends at
     // once, even while its session's process is stopped, and so can't stop
     // the session's run.
-    // The check adopts each process whose parent ends. So `timeout`'s
-    // group, which holds the stopped session's process once `ap acp` has
-    // ended, keeps a parent outside it, and isn't orphaned once `timeout`
-    // ends too: the kernel sends `SIGCONT` to an orphaned group that holds
-    // a stopped process. It holds for the rest of this test's process, so
-    // a second test here would adopt this one's processes too.
+    // The check adopts each process whose parent ends. So `ap acp`'s group,
+    // which holds the stopped session's process once `ap acp` has ended,
+    // keeps a parent outside it, and isn't orphaned: the kernel sends
+    // `SIGCONT` to an orphaned group that holds a stopped process. It holds
+    // for the rest of this test's process, so a second test here would adopt
+    // this one's processes too.
     // SAFETY: the call takes no pointer.
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
-    let (mut client, pipe) = start(&mut editor);
+    let (mut client, pipe) = start_job(&scratch, "sessions");
     let held = client.new_session("sessions", &project);
-    let [_, acp, session] = processes(&client);
+    let session = only_child(client.id());
     let stop = Stop::new(session);
-    send(pid(acp), libc::SIGTERM);
-    // The client exits with `ap acp`'s status, as a shell gives it.
+    send(pid(client.id()), libc::SIGTERM);
+    // Let the signal end `ap acp` before `client.end()` closes its input.
+    wait_stopped_or_ended(client.id());
     let status = client.end();
     let listed = ps(&scratch, false);
     let held_still = still_stopped(session);
     drop(stop);
-    assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
     assert!(held_still, "the session's process went on before `ap ps`");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0][0], held);
@@ -116,14 +118,13 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // A Ctrl-C at your terminal goes to each process of the job, so here
     // the signal goes to each process of `ap acp`'s, its session's too,
     // which blocks it as `ap acp` does.
-    let (mut client, pipe) = start(&mut editor);
+    let (mut client, pipe) = start_job(&scratch, "sessions");
     let last = client.new_session("sessions", &project);
-    // `timeout`, which `ap acp` runs under, leads a process group of its
-    // own.
-    let [group, ..] = processes(&client);
-    send(-pid(group), libc::SIGINT);
+    send(-pid(client.id()), libc::SIGINT);
+    // Let the signal end `ap acp` before `client.end()` closes its input.
+    wait_stopped_or_ended(client.id());
     let status = client.end();
-    assert_eq!(status.code(), Some(128 + libc::SIGINT), "{status:?}");
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
     let errors = all(pipe);
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new(), "{errors}");
     // A session that the signal ended would leave no status, and `?` in its
@@ -131,14 +132,33 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     assert_eq!(ended(&scratch, &last), ["exited", "143"], "{errors}");
 }
 
-/// The client that `editor` starts, and the end of a pipe that the client
-/// and each process it starts write their errors to.
-fn start(editor: &mut Command) -> (Client, PipeReader) {
+/// Starts `ap acp` for `agent` in `scratch`, leading a process group of its
+/// own, as a job that your shell starts does, so that the check can send the
+/// group what a Ctrl-C at your terminal sends. A job is out of reach of a
+/// kill of the test's process group, so `ap acp` dies with the thread that
+/// starts it. It has no `timeout` around it, which would take the group's
+/// signal itself. Returns the client and the end of a pipe that `ap acp` and
+/// each process it starts write their errors to.
+fn start_job(scratch: &Scratch, agent: &str) -> (Client, PipeReader) {
     let (pipe, written) = io::pipe().unwrap();
-    let client = Client::start(editor.stderr(written));
-    // Only the processes hold the pipe now.
-    editor.stderr(Stdio::null());
-    (client, pipe)
+    let mut command = Command::new(guest_binary::ap());
+    command
+        .args(["acp", agent])
+        .env_clear()
+        .env("HOME", &scratch.home)
+        .env("XDG_RUNTIME_DIR", &scratch.runtime)
+        .process_group(0)
+        .stderr(written);
+    // SAFETY: `prctl` takes and returns plain integers.
+    unsafe {
+        command.pre_exec(|| {
+            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        })
+    };
+    (Client::start(&mut command), pipe)
 }
 
 /// What the processes that hold `pipe` wrote to it, once each one has
@@ -155,16 +175,12 @@ fn all(mut pipe: PipeReader) -> String {
         .expect("each process to end")
 }
 
-/// The processes that the client started, once its session has started:
-/// `timeout`, `ap acp` under it, and the session's process.
-fn processes(client: &Client) -> [u32; 3] {
-    let only = |parent| match children(parent)[..] {
+/// The one child process of `parent`.
+fn only_child(parent: u32) -> u32 {
+    match children(parent)[..] {
         [child] => child,
         ref others => panic!("{others:?}"),
-    };
-    let timeout = only(client.id());
-    let acp = only(timeout);
-    [timeout, acp, only(acp)]
+    }
 }
 
 /// Process `id`'s ID, as `kill` takes it.
@@ -179,6 +195,19 @@ fn send(to: libc::pid_t, signal: libc::c_int) {
     assert_eq!(unsafe { libc::kill(to, signal) }, 0);
 }
 
+/// Waits until every thread of process `id` has stopped or ended.
+fn wait_stopped_or_ended(id: u32) {
+    let deadline = Instant::now() + LINE_WAIT;
+    while !stopped(id) {
+        assert!(Instant::now() < deadline, "process {id} didn't stop or end");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A process that the check stopped, as `SIGSTOP` stops it, until this
 /// drops, so that a failed check leaves no run behind.
 struct Stop(u32);
@@ -188,15 +217,7 @@ impl Stop {
     fn new(id: u32) -> Stop {
         send(pid(id), libc::SIGSTOP);
         let stop = Stop(id);
-        let deadline = Instant::now() + LINE_WAIT;
-        while !stopped(id) {
-            assert!(Instant::now() < deadline, "process {id} didn't stop");
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "polls for the condition it waits for"
-            )]
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_stopped_or_ended(id);
         stop
     }
 }

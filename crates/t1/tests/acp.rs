@@ -20,9 +20,8 @@ use t1::scratch::Scratch;
 use t1::started::{children, still_stopped, stopped};
 use t1::{guest_binary, os};
 
-/// How long each `ap` that the check runs may take, `ap acp` too, which
-/// runs for the whole check: a guard against a hang, far past the slowest
-/// run seen.
+/// How long each `ap` that runs under `timeout` may take: a guard against a
+/// hang, far past the slowest run seen.
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// A Claude Code agent that reaches nothing.
 const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
@@ -102,7 +101,7 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let stop = Stop::new(session);
     send(pid(client.id()), libc::SIGTERM);
     // Let the signal end `ap acp` before `client.end()` closes its input.
-    wait_stopped(client.id());
+    wait_stopped_or_ended(client.id());
     let status = client.end();
     let listed = ps(&scratch, false);
     let held_still = still_stopped(session);
@@ -121,7 +120,8 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let (mut client, pipe) = start_job(&scratch, "sessions");
     let last = client.new_session("sessions", &project);
     send(-pid(client.id()), libc::SIGINT);
-    wait_stopped(client.id());
+    // Let the signal end `ap acp` before `client.end()` closes its input.
+    wait_stopped_or_ended(client.id());
     let status = client.end();
     assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
     let errors = all(pipe);
@@ -195,7 +195,7 @@ fn send(to: libc::pid_t, signal: libc::c_int) {
 }
 
 /// Waits until every thread of process `id` has stopped or ended.
-fn wait_stopped(id: u32) {
+fn wait_stopped_or_ended(id: u32) {
     let deadline = Instant::now() + LINE_WAIT;
     while !stopped(id) {
         assert!(Instant::now() < deadline, "process {id} didn't stop");
@@ -216,7 +216,7 @@ impl Stop {
     fn new(id: u32) -> Stop {
         send(pid(id), libc::SIGSTOP);
         let stop = Stop(id);
-        wait_stopped(id);
+        wait_stopped_or_ended(id);
         stop
     }
 }

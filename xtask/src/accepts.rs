@@ -564,7 +564,8 @@ pub fn missed<'a>(budgets: &'a [Budget], values: &BTreeMap<String, f64>) -> Vec<
         .collect()
 }
 
-/// What the bench says of a budget it measured.
+/// What the bench says of a budget it measured, or a merge of a budget that
+/// a record reads from its spec score.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Standing {
     /// The budget has no band, so nothing fails it.
@@ -586,7 +587,7 @@ impl Standing {
     }
 }
 
-/// What the bench's measurements earn.
+/// What the rows earn.
 pub struct Judged {
     /// One for each row, in order.
     pub standings: Vec<Standing>,
@@ -595,8 +596,9 @@ pub struct Judged {
     pub verdict: Verdict,
 }
 
-/// Whether the bench passes, from what it measured. A value over its band
-/// fails it, unless the PR's body has a `Budget reason:` line. A merge passes
+/// Whether the rows pass, as the bench's measurements or as the spec counts of
+/// two records. A value over its band fails them, unless the PR's body has a
+/// `Budget reason:` line. A merge passes
 /// the body it read. Otherwise the body comes from this branch's open PR, and
 /// it is read only when a value is over.
 pub fn judge(root: &Path, pr_body: Option<&str>, rows: &[Row]) -> Result<Judged, Problem> {
@@ -949,6 +951,7 @@ impl<'s, 'a> Stack<'s, 'a> {
             proven: score.proven,
             promises: score.promises.len(),
             general: score.general,
+            unproven: score.unproven.len(),
             tested: !self.untested,
             passing,
             steps,

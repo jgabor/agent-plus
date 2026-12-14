@@ -256,9 +256,9 @@ whose proof ran the tests reads each of them that its commit's budget file
 lists, and a record whose proof ran no test keeps its base record's. Each can
 have a target, a band, both, or neither. A band compares the record's value
 with the value in its base record. A value more than the band above it fails
-`merge` and `prepare`, which name the budget, both values, and the band,
-unless the PR body has a `Budget reason:` line, which goes into the record's
-`reason`. A base record without the value compares nothing.
+`merge` and `prepare`, unless the PR body has a `Budget reason:` line. The
+failure names the budget, both values, and the band, and the reason goes into
+the record's `reason`. A base record without the value compares nothing.
 
 The bench runs 15 interleaved pairs of base and candidate runs. The candidate's
 value is its median, and the base's is that less the median difference within a

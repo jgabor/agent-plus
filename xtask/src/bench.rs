@@ -419,7 +419,7 @@ pub fn source(key: &str) -> Option<Source> {
 /// the guest files it pins if `pinned`. The sizes come from the copies that
 /// the T1 tests fetch, which a record follows, and each must have the digest
 /// its pin names.
-pub fn read_values(
+pub fn read_for_record(
     root: &Path,
     commit: &str,
     scores: &ledger::Scores,
@@ -432,7 +432,7 @@ pub fn read_values(
                 let value = match count {
                     Count::Promises => scores.promises,
                     Count::General => scores.general,
-                    Count::Unproven => scores.promises.saturating_sub(scores.proven),
+                    Count::Unproven => scores.unproven,
                 };
                 values.insert(budget.key, value as f64);
                 continue;
@@ -792,7 +792,8 @@ pub fn export(root: &Path, commit: &str, tree: &Path) -> Result<(), Problem> {
     Ok(())
 }
 
-/// What the bench measured of a budget.
+/// A budget's value for the base and the candidate, as the bench measured
+/// it, or as two records read it from their spec scores.
 pub struct Row<'a> {
     pub budget: &'a Budget,
     /// `None` when the base can't be measured this way at all.

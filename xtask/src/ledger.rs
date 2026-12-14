@@ -512,6 +512,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
         proven: score.proven,
         promises: score.promises.len(),
         general: score.general,
+        unproven: score.unproven.len(),
         tested: true,
         passing,
         steps,
@@ -537,6 +538,8 @@ pub struct Scores {
     pub promises: usize,
     /// How many promises aren't under the `Harnesses` heading.
     pub general: usize,
+    /// How many promises no passing check proves.
+    pub unproven: usize,
     pub tested: bool,
     pub passing: usize,
     pub steps: usize,
@@ -567,7 +570,7 @@ pub fn compose(
         reason = measured.reason;
     }
     if scores.tested {
-        budgets.extend(bench::read_values(root, commit, &scores, pinned)?);
+        budgets.extend(bench::read_for_record(root, commit, &scores, pinned)?);
     }
     Ok(Record {
         issue,

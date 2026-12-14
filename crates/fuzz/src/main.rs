@@ -7310,6 +7310,24 @@ fn targz_dir() -> &'static Path {
     })
 }
 
+/// The pax, GNU, and ustar formats, as the `tar` on `PATH` names them. GNU
+/// tar and bsdtar each run on either OS, and name the GNU format differently.
+fn tar_formats() -> &'static [&'static str; 3] {
+    static FORMATS: OnceLock<[&str; 3]> = OnceLock::new();
+    FORMATS.get_or_init(|| {
+        let out = Command::new("tar")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .expect("tar");
+        if String::from_utf8_lossy(&out.stdout).contains("GNU tar") {
+            ["--format=posix", "--format=gnu", "--format=ustar"]
+        } else {
+            ["--format=pax", "--format=gnutar", "--format=ustar"]
+        }
+    })
+}
+
 /// Feeds `input` directly to `ap::targz` (raw gzip and raw tar) and checks
 /// round-tripping an archive built by `tar -czf` against `ap::targz`.
 fn targz_input(input: &str) {
@@ -7323,10 +7341,7 @@ fn targz_input(input: &str) {
     let src = root.join("src");
     let out = root.join("archive.tar.gz");
     fs::write(src.join("antigravity"), &raw).expect("the fuzz targz member");
-    #[cfg(target_os = "linux")]
-    let formats = ["--format=posix", "--format=gnu", "--format=ustar"];
-    #[cfg(not(target_os = "linux"))]
-    let formats = ["--format=pax", "--format=gnutar", "--format=ustar"];
+    let formats = tar_formats();
     let format = formats[raw.len() % formats.len()];
     let status = Command::new("tar")
         .args([format, "-czf"])

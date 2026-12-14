@@ -4454,7 +4454,7 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(AUTH): With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
 // spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL](#model)).
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. `~/.gemini/antigravity-cli/settings.json` holds it, and each run ensures onboarding is complete and trusts its working directory | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST): With `AUTH login`, Claude Code writes these files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
 // spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
@@ -4721,7 +4721,7 @@ fn approving(state: &str, keys: &[&str]) -> String {
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. `~/.gemini/antigravity-cli/settings.json` holds it, and each run ensures onboarding is complete and trusts its working directory | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 #[test]
 fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
     let scratch = scratch("login-codex");
@@ -4854,7 +4854,7 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
 }
 
 // spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. `~/.gemini/antigravity-cli/settings.json` holds it, and each run ensures onboarding is complete and trusts its working directory | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST): Only `PERSIST home` keeps the rest of what a harness writes, such as the prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`) and Claude Code's file snapshots for rewinding.
 // spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
@@ -5100,7 +5100,7 @@ fn fake_antigravity(more: &str) -> String {
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
 // spec(AUTH): Under Antigravity, `AUTH login` keeps Antigravity's three credential files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`, without keeping `settings.json` unless `PERSIST home` is set (see [PERSIST](#persist)).
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. `~/.gemini/antigravity-cli/settings.json` holds it, and each run ensures onboarding is complete and trusts its working directory | None. OpenCode asks nothing at its first launch |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 #[test]
 fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
     let scratch = scratch("login-antigravity");
@@ -5221,7 +5221,7 @@ fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
 // spec(PERSIST): The Antigravity adapter maps each name to Antigravity's own files too, and keeps one history per host directory, as Claude Code and Codex do.
 // spec(PERSIST): Under Antigravity, only one run of the agent can be active in a session history at a time, because Antigravity opens the SQLite databases in `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which can't be shared between VMs; a second run in the same history fails.
 // spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
-// spec(PERSIST): Because `ap` reads neither the SQLite tables nor their metadata on the host, two `WORKDIR`s inside the same share, or with no share, share that history, and `ap run --resume` passes `--resume <id>` to `agy`.
+// spec(PERSIST): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
 #[test]
 fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
     let scratch = scratch("sessions-antigravity");

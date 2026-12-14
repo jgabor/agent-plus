@@ -298,6 +298,10 @@ const SESSION_ENTRIES: usize = 1_000_000;
 /// first, for a session to resume.
 const SESSION_TRIES: usize = 64;
 
+/// The bytes of a SQLite write-ahead log's header, which every frame
+/// follows.
+const WAL_HEADER: u64 = 32;
+
 /// The ID of `harness`'s latest session in the guest directory `directory`,
 /// or `None` if it has none, from SPEC.md's `PERSIST`: `history` is the
 /// host directory that holds what the guest sees at the path that
@@ -417,8 +421,11 @@ impl Listing {
                 if with_wal {
                     let mut wal = path.as_os_str().to_os_string();
                     wal.push("-wal");
+                    // A log with only its header holds no change, and
+                    // Antigravity opens each conversation's log when it starts.
                     if let Ok(meta) = fs::symlink_metadata(&wal)
                         && meta.is_file()
+                        && meta.len() > WAL_HEADER
                         && let Ok(wal_changed) = meta.modified()
                     {
                         changed = changed.max(wal_changed);

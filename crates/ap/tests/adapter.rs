@@ -2477,7 +2477,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
 
 // spec(PERSIST): Under Claude Code and Codex, the latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
 // spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
-// spec(PERSIST): Because `ap` reads neither the SQLite tables nor their metadata on the host, two `WORKDIR`s inside the same share, or with no share, share that history, and `ap run --resume` passes `--resume <id>` to `agy`.
+// spec(PERSIST): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {

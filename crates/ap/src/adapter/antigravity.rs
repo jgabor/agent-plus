@@ -41,9 +41,6 @@ pub const BINARY: &str = "agy";
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.gemini/AGENTS.md";
-/// Antigravity's configuration directory, which holds [`INSTRUCTIONS`],
-/// [`SETTINGS`], [`SKILLS`], [`MCP_CONFIG`], [`PLUGINS`], and [`SESSIONS`].
-pub const CONFIG_DIR: &str = "/home/agent/.gemini";
 /// Where Antigravity stores CLI state, settings, conversations, and its
 /// unified OAuth token files.
 pub const CLI_DIR: &str = "/home/agent/.gemini/antigravity-cli";

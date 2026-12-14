@@ -3456,7 +3456,7 @@ writing a new copy and moving it over the old one, and writes others in place.
 | State | Kept by | Claude Code | Codex | Antigravity | OpenCode |
 |---|---|---|---|---|---|
 | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | None. `~/.gemini/antigravity-cli/settings.json` holds it, and each run ensures onboarding is complete and trusts its working directory | None. OpenCode asks nothing at its first launch |
+| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 
 - For Claude Code and Codex, the adapter maps each name to that harness's
@@ -3534,16 +3534,16 @@ writing a new copy and moving it over the old one, and writes others in place.
   index don't carry over to later runs.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
+- Under Antigravity, only one run of the agent can be active in a session
+  history at a time, because Antigravity opens the SQLite databases in
+  `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which
+  can't be shared between VMs; a second run in the same history fails.
 - With `PERSIST home`, only one run of the agent can be active at a time. A
   second run fails, and the error names the active one. Under OpenCode,
   that is so with `AUTH login` too, because OpenCode's database keeps a
-  write-ahead log, which can't be shared between VMs. Under Antigravity,
-  only one run of the agent can be active in a session history at a time,
-  because Antigravity opens the SQLite databases in
-  `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which
-  can't be shared between VMs; a second run in the same history fails. Files
-  the adapter manages (the harness binary and its generated configuration)
-  are regenerated from the image on every run. For other files that both the
+  write-ahead log, which can't be shared between VMs. Files the adapter
+  manages (the harness binary and its generated configuration) are
+  regenerated from the image on every run. For other files that both the
   agent and a rebuild changed, the agent's version wins. A repository from
   `REPO` counts as one file here (see [REPO](#repo)). A share isn't part of
   a persisted home: its destination always shows the share, and its changes
@@ -3571,10 +3571,9 @@ writing a new copy and moving it over the old one, and writes others in place.
   updated last.
 - Under Antigravity, the latest session is the `<id>.db` SQLite database in
   that history that changed last, counting its `-wal` file when it holds a
-  change.
-  Because `ap` reads neither the SQLite tables nor their metadata on the
-  host, two `WORKDIR`s inside the same share, or with no share, share that
-  history, and `ap run --resume` passes `--resume <id>` to `agy`.
+  change. `ap` reads no conversation's directory, so `ap run --resume`
+  resumes the latest conversation in that history, whatever directory in it
+  the conversation ran in, and passes `--resume <id>` to `agy`.
 
 ### PERMISSIONS
 

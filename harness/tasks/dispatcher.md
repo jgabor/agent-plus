@@ -14,7 +14,7 @@ Worker targets:
   `{"thought_level": "high"}`, `to11y --harness antigravity --profile
   t3-ac0a3d`, scope `gemini`
 - Claude Code (fallback): provider `claudeAgent`, model `claude-opus-5-5`,
-  options `{"effort": "xhigh"}`, `to11y --harness claude-code`, scope `all`
+  options `{"effort": "high"}`, `to11y --harness claude-code`, scope `all`
 
 1. Run `df -Pk .`, which works on Linux and on a Mac. If its `Available`
    column shows less than 52428800, which is 50 GiB in KiB, say so and stop.
@@ -90,7 +90,7 @@ Worker targets:
 
    ```json
    {"instanceId": "claudeAgent", "model": "claude-opus-5-5",
-    "options": {"effort": "xhigh"}}
+    "options": {"effort": "high"}}
    ```
 
    If `t3_thread_launch` fails on the chosen target, try the next unblocked

@@ -1054,7 +1054,7 @@ Runs every dispatch period.
    `gemini-4-neon` at `high`, balanced across `antigravity_jg` and
    `antigravity` at a 5:1 ratio (`issue % 6 == 0` uses `antigravity`, and all
    others use `antigravity_jg`), falling back to the other Antigravity
-   provider and then `claudeAgent` (`claude-opus-5-5` at `xhigh`).
+   provider and then `claudeAgent` (`claude-opus-5-5` at `high`).
 
 Dispatch is idempotent, because all state is on GitHub. A worker that loses a
 claim race exits.

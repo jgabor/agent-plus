@@ -2003,3 +2003,43 @@ fn antigravity_session_writes_ask_question_as_text_and_next_prompt_answers_it() 
 
     client.hang_up();
 }
+
+// spec(PERSIST): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
+#[test]
+fn antigravity_resumes_a_kept_conversation_with_only_its_history() {
+    let scratch = Scratch::new("antigravity-resume");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-resume",
+        "MODE full\nPERSIST sessions\n",
+    );
+    let headless = |args: &[&str]| {
+        let output = (scratch.ap_command(args))
+            .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+            .env("UPSTREAM", "unused")
+            .env("GEMINI_API_KEY", FAKE_KEY)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+    };
+
+    // Each run is a new VM, so only the kept history carries the first turn
+    // into the second.
+    headless(&["run", "agy-resume", "-p", "The first turn's marker."]);
+    forget_requests(&upstream);
+    headless(&["run", "--resume", "agy-resume", "-p", "The second turn."]);
+    let resumed = requests(&upstream).concat();
+    assert!(resumed.contains("The second turn."), "{resumed}");
+    assert!(resumed.contains("The first turn's marker."), "{resumed}");
+
+    // A run without `--resume` starts a new conversation.
+    forget_requests(&upstream);
+    headless(&["run", "agy-resume", "-p", "A new conversation."]);
+    let fresh = requests(&upstream).concat();
+    assert!(fresh.contains("A new conversation."), "{fresh}");
+    assert!(!fresh.contains("The first turn's marker."), "{fresh}");
+}

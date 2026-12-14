@@ -4,8 +4,8 @@
 # or runs out of time, one open issue says so.
 #
 # The gate job runs the repository's code with a token that can only read. The
-# report job holds the token that files the issue, and runs no code from the
-# repository.
+# report job holds the token that files or updates the issue, and runs no code
+# from the repository.
 name: runner-gate
 
 on:
@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      failures: ${{ steps.failures.outputs.lines }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,11 +46,26 @@ jobs:
           sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1
       # The merge timeout, because a hang is one of the faults this job is
       # for. A step that runs out of time fails, so the report below runs.
-      - run: cargo xtask gate
+      - run: |
+          set -o pipefail
+          cargo xtask gate | tee "$RUNNER_TEMP/gate.out"
         timeout-minutes: 30
+      - id: failures
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/gate.out" ]; then
+            lines=$(grep -E '^fail ' "$RUNNER_TEMP/gate.out" || true)
+            if [ -n "$lines" ]; then
+              {
+                echo "lines<<EOF"
+                printf '%s\n' "$lines"
+                echo "EOF"
+              } >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
   # A gate that ran out of time failed, so `failure()` covers it. A run that a
-  # newer push replaced, or that someone cancelled, files nothing.
+  # newer push replaced, or that someone cancelled, files or updates nothing.
   report:
     needs: gate
     if: failure()
@@ -64,17 +81,23 @@ jobs:
           COMMIT: ${{ github.sha }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TITLE: The gate fails on a GitHub runner at `main`
+          FAILURES: ${{ needs.gate.outputs.failures }}
         run: |
           open=$(gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" \
             --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number')
-          if [ -n "$open" ]; then
-            echo "Issue #$(echo "$open" | head -n 1) is open, so this adds nothing"
-            exit 0
-          fi
           body=$(printf '%s\n' \
             "The runner gate failed or ran out of time on a GitHub-hosted runner at" \
-            "$COMMIT, in $RUN." \
-            "" \
+            "$COMMIT, in $RUN.")
+          if [ -n "$FAILURES" ]; then
+            fence="\`\`\`"
+            body=$(printf '%s\n\n%s\n%s\n%s' "$body" "$fence" "$FAILURES" "$fence")
+          fi
+          body=$(printf '%s\n\n%s\n%s' "$body" \
             "The gate on the owner's machines still decides every merge. While this" \
-            "issue is open, a later failure adds nothing here.")
-          gh issue create --repo "$REPOSITORY" --title "$TITLE" --body "$body"
+            "issue is open, a later failure updates it with the newest run.")
+          if [ -n "$open" ]; then
+            number=${open%%$'\n'*}
+            gh issue edit "$number" --repo "$REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$REPOSITORY" --title "$TITLE" --body "$body"
+          fi

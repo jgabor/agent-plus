@@ -1062,16 +1062,20 @@ Linux, it checks all three targets: `--harness antigravity --profile
 t3-4ffd12` (scope `gemini`) for `antigravity_jg`, `--harness antigravity
 --profile t3-ac0a3d` (scope `gemini`) for `antigravity`, and `--harness
 claude-code` (scope `all`) for `claudeAgent`. A target is confirmed blocked
-only when `to11y` exits 0 with no `stale` entry and its scope has `"blocked":
-true`. The dispatcher skips any confirmed-blocked target and stops only when
+when `to11y` exits 0 with no `stale` entry and its scope has `"blocked":
+true`, or when `to11y` exits 0 or 3 with a `stale` entry whose
+`local_activity_since` is `false` and the target's scope in
+`last_known.scopes` has `"blocked": true` and a `depleted_until` still in the
+future. The dispatcher skips any confirmed-blocked target and stops only when
 all three are confirmed blocked. A command needs no MCP setup in the session
-that runs it, and it shows in the transcript. `to11y` runs only on Linux. When
-it is missing, exits non-zero, or gives a result with a `stale` entry, and on
-a Mac, that target isn't treated as blocked, and a worker started against a
-limit stops at its first turn, as before. `to11y` gives a `stale` entry when
-it can't renew a reading, and its `blocked` is the old reading's, which may
-have ended. Triage tells the owner which target's check fails or needs
-attention.
+that runs it, and it shows in the transcript. `to11y` runs only on Linux.
+When it is missing, exits with any other status, or gives any other stale
+result, and on a Mac, that target isn't treated as blocked, and a worker
+started against a limit stops at its first turn, as before. `to11y` gives a
+`stale` entry when it can't renew a reading. Unless no local activity
+happened since and the old reading stays blocked with a future
+`depleted_until`, the old `blocked` may have ended or changed. Triage tells
+the owner which target's check fails or needs attention.
 
 A Mac runs a dispatcher of its own, with the same brief. `next` there names
 only issues with `host:macos`, against the Mac's own worker slots, and `next`
@@ -1120,13 +1124,16 @@ because every sub-issue builds on the parent. On Linux, the planner checks
 `to11y rate_limit_status` first (`--harness claude-code`, scope `fable`) and
 falls back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile
 `t3-4ffd12`, scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`,
-scope `gemini`) when a target is confirmed blocked or fails. A draft has
-`answer-needed` and no `auto:*` label, so nothing claims it or plans under it,
-and the roadmap lists it under what waits on the owner. Its decisions separate
-what it chose from what needs the owner's answer. Once the owner labels it and
-removes `answer-needed`, the planner files sub-issues under it. Until then, the
-planner says which milestone waits on the owner, and stops. No program closes a
-parent, because closing it is the owner's acceptance of the milestone.
+scope `gemini`) when a target is confirmed blocked (by the same rule as
+[Dispatch](#dispatch), including a stale reading with `local_activity_since:
+false`, `"blocked": true`, and a future `depleted_until` in
+`last_known.scopes`) or fails. A draft has `answer-needed` and no `auto:*`
+label, so nothing claims it or plans under it, and the roadmap lists it under
+what waits on the owner. Its decisions separate what it chose from what needs
+the owner's answer. Once the owner labels it and removes `answer-needed`, the
+planner files sub-issues under it. Until then, the planner says which
+milestone waits on the owner, and stops. No program closes a parent, because
+closing it is the owner's acceptance of the milestone.
 
 The order of the milestones in `harness/journey.toml` is the order of the work.
 
@@ -1299,12 +1306,15 @@ then `gemini-4-neon`, then its own Antigravity provider with `claude-opus-5-5`
 and then `gemini-4-neon`; a `claudeAgent` worker tries `antigravity_jg`, then
 `antigravity`, then `claudeAgent`). Before it asks a reviewer, a worker on
 Linux checks that target's harness, profile, and scope with `to11y
-rate_limit_status`, as the dispatcher does, and skips it while it is confirmed
-blocked. On a stale result it asks the reviewer anyway, and goes on to the
-next if that fails. The PR names a skipped reviewer, and one it couldn't check
-because the result was stale, and nothing else from `to11y`, so no usage
-figure, plan, or reset time reaches GitHub. It never says a reviewer was
-blocked when its result was stale.
+rate_limit_status`, using the same confirmed-blocked rule as
+[Dispatch](#dispatch) (including a stale reading with `local_activity_since:
+false`, `"blocked": true`, and a future `depleted_until` in
+`last_known.scopes`), and skips it while it is confirmed blocked. On any
+other stale result it asks the reviewer anyway, and goes on to the next if
+that fails. The PR names a skipped reviewer, and one it couldn't check
+because a stale result didn't confirm a block, and nothing else from `to11y`,
+so no usage figure, plan, or reset time reaches GitHub. When a stale result
+didn't confirm a block, it never says the reviewer was blocked.
 
 ### Merge sequence
 

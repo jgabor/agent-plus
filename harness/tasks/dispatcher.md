@@ -26,13 +26,20 @@ Worker targets:
      (scope `gemini`)
    - `to11y rate_limit_status --harness claude-code` (scope `all`)
 
-   A target is confirmed blocked only when `to11y` exits 0, its result has no
-   `stale` entry, and the entry in `scopes` whose `scope` is the target's has
-   `"blocked": true`. If `to11y` isn't on `PATH`, exits with any other status,
-   or gives a result with a `stale` entry, don't treat that target as blocked.
-   A stale result is an old reading that `to11y` couldn't renew, so its
-   `blocked` may have ended, and a worker started against a limit stops at its
-   first turn. Skip every confirmed-blocked target. If all three targets are
+   A target is confirmed blocked in two cases:
+
+   - `to11y` exits 0, its result has no `stale` entry, and the entry in
+     `scopes` whose `scope` is the target's has `"blocked": true`.
+   - `to11y` exits 0 or 3, its result has a `stale` entry with
+     `"local_activity_since": false`, and the entry in `last_known.scopes`
+     whose `scope` is the target's has `"blocked": true` and a
+     `depleted_until` that is still in the future.
+
+   Otherwise, including when `to11y` isn't on `PATH`, exits with any other
+   status, or gives any other stale result, don't treat that target as
+   blocked. Any other stale result is an old reading whose `blocked` may have
+   ended or changed, and a worker started against a limit stops at its first
+   turn. Skip every confirmed-blocked target. If all three targets are
    confirmed blocked, say that every worker target is blocked (with no usage
    figure, plan, or reset time), and stop. On a Mac, skip this step and keep
    all three targets available.

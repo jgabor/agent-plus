@@ -81,14 +81,22 @@ Drafter targets, in order:
    blocked and works.
 
    On Linux, before you ask a target, run `to11y rate_limit_status --harness
-   <harness>`, adding `--profile <profile>` when the target names one. If it
-   exits 0, its result has no `stale` entry, and the entry in `scopes` whose
-   `scope` is the target's has `"blocked": true`, skip that target and go on to
-   the next. If `to11y` isn't on `PATH`, exits with any other status, or gives
-   a result with a `stale` entry, ask the target anyway, and fall back to the
-   next target if the delegated task fails. On a Mac, don't run `to11y`, and
-   fall back to the next target if a call fails. Never include any usage
-   figure, plan, or reset time from `to11y` or a harness error in your output.
+   <harness>`, adding `--profile <profile>` when the target names one. Skip
+   that target and go on to the next when it is confirmed blocked:
+
+   - `to11y` exits 0, its result has no `stale` entry, and the entry in
+     `scopes` whose `scope` is the target's has `"blocked": true`.
+   - `to11y` exits 0 or 3, its result has a `stale` entry with
+     `"local_activity_since": false`, and the entry in `last_known.scopes`
+     whose `scope` is the target's has `"blocked": true` and a
+     `depleted_until` that is still in the future.
+
+   Otherwise, including when `to11y` isn't on `PATH`, exits with any other
+   status, or gives any other stale result, ask the target anyway, and fall
+   back to the next target if the delegated task fails. On a Mac, don't run
+   `to11y`, and fall back to the next target if a call fails. Never include
+   any usage figure, plan, or reset time from `to11y` or a harness error in
+   your output.
 
    Its `task` is:
 

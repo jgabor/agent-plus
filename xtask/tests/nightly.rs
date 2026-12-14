@@ -179,6 +179,8 @@ struct Recorded<'a> {
     passing: usize,
     version_ms: f64,
     reason: &'a str,
+    /// `spec_promises`, `spec_general`, and `spec_unproven`, if it has them.
+    sizes: Option<[usize; 3]>,
 }
 
 /// Where the owner puts each paid-check key, under `HOME`.
@@ -198,6 +200,7 @@ const CLEAN: Recorded = Recorded {
     passing: 1,
     version_ms: 100.0,
     reason: "",
+    sizes: None,
 };
 
 /// Logs its arguments, and enforces the time limit as a real scope would.
@@ -396,10 +399,15 @@ impl Repo {
 
     /// Commits a ledger record, dated this many hours ago.
     fn merge(&self, subject: &str, age_hours: u64, record: &Recorded) {
+        let sizes = record.sizes.map_or(String::new(), |[promises, general, unproven]| {
+            format!(
+                "spec_general = {general}\nspec_promises = {promises}\nspec_unproven = {unproven}\n"
+            )
+        });
         self.write(
             &format!("harness/ledger/{}.toml", record.issue),
             &format!(
-                "issue = {}\npr = {}\ncommit = \"gated\"\ndate = \"2026-01-01\"\nhost = \"h\"\nspec = {{ proven = {}, promises = 7 }}\njourney = {{ passing = {}, steps = 4 }}\nreason = \"{}\"\n\n[budgets]\nversion_ms = {}\n",
+                "issue = {}\npr = {}\ncommit = \"gated\"\ndate = \"2026-01-01\"\nhost = \"h\"\nspec = {{ proven = {}, promises = 7 }}\njourney = {{ passing = {}, steps = 4 }}\nreason = \"{}\"\n\n[budgets]\n{sizes}version_ms = {}\n",
                 record.issue,
                 record.pr,
                 record.proven,

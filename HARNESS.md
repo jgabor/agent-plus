@@ -1173,10 +1173,11 @@ name it no longer knows), or returns a `stale` entry (on exit 0 or 3) whose
 refreshes its own token on the next turn. Until the owner fixes a check that
 exits 1 or 2, nothing skips that target while it is blocked. For a flagged
 `stale` result, the dispatcher, planner, and workers can still skip that target
-while its last known block holds (`local_activity_since: false`, `"blocked":
-true` in `last_known.scopes`, and a future `depleted_until`), and don't skip it
-for new blocks, after local activity, or once that window passes. The comment
-names no usage figure, plan, or reset time.
+while its last known block holds, by the same rule as [Dispatch](#dispatch)
+(`local_activity_since: false`, and `"blocked": true` with a future
+`depleted_until` for the target's scope in `last_known.scopes`). They don't skip
+it for new blocks, after local activity, or once that window passes. The
+comment names no usage figure, plan, or reset time.
 
 ### Worker
 

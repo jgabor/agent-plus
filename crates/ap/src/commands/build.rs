@@ -1940,7 +1940,7 @@ fn plan(
     .map_err(|error| vec![fail(line, error.to_string())])?;
     planned.push(Planned {
         line,
-        label: "harness configuration".to_string(),
+        label: CONFIGURATION.to_string(),
         key: configuration_key(&image),
         level,
         content: Content::Image(image),
@@ -2337,6 +2337,10 @@ fn in_source(
     }
     Ok(server)
 }
+
+/// The label of the layer that holds the harness's configuration files,
+/// which `ap run` reads one back from.
+pub const CONFIGURATION: &str = "harness configuration";
 
 /// The harness configuration layer, as an uncompressed EROFS image, for
 /// the agent's `settings`, whose `POLICY` allows it to call an agent if

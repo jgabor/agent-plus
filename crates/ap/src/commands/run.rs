@@ -2628,7 +2628,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .layers
             .iter()
             .rev()
-            .find(|layer| layer.instruction == "harness configuration")
+            .find(|layer| layer.instruction == super::build::CONFIGURATION)
             .map(|layer| {
                 let mut file = ::store::Layers::new(&root).open(&layer.digest)?;
                 let mut image = Vec::new();

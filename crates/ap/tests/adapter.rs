@@ -1087,7 +1087,7 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
     lines
 }
 
-// spec(PERSIST): With `AUTH login`, Claude Code writes these files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+// spec(PERSIST): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
 // spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {

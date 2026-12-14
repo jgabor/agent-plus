@@ -1229,7 +1229,8 @@ fn sandbox_runs_in_a_fork_leave_a_record_in_sandbox_log() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
     // 2. Failing `run --sandbox`.
-    repo.answer("exec", &format!("{PRINTED}{}", common::exited(1)));
+    repo.answer("exec-3", &common::exited(0));
+    repo.answer("exec-4", &format!("{PRINTED}{}", common::exited(1)));
     let output = repo
         .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
         .output()

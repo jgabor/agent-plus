@@ -2982,6 +2982,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
     golden_in("antigravity", "model-report.txt", transcript.as_bytes());
 }
 
+// spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
 // spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the guest expands `${VAR}` and `${VAR:-default}` against its environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
 // spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
 #[test]

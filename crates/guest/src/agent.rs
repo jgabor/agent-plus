@@ -292,6 +292,10 @@ pub type Connect = fn(u32) -> io::Result<File>;
 /// place of it.
 pub type Resolved = fn(&GuestFile, &[u8], &[u8]) -> Option<Vec<u8>>;
 
+/// Returns the expanded contents for `(path, contents, env)`, or `None` when
+/// the file stays as it is.
+pub type Transform = fn(&[u8], &[u8], &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>>;
+
 /// Image files that the guest expands against the run's environment before
 /// mounting shares, so both ephemeral and persisted-home runs see the expanded
 /// values without writing secrets into a persisted home.
@@ -300,9 +304,8 @@ pub struct Expand {
     /// Absolute guest paths to check in the image's root. Missing paths are
     /// skipped.
     pub paths: &'static [&'static str],
-    /// Returns the expanded contents for `(path, contents, env)`, or `None`
-    /// when the file stays as it is.
-    pub transform: fn(&[u8], &[u8], &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>>,
+    /// Transforms a file's bytes against the run's environment.
+    pub transform: Transform,
 }
 
 impl Expand {

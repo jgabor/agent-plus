@@ -1295,7 +1295,7 @@ fn antigravity_lists_installed_skills_and_mcp_servers_with_no_credentials() {
     write_mcp_fixture(&dir.join("mcp"), manifest);
 
     let agentfile = format!(
-        "AGENT antigravity:{}\nOS minimal\nNETWORK -\nNETWORK +mcp.example.com\n\
+        "AGENT antigravity:{}\nOS minimal\nAUTH key\nNETWORK -\nNETWORK +mcp.example.com\n\
          MODE full\nPOLICY +helper\n\
          ENV NOTES_ROOT /home/agent/notes\nSECRET NOTES_TOKEN @mcp.example.com\n\
          SKILL ./skills\nMCP ./mcp\n",
@@ -1303,9 +1303,11 @@ fn antigravity_lists_installed_skills_and_mcp_servers_with_no_credentials() {
     );
     scratch.build("extended", &agentfile, &pin.lock);
 
-    // Start with no Gemini credentials at all (no AUTH, no GEMINI_API_KEY, NETWORK -).
+    // Start offline with a made-up dummy key (no real credentials, NETWORK -).
     let mut command = scratch.run("extended");
-    command.env("NOTES_TOKEN", "super-secret-token-value");
+    command
+        .env("GEMINI_API_KEY", FAKE_KEY)
+        .env("NOTES_TOKEN", "super-secret-token-value");
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
 
@@ -1629,9 +1631,12 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let mut run = Interactive::start(scratch.run("agy-home"));
         let rname = listed(&scratch, &mut run);
         let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+        assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
         let cfg_text = String::from_utf8(cfg.stdout).unwrap();
         assert!(cfg_text.contains("\"alpha\""), "{cfg_text}");
         assert!(cfg_text.contains("\"first-val\""), "{cfg_text}");
+        let stopped = scratch.ap(&["stop", &rname]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
     // Host persisted home must not store the expanded config contents.
     let host_mcp = scratch
@@ -1658,12 +1663,16 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let mut run = Interactive::start(scratch.run("agy-home"));
         let rname = listed(&scratch, &mut run);
         let list = scratch.ap(&["exec", &rname, "agy", "mcp", "list"]);
+        assert_eq!(list.status.code(), Some(0), "{list:?}");
         let list_text = String::from_utf8_lossy(&list.stdout);
         assert!(list_text.contains("beta"), "{list_text}");
         assert!(!list_text.contains("alpha"), "{list_text}");
         let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+        assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
         let cfg_text = String::from_utf8(cfg.stdout).unwrap();
         assert!(cfg_text.contains("\"second-val\""), "{cfg_text}");
+        let stopped = scratch.ap(&["stop", &rname]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
 
     // Build 3: rebuild removing all MCP lines clears mcp_config.json cleanly.
@@ -1679,6 +1688,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let mut run = Interactive::start(scratch.run("agy-home"));
         let rname = listed(&scratch, &mut run);
         let cfg = scratch.ap(&["exec", &rname, "cat", ap::adapter::antigravity::MCP_CONFIG]);
+        assert_eq!(cfg.status.code(), Some(0), "{cfg:?}");
         assert_eq!(
             String::from_utf8(cfg.stdout).unwrap(),
             "{\n  \"mcpServers\": {}\n}\n"
@@ -1687,5 +1697,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         assert_eq!(list.status.code(), Some(0), "{list:?}");
         let list_text = String::from_utf8_lossy(&list.stdout);
         assert!(!list_text.contains("beta"), "{list_text}");
+        let stopped = scratch.ap(&["stop", &rname]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
 }

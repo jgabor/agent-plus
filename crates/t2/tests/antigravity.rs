@@ -1937,7 +1937,10 @@ fn held_manifest(hold: u32, stuck: bool) -> String {
     if stuck {
         servers.push(server("stuck", 100_000));
     }
-    format!(r#"{{"mcpServers": {{{}}}}}"#, servers.join(", "))
+    format!(
+        r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {{{}}}}}"#,
+        servers.join(", ")
+    )
 }
 
 /// Whether the model requests in `requests` list the MCP server `name` in

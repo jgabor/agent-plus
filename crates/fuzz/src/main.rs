@@ -2,10 +2,10 @@
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
 //! serde_json, png, tiny-skia, agent-client-protocol, nanocodec, `git`,
-//! `sha1sum`, or `tar` does the same job, a target compares the two. miniz_oxide compresses the
-//! loose objects that `crates/git` and `git` both read. Those crates are pure
-//! Rust, so the fuzzer adds no C to the tree. A run is reproduced by passing
-//! its seed again.
+//! `sha1sum`, or `tar` does the same job, a target compares the two.
+//! miniz_oxide compresses the loose objects that `crates/git` and `git` both
+//! read. Those crates build with no C compiler, so the fuzzer adds no C to
+//! the tree. A run is reproduced by passing its seed again.
 
 #![forbid(unsafe_code)]
 
@@ -5011,23 +5011,21 @@ fn assert_av1_matches_nanocodec(
 }
 
 /// Encodes a sequence of arbitrary pixel buffers and superblock dirty masks
-/// with `crates/av1`, muxes the stream into `av1::WebmMuxer`, and checks that
-/// `crates/av1` never panics and that every frame decodes bit-identically to
-/// the encoder's internal `LAST_FRAME` reconstruction in `nanocodec`.
-/// Returns how many frames were encoded and verified.
+/// with `crates/av1`, writes the stream with `av1::WebmWriter`, and checks
+/// that `crates/av1` never panics and that every frame decodes
+/// bit-identically to the encoder's internal `LAST_FRAME` reconstruction in
+/// `nanocodec`. Returns how many frames were encoded and verified.
 fn av1_input(input: &str) -> usize {
     let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
 
-    // Exercise raw invalid-argument / boundary error paths without panicking.
+    // Any size is refused or accepted, never a panic.
     if bytes.len() >= 2 {
-        let raw_w = u32::from(bytes[0]) * 17;
-        let raw_h = u32::from(bytes[1]) * 17;
-        let _ = av1::Encoder::new(av1::Config {
-            width: raw_w,
-            height: raw_h,
-            base_q_idx: bytes.get(2).copied().unwrap_or(0),
-        });
-        let _ = av1::WebmMuxer::new(std::io::Cursor::new(Vec::new()), raw_w, raw_h);
+        let _ = av1::Config {
+            width: u32::from(bytes[0]) * 17,
+            height: u32::from(bytes[1]) * 17,
+            base_q_idx: 0,
+        }
+        .validate();
     }
 
     let flags = bytes.first().copied().unwrap_or(0);
@@ -5056,8 +5054,8 @@ fn av1_input(input: &str) -> usize {
     };
     let mut enc = av1::Encoder::new(config).expect("valid fuzz AV1 config");
     let mut dec = nanocodec::av1::Decoder::new();
-    let mut muxer =
-        av1::WebmMuxer::new(std::io::Cursor::new(Vec::new()), width, height).expect("WebmMuxer");
+    let mut webm =
+        av1::WebmWriter::new(std::io::Cursor::new(Vec::new()), &enc).expect("WebmWriter");
 
     let w = width as usize;
     let h = height as usize;
@@ -5097,7 +5095,6 @@ fn av1_input(input: &str) -> usize {
     let mut u_buf = vec![128u8; (w / 2) * (h / 2)];
     let mut v_buf = vec![128u8; (w / 2) * (h / 2)];
     let mut ts_ms = 0u64;
-    let mut last_projected = 0u64;
 
     for frame_idx in 0..num_frames {
         let mode = next_byte();
@@ -5266,8 +5263,8 @@ fn av1_input(input: &str) -> usize {
         assert_av1_matches_nanocodec(&mut dec, &bitstream, enc.reconstructed(), frame_idx);
 
         if frame_idx > 0 {
-            // Monotonic VFR delta, occasionally exceeding i16::MAX (32,767 ms) to
-            // exercise multi-cluster inter rollovers.
+            // A VFR gap, sometimes 0 ms (the same millisecond again) and
+            // sometimes past a cluster's longest span.
             let lo = u64::from(next_byte());
             let hi = u64::from(next_byte());
             let delta = if (mode & 0x80) != 0 {
@@ -5277,33 +5274,22 @@ fn av1_input(input: &str) -> usize {
             };
             ts_ms = ts_ms.saturating_add(delta);
         }
-        last_projected = muxer
-            .projected_total_bytes(&bitstream, ts_ms, is_key)
-            .expect("projected_total_bytes");
-        muxer
-            .write_frame(&bitstream, ts_ms, is_key)
-            .expect("WebmMuxer::write_frame");
-        assert_eq!(
-            muxer.bytes_written(),
-            muxer.writer().get_ref().len() as u64,
-            "WebmMuxer bytes_written drifted from Cursor length"
-        );
+        webm.write_frame(&bitstream, ts_ms, is_key)
+            .expect("WebmWriter::write_frame");
     }
-
-    let finalized = muxer.finish().expect("WebmMuxer::finish").into_inner();
-    assert_eq!(
-        finalized.len() as u64,
-        last_projected,
-        "WebmMuxer finalized length diverged from projected_total_bytes"
+    let written = webm.bytes_written();
+    let file = webm.finish().expect("WebmWriter::finish").into_inner();
+    assert!(
+        file.len() as u64 >= written,
+        "WebmWriter::finish shortened the file"
     );
 
-    // Exercise WebmMuxer defensive paths with raw fuzz bytes on an isolated muxer.
-    let mut raw_muxer = av1::WebmMuxer::new(Vec::new(), width, height).expect("raw WebmMuxer");
-    let _ = raw_muxer.write_frame(&bytes, ts_ms, false);
-    if ts_ms > 0 {
-        let _ = raw_muxer.write_frame(&bytes, ts_ms - 1, false);
-    }
-    let _ = raw_muxer.finish_streaming();
+    // Raw bytes as a frame, at an earlier time, are written or refused,
+    // never a panic.
+    let mut raw = av1::WebmWriter::new(std::io::Cursor::new(Vec::new()), &enc).expect("WebmWriter");
+    let _ = raw.write_frame(&bytes, ts_ms, false);
+    let _ = raw.write_frame(&bytes, ts_ms.saturating_sub(1), false);
+    let _ = raw.finish();
     num_frames
 }
 

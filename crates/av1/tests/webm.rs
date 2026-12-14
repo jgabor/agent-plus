@@ -1,16 +1,16 @@
-//! Integration tests for `av1::WebmMuxer`: variable-frame-rate timestamps,
+//! Integration tests for `av1::WebmWriter`: variable-frame-rate timestamps,
 //! `V_AV1` + `av1C` probing, seeking cues, bit-exact decoding in `ffmpeg` /
 //! `libdav1d` / `dav1d`, and truncation / abrupt-stop resilience.
 
 mod common;
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
 
 use av1::{
-    Config, DEFAULT_DIRTY_MASK_WORDS, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder, Frame, WebmMuxer,
+    Config, DEFAULT_DIRTY_MASK_WORDS, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder, Frame, WebmWriter,
 };
 use common::{TempDir, flatten_visible_i420, mark_dirty_rect, render_desktop_xrgb};
 
@@ -121,7 +121,7 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
     let w = DEFAULT_WIDTH as usize;
     let h = DEFAULT_HEIGHT as usize;
     let mut enc = Encoder::new(Config::default()).unwrap();
-    let mut muxer = WebmMuxer::new(Cursor::new(Vec::new()), DEFAULT_WIDTH, DEFAULT_HEIGHT).unwrap();
+    let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
 
     let base_xrgb = render_desktop_xrgb(w, h, 0, false, None);
     let cursor_xrgb = render_desktop_xrgb(w, h, 0, true, None);
@@ -140,8 +140,9 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
         mask: Option<&'a [u64]>,
     }
 
-    // Non-uniform VFR timestamps including a >32.767s settled gap (forcing a
-    // new inter cluster) and three keyframes for seeking cues.
+    // Non-uniform VFR timestamps including a 39.75 s settled gap (past the
+    // longest cluster, so an inter frame starts one) and three keyframes for
+    // seeking cues.
     let plan = [
         FrameSpec {
             ts_ms: 0,
@@ -161,7 +162,6 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
             xrgb: &base_xrgb,
             mask: Some(&cursor_mask),
         },
-        // 39.75s idle gap -> exceeds i16::MAX relative timestamp, starts new Cluster.
         FrameSpec {
             ts_ms: 40_000,
             is_key: false,
@@ -186,10 +186,15 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
             xrgb: &base_xrgb,
             mask: None,
         },
+        FrameSpec {
+            ts_ms: 90_040,
+            is_key: false,
+            xrgb: &cursor_xrgb,
+            mask: Some(&cursor_mask),
+        },
     ];
 
     let mut recons = Vec::with_capacity(plan.len());
-    let mut last_projected = 0u64;
     for spec in &plan {
         let tu = if spec.is_key {
             enc.encode_keyframe_xrgb(spec.xrgb).unwrap()
@@ -197,26 +202,16 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
             enc.encode_inter_xrgb(spec.xrgb, spec.mask.unwrap())
                 .unwrap()
         };
-        last_projected = muxer
-            .projected_total_bytes(&tu, spec.ts_ms, spec.is_key)
-            .unwrap();
-        muxer.write_frame(&tu, spec.ts_ms, spec.is_key).unwrap();
+        webm.write_frame(&tu, spec.ts_ms, spec.is_key).unwrap();
         recons.push(enc.reconstructed().clone());
     }
-
-    assert_eq!(muxer.frame_count(), plan.len() as u64);
-    assert_eq!(muxer.last_timestamp_ms(), Some(90_000));
-
-    let webm = muxer.finish_with_duration(95_000).unwrap().into_inner();
-    assert_eq!(
-        webm.len() as u64,
-        last_projected,
-        "finalized WebM size must match projected_total_bytes to the byte"
-    );
+    let written = webm.bytes_written();
+    let file = webm.finish().unwrap().into_inner();
+    assert!(file.len() as u64 > written, "finish appends the Cues");
 
     let dir = TempDir::new("vfr-full");
     let webm_path = dir.path("desktop.webm");
-    fs::write(&webm_path, &webm).unwrap();
+    fs::write(&webm_path, &file).unwrap();
 
     if tool_available("ffprobe", "-version") {
         // 1. Container + stream metadata probe.
@@ -252,9 +247,10 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
             .find(|l| l.starts_with("duration="))
             .expect("duration line in ffprobe");
         let dur: f64 = dur_line.strip_prefix("duration=").unwrap().parse().unwrap();
+        // The last frame lasts as long as the gap before it.
         assert!(
-            (dur - 95.0).abs() < 0.05,
-            "expected ~95.0s duration, got {dur}"
+            (dur - 90.08).abs() < 0.0005,
+            "expected a 90.08 s duration, got {dur}"
         );
 
         // 2. Exact VFR packet timestamps and keyframe flags.
@@ -386,7 +382,7 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
 }
 
 #[test]
-fn truncated_and_unfinalized_webm_streams_remain_valid_up_to_last_completed_frame() {
+fn truncated_and_unfinished_webm_files_play_up_to_the_last_completed_frame() {
     let w = 256u32;
     let h = 192u32;
     let mut enc = Encoder::new(Config {
@@ -395,7 +391,9 @@ fn truncated_and_unfinalized_webm_streams_remain_valid_up_to_last_completed_fram
         base_q_idx: 48,
     })
     .unwrap();
-    let mut muxer = WebmMuxer::new(Cursor::new(Vec::new()), w, h).unwrap();
+    let dir = TempDir::new("webm-trunc");
+    let unfinished_path = dir.path("unfinished.webm");
+    let mut webm = WebmWriter::new(File::create(&unfinished_path).unwrap(), &enc).unwrap();
 
     let f0 = render_desktop_xrgb(w as usize, h as usize, 0, false, None);
     let f1 = render_desktop_xrgb(w as usize, h as usize, 0, true, None);
@@ -420,98 +418,51 @@ fn truncated_and_unfinalized_webm_streams_remain_valid_up_to_last_completed_fram
         } else {
             enc.encode_inter_xrgb(xrgb, &all_dirty).unwrap()
         };
-        muxer.write_frame(&tu, ts, is_key).unwrap();
-        offsets.push(muxer.bytes_written() as usize);
+        webm.write_frame(&tu, ts, is_key).unwrap();
+        offsets.push(webm.bytes_written() as usize);
         recons.push(enc.reconstructed().clone());
     }
 
-    // Grab raw bytes WITHOUT calling `finish()` (simulating SIGKILL / abrupt stop).
-    let unfinalized = muxer.into_inner().into_inner();
-    assert_eq!(unfinalized.len(), *offsets.last().unwrap());
-
-    let dir = TempDir::new("webm-trunc");
-
-    // Case A: Abruptly stopped right after frame 4 (no finish(), unknown Segment/Cluster sizes).
-    let unfin_path = dir.path("unfinalized.webm");
-    fs::write(&unfin_path, &unfinalized).unwrap();
+    // Stop without `finish`, as when the process is killed: the Segment and
+    // the last Cluster keep unknown sizes, and there are no Cues.
+    drop(webm);
+    let unfinished = fs::read(&unfinished_path).unwrap();
+    assert_eq!(unfinished.len(), *offsets.last().unwrap());
+    let all_packets = vec![
+        (0, true),
+        (120, false),
+        (550, false),
+        (4_000, true),
+        (4_250, false),
+    ];
     if tool_available("ffprobe", "-version") {
-        let packets = probe_packets(&unfin_path);
-        assert_eq!(
-            packets,
-            vec![
-                (0, true),
-                (120, false),
-                (550, false),
-                (4_000, true),
-                (4_250, false),
-            ]
-        );
+        assert_eq!(probe_packets(&unfinished_path), all_packets);
     }
     if tool_available("ffmpeg", "-version") {
-        assert_webm_decodes_bit_exact(&unfin_path, &recons, false, "unfinalized");
+        assert_webm_decodes_bit_exact(&unfinished_path, &recons, false, "unfinished");
     }
 
-    // Case B: Truncated mid-SimpleBlock of frame 4 -> frames 0..=3 survive intact.
+    // Cut in the middle of frame 4's block: frames 0 to 3 survive.
     let mid_frame4 = offsets[3] + (offsets[4] - offsets[3]) / 2;
     let trunc_block_path = dir.path("trunc-block.webm");
-    fs::write(&trunc_block_path, &unfinalized[..mid_frame4]).unwrap();
+    fs::write(&trunc_block_path, &unfinished[..mid_frame4]).unwrap();
     if tool_available("ffprobe", "-version") {
-        let packets = probe_packets(&trunc_block_path);
-        assert_eq!(
-            packets,
-            vec![(0, true), (120, false), (550, false), (4_000, true)]
-        );
+        assert_eq!(probe_packets(&trunc_block_path), all_packets[..4]);
     }
     if tool_available("ffmpeg", "-version") {
         assert_webm_decodes_bit_exact(&trunc_block_path, &recons[..4], true, "trunc-block");
     }
 
-    // Case C: Truncated 8 bytes into Cluster 1's header -> frames 0..=2 of Cluster 0 survive.
+    // Cut 8 bytes into the second Cluster's header: the first Cluster's
+    // frames 0 to 2 survive.
     let mid_cluster1 = offsets[2] + 8;
     let trunc_cluster_path = dir.path("trunc-cluster.webm");
-    fs::write(&trunc_cluster_path, &unfinalized[..mid_cluster1]).unwrap();
+    fs::write(&trunc_cluster_path, &unfinished[..mid_cluster1]).unwrap();
     if tool_available("ffprobe", "-version") {
-        let packets = probe_packets(&trunc_cluster_path);
-        assert_eq!(packets, vec![(0, true), (120, false), (550, false)]);
+        assert_eq!(probe_packets(&trunc_cluster_path), all_packets[..3]);
     }
     if tool_available("ffmpeg", "-version") {
         assert_webm_decodes_bit_exact(&trunc_cluster_path, &recons[..3], true, "trunc-cluster");
-    }
-
-    // Case D: Non-seekable streaming finish (`Vec<u8>` only, no Seek).
-    let mut enc2 = Encoder::new(Config {
-        width: w,
-        height: h,
-        base_q_idx: 48,
-    })
-    .unwrap();
-    let mut stream_muxer = WebmMuxer::new(Vec::new(), w, h).unwrap();
-    for &(ts, is_key, xrgb) in frames {
-        let tu = if is_key {
-            enc2.encode_keyframe_xrgb(xrgb).unwrap()
-        } else {
-            enc2.encode_inter_xrgb(xrgb, &all_dirty).unwrap()
-        };
-        stream_muxer.write_frame(&tu, ts, is_key).unwrap();
-    }
-    let streamed = stream_muxer.finish_streaming().unwrap();
-    let stream_path = dir.path("streamed.webm");
-    fs::write(&stream_path, &streamed).unwrap();
-    if tool_available("ffprobe", "-version") {
-        let packets = probe_packets(&stream_path);
-        assert_eq!(
-            packets,
-            vec![
-                (0, true),
-                (120, false),
-                (550, false),
-                (4_000, true),
-                (4_250, false),
-            ]
-        );
-    }
-    if tool_available("ffmpeg", "-version") {
-        assert_webm_decodes_bit_exact(&stream_path, &recons, false, "streamed");
     }
 }
 
@@ -525,28 +476,37 @@ fn non_multiple_of_eight_and_lossless_webm_decodes_bit_identically() {
         base_q_idx: 0,
     })
     .unwrap();
-    let mut muxer = WebmMuxer::new(Cursor::new(Vec::new()), w, h).unwrap();
+    let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
 
     let xrgb0 = render_desktop_xrgb(w as usize, h as usize, 0, false, None);
     let xrgb1 = render_desktop_xrgb(w as usize, h as usize, 1, false, None);
+    let xrgb2 = render_desktop_xrgb(w as usize, h as usize, 2, false, None);
 
     let kf = enc.encode_keyframe_xrgb(&xrgb0).unwrap();
     let r0 = enc.reconstructed().clone();
-    muxer.write_frame(&kf, 0, true).unwrap();
+    webm.write_frame(&kf, 0, true).unwrap();
 
     let inter = enc.encode_inter_xrgb(&xrgb1, &[0b1010_1111u64]).unwrap();
     let r1 = enc.reconstructed().clone();
-    muxer.write_frame(&inter, 750, false).unwrap();
+    webm.write_frame(&inter, 750, false).unwrap();
 
-    let webm = muxer.finish().unwrap().into_inner();
+    // A frame in the same millisecond goes 1 ms later.
+    let inter = enc.encode_inter_xrgb(&xrgb2, &[u64::MAX]).unwrap();
+    let r2 = enc.reconstructed().clone();
+    webm.write_frame(&inter, 750, false).unwrap();
+
+    let file = webm.finish().unwrap().into_inner();
     let dir = TempDir::new("webm-lossless-odd");
     let path = dir.path("lossless.webm");
-    fs::write(&path, &webm).unwrap();
+    fs::write(&path, &file).unwrap();
 
     if tool_available("ffprobe", "-version") {
-        assert_eq!(probe_packets(&path), vec![(0, true), (750, false)]);
+        assert_eq!(
+            probe_packets(&path),
+            vec![(0, true), (750, false), (751, false)]
+        );
     }
     if tool_available("ffmpeg", "-version") {
-        assert_webm_decodes_bit_exact(&path, &[r0, r1], false, "lossless-odd");
+        assert_webm_decodes_bit_exact(&path, &[r0, r1, r2], false, "lossless-odd");
     }
 }

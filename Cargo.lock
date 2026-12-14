@@ -186,6 +186,7 @@ name = "av1"
 version = "0.0.0"
 dependencies = [
  "nanocodec",
+ "webm-muxer",
 ]
 
 [[package]]
@@ -2560,6 +2561,12 @@ dependencies = [
  "quote",
  "wayrs-proto-parser",
 ]
+
+[[package]]
+name = "webm-muxer"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee07b04fe593573d34152c7146d748911650e9517368f528a21ea4edce32977e"
 
 [[package]]
 name = "webpki-roots"

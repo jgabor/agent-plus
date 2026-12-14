@@ -5935,6 +5935,7 @@ fn configured(scratch: &Scratch, name: &str, path: &str) -> Option<String> {
 
 const CLAUDE_MCP: &str = "/etc/ap/mcp.json";
 const CODEX_MCP: &str = "/etc/codex/config.toml";
+const ANTIGRAVITY_MCP: &str = "/home/agent/.gemini/config/mcp_config.json";
 
 /// A Claude Code `.mcp.json` with one stdio server, `notes`, whose command
 /// is the script beside it.
@@ -6096,7 +6097,11 @@ fn an_mcp_server_named_ap_fails_the_build_in_every_tier() {
 
 #[test]
 fn an_agent_without_mcp_lines_has_no_mcp_file() {
-    for (harness, path) in [("claude", CLAUDE_MCP), ("codex:0.171.0", CODEX_MCP)] {
+    for (harness, path) in [
+        ("claude", CLAUDE_MCP),
+        ("codex:0.171.0", CODEX_MCP),
+        ("antigravity:1.5.30", ANTIGRAVITY_MCP),
+    ] {
         let scratch = Scratch::new(&format!("mcp-none-{}", &harness[..5]));
         let dir = scratch.project("notes", &format!("AGENT {harness}\nOS minimal\n"));
         scratch.build(&dir, &[]);
@@ -6111,6 +6116,7 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
     for (harness, path, server) in [
         ("claude", CLAUDE_MCP, "notes"),
         ("codex:0.171.0", CODEX_MCP, "plugins"),
+        ("antigravity:1.5.30", ANTIGRAVITY_MCP, "plugins"),
     ] {
         let scratch = Scratch::new(&format!("mcp-both-{}", &harness[..5]));
         let dir = scratch.project(
@@ -6260,6 +6266,34 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
         stderr(&output)
     );
 
+    // Antigravity also has neither `sse` nor `ws`.
+    scratch.write_agentfile(
+        &dir,
+        "AGENT antigravity:1.5.30\nOS minimal\nMCP ./servers\n",
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    for (line, server) in lines.iter().zip(["events", "socket"]) {
+        assert!(line.starts_with("Agentfile:3: warning: "), "{message}");
+        assert!(line.contains(&format!("`{server}`")), "{message}");
+    }
+    let file = configured(&scratch, "notes", ANTIGRAVITY_MCP).expect("no MCP file");
+    assert!(file.contains("\"notes\""), "{file}");
+    assert!(
+        !file.contains("events") && !file.contains("socket"),
+        "{file}"
+    );
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("Agentfile:3: "),
+        "{}",
+        stderr(&output)
+    );
+
     // Claude Code has both.
     scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
@@ -6363,7 +6397,11 @@ const FILES_MCP: &str = r#"{"mcpServers": {
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
 #[test]
 fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() {
-    for (harness, path) in [("claude", CLAUDE_MCP), ("codex:0.171.0", CODEX_MCP)] {
+    for (harness, path) in [
+        ("claude", CLAUDE_MCP),
+        ("codex:0.171.0", CODEX_MCP),
+        ("antigravity:1.5.30", ANTIGRAVITY_MCP),
+    ] {
         let scratch = Scratch::new(&format!("mcp-files-{}", &harness[..5]));
         let dir = scratch.project(
             "notes",
@@ -6472,7 +6510,7 @@ fn below(dir: &str, at: &str) -> String {
 // spec(MCP): Claude Code ignores a `cwd` in its configuration, so the adapter starts such a server through `/bin/sh`, which changes to the directory first.
 #[test]
 fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
-    for harness in ["claude", "codex:0.171.0"] {
+    for harness in ["claude", "codex:0.171.0", "antigravity:1.5.30"] {
         let scratch = Scratch::new(&format!("mcp-cwd-{}", &harness[..5]));
         let dir = scratch.project(
             "notes",
@@ -6491,6 +6529,22 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
+        if harness.starts_with("antigravity") {
+            let file = configured(&scratch, "notes", ANTIGRAVITY_MCP).expect("no MCP file");
+            let parsed = extensions::json::parse(&file).expect("not JSON");
+            for (name, at, _) in CWD_STARTS {
+                let server = (parsed
+                    .get("mcpServers")
+                    .and_then(|servers| servers.get(name)))
+                .unwrap_or_else(|| panic!("{name}: {file}"));
+                assert_eq!(
+                    server.get("cwd").and_then(extensions::json::Value::as_str),
+                    Some(below(&mcp_dir(1), at).as_str()),
+                    "{name}: {file}"
+                );
+            }
+            continue;
+        }
         if harness != "claude" {
             let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
             for (name, at, _) in CWD_STARTS {
@@ -6596,7 +6650,7 @@ const MORE_MCP: &str = r#"{
 // spec(MCP): `ap build` makes a `cwd` in it too.
 #[test]
 fn an_mcp_server_gets_a_plugin_data_directory() {
-    for harness in ["claude", "codex:0.171.0"] {
+    for harness in ["claude", "codex:0.171.0", "antigravity:1.5.30"] {
         let scratch = Scratch::new(&format!("mcp-data-{}", &harness[..5]));
         // `./servers` is on the second line it can take, and `./more` on
         // the first.
@@ -6657,6 +6711,40 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
                 .collect();
             let command = format!("{}/server.sh", mcp_dir(2));
             assert_eq!(args[3..], [&index, &command, "--data", &notes], "{file}");
+            let env = served.get("env").unwrap();
+            for key in ["NOTES_DIR", "PLUGIN_DATA"] {
+                assert_eq!(text(env.get(key).unwrap()), SERVERS_DATA, "{key}: {file}");
+            }
+            continue;
+        }
+        if harness.starts_with("antigravity") {
+            let file = configured(&scratch, "notes", ANTIGRAVITY_MCP).expect("no MCP file");
+            let parsed = extensions::json::parse(&file).expect("not JSON");
+            let server = |name: &str| {
+                (parsed.get("mcpServers").and_then(|all| all.get(name)))
+                    .unwrap_or_else(|| panic!("{name}: {file}"))
+                    .clone()
+            };
+            let text = |value: &extensions::json::Value| value.as_str().unwrap().to_string();
+            let (more, served) = (server("more"), server("notes"));
+            assert_eq!(
+                text(more.get("command").unwrap()),
+                format!("{}/server.sh", mcp_dir(1))
+            );
+            assert!(more.get("args").is_none(), "{file}");
+            assert_eq!(
+                text(more.get("env").unwrap().get("PLUGIN_DATA").unwrap()),
+                MORE_DATA
+            );
+            assert_eq!(
+                text(served.get("command").unwrap()),
+                format!("{}/server.sh", mcp_dir(2))
+            );
+            let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
+                .map(text)
+                .collect();
+            assert_eq!(args, ["--data", &notes], "{file}");
+            assert_eq!(text(served.get("cwd").unwrap()), index, "{file}");
             let env = served.get("env").unwrap();
             for key in ["NOTES_DIR", "PLUGIN_DATA"] {
                 assert_eq!(text(env.get(key).unwrap()), SERVERS_DATA, "{key}: {file}");

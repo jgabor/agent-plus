@@ -88,11 +88,51 @@ pub fn codex_file() -> Vec<u8> {
     store::compress(HARNESS, 3)
 }
 
+/// The file Antigravity's release ships [`HARNESS`] in: a gzip-compressed tar
+/// archive holding `antigravity`.
+pub fn antigravity_file() -> Vec<u8> {
+    let mut tar = vec![0u8; 512];
+    let name = b"antigravity";
+    tar[..name.len()].copy_from_slice(name);
+    tar[100..108].copy_from_slice(b"0000755\0");
+    tar[108..116].copy_from_slice(b"0000000\0");
+    tar[116..124].copy_from_slice(b"0000000\0");
+    let size = format!("{:011o}\0", HARNESS.len());
+    tar[124..136].copy_from_slice(size.as_bytes());
+    tar[136..148].copy_from_slice(b"00000000000\0");
+    tar[148..156].fill(b' ');
+    tar[156] = b'0';
+    tar[257..263].copy_from_slice(b"ustar\0");
+    tar[263..265].copy_from_slice(b"00");
+    let checksum: u32 = tar.iter().map(|&b| u32::from(b)).sum();
+    tar[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+    tar.extend_from_slice(HARNESS);
+    let pad = (512 - (HARNESS.len() % 512)) % 512;
+    tar.resize(tar.len() + pad + 1024, 0);
+
+    let mut crc = !0u32;
+    for &byte in &tar {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    let crc = !crc;
+    let compressed = miniz_oxide::deflate::compress_to_vec(&tar, 6);
+    let mut gz = Vec::with_capacity(10 + compressed.len() + 8);
+    gz.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
+    gz.extend_from_slice(&compressed);
+    gz.extend_from_slice(&crc.to_le_bytes());
+    gz.extend_from_slice(&(tar.len() as u32).to_le_bytes());
+    gz
+}
+
 /// Puts the file for [`HARNESS`] in the download cache under `home`, and
 /// writes the lockfile next to the Agentfile in `dir` that pins it, for the
 /// harness the Agentfile names and the version it names, or `0.0.0` for a
 /// channel, and the pinned `OS minimal` layer. Claude Code's file is
-/// [`HARNESS`], and Codex's is [`codex_file`].
+/// [`HARNESS`], Codex's is [`codex_file`], and Antigravity's is
+/// [`antigravity_file`].
 pub fn pin_harness(home: &Path, dir: &Path) {
     let source = fs::read_to_string(dir.join("Agentfile")).unwrap_or_default();
     let agent = source
@@ -103,6 +143,7 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     let (harness, version) = agent.split_once(':').unwrap_or((agent, "latest"));
     let file = match harness {
         "codex" => codex_file(),
+        "antigravity" => antigravity_file(),
         _ => HARNESS.to_vec(),
     };
     let sha256 = digest(&file);

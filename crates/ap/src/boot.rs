@@ -2194,7 +2194,11 @@ impl Channel for Host {
         ToHost::Ready(release.trim_ascii().to_vec())
             .write(&mut channel)
             .map_err(protocol_failed)?;
-        agent::serve(&mut channel, Some(linux::connect_to_host), resolved)
+        let expand = agent::Expand {
+            paths: crate::adapter::EXPANDED_FILES,
+            transform: crate::adapter::expand_file,
+        };
+        agent::serve(&mut channel, Some(linux::connect_to_host), resolved, expand)
             .map_err(protocol_failed)?;
         // The host hangs up only once it has what the init last sent. Until
         // then the guest's kernel can still hold it, queued for a worker

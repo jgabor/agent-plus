@@ -2542,6 +2542,19 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
+    // Under `PERSIST home`, bind-mount an empty `mcp_config.json` when a
+    // rebuild removes all MCP servers and `ap`'s own server offers no tool, so
+    // an earlier run's file or mountpoint doesn't linger in the persisted home.
+    if harness == Harness::Antigravity
+        && keeps_home
+        && !mcp
+        && !ap::adapter::has_own_server(settings.os, calls)
+    {
+        written.push((
+            ap::adapter::antigravity::MCP_CONFIG,
+            ap::adapter::antigravity::mcp(&[]),
+        ));
+    }
     // A `PLUGIN` line installs one plugin, or one for each name it picks
     // from a marketplace.
     let plugins = (sources.plugin.iter())

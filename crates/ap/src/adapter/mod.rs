@@ -209,7 +209,11 @@ pub fn persisted(
         Harness::Antigravity => (
             antigravity::CONFIG_DIR,
             &[],
-            &[antigravity::INSTRUCTIONS, antigravity::SKILLS],
+            &[
+                antigravity::INSTRUCTIONS,
+                antigravity::SKILLS,
+                antigravity::MCP_CONFIG,
+            ],
             antigravity::SESSIONS,
         ),
     };
@@ -490,7 +494,7 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
     match harness {
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
-        Harness::Antigravity => (antigravity::MCP_CONFIG, claude::mcp(servers)),
+        Harness::Antigravity => (antigravity::MCP_CONFIG, antigravity::mcp(servers)),
     }
 }
 
@@ -599,12 +603,13 @@ pub fn extension_files(
     }
 }
 
-/// Why `harness` can't register `server`, if it can't: Codex has no `sse`
-/// or `ws` transport.
+/// Why `harness` can't register `server`, if it can't: Codex and Antigravity
+/// have no `sse` or `ws` transport.
 pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
     let missing = match harness {
-        Harness::Claude | Harness::Antigravity => None,
+        Harness::Claude => None,
         Harness::Codex => codex::missing_transport(&server.transport),
+        Harness::Antigravity => antigravity::missing_transport(&server.transport),
     }?;
     let name = reserved(harness).harness;
     Some(format!(
@@ -760,6 +765,21 @@ pub fn resolved_file(
         .any(|state| path == state.as_bytes())
         .then(|| claude::added(contents, given, directory))
         .flatten()
+}
+
+/// The guest paths whose contents the guest expands against the run's
+/// environment via [`expand_file`] before mounting shares.
+pub const EXPANDED_FILES: &[&str] = &[antigravity::MCP_CONFIG];
+
+/// What an image file at `path`, holding `contents`, holds once expanded
+/// against the run's environment `env`, or `None` when it holds the same:
+/// Antigravity's `mcp_config.json` expands `${VAR}` and `${VAR:-default}`
+/// references from `env`.
+pub fn expand_file(path: &[u8], contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
+    if path == antigravity::MCP_CONFIG.as_bytes() {
+        return antigravity::expand_mcp(contents, env);
+    }
+    None
 }
 
 /// The value of the last member of `members` named `name`, which is the one

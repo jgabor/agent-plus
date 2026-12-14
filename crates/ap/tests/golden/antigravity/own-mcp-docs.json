@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "docs": {
+      "serverUrl": "https://mcp.example.com/mcp"
+    },
+    "ap": {
+      "serverUrl": "http://127.0.0.1:999/mcp",
+      "timeoutSeconds": 86400
+    }
+  }
+}

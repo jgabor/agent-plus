@@ -135,8 +135,9 @@ search to load any T3 Code tool below that isn't already available.
    - `to11y` exits 0, its result has no `stale` entry, and the entry in
      `scopes` whose `scope` is the target's has `"blocked": true`.
    - `to11y` exits 0 or 3, its result has a `stale` entry with
-     `"local_activity_since": false`, and its scope in `last_known` has
-     `"blocked": true` and a `depleted_until` that is still in the future.
+     `"local_activity_since": false`, and the entry in `last_known.scopes`
+     whose `scope` is the target's has `"blocked": true` and a
+     `depleted_until` that is still in the future.
 
    Otherwise, including when `to11y` isn't on `PATH`, exits with any other
    status, or gives any other stale result, ask the target as you would

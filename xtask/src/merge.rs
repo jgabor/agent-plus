@@ -359,11 +359,30 @@ fn sequence(
         }
         return refuse("read that, and use a merge button if you accept it");
     }
-    gh.merge_pr(number, &recorded, &slot)?;
+    squash(&gh, number, &recorded, &slot)?;
     batch::merged(&root, number);
     println!("{command}: PR {number} merged at {recorded}");
     unclaim(&gh, command, number, issue);
     Ok(Verdict::Pass)
+}
+
+/// Squash-merges PR `number` at `head`. `gh pr merge` can fail after GitHub
+/// has squashed the PR, as when deleting the branch fails, so a failure reads
+/// the PR's state before giving up.
+fn squash(gh: &Gh, number: u64, head: &str, slot: &Hold) -> Result<(), Problem> {
+    if let Err(problem) = gh.merge_pr(number, head, slot) {
+        match again(|| gh.armed(number)) {
+            Ok(now) if now.state == "MERGED" => {}
+            Ok(_) => return Err(problem),
+            Err(Problem(why)) => {
+                return Err(Problem(format!(
+                    "{}; couldn't check whether PR {number} merged: {why}",
+                    problem.0
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Removes `in-progress` from the issue that PR `number` closes, once the PR
@@ -2509,7 +2528,7 @@ mod batch {
     use super::{
         Early, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
         drop_earlier_record, fetch_main, green, head, post_gate, post_green, push, rebase, refuse,
-        report_slot, resolve, score, tell_supervisor, unclaim, wanted_layer, write_score,
+        report_slot, resolve, score, squash, tell_supervisor, unclaim, wanted_layer, write_score,
     };
     use crate::accepts::{self, Decision, Mode, Proof, Scoring, decide, prove};
     use crate::forge::{Gh, PullRequest};
@@ -2865,7 +2884,7 @@ mod batch {
                 }
             }
             let number = scoring.number;
-            self.gh.merge_pr(number, &recorded, self.slot)?;
+            squash(self.gh, number, &recorded, self.slot)?;
             if let Some(joiner) = joiner {
                 shown.merged(joiner);
             }

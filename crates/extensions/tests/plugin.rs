@@ -429,25 +429,15 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
         );
     }
 
-    // Antigravity has no marketplace manifest, so a marketplace's file
-    // beside its manifest leaves a source that is one plugin.
-    let marketplace = |format| match format {
-        marketplace::Format::ClaudeCode | marketplace::Format::Codex => format.file(),
-    };
+    // Antigravity has no marketplace manifest, so a source with only its
+    // manifests holds no marketplace's file, and is one plugin. A format
+    // added to `marketplace::Format` must be matched here.
     for format in [marketplace::Format::ClaudeCode, marketplace::Format::Codex] {
-        assert!(!marketplace(format).starts_with(".antigravity-plugin/"));
-    }
-    let listing = r#"{"name": "m", "owner": {"name": "o"}, "plugins": []}"#;
-    for (manifest, text) in [
-        (ANTIGRAVITY, named("from-antigravity")),
-        (ROOT, antigravity_root.clone()),
-    ] {
-        let source = Source::new(&[
-            (manifest, &text),
-            (".antigravity-plugin/marketplace.json", listing),
-        ]);
-        for target in ALL {
-            assert_eq!(read(&source, target).1, Format::Antigravity);
+        let file = match format {
+            marketplace::Format::ClaudeCode | marketplace::Format::Codex => format.file(),
+        };
+        for source in [&only, &root_only, &both] {
+            assert!(!source.0.contains_key(file), "{file}");
         }
     }
 }

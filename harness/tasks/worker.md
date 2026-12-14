@@ -194,8 +194,9 @@ search to load any T3 Code tool below that isn't already available.
    its command, so the new command waits for it, says what it said, and ends
    as it ended. A merge that didn't stops with its command, and the new one
    waits for the slot again.
-8. After a merge, confirm that the issue closed, then remove `in-progress` with
-   `gh issue edit <issue> --remove-label in-progress`.
+8. After a merge, confirm that the issue closed and lost `in-progress`, which
+   the merge removes. If it still has the label, as when the merge said it
+   couldn't remove it, run `gh issue edit <issue> --remove-label in-progress`.
 9. Remove your worktree and its local branch after a merge, and also after
    you park the issue with `land-needed` because `prepare` exited 0. Don't
    keep it until the owner merges, because nothing removes it then. Do this

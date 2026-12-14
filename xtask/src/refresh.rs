@@ -267,8 +267,8 @@ fn merge_if_armed(gh: &Gh, pr: &OpenPr, head: &str, slot: &Hold) -> Result<Lande
     }
     // Every step gets a try, so this doesn't stop at the first failure.
     let mut left = Vec::new();
-    // So that the merge waits for no `mirror-labels` run. No agent holds an
-    // issue once its PR merged, as a merge has it.
+    // So that the merge waits for no `mirror-labels` run, and, as after a
+    // merge, leaves no issue that looks held once its PR merged.
     let labeled = pr
         .closing_issues
         .iter()

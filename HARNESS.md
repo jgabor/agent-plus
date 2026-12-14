@@ -1207,6 +1207,10 @@ comment names no usage figure, plan, or reset time.
     worker waits for it without polling. If the harness stops it all the
     same, the worker starts it again, and the new command waits for a merge
     that goes on without it, as the [Merge sequence](#merge-sequence) says.
+    The merge removes `in-progress` from the issue, so a worker that stops
+    once the merge has started leaves no closed issue that looks held. After
+    a merge, the worker checks that the issue closed and lost the label, and
+    removes the label only if the merge couldn't.
 11. Remove the worktree and its local branch with `cargo xtask remove`, after
     a merge, or after parking with `land-needed` because `prepare` passed.
 
@@ -1493,8 +1497,11 @@ to be staged: teach the reader first, and change the file in a later PR.
    that fails leaves the body as it was. Post `xtask/gate` on the new head.
    `prepare` stops here, and so does `land` if merging would accept something,
    so the owner reads it.
-7. Squash-merge with `--match-head-commit`, delete the branch, and release the
-   slot.
+7. Squash-merge with `--match-head-commit`, and delete the branch. Remove
+   `in-progress` from the issue that the PR closes, because no agent holds it
+   once the PR merged, even when the worker that started the merge has
+   stopped. A failure there fails nothing, since the PR merged all the same,
+   so the merge says on stderr what it couldn't remove. Release the slot.
 
 A `merge` that holds the slot proves the first 3 queued merges with its own
 PR, as one batch, so a batch holds 4 PRs at most. It reads the queue in order,
@@ -1693,11 +1700,12 @@ the queue, and the `prepare` that it runs leads none.
    this run found it with, and no review requests changes. Any other PR stays
    open. A merge moves `main`, so the PRs after it are checked against the new
    `main`. After the squash, `refresh` removes `land-needed` from the PR and its
-   issue, so that it waits for no workflow to do it. Then it closes the issue as
-   completed, in case GitHub didn't. It tries each of these steps, even when
-   one fails. The PR merged all the same, so its row says `merged`, and
-   `refresh` names each label or issue left behind on stderr, and exits 1. The
-   next run lists only open PRs, so it can't retry them.
+   issue, so that it waits for no workflow to do it, and `in-progress` from the
+   issue, as a merge does. Then it closes the issue as completed, in case
+   GitHub didn't. It tries each of these steps, even when one fails. The PR
+   merged all the same, so its row says `merged`, and `refresh` names each
+   label or issue left behind on stderr, and exits 1. The next run lists only
+   open PRs, so it can't retry them.
    A PR whose proof in this run accepts what the approval doesn't cover isn't
    merged, and it and its issue keep `land-needed`. GitHub merges an armed PR
    once it is green, so its `prepare` turned auto-merge off before posting

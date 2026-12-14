@@ -6,7 +6,7 @@ use crate::forge::{Forge, Gh, OpenIssue};
 use crate::json::quoted;
 use crate::ledger::{self, Record};
 use crate::work::PARKED;
-use crate::{Problem, Verdict, accepts, base, journey, spec, waits, workspace};
+use crate::{Problem, Verdict, accepts, base, journey, roadmap, spec, waits, workspace};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -20,8 +20,6 @@ const RULES: [&str; 2] = ["AGENTS.md", "HARNESS.md"];
 /// The spec's size in a record's budgets: its promises, its general contract,
 /// and its promises that no check proves.
 const SIZES: [&str; 3] = ["spec_promises", "spec_general", "spec_unproven"];
-/// How far back the spec's growth is measured, in seconds.
-const WEEK: i64 = 7 * 86400;
 
 struct Scores {
     proven: usize,
@@ -262,12 +260,12 @@ fn size(root: &Path, budgets: &[accepts::Budget]) -> Result<Option<Size>, Proble
     let args = ["log", "--format=%H %ct", "HEAD", "--", &pattern];
     let log = base::git_text(root, &args)?;
     let head = base::git_text(root, &["log", "-1", "--format=%ct", "HEAD"])?;
-    let time = |text: &str| -> Result<i64, Problem> {
+    let time = |text: &str| -> Result<u64, Problem> {
         text.trim()
             .parse()
             .map_err(|e| Problem(format!("couldn't read the commit time {text:?}: {e}")))
     };
-    let since = time(&head)? - WEEK;
+    let since = time(&head)?.saturating_sub(roadmap::WEEK);
     let (mut newest, mut oldest): (Option<[i64; 3]>, Option<[i64; 3]>) = (None, None);
     for line in log.lines() {
         let Some((commit, written)) = line.split_once(' ') else {

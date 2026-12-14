@@ -1880,10 +1880,17 @@ does the following on `main`:
    and mutation testing. T2 and journey step 8 test the harnesses at their
    pins, and the channel check tests the newest release of each.
 4. Post the report to one pinned issue. It leads with what needs the owner:
-   a verdict that names each failed check, the three scores, what regressed
-   and why, commits not in the ledger, what waits on the owner, and the
-   version each harness's channel gave, and whether it is ahead of the pin,
-   behind it, or the pinned version. Then come
+   a verdict that names each failed check, the three scores, the size of
+   SPEC.md, what regressed and why, commits not in the ledger, what waits on
+   the owner, and the version each harness's channel gave, and whether it is
+   ahead of the pin, behind it, or the pinned version. The size is
+   `spec_promises`, `spec_general`, and `spec_unproven` from the newest
+   record that has all three, each with how much it changed across the
+   records written in the 7 days before the tested commit. When
+   `spec_general` has a target, a second line gives the room under it, and
+   how many days that is at the 7 days' pace, or no days when it didn't
+   grow. Past the target, the line says how far. With no such record, the
+   report leaves the size out. Then come
    each sentence of SPEC.md added, changed, or removed since the last report,
    under its heading and then its PR, and the changes to AGENTS.md and
    HARNESS.md, under each PR, with a line for each file that names the

@@ -769,7 +769,7 @@ fn the_room_needs_a_target_and_its_days_need_growth() {
 }
 
 /// A newest record older than the week changed nothing in it. A general
-/// contract past its target says how far.
+/// contract past its target says how far, and one at it says so.
 #[test]
 fn a_spec_size_older_than_the_week_changed_nothing() {
     let repo = Repo::new("spec-old");
@@ -781,6 +781,13 @@ fn a_spec_size_older_than_the_week_changed_nothing() {
         report.contains(
             "spec 10 promises (+0), 8 general (+0), 2 unproven (+0)\ngeneral is 3 over its target of 5\n\nJourney"
         ),
+        "{report}"
+    );
+    repo.write("harness/budgets.toml", &general_target("8.0"));
+    repo.commit("Raise the target", 1);
+    let report = repo.report();
+    assert!(
+        report.contains("(+0)\ngeneral is at its target of 8\n\nJourney"),
         "{report}"
     );
 }

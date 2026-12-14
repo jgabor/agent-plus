@@ -26,7 +26,7 @@ const BUSIEST: usize = 10;
 /// And then every other Rust file with at least this many lines.
 const LARGE: usize = 2000;
 /// The time before HEAD in which a commit counts toward a file, in seconds.
-const WEEK: u64 = 7 * 24 * 3600;
+pub const WEEK: u64 = 7 * 24 * 3600;
 
 /// Prints the roadmap, or its details, and writes nothing.
 pub fn run(details: bool) -> Result<Verdict, Problem> {

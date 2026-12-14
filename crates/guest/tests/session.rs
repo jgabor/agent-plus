@@ -66,7 +66,7 @@ fn opened() -> PassThrough {
     driver
 }
 
-// spec(AGENT): | A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, once the adapter has set the session's options, before the first prompt |
+// spec(AGENT across harnesses): | A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, once the adapter has set the session's options, before the first prompt |
 #[test]
 fn pass_through_reports_the_model_config_option_once_before_prompts() {
     let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());

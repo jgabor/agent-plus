@@ -1002,7 +1002,7 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(updated(said), done, "{second:?}");
 }
 
-// spec(AGENT): | `codex` | The `model` in the result of `thread/start` |
+// spec(AGENT across harnesses): | `codex` | The `model` in the result of `thread/start` |
 #[test]
 fn codex_session_records_its_model_in_the_lockfile() {
     let scratch = Scratch::new("codex-session-model");

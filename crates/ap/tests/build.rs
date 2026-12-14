@@ -1723,7 +1723,7 @@ impl Settling {
 
 // spec(Build): **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile.
 // spec(AGENT): Channels resolve to an exact version at build time and are recorded in the lockfile.
-// spec(AGENT): `ap` downloads each from its vendor on your machine during the build, verifies it against the lockfile, and never redistributes it.
+// spec(AGENT): **Redistribution.** `ap` downloads each proprietary harness from its vendor on your machine during the build, verifies it against the lockfile, and never redistributes it.
 #[test]
 fn claude_stable_resolves_downloads_and_writes_the_lock() {
     let digest = common::digest(common::HARNESS);
@@ -7669,7 +7669,7 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
 // spec(PLUGIN): `ap build --strict` makes that an error.
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
-// spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
+// spec(PLUGIN across harnesses): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
 #[test]
 fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     let scratch = Scratch::new("plugin-to-claude");
@@ -7795,8 +7795,8 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     assert!(!found.contains_key("hooks"), "{found:?}");
 }
 
-// spec(PLUGIN): In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other way around for Claude Code.
-// spec(PLUGIN): A stdio server's command that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for Claude Code, and with `./` for Codex.
+// spec(PLUGIN across harnesses): In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other way around for Claude Code.
+// spec(PLUGIN across harnesses): A stdio server's command that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for Claude Code, and with `./` for Codex.
 // spec(PLUGIN): Codex starts a plugin's stdio server only by a bare command or a path in the plugin.
 // spec(PLUGIN): A server rendered for Codex with another command produces a build warning that names it, and isn't installed.
 // spec(PLUGIN): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.

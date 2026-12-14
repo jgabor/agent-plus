@@ -1,0 +1,4 @@
+share /home/agent keeps everything, over the image's
+share /home/agent shows the image's .gemini/AGENTS.md .gemini/config/skills .gemini/config/mcp_config.json .gemini/config/plugins
+share /home/agent/.gemini/antigravity-cli/conversations keeps everything
+file /home/agent/.gemini/antigravity-cli/settings.json when absent

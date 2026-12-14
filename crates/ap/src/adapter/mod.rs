@@ -165,17 +165,26 @@ pub struct Kept {
 /// Each harness's configuration directory, and the names in it that hold
 /// its sign-in, from SPEC.md's `PERSIST` table, which only `AUTH login`
 /// keeps. Claude Code's first-launch state isn't one of them.
-const LOGIN_FILES: [(&str, &[&str]); 2] = [
+const LOGIN_FILES: [(&str, &[&str]); 4] = [
     (claude::CONFIG_DIR, claude::CREDENTIALS),
     (codex::HOME_DIRECTORY, codex::SIGNED_IN),
+    (antigravity::CLI_DIR, antigravity::CLI_CREDENTIALS),
+    (antigravity::USER_CONFIG_DIR, antigravity::CONFIG_CREDENTIALS),
 ];
+
+/// Whether a run of `harness` with `PERSIST sessions` holds its session
+/// history alone, because the harness opens the SQLite databases there with
+/// write-ahead logs, which can't be shared between VMs.
+pub fn exclusive_sessions(harness: Harness) -> bool {
+    matches!(harness, Harness::Antigravity)
+}
 
 /// What a run of `harness` mounts of the agent's persisted state, in the
 /// order the host lists it, and the variables the adapter sets for it,
 /// from SPEC.md's `AUTH` and `PERSIST` sections. With `home`, the home is
 /// kept, with the sign-in in it with `login`, or without `login`, all but
-/// every harness's login files. With `login` alone, the harness's
-/// configuration directory keeps its sign-in. With `login`, Claude Code is
+/// every harness's login files. With `login` alone, each sign-in directory
+/// keeps its sign-in files. With `login`, Claude Code is
 /// pointed at that directory with `CLAUDE_CONFIG_DIR`, so its first-launch
 /// state is kept there too. With `sessions` or `home`, the
 /// directory where the harness keeps its history, which is inside that
@@ -188,16 +197,14 @@ pub fn persisted(
     sessions: bool,
     home: bool,
 ) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
-    let (directory, signed_in, managed, history): (_, _, &[&str], _) = match harness {
+    let (sign_ins, managed, history): (&[(&str, &[&str])], &[&str], _) = match harness {
         Harness::Claude => (
-            claude::CONFIG_DIR,
-            claude::SIGNED_IN,
+            &[(claude::CONFIG_DIR, claude::SIGNED_IN)],
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
             claude::SESSIONS,
         ),
         Harness::Codex => (
-            codex::HOME_DIRECTORY,
-            codex::SIGNED_IN,
+            &[(codex::HOME_DIRECTORY, codex::SIGNED_IN)],
             &[
                 codex::INSTRUCTIONS,
                 codex::CONFIGURATION,
@@ -207,12 +214,15 @@ pub fn persisted(
             codex::SESSIONS,
         ),
         Harness::Antigravity => (
-            antigravity::CONFIG_DIR,
-            &[],
+            &[
+                (antigravity::CLI_DIR, antigravity::CLI_CREDENTIALS),
+                (antigravity::USER_CONFIG_DIR, antigravity::CONFIG_CREDENTIALS),
+            ],
             &[
                 antigravity::INSTRUCTIONS,
                 antigravity::SKILLS,
                 antigravity::MCP_CONFIG,
+                antigravity::PLUGINS,
             ],
             antigravity::SESSIONS,
         ),
@@ -245,11 +255,13 @@ pub fn persisted(
         });
     }
     if login && !home {
-        kept.push(Kept {
-            keeps: Keeps::SignIn(signed_in),
-            path: directory,
-            from_image: beneath(directory),
-        });
+        for &(directory, signed_in) in sign_ins {
+            kept.push(Kept {
+                keeps: Keeps::SignIn(signed_in),
+                path: directory,
+                from_image: beneath(directory),
+            });
+        }
     }
     if login && harness == Harness::Claude {
         environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
@@ -321,18 +333,23 @@ fn latest_within(
                 // and the `cwd` in each session picks the right one.
                 Some(start) if name.len() > start.len() => {
                     let start = format!("{start}-");
-                    listing.list(history, 1, &|name: &[u8]| {
-                        name.starts_with(start.as_bytes())
-                    })?;
+                    listing.list(
+                        history,
+                        1,
+                        &|name: &[u8]| name.starts_with(start.as_bytes()),
+                        false,
+                    )?;
                 }
-                _ => listing.list(&history.join(name), 0, &|_| false)?,
+                _ => listing.list(&history.join(name), 0, &|_| false, false)?,
             }
         }
         Harness::Codex => {
             let day = |name: &[u8]| name.iter().all(u8::is_ascii_digit);
-            listing.list(history, codex::SESSION_DEPTH, &day)?;
+            listing.list(history, codex::SESSION_DEPTH, &day, false)?;
         }
-        Harness::Antigravity => {}
+        Harness::Antigravity => {
+            listing.list(history, 0, &|_| false, true)?;
+        }
     }
     // The latest first, and of two that changed at once, the one named last.
     let mut head = Vec::new();
@@ -362,7 +379,13 @@ impl Listing {
     /// levels down whose names are `named`, such as Codex's days, or the
     /// directories Claude Code names for a long path. A missing `dir` has
     /// none.
-    fn list(&mut self, dir: &Path, depth: usize, named: &dyn Fn(&[u8]) -> bool) -> io::Result<()> {
+    fn list(
+        &mut self,
+        dir: &Path,
+        depth: usize,
+        named: &dyn Fn(&[u8]) -> bool,
+        with_wal: bool,
+    ) -> io::Result<()> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -378,10 +401,24 @@ impl Listing {
             let kind = entry.file_type()?;
             let name = entry.file_name();
             if depth > 0 && kind.is_dir() && named(name.as_encoded_bytes()) {
-                self.list(&entry.path(), depth - 1, named)?;
+                self.list(&entry.path(), depth - 1, named, with_wal)?;
             } else if depth == 0 && kind.is_file() {
-                let changed = entry.metadata()?.modified()?;
-                self.newest.push(Reverse((changed, name, entry.path())));
+                if with_wal && !name.as_encoded_bytes().ends_with(b".db") {
+                    continue;
+                }
+                let path = entry.path();
+                let mut changed = entry.metadata()?.modified()?;
+                if with_wal {
+                    let mut wal = path.as_os_str().to_os_string();
+                    wal.push("-wal");
+                    if let Ok(meta) = fs::symlink_metadata(&wal)
+                        && meta.is_file()
+                        && let Ok(wal_changed) = meta.modified()
+                    {
+                        changed = changed.max(wal_changed);
+                    }
+                }
+                self.newest.push(Reverse((changed, name, path)));
                 if self.newest.len() > SESSION_TRIES {
                     self.newest.pop();
                 }
@@ -415,28 +452,27 @@ fn read_head(path: &Path, head: &mut Vec<u8>) -> io::Result<bool> {
 
 /// The ID of the session in the file named `name`, whose first bytes are
 /// `head`, if it is a session of `harness` in the guest directory
-/// `directory` that the harness resumes, from [`claude::session`] and
-/// [`codex::session`]. The ID is a UUID.
+/// `directory` that the harness resumes, from [`claude::session`],
+/// [`codex::session`], and [`antigravity::session`]. The ID is a UUID.
 pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> Option<String> {
     match harness {
         Harness::Claude => claude::session(name, head, directory),
         Harness::Codex => codex::session(name, head, directory),
-        Harness::Antigravity => None,
+        Harness::Antigravity => antigravity::session(name, head),
     }
 }
 
 /// The arguments that resume the session `id`, from [`latest_session`],
 /// after the harness's other options and before its prompt: Claude Code's
-/// `--resume`, Codex's `resume` subcommand, and Antigravity's `--continue`.
+/// `--resume`, Codex's `resume` subcommand, and Antigravity's `--resume`.
 /// `codex exec resume` takes fewer options than `codex exec`, and refuses
 /// `--add-dir`, so they all come before it. Codex 0.172.0 resumes a session
 /// by its ID, whatever started it, where `--last` passes over a headless
 /// one.
 pub fn resume(harness: Harness, id: &str) -> Vec<String> {
     match harness {
-        Harness::Claude => vec!["--resume".to_owned(), id.to_owned()],
+        Harness::Claude | Harness::Antigravity => vec!["--resume".to_owned(), id.to_owned()],
         Harness::Codex => vec!["resume".to_owned(), id.to_owned()],
-        Harness::Antigravity => vec!["--continue".to_owned()],
     }
 }
 
@@ -729,12 +765,19 @@ pub fn run_files(
             absent: vec![(claude::LOGIN_STATE, claude::state(directory, placeholder))],
         },
         (Harness::Codex, _) => RunFiles::default(),
-        (Harness::Antigravity, _) => RunFiles {
+        (Harness::Antigravity, false) => RunFiles {
             written: vec![(
                 antigravity::SETTINGS,
                 antigravity::settings(directory, placeholder.is_some()),
             )],
             absent: Vec::new(),
+        },
+        (Harness::Antigravity, true) => RunFiles {
+            written: Vec::new(),
+            absent: vec![(
+                antigravity::SETTINGS,
+                antigravity::settings(directory, placeholder.is_some()),
+            )],
         },
     }
 }

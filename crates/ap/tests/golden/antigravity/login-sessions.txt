@@ -1,0 +1,4 @@
+share /home/agent/.gemini/antigravity-cli keeps antigravity-oauth-token-unified antigravity-oauth-token-unified-session
+share /home/agent/.config/antigravity keeps credential-user-scope
+share /home/agent/.gemini/antigravity-cli/conversations keeps everything
+file /home/agent/.gemini/antigravity-cli/settings.json when absent

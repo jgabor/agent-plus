@@ -1115,7 +1115,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     }
 }
 
-// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` |
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.

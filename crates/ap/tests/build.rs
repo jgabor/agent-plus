@@ -8025,7 +8025,8 @@ fn antigravity_plugin(dir: &Path, name: &str) {
 // spec(PLUGIN): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
 // spec(PLUGIN): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity loads no hooks from a hooks file that has one.
 // spec(PLUGIN): A hook left with no handlers is left out too.
-// spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers and hooks.
+// spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers.
+// spec(PLUGIN): In a hook's command, which Antigravity runs in the plugin's folder, `${CLAUDE_PLUGIN_ROOT}` becomes `.`, as Antigravity's own import of a Claude Code plugin writes it, and `${CLAUDE_PLUGIN_DATA}` becomes `${PLUGIN_DATA}`.
 // spec(PLUGIN): A stdio server's command that names a file in the plugin becomes the file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no variable in a command.
 // spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too.
 // spec(PLUGIN): A plugin's MCP server rendered for Antigravity with a `${VAR}` that Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in a stdio server's `args`, `env`, and `cwd`, produces a build warning that names it, and gets the text as it is.
@@ -8139,7 +8140,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     assert_eq!(
         file_text(&found, "hooks.json"),
         "{\n  \"tools\": {\n    \"SessionStart\": [{\"type\": \"command\", \"command\": \
-         \"${PLUGIN_ROOT}/start.sh\"}, {\"type\": \"command\", \"command\": \
+         \"./start.sh\"}, {\"type\": \"command\", \"command\": \
          \"echo ${PLUGIN_DATA}\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
          \"hooks\": [{\"type\": \"command\", \"command\": \"./check.sh\"}]}]\n  }\n}\n"
     );

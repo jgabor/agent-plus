@@ -160,6 +160,10 @@ const CLAUDE_EVENTS: [&str; 34] = [
 /// `plugin.json`'s servers.
 const CLAUDE_VARIABLES: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"];
 const AGENT_PLUGINS_VARIABLES: [&str; 2] = ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"];
+/// What stands for each in an Antigravity hook's command. Antigravity 1.5.30
+/// sets `PLUGIN_ROOT` too, but its validator warns that older versions
+/// don't.
+const HOOK_VARIABLES: [&str; 2] = [".", "${PLUGIN_DATA}"];
 
 /// Whether a plugin read in `format` is in `harness`'s own format, so it is
 /// installed as it is.
@@ -250,15 +254,16 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         }
         let mut group = hook.group.clone();
         if harness == Harness::Antigravity {
-            // Antigravity sets its plugin's variables for a hook, which runs
-            // in a shell.
+            // A hook runs in a shell in the plugin's folder, so `.` is the
+            // plugin, as `agy plugin import claude` writes it, and Antigravity
+            // sets `PLUGIN_DATA`.
             for handler in handlers(&mut group).into_iter().flatten() {
                 let Value::Object(fields) = handler else {
                     continue;
                 };
                 for (key, value) in fields {
                     if let ("command", Value::String(command)) = (key.as_str(), value) {
-                        *command = replaced(command, &CLAUDE_VARIABLES, &AGENT_PLUGINS_VARIABLES);
+                        *command = replaced(command, &CLAUDE_VARIABLES, &HOOK_VARIABLES);
                     }
                 }
             }

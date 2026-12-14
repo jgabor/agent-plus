@@ -2500,7 +2500,10 @@ Each component goes where this table says:
   Codex.
 - In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
-  MCP servers and hooks. A stdio server's command that names a file in the
+  MCP servers. In a hook's command, which Antigravity runs in the plugin's
+  folder, `${CLAUDE_PLUGIN_ROOT}` becomes `.`, as Antigravity's own import
+  of a Claude Code plugin writes it, and `${CLAUDE_PLUGIN_DATA}` becomes
+  `${PLUGIN_DATA}`. A stdio server's command that names a file in the
   plugin becomes the file's path in the guest, below
   `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no
   variable in a command. An Agent Plugins 1.0 stdio server with no `cwd`

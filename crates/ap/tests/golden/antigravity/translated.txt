@@ -37,7 +37,7 @@ Say hello.
 === /home/agent/.gemini/config/plugins/tools/hooks.json
 {
   "tools": {
-    "Stop": [{"type": "command", "command": "${PLUGIN_ROOT}/stop.sh"}]
+    "Stop": [{"type": "command", "command": "./stop.sh"}]
   }
 }
 === /home/agent/.gemini/config/plugins/tools/hooks/hooks.json

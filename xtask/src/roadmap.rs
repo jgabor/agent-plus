@@ -26,7 +26,7 @@ const BUSIEST: usize = 10;
 /// And then every other Rust file with at least this many lines.
 const LARGE: usize = 2000;
 /// The time before HEAD in which a commit counts toward a file, in seconds.
-pub const WEEK: u64 = 7 * 24 * 3600;
+const WEEK: u64 = 7 * 24 * 3600;
 
 /// Prints the roadmap, or its details, and writes nothing.
 pub fn run(details: bool) -> Result<Verdict, Problem> {
@@ -332,18 +332,23 @@ struct RustFile {
 
 /// The Rust files at HEAD. A workspace outside a repository, or with no
 /// commit, has none.
+/// The commit time a week before HEAD's, in seconds since the epoch.
+pub fn week_start(root: &Path) -> Result<u64, Problem> {
+    let time = base::git_text(root, &["log", "-1", "--format=%ct", "HEAD"])?;
+    let time: u64 = time
+        .trim()
+        .parse()
+        .map_err(|e| Problem(format!("couldn't read HEAD's commit time {time:?}: {e}")))?;
+    Ok(time.saturating_sub(WEEK))
+}
+
 fn rust_files(root: &Path) -> Result<Vec<RustFile>, Problem> {
     if !root.join(".git").exists() || !base::commit_exists(root, "HEAD")? {
         return Ok(Vec::new());
     }
     let git =
         |args: &[&str]| base::git_text(root, &[&["-c", "core.quotePath=false"], args].concat());
-    let time = git(&["log", "-1", "--format=%ct", "HEAD"])?;
-    let time: u64 = time
-        .trim()
-        .parse()
-        .map_err(|e| Problem(format!("couldn't read HEAD's commit time {time:?}: {e}")))?;
-    let since = format!("--since=@{}", time.saturating_sub(WEEK));
+    let since = format!("--since=@{}", week_start(root)?);
     let changed = git(&[
         "log",
         "--first-parent",

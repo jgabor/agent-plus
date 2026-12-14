@@ -1885,12 +1885,14 @@ does the following on `main`:
    the owner, and the version each harness's channel gave, and whether it is
    ahead of the pin, behind it, or the pinned version. The size is
    `spec_promises`, `spec_general`, and `spec_unproven` from the newest
-   record that has all three, each with how much it changed across the
-   records written in the 7 days before the tested commit. When
-   `spec_general` has a target, a second line gives the room under it, and
-   how many days that is at the 7 days' pace, or no days when it didn't
-   grow. Past the target, the line says how far. With no such record, the
-   report leaves the size out. Then come
+   record that has all three, each with how much it changed in the 7 days
+   before the tested commit: since the newest such record from before
+   them, or the oldest in them when there is none. As for the scores, a
+   record merged after `main` moved doesn't count. When `spec_general` has
+   a target, a second line gives the room under it, and how many days that
+   is at the 7 days' pace, to the nearest day and at least 1, or no days
+   when it didn't grow. At the target or past it, the line says so. With no
+   such record, the report leaves the size out. Then come
    each sentence of SPEC.md added, changed, or removed since the last report,
    under its heading and then its PR, and the changes to AGENTS.md and
    HARNESS.md, under each PR, with a line for each file that names the

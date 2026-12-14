@@ -714,23 +714,16 @@ fn sized(issue: usize, sizes: [usize; 3]) -> Recorded<'static> {
 }
 
 /// The sizes come from the newest record that has them, and each change is
-/// across the records of the last 7 days. The room under the target lasts as
+/// since the newest record from before the last 7 days. The room under the target lasts as
 /// long as the week's growth of the general contract says.
 #[test]
 fn the_report_gives_the_spec_size_and_its_room() {
     let repo = Repo::new("spec-size");
     repo.write("harness/budgets.toml", &general_target("2000.0"));
-    repo.merge(
-        "Older than the week (#101)",
-        200,
-        &sized(1, [1000, 900, 300]),
-    );
-    repo.merge(
-        "First of the week (#102)",
-        150,
-        &sized(2, [1764, 1544, 416]),
-    );
-    repo.merge("Newest sized (#103)", 2, &sized(3, [1912, 1640, 398]));
+    repo.merge("Long before (#101)", 300, &sized(1, [1000, 900, 300]));
+    repo.merge("Before the week (#102)", 200, &sized(2, [1764, 1544, 416]));
+    repo.merge("In the week (#103)", 150, &sized(3, [1800, 1600, 400]));
+    repo.merge("Newest sized (#104)", 2, &sized(4, [1912, 1640, 398]));
     repo.merge("No sizes (#9)", 1, &CLEAN);
     let report = repo.report();
     assert!(
@@ -741,8 +734,9 @@ fn the_report_gives_the_spec_size_and_its_room() {
     );
 }
 
-/// With no target there is no line for one. A general contract that didn't
-/// grow gives its room and no days.
+/// With no record from before the week, each change is since the oldest in
+/// it. With no target there is no line for one. A general contract that
+/// didn't grow gives its room and no days.
 #[test]
 fn the_room_needs_a_target_and_its_days_need_growth() {
     let repo = Repo::new("spec-flat");

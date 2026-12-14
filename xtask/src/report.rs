@@ -31,7 +31,7 @@ struct Scores {
 }
 
 /// The spec's size in the newest record that gives it, and how much each value
-/// grew across the records of the last week.
+/// grew in the last week.
 struct Size {
     now: [i64; 3],
     grew: [i64; 3],
@@ -250,8 +250,8 @@ pub fn build(root: &Path) -> Result<Report, Problem> {
 }
 
 /// The spec's size in the newest record in the history of HEAD that gives all
-/// of it, and how much it grew since the oldest such record of the week before
-/// HEAD.
+/// of it, and how much it grew in the week before HEAD: since the newest such
+/// record from before the week, or the oldest in it when there is none.
 fn size(root: &Path, budgets: &[accepts::Budget]) -> Result<Option<Size>, Problem> {
     if !root.join(".git").exists() || !base::commit_exists(root, "HEAD")? {
         return Ok(None);
@@ -259,22 +259,15 @@ fn size(root: &Path, budgets: &[accepts::Budget]) -> Result<Option<Size>, Proble
     let pattern = format!(":(glob){}/*.toml", ledger::DIRECTORY);
     let args = ["log", "--format=%H %ct", "HEAD", "--", &pattern];
     let log = base::git_text(root, &args)?;
-    let head = base::git_text(root, &["log", "-1", "--format=%ct", "HEAD"])?;
-    let time = |text: &str| -> Result<u64, Problem> {
-        text.trim()
-            .parse()
-            .map_err(|e| Problem(format!("couldn't read the commit time {text:?}: {e}")))
-    };
-    let since = time(&head)?.saturating_sub(roadmap::WEEK);
+    let since = roadmap::week_start(root)?;
     let (mut newest, mut oldest): (Option<[i64; 3]>, Option<[i64; 3]>) = (None, None);
     for line in log.lines() {
         let Some((commit, written)) = line.split_once(' ') else {
             return Err(Problem(format!("`git log` printed `{line}`")));
         };
-        let in_week = time(written)? >= since;
-        if newest.is_some() && !in_week {
-            break;
-        }
+        let written: u64 = written
+            .parse()
+            .map_err(|e| Problem(format!("couldn't read the commit time {written:?}: {e}")))?;
         let Some(record) = ledger::of_commit(root, commit)? else {
             continue;
         };
@@ -288,6 +281,11 @@ fn size(root: &Path, budgets: &[accepts::Budget]) -> Result<Option<Size>, Proble
         let sizes = [promises, general, unproven];
         newest.get_or_insert(sizes);
         oldest = Some(sizes);
+        // The first record from before the week is where the week started,
+        // and a newest record from before it means nothing changed in it.
+        if written < since {
+            break;
+        }
     }
     let (Some(now), Some(then)) = (newest, oldest) else {
         return Ok(None);

@@ -1,0 +1,35 @@
+issue = 2489
+pr = 2495
+commit = "9412dbe73708471c5b78444c2fb43bf904169f69"
+base = "2a0e57f167cf6a8adf2cbf6869d4412c5711457f"
+date = "2026-12-14"
+host = "linux-x86_64"
+spec = { proven = 1481, promises = 1895 }
+journey = { passing = 17, steps = 29, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 11547600
+boot_ms = 116.29
+desktop_idle_mib = 0.15
+idle_mib = 53.88
+kernel_bytes = 15655304
+noop_build_ms = 1.47
+os_bytes = 183574528
+run_ms = 140.02
+version_ms = 0.3
+
+[seconds]
+slot = 484.7
+place = 0.0
+activity_lock = 0.0
+handoff = 30.5
+start = 14.7
+lint = 18.2
+tests = 549.0
+steps = {  }
+programs = [{ package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 105.5, tests = 37, longest = { name = "mains_xtask::a_checkout_of_main_proves_a_pr_with_the_xtask_of_main", seconds = 81.8 }, sum = 979.0 }, { package = "xtask", name = "tests/gate.rs", seconds = 104.1, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 57.2 }, sum = 886.1 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 103.7, tests = 82, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 65.0 }, sum = 1450.4 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 97.4, tests = 68, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 56.1 }, sum = 1294.5 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 93.1, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 93.1 }, sum = 784.2 }, { package = "t1", name = "tests/run.rs", seconds = 86.3, tests = 77, longest = { name = "a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left", seconds = 69.6 }, sum = 1244.6 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 84.0, tests = 41, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 66.2 }, sum = 821.2 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 55.5, tests = 9, longest = { name = "each_desktop_run_has_its_own_machine_id_and_can_start_a_session_bus", seconds = 55.5 }, sum = 371.8 }, { package = "t1", name = "tests/session.rs", seconds = 55.4, tests = 9, longest = { name = "a_recorded_model_changes_nothing_passed_to_the_harness_and_headless_run_leaves_lockfile_alone", seconds = 55.3 }, sum = 387.5 }, { package = "t1", name = "tests/share.rs", seconds = 53.9, tests = 7, longest = { name = "a_run_with_share_starts_in_it_and_keeps_its_changes_pending", seconds = 53.9 }, sum = 308.1 }]
+
+[downloads]
+layers = 0
+files = 0

@@ -1,7 +1,8 @@
 //! `ap run <agent> [-i] [-p <prompt>] [--share <path>] [--network=<rule>]...
-//! [--gui] [--record=<path>] [--approve=<file>]`, from SPEC.md's Run section. An agent given as a path
-//! is built first, as [`super::build::rebuild`] says, and then run by the
-//! name the build gives it. With `--approve=<file>`, the file approves that
+//! [--gui] [--record=<path>] [--approve=<file>]`, from SPEC.md's Run
+//! section. An agent given as a path is built first, as
+//! [`super::build::rebuild`] says, and then run by the name the build gives
+//! it. With `--approve=<file>`, the file approves that
 //! build and the run's shares, as [`ap::approval`] says. It names the run,
 //! and starts a run process that boots the agent's layers in a new microVM
 //! and starts the harness there as the user `agent`, as [`ap::runs`] says. It streams the harness's
@@ -224,9 +225,10 @@ pub struct Args {
 }
 
 /// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`,
-/// `--record=<path>` with a path, and `--approve=<file>` each at most once, `-p <prompt>` or `--prompt <prompt>`
-/// at most once, `--share <path>`, and `--network=<rule>`, in any order. A
-/// second `--share` fails the run, not the reading. A flag that isn't built
+/// `--record=<path>` with a path, and `--approve=<file>` each at most once,
+/// `-p <prompt>` or `--prompt <prompt>` at most once, `--share <path>`, and
+/// `--network=<rule>`, in any order. A second `--share` fails the run, not
+/// the reading. A flag that isn't built
 /// yet stops the reading, because `ap run` fails on it anyway. `-t <name>`
 /// comes at most once, and only with a path. Any other flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {

@@ -40,10 +40,11 @@ jobs:
       # it and no other crate. The desktop's checks give their guests the
       # host's XWayland, which the compositor starts, and the libEGL that
       # XWayland loads as it runs. XWayland's package doesn't bring libEGL.
-      - name: Install libxkbcommon's development files, XWayland, and libEGL
+      # The checks of a desktop's recording read it with ffprobe and ffmpeg.
+      - name: Install libxkbcommon's development files, XWayland, libEGL, and ffmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1
+          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1 ffmpeg
       # The merge timeout, because a hang is one of the faults this job is
       # for. A step that runs out of time fails, so the report below runs.
       - run: |

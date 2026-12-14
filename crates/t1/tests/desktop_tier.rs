@@ -20,9 +20,11 @@ use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT}
 use compositor::{Headless, Socket};
 use guest::linux::{open_terminal, take_terminal};
 use guest::protocol::{Size, Window};
+use t1::client::runs_of;
 use t1::scratch::Scratch;
 use t1::started::Started;
 use t1::{first_difference, guest_binary, os, screen_with_window, sha256};
+use vmm::gpu::{HEIGHT, WIDTH};
 
 /// How long one command may take before `timeout` stops it, and any VM it
 /// holds with it. A guard against a hang, far past the seconds a run takes
@@ -709,21 +711,15 @@ fn an_interactive_run_with_a_window_records_its_desktop() {
     wait_for_windows(&display, 1);
     let path = scratch.root.join("watched.webm");
     recording(&path);
-    let name = only_run(&scratch);
-    let stopped = scratch.ap(&["stop", &name]);
+    let [name] = &runs_of(&scratch, "watched")[..] else {
+        panic!("not one run of watched");
+    };
+    let stopped = scratch.ap(&["stop", name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     run.0.wait().unwrap();
     let frames = recorded_frames(&path, true);
     assert_eq!(frames[0], (0, true), "{frames:?}");
     display.stop().unwrap();
-}
-
-/// The name of the one active run, as `ap ps` lists it.
-fn only_run(scratch: &Scratch) -> String {
-    let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let rows: Vec<&str> = ps.lines().skip(1).collect();
-    assert_eq!(rows.len(), 1, "{ps}");
-    rows[0].split_whitespace().next().unwrap().to_owned()
 }
 
 /// Waits until the recording at `path` holds its first frame, and returns
@@ -808,7 +804,7 @@ fn decoded(path: &Path) -> (Option<Vec<u8>>, String) {
         .output()
         .expect("ffmpeg, which decodes the recording");
     let said = String::from_utf8_lossy(&decoded.stderr).into_owned();
-    let frame = 1280 * 800 * 3;
+    let frame = (WIDTH * HEIGHT * 3) as usize;
     let last = (decoded.status.success() && decoded.stdout.len() >= frame)
         .then(|| decoded.stdout[decoded.stdout.len() - frame..].to_vec());
     (last, said)
@@ -817,7 +813,7 @@ fn decoded(path: &Path) -> (Option<Vec<u8>>, String) {
 /// The mean of each channel of each pixel in `rows` of `frame`, a screen in
 /// RGB.
 fn brightness(frame: &[u8], rows: Range<usize>) -> u64 {
-    let row = 1280 * 3;
+    let row = WIDTH as usize * 3;
     let part = &frame[rows.start * row..rows.end * row];
     part.iter().map(|&value| u64::from(value)).sum::<u64>() / part.len() as u64
 }

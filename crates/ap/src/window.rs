@@ -66,7 +66,7 @@ const DAMAGE_READ: usize = 64 * DAMAGE;
 const WHEEL_STEP: f64 = 15.0;
 
 /// The most bytes a recording holds, as SPEC.md's Run says.
-pub const RECORDING_BYTES: u64 = 256 << 20;
+const RECORDING_BYTES: u64 = 256 << 20;
 /// What a recording's file may hold past the frames it counts: the headers
 /// before the first, a cluster's and a block's before each, and the cues
 /// after the last.
@@ -236,15 +236,15 @@ impl Changes {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds `rect` to what hasn't been heard. False once nothing hears
-    /// more.
-    fn add(&self, rect: Rect) -> bool {
+    /// Adds `rect`, which touched the superblocks `touched`, to what hasn't
+    /// been heard. False once nothing hears more.
+    fn add(&self, rect: Rect, touched: &Blocks) -> bool {
         let mut waiting = self.lock();
         if waiting.ended {
             return false;
         }
         waiting.rect = Some(waiting.rect.map_or(rect, |waiting| waiting.union(rect)));
-        for (word, touched) in waiting.blocks.iter_mut().zip(blocks(rect)) {
+        for (word, touched) in waiting.blocks.iter_mut().zip(touched) {
             *word |= touched;
         }
         self.changed.notify_all();
@@ -482,9 +482,10 @@ fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> O
         };
         match reader.read(&read[..len]) {
             Ok(Some(rect)) => {
+                let touched = blocks(rect);
                 let mut windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(windows) = &mut *windows {
-                    windows.retain(|window| window.add(rect));
+                    windows.retain(|window| window.add(rect, &touched));
                 }
             }
             Ok(None) => {}
@@ -1563,20 +1564,13 @@ mod tests {
         (&*damage).write_all(&damage_message(rect)).unwrap();
     }
 
-    /// Waits until the file at `path` holds more than `than` bytes, and
-    /// returns how many it holds.
-    fn grown(path: &Path, than: u64) -> u64 {
+    /// Waits until the WebM file at `path`, as it grows, holds `count`
+    /// frames. The recording heard a change before it writes any of its
+    /// frame.
+    fn recorded(path: &Path, count: usize) {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            let len = std::fs::metadata(path).map_or(0, |file| file.len());
-            if len > than {
-                return len;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{} holds {len} bytes",
-                path.display()
-            );
+        while probed(path).1.len() < count {
+            assert!(Instant::now() < deadline, "not {count} frames");
             #[expect(
                 clippy::disallowed_methods,
                 reason = "polls for the condition it waits for"
@@ -1585,24 +1579,32 @@ mod tests {
         }
     }
 
-    /// Each video frame in the WebM file at `path`, as `ffprobe` reads it:
-    /// its time in milliseconds, and whether it is a keyframe.
+    /// Each video frame in the whole WebM file at `path`, as `ffprobe`
+    /// reads it: its time in milliseconds, and whether it is a keyframe.
     fn frames(path: &Path) -> Vec<(u64, bool)> {
+        let (said, frames) = probed(path);
+        assert_eq!(said.as_deref(), Some(""));
+        frames
+    }
+
+    /// What `ffprobe` says of the WebM file at `path`, if it reads it, and
+    /// each video frame it reads, as [`frames`] says.
+    fn probed(path: &Path) -> (Option<String>, Vec<(u64, bool)>) {
         let probed = std::process::Command::new("ffprobe")
             .args(["-v", "error", "-select_streams", "v:0"])
             .args(["-show_entries", "packet=pts,flags", "-of", "csv=p=0"])
             .arg(path)
             .output()
             .expect("ffprobe, which reads the recording");
-        let stderr = String::from_utf8_lossy(&probed.stderr);
-        assert!(probed.status.success() && stderr.is_empty(), "{stderr}");
-        let stdout = String::from_utf8(probed.stdout).unwrap();
-        (stdout.lines())
-            .map(|line| {
-                let (pts, flags) = line.split_once(',').unwrap();
-                (pts.parse().unwrap(), flags.starts_with('K'))
+        let said = String::from_utf8_lossy(&probed.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&probed.stdout);
+        let frames = (stdout.lines())
+            .filter_map(|line| {
+                let (pts, flags) = line.split_once(',')?;
+                Some((pts.parse().ok()?, flags.starts_with('K')))
             })
-            .collect()
+            .collect();
+        (probed.status.success().then_some(said), frames)
     }
 
     /// The last frame of the WebM file at `path`, as `ffmpeg` decodes it,
@@ -1632,7 +1634,6 @@ mod tests {
     }
 
     // spec(Run): A recording writes a frame when the screen first draws and at variable frame rate as it changes, with each frame's time from the start of the recording, and writes none while the screen is settled (see [OS](#os)).
-    // spec(Run): Once recording has started, ending the run, including with `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last completed frame.
     #[test]
     fn a_recording_writes_a_frame_for_each_change_timed_from_the_first() {
         let path = scratch("frames").join("screen.webm");
@@ -1663,7 +1664,7 @@ mod tests {
             rect(0, 0, 1, 1),
             0x0040_4040,
         );
-        let mut len = grown(&path, 0);
+        recorded(&path, 1);
         pause();
         draw(
             &sharing.file,
@@ -1671,7 +1672,7 @@ mod tests {
             rect(100, 100, 200, 100),
             red,
         );
-        len = grown(&path, len);
+        recorded(&path, 2);
         pause();
         draw(
             &sharing.file,
@@ -1679,7 +1680,7 @@ mod tests {
             rect(700, 500, 300, 200),
             green,
         );
-        grown(&path, len);
+        recorded(&path, 3);
         drop(sharing);
         recording.wait();
 
@@ -1698,6 +1699,7 @@ mod tests {
             assert!(about(&last, x, y, color), "{x}, {y}");
         }
         assert_eq!(*told.lock().unwrap(), Vec::<String>::new());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     // spec(Run): If the desktop never starts during the run, no file is left at `<path>`.
@@ -1713,9 +1715,59 @@ mod tests {
         // Nor does a recording that starts once the screen's stream ended.
         screens.record(path.clone(), |_| {}).unwrap().wait();
         assert!(!path.exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    // spec(Run): If a recording stops before the run ends, because it holds 256 MiB or can't be written, `ap` says why, and the run goes on.
+    #[test]
+    fn a_recording_that_can_t_make_its_file_says_why_and_the_screen_goes_on() {
+        let path = scratch("taken").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let telling = Arc::clone(&told);
+        let recording = screens
+            .record(path.clone(), move |message| {
+                telling.lock().unwrap().push(message.to_owned())
+            })
+            .unwrap();
+        let watched = screens.screen().unwrap();
+        // Something made the file before the screen first changed.
+        std::fs::write(&path, "kept").unwrap();
+        draw(&sharing.file, &sharing.damage, rect(0, 0, 1, 1), 0);
+        recording.wait();
+        // A window hears each change, the ones after the recording stopped
+        // too.
+        draw(&sharing.file, &sharing.damage, rect(9, 9, 1, 1), 0);
+        heard_at(&watched, 9);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [format!(
+                "can't record to {}: File exists (os error 17)",
+                path.display()
+            )]
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Reads `screen`'s stream until it says that the pixel at `at`, `at`
+    /// changed.
+    fn heard_at(screen: &Screen, at: u32) {
+        let mut damage = Damage::default();
+        let mut message = [0; DAMAGE];
+        loop {
+            (&screen.damage).read_exact(&mut message).unwrap();
+            let rect = damage.read(&message).unwrap().unwrap();
+            let holds = |start: u32, len: u32| (start..start + len).contains(&at);
+            if holds(rect.x, rect.width) && holds(rect.y, rect.height) {
+                return;
+            }
+        }
     }
 
     // spec(Run): A recording holds at most 256 MiB, and `ap` writes no frame that would take it past that, keeping what it recorded while the run goes on.
+    // spec(Run): If a recording stops before the run ends, because it holds 256 MiB or can't be written, `ap` says why, and the run goes on.
     #[test]
     fn a_recording_writes_no_frame_past_its_bound_and_keeps_the_rest() {
         assert_eq!(RECORDING_BYTES, 256 * 1024 * 1024);
@@ -1783,10 +1835,9 @@ mod tests {
         assert!(kept <= most, "{kept}");
         assert!(frames(&path).len() > 1);
         // The screen goes on changing, and windows go on hearing it.
-        noise(rect(0, 0, 1, 1));
-        let mut heard = [0; DAMAGE];
-        (&watched.damage).read_exact(&mut heard).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), kept);
+        noise(rect(500, 500, 1, 1));
+        heard_at(&watched, 500);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

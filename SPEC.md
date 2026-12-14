@@ -672,9 +672,11 @@ directory) and writes an image into the local store.
   headless and interactive runs, with or without `--gui`, and needs no
   Wayland session on your host. A recording holds at most 256 MiB, and `ap`
   writes no frame that would take it past that, keeping what it recorded
-  while the run goes on. Once recording has started, ending the run,
-  including with `ap stop` or a signal, leaves a valid WebM video at `<path>`
-  up to the last completed frame.
+  while the run goes on. If a recording stops before the run ends, because
+  it holds 256 MiB or can't be written, `ap` says why, and the run goes on.
+  Once recording has started, ending the run, including with `ap stop` or a
+  signal, leaves a valid WebM video at `<path>` up to the last completed
+  frame.
 
 ## Commands
 

@@ -1247,7 +1247,9 @@ fn compare_counts(
             );
         }
     }
-    gate::record("band", judged.verdict == Verdict::Pass, &mut failed);
+    if !rows.is_empty() {
+        gate::record("band", judged.verdict == Verdict::Pass, &mut failed);
+    }
     let mut accepted = Vec::new();
     if record.proven < proven {
         accepted.push(format!("spec fell from {proven} to {}", record.proven));

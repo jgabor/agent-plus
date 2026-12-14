@@ -1992,7 +1992,10 @@ fn keep_pending(
                 let dir = if names_shares > 1 {
                     let sub = base.join(names_slot.to_string());
                     names_slot += 1;
-                    DirBuilder::new().mode(0o700).create(&sub).map_err(&beside)?;
+                    DirBuilder::new()
+                        .mode(0o700)
+                        .create(&sub)
+                        .map_err(&beside)?;
                     sub
                 } else {
                     base

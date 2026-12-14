@@ -1210,7 +1210,10 @@ fn auth_login_keeps_the_sign_in_under_either_harness() {
                         "antigravity-oauth-token-unified-session",
                     ],
                 ),
-                ("/home/agent/.config/antigravity", &["credential-user-scope"]),
+                (
+                    "/home/agent/.config/antigravity",
+                    &["credential-user-scope"],
+                ),
             ],
         ),
     ];

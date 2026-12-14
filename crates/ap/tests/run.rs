@@ -795,7 +795,10 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
 
     // Antigravity keeps its sign-in across two directories under `login/antigravity/`.
     let agy = "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\n";
-    scratch.build("agy-signed", &format!("{agy}AUTH login\nPERSIST sessions\n"));
+    scratch.build(
+        "agy-signed",
+        &format!("{agy}AUTH login\nPERSIST sessions\n"),
+    );
     past_checks(&scratch.ap(&["run", "agy-signed", "-p", "hi"], &[]));
     for kept in [
         "agy-signed/sessions/antigravity/agent",

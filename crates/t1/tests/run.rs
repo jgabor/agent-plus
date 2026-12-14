@@ -5118,7 +5118,11 @@ fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
         &["cat", "/home/agent/.gemini/antigravity-cli/settings.json"],
         b"",
     );
-    assert_eq!(initial_settings.status.code(), Some(0), "{initial_settings:?}");
+    assert_eq!(
+        initial_settings.status.code(),
+        Some(0),
+        "{initial_settings:?}"
+    );
     let settings_text = String::from_utf8_lossy(&initial_settings.stdout);
     assert!(
         settings_text.contains("\"onboardingComplete\": true")
@@ -5136,7 +5140,10 @@ fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
     printed(&scratch.exec(&name, &["sh", "-c", write_creds], b""), "");
 
     // A second concurrent run with `AUTH login` alone shares the sign-in.
-    scratch.build("signed", &fake_antigravity("AUTH login\nSYSTEM Be careful.\n"));
+    scratch.build(
+        "signed",
+        &fake_antigravity("AUTH login\nSYSTEM Be careful.\n"),
+    );
     let second = scratch.run(&["signed", "-p", PROMPT]);
     let files = array(&second, &["files"]);
     for expected in [
@@ -5166,10 +5173,8 @@ fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
     assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
 
     // The host store keeps the exact raw credential bytes, untouched.
-    let cli_tree = state(&scratch, "signed")
-        .join("login/antigravity/gemini-antigravity-cli/tree");
-    let config_tree = state(&scratch, "signed")
-        .join("login/antigravity/config-antigravity/tree");
+    let cli_tree = state(&scratch, "signed").join("login/antigravity/gemini-antigravity-cli/tree");
+    let config_tree = state(&scratch, "signed").join("login/antigravity/config-antigravity/tree");
     assert_eq!(
         fs::read(cli_tree.join("antigravity-oauth-token-unified")).unwrap(),
         b"not json unified\x00bytes"
@@ -5270,7 +5275,9 @@ fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
     let in_a = scratch.run(&["kept", "--share", proj_a_str, "-p", PROMPT]);
     let in_a_files = array(&in_a, &["files"]);
     assert!(
-        !in_a_files.iter().any(|f| f.contains(id1) || f.contains(id2)),
+        !in_a_files
+            .iter()
+            .any(|f| f.contains(id1) || f.contains(id2)),
         "separate share must have its own history: {in_a}"
     );
 
@@ -5305,7 +5312,9 @@ fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
     );
 
     // `proj-b` has no session of its own.
-    let no_b = scratch.ap(&["run", "--resume", "kept", "--share", proj_b_str, "-p", PROMPT]);
+    let no_b = scratch.ap(&[
+        "run", "--resume", "kept", "--share", proj_b_str, "-p", PROMPT,
+    ]);
     assert_eq!(no_b.status.code(), Some(FAILED), "{no_b:?}");
     assert!(
         String::from_utf8_lossy(&no_b.stderr)
@@ -5328,8 +5337,13 @@ fn persist_home_for_antigravity_keeps_home_regenerates_managed_and_leaves_out_lo
     )
     .unwrap();
     let plugin_dir = scratch.root.join("both/plugins/demo");
+    fs::create_dir_all(plugin_dir.join(".antigravity-plugin")).unwrap();
     fs::create_dir_all(plugin_dir.join("skills/p")).unwrap();
-    fs::write(plugin_dir.join("plugin.json"), r#"{"name":"demo"}"#).unwrap();
+    fs::write(
+        plugin_dir.join(".antigravity-plugin/plugin.json"),
+        r#"{"name":"demo","version":"1.0.0"}"#,
+    )
+    .unwrap();
     fs::write(
         plugin_dir.join("skills/p/SKILL.md"),
         "---\nname: p\ndescription: P.\n---\n\nPlugin v1.\n",
@@ -5395,7 +5409,9 @@ fn persist_home_for_antigravity_keeps_home_regenerates_managed_and_leaves_out_lo
     };
     assert_eq!(cat("/home/agent/.gemini/AGENTS.md"), "From v2.\n");
     assert!(cat("/home/agent/.gemini/config/skills/hello/SKILL.md").contains("Version 2."));
-    assert!(cat("/home/agent/.gemini/config/plugins/demo/skills/p/SKILL.md").contains("Plugin v2."));
+    assert!(
+        cat("/home/agent/.gemini/config/plugins/demo/skills/p/SKILL.md").contains("Plugin v2.")
+    );
     let settings = cat("/home/agent/.gemini/antigravity-cli/settings.json");
     assert!(
         settings.contains("\"colorScheme\": \"dark\"")

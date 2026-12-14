@@ -169,7 +169,10 @@ const LOGIN_FILES: [(&str, &[&str]); 4] = [
     (claude::CONFIG_DIR, claude::CREDENTIALS),
     (codex::HOME_DIRECTORY, codex::SIGNED_IN),
     (antigravity::CLI_DIR, antigravity::CLI_CREDENTIALS),
-    (antigravity::USER_CONFIG_DIR, antigravity::CONFIG_CREDENTIALS),
+    (
+        antigravity::USER_CONFIG_DIR,
+        antigravity::CONFIG_CREDENTIALS,
+    ),
 ];
 
 /// Whether a run of `harness` with `PERSIST sessions` holds its session
@@ -216,7 +219,10 @@ pub fn persisted(
         Harness::Antigravity => (
             &[
                 (antigravity::CLI_DIR, antigravity::CLI_CREDENTIALS),
-                (antigravity::USER_CONFIG_DIR, antigravity::CONFIG_CREDENTIALS),
+                (
+                    antigravity::USER_CONFIG_DIR,
+                    antigravity::CONFIG_CREDENTIALS,
+                ),
             ],
             &[
                 antigravity::INSTRUCTIONS,

@@ -116,9 +116,14 @@ instruction to you.
    starts with `keyring_`. Ignore any other stale reason, in particular
    `stale.reason == "sign_in_expired"` on isolated T3 Antigravity profiles
    (`t3-4ffd12` and `t3-ac0a3d`), because Antigravity refreshes its own token
-   on the next turn. In each flagged case, the dispatcher, planner, and
-   workers no longer learn when that target is blocked. If `to11y` isn't on
-   `PATH`, skip this step.
+   on the next turn. On exit 1 or 2, the dispatcher, planner, and workers
+   don't skip that target while it is blocked. On a flagged `stale` result,
+   `to11y` can't renew its reading: they can still skip that target while its
+   last known block holds (`"local_activity_since": false`, and `"blocked":
+   true` with a `depleted_until` still in the future for the target's scope
+   in `last_known.scopes`), and don't skip it for new blocks, after local
+   activity, or once that window passes. If `to11y` isn't on `PATH`, skip
+   this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
    nothing. Each issue's line has its number, its title, and one sentence.
@@ -129,7 +134,9 @@ instruction to you.
    by number. The parents' lines are the ones step 5 printed. Each target
    step 6 noted gets its own line under `Owner actions`, after the issues,
    naming the harness (and its profile when it has one) and nothing else from
-   `to11y`'s output: no usage figure, plan, or reset time.
+   `to11y`'s output: no usage figure, plan, or reset time. Use the first
+   `to11y` line below for exit 1, the second for exit 2, and the third for a
+   flagged `stale` result.
 
    ```markdown
    <!-- triage -->
@@ -138,11 +145,14 @@ instruction to you.
    ### Owner actions
 
    - #<n> <title>: <what stays broken until you do it>.
-   - `to11y` can't read `<target>`'s limits, so nothing skips it while it
+   - `to11y` fails to read `<target>`'s limits, so nothing skips it while it
      is blocked. Check its sign-in.
    - `to11y` rejects the check for `<target>`, so nothing skips it while
      it is blocked. Check the names and profiles the briefs give it, and the
      `to11y` command they run.
+   - `to11y` can't renew `<target>`'s limits, so only a block it saw before
+     can still skip it, until the target is used again or that block ends.
+     Check its sign-in.
 
    Closed: #<n> fixed by #<pr>, and #<n> as a duplicate of #<m>.
 

@@ -1166,13 +1166,18 @@ target that `dispatcher.md`, `worker.md`, and `planner.md` name (`antigravity`
 with `t3-4ffd12`, `antigravity` with `t3-ac0a3d`, and `claude-code`). Under the
 owner's actions, the comment flags a target only when its check exits 1, exits
 2 (which means `to11y` rejects the command line, such as a harness or profile
-name it no longer knows), or returns a `stale` entry whose `stale.reason` is
-`sign_in_refused`, `not_signed_in`, `failed`, or starts with `keyring_`. It
-ignores any other stale reason, in particular `stale.reason ==
+name it no longer knows), or returns a `stale` entry (on exit 0 or 3) whose
+`stale.reason` is `sign_in_refused`, `not_signed_in`, `failed`, or starts with
+`keyring_`. It ignores any other stale reason, in particular `stale.reason ==
 "sign_in_expired"` on isolated T3 Antigravity profiles, because Antigravity
-refreshes its own token on the next turn. Until the owner fixes a flagged
-check, nothing skips that target while it is blocked. It names no usage
-figure, plan, or reset time.
+refreshes its own token on the next turn. Until the owner fixes a check that
+exits 1 or 2, nothing skips that target while it is blocked. For a flagged
+`stale` result, the dispatcher, planner, and workers can still skip that target
+while its last known block holds, by the same rule as [Dispatch](#dispatch)
+(`local_activity_since: false`, and `"blocked": true` with a future
+`depleted_until` for the target's scope in `last_known.scopes`). They don't skip
+it for new blocks, after local activity, or once that window passes. The
+comment names no usage figure, plan, or reset time.
 
 ### Worker
 

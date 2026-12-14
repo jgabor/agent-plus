@@ -696,6 +696,109 @@ fn a_level_day_has_no_regression() {
     assert!(!report.contains("## Regressed"), "{report}");
 }
 
+/// `harness/budgets.toml` with a target for `spec_general`.
+fn general_target(target: &str) -> String {
+    format!(
+        "{BUDGETS}\n[[budget]]\nkey = \"spec_general\"\nname = \"General\"\ntarget = {target}\n"
+    )
+}
+
+/// A record with spec sizes, which has its own issue and PR.
+fn sized(issue: usize, sizes: [usize; 3]) -> Recorded<'static> {
+    Recorded {
+        issue,
+        pr: issue + 100,
+        sizes: Some(sizes),
+        ..CLEAN
+    }
+}
+
+/// The sizes come from the newest record that has them, and each change is
+/// across the records of the last 7 days. The room under the target lasts as
+/// long as the week's growth of the general contract says.
+#[test]
+fn the_report_gives_the_spec_size_and_its_room() {
+    let repo = Repo::new("spec-size");
+    repo.write("harness/budgets.toml", &general_target("2000.0"));
+    repo.merge(
+        "Older than the week (#101)",
+        200,
+        &sized(1, [1000, 900, 300]),
+    );
+    repo.merge(
+        "First of the week (#102)",
+        150,
+        &sized(2, [1764, 1544, 416]),
+    );
+    repo.merge("Newest sized (#103)", 2, &sized(3, [1912, 1640, 398]));
+    repo.merge("No sizes (#9)", 1, &CLEAN);
+    let report = repo.report();
+    assert!(
+        report.contains(
+            "budgets 1 of 2\nspec 1,912 promises (+148), 1,640 general (+96), 398 unproven (-18)\ngeneral has 360 under its target of 2,000, about 26 days at this pace\n\nJourney steps"
+        ),
+        "{report}"
+    );
+}
+
+/// With no target there is no line for one. A general contract that didn't
+/// grow gives its room and no days.
+#[test]
+fn the_room_needs_a_target_and_its_days_need_growth() {
+    let repo = Repo::new("spec-flat");
+    repo.merge(
+        "First of the week (#101)",
+        150,
+        &sized(1, [1764, 1544, 416]),
+    );
+    repo.merge("Newest (#102)", 2, &sized(2, [1800, 1544, 420]));
+    let report = repo.report();
+    assert!(
+        report.contains(
+            "budgets 1 of 1\nspec 1,800 promises (+36), 1,544 general (+0), 420 unproven (+4)\n\nJourney steps"
+        ),
+        "{report}"
+    );
+    repo.write("harness/budgets.toml", &general_target("2000.0"));
+    repo.commit("Give general a target", 1);
+    let report = repo.report();
+    assert!(
+        report.contains("420 unproven (+4)\ngeneral has 456 under its target of 2,000\n\nJourney"),
+        "{report}"
+    );
+}
+
+/// A newest record older than the week changed nothing in it. A general
+/// contract past its target says how far.
+#[test]
+fn a_spec_size_older_than_the_week_changed_nothing() {
+    let repo = Repo::new("spec-old");
+    repo.write("harness/budgets.toml", &general_target("5.0"));
+    repo.merge("Old (#101)", 200, &sized(1, [10, 8, 2]));
+    repo.merge("No sizes (#9)", 1, &CLEAN);
+    let report = repo.report();
+    assert!(
+        report.contains(
+            "spec 10 promises (+0), 8 general (+0), 2 unproven (+0)\ngeneral is 3 over its target of 5\n\nJourney"
+        ),
+        "{report}"
+    );
+}
+
+/// Room that the week's pace uses up in under a day still counts as one.
+#[test]
+fn room_for_less_than_a_day_is_about_one_day() {
+    let repo = Repo::new("spec-tight");
+    repo.write("harness/budgets.toml", &general_target("1001.0"));
+    repo.merge("First of the week (#101)", 150, &sized(1, [100, 100, 0]));
+    repo.merge("Newest (#102)", 2, &sized(2, [1000, 1000, 0]));
+    let report = repo.report();
+    assert!(
+        report.contains("general has 1 under its target of 1,001, about 1 day at this pace\n"),
+        "{report}"
+    );
+}
+
 #[test]
 fn the_first_commit_can_carry_a_record() {
     let repo = Repo::new("first");

@@ -34,7 +34,7 @@ fn closed(number: u64) -> String {
 }
 
 fn unlabeled(number: u64) -> String {
-    format!("gh api -X DELETE repos/{{owner}}/{{repo}}/issues/{number}/labels/land-needed")
+    unlabels(number, "land-needed")
 }
 
 const KEPT: &str = "version_ms = 12.5\n";
@@ -1924,6 +1924,32 @@ fn a_refresh_closes_the_issue_when_gh_fails_after_its_squash() {
     assert!(unlabel.is_some() && unlabel < close, "{calls}");
 }
 
+/// A worker can stop before it parks, and the owner can set `land-needed`
+/// on the PR. No agent holds an issue once its PR merged, so the refresh
+/// removes `in-progress` from it, as a merge does.
+#[test]
+fn a_refresh_that_merges_removes_in_progress_from_the_issue() {
+    let repo = Repo::new("refresh-released");
+    repo.prepared(BRANCH, 7, "");
+    let head = repo.head();
+    repo.set_green(&head);
+    repo.set_open_prs(&[listed(9, BRANCH, &head, 7, false)]);
+    repo.set_land_needed(&[7]);
+
+    let output = repo.refresh();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let calls = repo.calls();
+    let squash = calls.find(&merged(9, &head));
+    let release = calls.find(&unlabels(7, "in-progress"));
+    assert!(squash.is_some() && squash < release, "{calls}");
+}
+
 /// The next run lists only open PRs, so a step after the squash that fails
 /// can't be retried. The PR merged all the same, and the run names what is
 /// left to do.
@@ -1945,6 +1971,7 @@ fn a_refresh_that_merges_says_so_when_a_later_step_fails() {
     assert!(!said.contains("wasn't merged"), "{said}");
     for left in [
         "refresh: PR 9 merged, but issue 7 keeps `land-needed`: ",
+        "refresh: PR 9 merged, but issue 7 keeps `in-progress`: ",
         "refresh: PR 9 merged, but issue 7 is still open: ",
     ] {
         assert!(said.contains(left), "{said}");

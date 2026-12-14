@@ -189,6 +189,41 @@ fn a_second_merge_rebases_onto_the_first_ones_squash() {
     assert!(out.contains("merge: PR 10 is already merged"), "{out}");
 }
 
+/// No agent holds an issue once its PR merged, so the merge removes
+/// `in-progress` from the issue that the PR closes, after the squash.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_removes_in_progress_from_the_issue_it_closes() {
+    let repo = Repo::new("released");
+    let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+    assert_merged(&repo, &output);
+    let calls = repo.calls();
+    let squash = calls.find("gh pr merge 9 ");
+    let release = calls.find(&unlabels(7, "in-progress"));
+    assert!(squash.is_some() && squash < release, "{calls}");
+}
+
+/// The PR merged all the same, so a label that can't be removed fails
+/// nothing, and the merge says what it left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_that_can_not_remove_in_progress_still_merges_and_says_so() {
+    let repo = Repo::new("unreleased");
+    fs::write(repo.bin.join("refuse-label-7"), "").unwrap();
+    let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+    assert_merged(&repo, &output);
+    let said = stderr(&output);
+    assert!(
+        said.contains("merge: PR 9 merged, but issue 7 keeps `in-progress`: "),
+        "{said}"
+    );
+    assert!(
+        repo.calls().contains(&unlabels(7, "in-progress")),
+        "{}",
+        repo.calls()
+    );
+}
+
 #[test]
 fn a_conflict_stops_the_merge_and_leaves_the_branch() {
     let repo = Repo::new("conflict");

@@ -918,6 +918,8 @@ fn assert_goes_on_when_stopped(name: &str, stop: fn(u32)) {
         fs::read_to_string(repo.bin.join("merges")).unwrap(),
         "merged\n"
     );
+    // No worker is left to remove it.
+    assert!(calls.contains(&unlabels(7, "in-progress")), "{calls}");
     assert_stray_stopped(&repo);
 }
 

@@ -1067,6 +1067,11 @@ pub fn posts(repo: &Repo) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The call that removes `label` from issue or PR `number`.
+pub fn unlabels(number: u64, label: &str) -> String {
+    format!("gh api -X DELETE repos/{{owner}}/{{repo}}/issues/{number}/labels/{label}")
+}
+
 /// What the newest status says.
 pub fn last_post(repo: &Repo) -> String {
     posts(repo).pop().expect("a status was posted").1

@@ -53,3 +53,16 @@ name = "The pinned `OS minimal` layer"
 [[budget]]
 key = "kernel_bytes"
 name = "The pinned guest kernel"
+
+[[budget]]
+key = "spec_promises"
+name = "Promises in SPEC.md"
+
+[[budget]]
+key = "spec_general"
+name = "Promises in SPEC.md outside its `Harnesses` section"
+
+[[budget]]
+key = "spec_unproven"
+name = "Promises in SPEC.md that no passing check quotes"
+band_abs = 20.0

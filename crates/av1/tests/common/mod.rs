@@ -115,6 +115,20 @@ pub fn render_desktop_xrgb(
     buf
 }
 
+/// Whether `name` runs and exits 0 with `flag`, such as `-version`.
+pub fn tool_available(name: &str, flag: &str) -> bool {
+    Command::new(name)
+        .arg(flag)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The visible I420 samples of `frames`, one after another, as a decoder
+/// writes raw YUV.
+pub fn flatten_all_visible_i420<'a>(frames: impl IntoIterator<Item = &'a Frame>) -> Vec<u8> {
+    frames.into_iter().flat_map(flatten_visible_i420).collect()
+}
+
 pub fn flatten_visible_i420(frame: &Frame) -> Vec<u8> {
     let mut out = Vec::with_capacity(frame.width() * frame.height() * 3 / 2);
     for r in 0..frame.height() {
@@ -256,14 +270,9 @@ pub fn assert_sequence_matches_decoders(
     let ivf_path = dir.path("seq.ivf");
     fs::write(&ivf_path, &ivf).unwrap();
 
-    let mut expected_all = Vec::new();
-    for recon in expected_recons {
-        expected_all.extend_from_slice(&flatten_visible_i420(recon));
-    }
+    let expected_all = flatten_all_visible_i420(expected_recons.iter().copied());
 
-    if let Ok(output) = Command::new("dav1d").arg("--version").output()
-        && output.status.success()
-    {
+    if tool_available("dav1d", "--version") {
         let yuv_path = dir.path("dav1d.yuv");
         let output = Command::new("dav1d")
             .args([
@@ -294,9 +303,7 @@ pub fn assert_sequence_matches_decoders(
         );
     }
 
-    if let Ok(output) = Command::new("ffmpeg").arg("-version").output()
-        && output.status.success()
-    {
+    if tool_available("ffmpeg", "-version") {
         let yuv_path = dir.path("ffmpeg.yuv");
         let output = Command::new("ffmpeg")
             .args([

@@ -5274,7 +5274,7 @@ fn av1_input(input: &str) -> usize {
             };
             ts_ms = ts_ms.saturating_add(delta);
         }
-        webm.write_frame(&bitstream, ts_ms, is_key)
+        webm.write_frame(&bitstream, ts_ms)
             .expect("WebmWriter::write_frame");
     }
     let written = webm.bytes_written();
@@ -5287,8 +5287,8 @@ fn av1_input(input: &str) -> usize {
     // Raw bytes as a frame, at an earlier time, are written or refused,
     // never a panic.
     let mut raw = av1::WebmWriter::new(std::io::Cursor::new(Vec::new()), &enc).expect("WebmWriter");
-    let _ = raw.write_frame(&bytes, ts_ms, false);
-    let _ = raw.write_frame(&bytes, ts_ms.saturating_sub(1), false);
+    let _ = raw.write_frame(&bytes, ts_ms);
+    let _ = raw.write_frame(&bytes, ts_ms.saturating_sub(1));
     let _ = raw.finish();
     num_frames
 }

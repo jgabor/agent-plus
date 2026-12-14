@@ -11,7 +11,9 @@ use webm_muxer::{Muxer, Options, TrackId, VideoCodec, VideoTrack};
 pub use webm_muxer::Error as WebmError;
 
 use crate::encoder::{Config, Encoder};
-use crate::obu::{OBU_TEMPORAL_DELIMITER, seq_level_idx, write_sequence_header};
+use crate::obu::{
+    OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER, seq_level_idx, write_sequence_header,
+};
 
 /// The Temporal Delimiter OBU that starts each temporal unit [`Encoder`]
 /// makes. The `V_AV1` mapping leaves it out of blocks.
@@ -42,14 +44,14 @@ impl<W: Write + Seek> WebmWriter<W> {
     }
 
     /// Writes one temporal unit from the encoder, `timestamp_ms` after the
-    /// recording started. A frame whose time isn't after the previous
-    /// frame's is written 1 ms after it, because a WebM track holds at most
-    /// one frame per millisecond.
+    /// recording started. A unit that holds a Sequence Header, as the
+    /// encoder's keyframes do, is marked as a keyframe. A frame whose time
+    /// isn't after the previous frame's is written 1 ms after it, because a
+    /// WebM track holds at most one frame per millisecond.
     pub fn write_frame(
         &mut self,
         temporal_unit: &[u8],
         timestamp_ms: u64,
-        keyframe: bool,
     ) -> Result<(), WebmError> {
         let ms = match self.last_ms {
             Some(last) => timestamp_ms.max(last.saturating_add(1)),
@@ -61,6 +63,9 @@ impl<W: Write + Seek> WebmWriter<W> {
         let obus = temporal_unit
             .strip_prefix(&TEMPORAL_DELIMITER)
             .unwrap_or(temporal_unit);
+        let keyframe = obus
+            .first()
+            .is_some_and(|header| (header >> 3) & 0x0F == OBU_SEQUENCE_HEADER);
         self.muxer.write_frame(self.track, obus, ns, keyframe)?;
         self.last_ms = Some(ms);
         Ok(())
@@ -123,17 +128,39 @@ mod tests {
         assert_eq!(&av1c(3840, 2160)[..4], &[0x81, 12, 0x0C, 0x00]);
     }
 
+    /// Where `part` starts in `file`.
+    fn find(file: &[u8], part: &[u8]) -> Option<usize> {
+        file.windows(part.len()).position(|w| w == part)
+    }
+
     #[test]
     fn frames_go_into_blocks_without_their_temporal_delimiter() {
         let mut enc = encoder(64, 64);
         let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
         let tu = enc.encode_keyframe_xrgb(&[0x40; 64 * 64 * 4]).unwrap();
         assert!(tu.starts_with(&TEMPORAL_DELIMITER));
-        webm.write_frame(&tu, 0, true).unwrap();
+        webm.write_frame(&tu, 0).unwrap();
         let file = webm.finish().unwrap().into_inner();
-        let has = |part: &[u8]| file.windows(part.len()).any(|w| w == part);
-        assert!(has(&tu[TEMPORAL_DELIMITER.len()..]));
-        assert!(!has(&tu));
+        assert!(find(&file, &tu[TEMPORAL_DELIMITER.len()..]).is_some());
+        assert!(find(&file, &tu).is_none());
+    }
+
+    #[test]
+    fn only_a_unit_with_a_sequence_header_is_marked_as_a_keyframe() {
+        let mut enc = encoder(64, 64);
+        let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
+        let key = enc.encode_keyframe_xrgb(&[0x40; 64 * 64 * 4]).unwrap();
+        webm.write_frame(&key, 0).unwrap();
+        let inter = enc
+            .encode_inter_xrgb(&[0x50; 64 * 64 * 4], &[u64::MAX])
+            .unwrap();
+        webm.write_frame(&inter, 40).unwrap();
+        let file = webm.finish().unwrap().into_inner();
+        // A SimpleBlock's flags byte comes just before its frame, and its
+        // top bit marks a keyframe.
+        let flags = |tu: &[u8]| file[find(&file, &tu[TEMPORAL_DELIMITER.len()..]).unwrap() - 1];
+        assert_eq!(flags(&key), 0x80);
+        assert_eq!(flags(&inter), 0x00);
     }
 
     #[test]
@@ -141,17 +168,17 @@ mod tests {
         let mut enc = encoder(64, 64);
         let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
         let key = enc.encode_keyframe_xrgb(&[0x40; 64 * 64 * 4]).unwrap();
-        webm.write_frame(&key, 7, true).unwrap();
+        webm.write_frame(&key, 7).unwrap();
         for _ in 0..2 {
             let inter = enc
                 .encode_inter_xrgb(&[0x50; 64 * 64 * 4], &[u64::MAX])
                 .unwrap();
-            webm.write_frame(&inter, 7, false).unwrap();
+            webm.write_frame(&inter, 7).unwrap();
         }
         let inter = enc
             .encode_inter_xrgb(&[0x60; 64 * 64 * 4], &[u64::MAX])
             .unwrap();
-        webm.write_frame(&inter, 3, false).unwrap();
+        webm.write_frame(&inter, 3).unwrap();
         assert_eq!(webm.last_ms, Some(10));
         webm.finish().unwrap();
     }
@@ -161,11 +188,11 @@ mod tests {
         let enc = encoder(64, 64);
         let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
         assert!(matches!(
-            webm.write_frame(&[], 0, true),
+            webm.write_frame(&[], 0),
             Err(WebmError::InvalidFrame)
         ));
         assert!(matches!(
-            webm.write_frame(&TEMPORAL_DELIMITER, 0, true),
+            webm.write_frame(&TEMPORAL_DELIMITER, 0),
             Err(WebmError::InvalidFrame)
         ));
         assert_eq!(webm.last_ms, None);

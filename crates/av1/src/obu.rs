@@ -2,7 +2,7 @@
 
 use crate::bitwriter::{BitWriter, write_leb128};
 
-const OBU_SEQUENCE_HEADER: u8 = 1;
+pub(crate) const OBU_SEQUENCE_HEADER: u8 = 1;
 pub(crate) const OBU_TEMPORAL_DELIMITER: u8 = 2;
 const OBU_FRAME: u8 = 6;
 

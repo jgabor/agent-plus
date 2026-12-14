@@ -7,7 +7,10 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Lines, Read};
+use std::ops::Range;
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +18,8 @@ use std::time::{Duration, Instant};
 use ap::fetch;
 use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
 use compositor::{Headless, Socket};
-use guest::protocol::Window;
+use guest::linux::{open_terminal, take_terminal};
+use guest::protocol::{Size, Window};
 use t1::scratch::Scratch;
 use t1::started::Started;
 use t1::{first_difference, guest_binary, os, screen_with_window, sha256};
@@ -28,6 +32,9 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const WAIT: Duration = Duration::from_secs(120);
 /// The agent, with no `OS` line, so its tier is `desktop`.
 const AGENTFILE: &str = "AGENT claude:0.0.0\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+/// The agent, whose harness exits once its prompt's steps are done, and
+/// waits for a file as long as [`WAIT`].
+const STEPPED: &str = "AGENT claude:0.0.0\nNETWORK -\nENV FAKE_HARNESS_WAIT 120\n";
 const COMPOSITOR: &str = "/usr/lib/ap/compositor";
 /// Where a run of an agent that [`build_with_client`] built finds the
 /// window client.
@@ -430,11 +437,16 @@ fn the_windows_of_ap_run_and_each_ap_attach_show_one_desktop() {
 /// Builds the agent `name` of [`AGENTFILE`], with a share that holds the
 /// window client, which its runs find at [`WINDOW_CLIENT`].
 fn build_with_client(scratch: &Scratch, name: &str) {
+    build_with_client_of(scratch, name, AGENTFILE);
+}
+
+/// Builds the agent `name` of `agentfile` as [`build_with_client`] does.
+fn build_with_client_of(scratch: &Scratch, name: &str, agentfile: &str) {
     let share = scratch.root.join(name).join("client");
     fs::create_dir_all(&share).unwrap();
     let client = guest_binary::build("window-client");
     fs::copy(client, share.join("window-client")).unwrap();
-    scratch.build(name, &format!("{AGENTFILE}SHARE ./client ro\n"));
+    scratch.build(name, &format!("{agentfile}SHARE ./client ro\n"));
 }
 
 /// Waits for `display` to have `count` windows, and returns them, as
@@ -540,6 +552,274 @@ fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) 
     ] {
         assert_eq!(said.next().unwrap().unwrap(), line);
     }
+}
+
+// spec(Run): **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records the agent's desktop to `<path>` as AV1 video in a WebM container.
+// spec(Run): `ap` reads the guest's framebuffer and encodes the video on your host, outside the guest.
+// spec(Run): Recording starts when the desktop starts, and not before, so `--record=<path>` alone doesn't start the desktop.
+// spec(Run): If the compositor ends and starts again during the run, recording continues in the same file, and its clock runs through the gap.
+// spec(Run): `--record=<path>` works on headless and interactive runs, with or without `--gui`, and needs no Wayland session on your host.
+// spec(Run): Once recording has started, ending the run, including with `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last completed frame.
+#[test]
+fn ap_run_record_records_the_desktop_from_when_it_starts_until_ap_stop() {
+    let scratch = scratch("record");
+    build_with_client(&scratch, "recorded");
+    // Headless, with no Wayland session, and the path in the current
+    // directory.
+    let path = scratch.root.join("desktop.webm");
+    let mut command = scratch.command(&["run", "recorded", "--record=desktop.webm", "-p", "go"]);
+    command.current_dir(&scratch.root);
+    let (mut run, name, _) = scratch.start(command);
+    // Nothing has opened the display, so no desktop started, and nothing
+    // recorded.
+    assert_eq!(scratch.sh(&name, COMPOSITORS).trim(), "0");
+    assert!(!path.exists());
+
+    // The window client opens the display, which starts the desktop, and
+    // the recording.
+    let first = show_client(&scratch, &name, 300);
+    let started = recording(&path);
+    // The compositor ends, and the next client starts it again.
+    let ended = "for process in /proc/[0-9]*; do \
+                   grep -qs '/usr/lib/ap/composito[r]' $process/cmdline && kill ${process#/proc/}; \
+                 done; true";
+    scratch.sh(&name, ended);
+    let deadline = Instant::now() + WAIT;
+    while scratch.sh(&name, COMPOSITORS).trim() != "0" {
+        assert!(Instant::now() < deadline, "the compositor didn't end");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(100));
+    }
+    let gap = started.elapsed();
+    drop(first);
+    let _second = show_client(&scratch, &name, 400);
+    // The second client's window is higher than the first's.
+    recorded_until(&path, |frame| brightness(frame, 300..400) > 64);
+
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    run.0.wait().unwrap();
+    let frames = recorded_frames(&path, true);
+    assert_eq!(frames[0], (0, true), "{frames:?}");
+    // The frames after the gap are timed from the first.
+    let last = frames.last().unwrap().0;
+    assert!(
+        last >= gap.as_millis() as u64,
+        "{last} ms, {gap:?}: {frames:?}"
+    );
+    // The last frame shows the second client's window, higher than the
+    // first's, and black under it.
+    let frame = last_recorded_frame(&path, true);
+    assert!(brightness(&frame, 300..400) > 64, "{frames:?}");
+    assert!(brightness(&frame, 500..800) < 8, "{frames:?}");
+}
+
+// spec(Run): If the desktop never starts during the run, no file is left at `<path>`.
+// spec(Run): Once recording has started, ending the run, including with `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last completed frame.
+#[test]
+fn a_recording_is_whole_when_the_harness_exits_and_absent_without_a_desktop() {
+    let scratch = scratch("record-exit");
+    build_with_client_of(&scratch, "stepped", STEPPED);
+    // The harness exits at once, before anything opens the display.
+    let never = scratch.root.join("never.webm");
+    let mut command = scratch.command(&["run", "stepped", "--record=never.webm", "-p", "go"]);
+    let ran = command.current_dir(&scratch.root).output().unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    assert!(!never.exists());
+
+    // The harness exits once the desktop has drawn.
+    let path = scratch.root.join("exited.webm");
+    let mut command = scratch.command(&[
+        "run",
+        "stepped",
+        "--record=exited.webm",
+        "-p",
+        "await /tmp/drawn",
+    ]);
+    command.current_dir(&scratch.root);
+    let (mut run, name, _) = scratch.start(command);
+    let _client = show_client(&scratch, &name, 300);
+    recorded_until(&path, |frame| brightness(frame, 0..300) > 64);
+    scratch.sh(&name, "touch /tmp/drawn");
+    assert_eq!(run.0.wait().unwrap().code(), Some(0));
+    let frames = recorded_frames(&path, true);
+    assert_eq!(frames[0], (0, true), "{frames:?}");
+    let frame = last_recorded_frame(&path, true);
+    assert!(brightness(&frame, 0..300) > 64, "{frames:?}");
+    assert!(brightness(&frame, 400..800) < 8, "{frames:?}");
+}
+
+// spec(Run): Once recording has started, ending the run, including with `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last completed frame.
+#[test]
+fn a_signal_that_ends_ap_run_leaves_the_frames_it_recorded() {
+    let scratch = scratch("record-signal");
+    build_with_client(&scratch, "signalled");
+    let path = scratch.root.join("signalled.webm");
+    let mut command = scratch.command(&["run", "signalled", "--record=signalled.webm", "-p", "go"]);
+    command.current_dir(&scratch.root);
+    let (mut run, name, _) = scratch.start(command);
+    let _client = show_client(&scratch, &name, 300);
+    recorded_until(&path, |frame| brightness(frame, 0..300) > 64);
+    // `timeout` passes the signal on to `ap run`, which takes none of its
+    // own in a headless run.
+    let killed = Command::new("kill")
+        .args(["-TERM", &run.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    run.0.wait().unwrap();
+    let frames = recorded_frames(&path, false);
+    assert_eq!(frames[0], (0, true), "{frames:?}");
+    let frame = last_recorded_frame(&path, false);
+    assert!(brightness(&frame, 0..300) > 64, "{frames:?}");
+}
+
+// spec(Run): `--record=<path>` works on headless and interactive runs, with or without `--gui`, and needs no Wayland session on your host.
+#[test]
+fn an_interactive_run_with_a_window_records_its_desktop() {
+    let scratch = scratch("record-gui");
+    scratch.build("watched", AGENTFILE);
+    let display = Headless::serve(Socket::bind(&scratch.runtime.join("wayland-0")).unwrap());
+    // Interactive, in a terminal of its own, with a window.
+    let size = Size {
+        rows: 24,
+        columns: 80,
+    };
+    let (_controller, terminal) = open_terminal(size).unwrap();
+    let mut command = Command::new(guest_binary::ap());
+    command
+        .args(["run", "watched", "--gui", "--record=watched.webm"])
+        .current_dir(&scratch.root)
+        .env_clear()
+        .env("HOME", &scratch.home)
+        .env("XDG_RUNTIME_DIR", &scratch.runtime)
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal.try_clone().unwrap());
+    // SAFETY: `take_terminal` only makes system calls.
+    unsafe { command.pre_exec(take_terminal) };
+    let mut run = Started(command.spawn().unwrap());
+    drop(command);
+
+    // Opening the window starts the desktop, and the recording.
+    wait_for_windows(&display, 1);
+    let path = scratch.root.join("watched.webm");
+    recording(&path);
+    let name = only_run(&scratch);
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    run.0.wait().unwrap();
+    let frames = recorded_frames(&path, true);
+    assert_eq!(frames[0], (0, true), "{frames:?}");
+    display.stop().unwrap();
+}
+
+/// The name of the one active run, as `ap ps` lists it.
+fn only_run(scratch: &Scratch) -> String {
+    let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+    let rows: Vec<&str> = ps.lines().skip(1).collect();
+    assert_eq!(rows.len(), 1, "{ps}");
+    rows[0].split_whitespace().next().unwrap().to_owned()
+}
+
+/// Waits until the recording at `path` holds its first frame, and returns
+/// when it did.
+fn recording(path: &Path) -> Instant {
+    grown(path, 0);
+    Instant::now()
+}
+
+/// Waits until the file at `path` holds more than `than` bytes.
+fn grown(path: &Path, than: u64) {
+    let deadline = Instant::now() + WAIT;
+    while fs::metadata(path).map_or(0, |file| file.len()) <= than {
+        assert!(Instant::now() < deadline, "{} didn't grow", path.display());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until the last frame recorded at `path` so far passes `check`.
+/// `ffmpeg` decodes the file as it grows, as it would a live stream.
+fn recorded_until(path: &Path, check: impl Fn(&[u8]) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !decoded(path).0.is_some_and(|frame| check(&frame)) {
+        assert!(
+            Instant::now() < deadline,
+            "{} never showed it",
+            path.display()
+        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Each video frame of the WebM file at `path`, as `ffprobe` reads it: its
+/// time in milliseconds, and whether it is a keyframe. A `whole` file is
+/// read with nothing to say, and one a signal cut short may be read with
+/// what it says about its end.
+fn recorded_frames(path: &Path, whole: bool) -> Vec<(u64, bool)> {
+    let probed = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "packet=pts,flags", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .expect("ffprobe, which reads the recording");
+    let stderr = String::from_utf8_lossy(&probed.stderr);
+    assert!(probed.status.success(), "{stderr}");
+    assert!(!whole || stderr.is_empty(), "{stderr}");
+    let stdout = String::from_utf8(probed.stdout).unwrap();
+    let frames: Vec<(u64, bool)> = (stdout.lines())
+        .map(|line| {
+            let (pts, flags) = line.split_once(',').unwrap();
+            (pts.parse().unwrap(), flags.starts_with('K'))
+        })
+        .collect();
+    assert!(!frames.is_empty(), "{stderr}");
+    frames
+}
+
+/// The last frame of the WebM file at `path`, as `ffmpeg` decodes it, in
+/// RGB, read as [`recorded_frames`] reads it.
+fn last_recorded_frame(path: &Path, whole: bool) -> Vec<u8> {
+    let (frame, said) = decoded(path);
+    assert!(!whole || said.is_empty(), "{said}");
+    frame.unwrap_or_else(|| panic!("no frame: {said}"))
+}
+
+/// The last frame that `ffmpeg` decodes of the WebM file at `path`, in RGB,
+/// if it decodes one, and what it said.
+fn decoded(path: &Path) -> (Option<Vec<u8>>, String) {
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+        .args(["-pix_fmt", "rgb24", "-"])
+        .output()
+        .expect("ffmpeg, which decodes the recording");
+    let said = String::from_utf8_lossy(&decoded.stderr).into_owned();
+    let frame = 1280 * 800 * 3;
+    let last = (decoded.status.success() && decoded.stdout.len() >= frame)
+        .then(|| decoded.stdout[decoded.stdout.len() - frame..].to_vec());
+    (last, said)
+}
+
+/// The mean of each channel of each pixel in `rows` of `frame`, a screen in
+/// RGB.
+fn brightness(frame: &[u8], rows: Range<usize>) -> u64 {
+    let row = 1280 * 3;
+    let part = &frame[rows.start * row..rows.end * row];
+    part.iter().map(|&value| u64::from(value)).sum::<u64>() / part.len() as u64
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.

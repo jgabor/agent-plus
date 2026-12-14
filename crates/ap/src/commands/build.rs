@@ -1840,7 +1840,8 @@ fn plan(
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
             // Claude Code shows a plugin's server as `plugin:<plugin>:<name>`,
-            // and Codex by its name alone, as it shows `ap`'s own.
+            // Antigravity as `<plugin>_<name>`, and Codex by its name alone,
+            // as it shows `ap`'s own.
             let own = (one.servers.iter()).any(|server| server.name == guest::mcp::NAME);
             if harness == Harness::Codex && own {
                 errors.push(fail(
@@ -1857,8 +1858,14 @@ fn plan(
             let commands =
                 (one.commands.iter()).map(|command| (Space::Skill, &command.name, "a command"));
             let agents = (one.agents.iter()).map(|agent| (Space::Agent, &agent.name, "a subagent"));
-            let servers =
-                (one.servers.iter()).map(|server| (Space::Server, &server.name, "an MCP server"));
+            // Antigravity shows a plugin's server as `<plugin>_<name>`.
+            let shown: Vec<String> = (one.servers.iter())
+                .map(|server| match harness {
+                    Harness::Antigravity => format!("{}_{}", one.name, server.name),
+                    _ => server.name.clone(),
+                })
+                .collect();
+            let servers = (shown.iter()).map(|name| (Space::Server, name, "an MCP server"));
             for (space, name, what) in skills.chain(commands).chain(agents).chain(servers) {
                 names.push((space, name.clone(), line, what));
             }

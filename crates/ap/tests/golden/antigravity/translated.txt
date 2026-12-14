@@ -1,0 +1,66 @@
+d 755 0:0 /
+d 755 0:0 /home
+d 755 1000:1000 /home/agent
+d 755 1000:1000 /home/agent/.gemini
+d 755 1000:1000 /home/agent/.gemini/config
+d 755 1000:1000 /home/agent/.gemini/config/plugins
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools/.antigravity-plugin
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/.antigravity-plugin/plugin.json
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools/.claude-plugin
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/.claude-plugin/plugin.json
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/.mcp.json
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools/commands
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/commands/hello.md
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools/hooks
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/hooks.json
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/hooks/hooks.json
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/mcp_config.json
+f 755 1000:1000 /home/agent/.gemini/config/plugins/tools/server.sh
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools/skills
+d 755 1000:1000 /home/agent/.gemini/config/plugins/tools/skills/lint
+f 644 1000:1000 /home/agent/.gemini/config/plugins/tools/skills/lint/SKILL.md
+=== /home/agent/.gemini/config/plugins/tools/.antigravity-plugin/plugin.json
+{
+  "name": "tools"
+}
+=== /home/agent/.gemini/config/plugins/tools/.claude-plugin/plugin.json
+{"name": "tools"}
+=== /home/agent/.gemini/config/plugins/tools/.mcp.json
+{"mcpServers": {"notes": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"}}}
+=== /home/agent/.gemini/config/plugins/tools/commands/hello.md
+---
+description: Says hello.
+---
+
+Say hello.
+=== /home/agent/.gemini/config/plugins/tools/hooks.json
+{
+  "tools": {
+    "Stop": [{"type": "command", "command": "./stop.sh"}]
+  }
+}
+=== /home/agent/.gemini/config/plugins/tools/hooks/hooks.json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}], "Notification": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+=== /home/agent/.gemini/config/plugins/tools/mcp_config.json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "/home/agent/.gemini/config/plugins/tools/server.sh"
+    }
+  }
+}
+=== /home/agent/.gemini/config/plugins/tools/server.sh
+#!/bin/sh
+exec cat
+=== /home/agent/.gemini/config/plugins/tools/skills/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
+=== warning
+Antigravity has no commands, so `ap` leaves out the plugin `tools`'s command `hello`
+=== warning
+Antigravity never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks on it

@@ -14,6 +14,9 @@
 //!   `codex-rs/codex-mcp/src/plugin_config.rs` and
 //!   `codex-rs/config/src/mcp_types.rs` in openai/codex, at commit
 //!   ae78265f08244e7543e783f217a8b07102653208.
+//! - An Antigravity plugin's `mcp_config.json`, as Antigravity 1.5.30's
+//!   `agy plugin validate` reads it: `command` for a stdio server, and
+//!   `serverUrl` or `url` for a Streamable HTTP one.
 //!
 //! A value is kept as written, so `${VAR}` is left for the harness to expand
 //! in the guest. Every byte comes from a stranger, so the reader takes no
@@ -47,6 +50,8 @@ pub enum Format {
     /// Codex's `.mcp.json`, for a plugin read from
     /// `.codex-plugin/plugin.json`.
     Codex,
+    /// An Antigravity plugin's `mcp_config.json`.
+    Antigravity,
 }
 
 impl Format {
@@ -55,12 +60,13 @@ impl Format {
         match self {
             Format::ClaudeCode | Format::Codex => ".mcp.json",
             Format::AgentPlugins => "mcp.json",
+            Format::Antigravity => "mcp_config.json",
         }
     }
 
     fn other(self) -> Format {
         match self {
-            Format::ClaudeCode | Format::Codex => Format::AgentPlugins,
+            Format::ClaudeCode | Format::Codex | Format::Antigravity => Format::AgentPlugins,
             Format::AgentPlugins => Format::ClaudeCode,
         }
     }
@@ -232,6 +238,7 @@ impl fmt::Display for Problem {
                         "Codex reads a server with a `command` as `stdio`, and one with a `url` as \
                          `http`"
                     }
+                    Format::Antigravity => "Antigravity reads no `type`",
                 };
                 write!(f, "`type` is `{kind}`, but {known}")
             }
@@ -294,6 +301,7 @@ pub fn find<'a, R: io::Read>(
     let has = |format: &Format| match format {
         Format::ClaudeCode | Format::Codex => claude,
         Format::AgentPlugins => plugins,
+        Format::Antigravity => false,
     };
     let format = [prefer, prefer.other()]
         .into_iter()
@@ -327,7 +335,7 @@ pub(crate) fn read_inline(
 ) -> Result<Vec<Server>, Error> {
     let servers = match format {
         Format::Codex => servers_in(servers).map_err(|problem| invalid(path, (None, problem)))?,
-        Format::ClaudeCode | Format::AgentPlugins => servers,
+        Format::ClaudeCode | Format::AgentPlugins | Format::Antigravity => servers,
     };
     entries(format, servers).map_err(|failure| invalid(path, failure))
 }
@@ -353,6 +361,7 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     }
     let servers = match format {
         Format::ClaudeCode | Format::Codex => servers_in(top).map_err(file)?,
+        Format::Antigravity => servers_of(top).map_err(file)?,
         Format::AgentPlugins => {
             // The `$schema` says which rules the rest is read by.
             match value.get("$schema") {
@@ -396,6 +405,7 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
                 Format::ClaudeCode => claude_code(entry),
                 Format::AgentPlugins => agent_plugins(entry),
                 Format::Codex => codex(entry),
+                Format::Antigravity => antigravity(entry),
             };
             Ok(Server {
                 name: name.clone(),
@@ -544,6 +554,24 @@ fn codex(entry: &Value) -> Result<Transport, Problem> {
         None => None,
     };
     stdio(entry, cwd)
+}
+
+/// An Antigravity server, which has no `type`: one with a `command` is
+/// stdio, and one with a `serverUrl` or `url` is Streamable HTTP. A key the
+/// model has no place for, such as `timeoutSeconds` or `disabled`, is
+/// skipped.
+fn antigravity(entry: &Value) -> Result<Transport, Problem> {
+    entry.as_object().ok_or(Problem::NotObject)?;
+    if entry.get("command").is_some() {
+        let cwd = text(entry, "cwd")?;
+        return stdio(entry, cwd);
+    }
+    let url = match (text(entry, "serverUrl")?, text(entry, "url")?) {
+        (Some(url), _) | (None, Some(url)) => url,
+        (None, None) => return Err(Problem::Missing("command")),
+    };
+    let headers = table(entry, "headers")?;
+    Ok(Transport::Http { url, headers })
 }
 
 /// The keys that Codex refuses in a stdio server.

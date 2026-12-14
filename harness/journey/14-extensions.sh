@@ -7,8 +7,16 @@ set -eu
 # Then it starts each harness with no credentials, as step 8 does, and reads
 # what the harness lists before sign-in. Each harness is built at the version
 # that `crates/t2/harnesses.lock` pins, which step 8 downloaded already.
+# Step 20 sources it with EXTENSIONS_HELPERS_ONLY=1 for its fixtures and
+# helpers.
 
 pins="$(dirname "$0")/../../crates/t2/harnesses.lock"
+
+# The lines of each agent's Agentfile between `OS` and its sources, and the
+# grants that they ask for besides `AGENT`, `NETWORK -`, and `POLICY -`, each
+# ending in a line break. A step that sources this one may set its own.
+agent_lines=${agent_lines-NETWORK -}
+agent_grants=${agent_grants-}
 
 # Writes the skill `$2` into the directory `$1`.
 skill() {
@@ -75,11 +83,11 @@ EOF
 
 # Builds the agent `$1`, for the harness `$1` at its pinned version, with
 # the pin as its lockfile, so a download that step 8 cached needs no
-# network. The plugin is written for the harness `$2`. A first build that
-# warns fails the step unless its warning has `$3`, and a first build that
-# doesn't warn fails it when `$3` is given. With `$3`, `ap build --strict`
-# has to fail first, name it, and store no agent. A second build has to be
-# a hit.
+# network, and with `agent_lines`. The plugin is written for the harness
+# `$2`. A first build that warns fails the step unless its warning has `$3`,
+# and a first build that doesn't warn fails it when `$3` is given. With
+# `$3`, `ap build --strict` has to fail first, name it, and store no agent.
+# A second build has to be a hit.
 build() {
   sources "$1" "$2"
   if ! grep "^HARNESS $1 " "$pins" >"$1/Agentfile.lock"; then
@@ -87,9 +95,9 @@ build() {
     exit 1
   fi
   version=$(cut -d' ' -f3 "$1/Agentfile.lock")
-  printf 'AGENT %s\nNETWORK -\nPOLICY -\n' "$1" >"$1.grants"
-  printf 'AGENT %s:%s\nOS minimal\nNETWORK -\nPLUGIN ./plugin\nSKILL ./skills/tidy-notes\nMCP ./mcp\n' \
-    "$1" "$version" >"$1/Agentfile"
+  printf 'AGENT %s\n%sNETWORK -\nPOLICY -\n' "$1" "$agent_grants" >"$1.grants"
+  printf 'AGENT %s:%s\nOS minimal\n%s\nPLUGIN ./plugin\nSKILL ./skills/tidy-notes\nMCP ./mcp\n' \
+    "$1" "$version" "$agent_lines" >"$1/Agentfile"
   if [ $# -gt 2 ]; then
     if ap build --strict --approve="$1.grants" "$1" </dev/null >/dev/null \
       2>"$1.strict"; then
@@ -186,6 +194,11 @@ says() {
     exit 1
   fi
 }
+
+# When sourced by another step, stop after defining the helpers.
+if [ "${EXTENSIONS_HELPERS_ONLY-}" = 1 ]; then
+  return 0
+fi
 
 # Claude Code gets a plugin written for Codex, which has no commands, so
 # nothing is left out, and the build doesn't warn.

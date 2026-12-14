@@ -2,13 +2,14 @@
 //! harness's own format, from SPEC.md's `PLUGIN` section: Claude Code's
 //! `.claude-plugin/plugin.json`, or Codex's root `plugin.json` in the Agent
 //! Plugins 1.0 format, or Codex's `.codex-plugin/plugin.json` for a plugin
-//! with a hook Codex fires, because Codex loads hooks only from that one.
-//! Codex 0.171.0 does so, as `load_plugin_hooks` and its caller in
-//! `codex-rs/core-plugins/src/loader.rs` say at tag `rust-v0.171.0`. The
-//! plugin's files stay where they are, so a script that a server or a hook
-//! runs is still there, and the adapter takes out each place the harness
-//! would read a component from that the neutral model didn't read, and puts
-//! the model's components there instead.
+//! with a hook Codex fires, because Codex loads hooks only from that one, as
+//! `load_plugin_hooks` and its caller in `codex-rs/core-plugins/src/loader.rs`
+//! say at tag `rust-v0.171.0`, or Antigravity's
+//! `.antigravity-plugin/plugin.json`. The plugin's files stay where they
+//! are, so a script that a server or a hook runs is still there, and the
+//! adapter takes out each place the harness would read a component from
+//! that the neutral model didn't read, and puts the model's components
+//! there instead.
 //!
 //! A component the harness has no equivalent for is a warning that names
 //! it.
@@ -18,7 +19,7 @@ use extensions::json::{Layout, Value};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Format, LeftOut, Part, Plugin};
 
-use super::{claude, codex, reserved};
+use super::{antigravity, claude, codex, reserved};
 
 /// The places Claude Code reads a plugin's components from by default,
 /// relative to the plugin, as
@@ -69,6 +70,26 @@ const CODEX_PLUGIN_LOCATIONS: [&str; 7] = [
     ".app.json",
     "plugin.json",
 ];
+
+/// The places Antigravity 1.5.30 reads a plugin's components from, besides
+/// its manifest, as the `plugin` guide it carries lists them.
+const ANTIGRAVITY_LOCATIONS: [&str; 5] =
+    ["skills", "agents", "hooks.json", "mcp_config.json", "rules"];
+
+/// The events Antigravity 1.5.30 fires a hook on, as the hooks guide it
+/// carries lists them, and the only type of handler it runs, the only one
+/// `agy plugin import claude` converts. It says it doesn't support `prompt`
+/// handlers yet, and loads no hooks from a file with an `http` or `agent`
+/// one.
+const ANTIGRAVITY_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "PreInvocation",
+    "PostInvocation",
+    "Stop",
+    "PreToolUse",
+    "PostToolUse",
+];
+const ANTIGRAVITY_HANDLERS: [&str; 1] = ["command"];
 
 /// The events Codex fires a hook on, as `HookEventsToml` in
 /// `codex-rs/protocol/src/hooks.rs` lists them at tags `rust-v0.171.0` and
@@ -147,7 +168,9 @@ const AGENT_PLUGINS_VARIABLES: [&str; 2] = ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"];
 pub fn own(harness: Harness, format: Format) -> bool {
     matches!(
         (harness, format),
-        (Harness::Claude, Format::ClaudeCode) | (Harness::Codex, Format::AgentPlugins)
+        (Harness::Claude, Format::ClaudeCode)
+            | (Harness::Codex, Format::AgentPlugins)
+            | (Harness::Antigravity, Format::Antigravity)
     )
 }
 
@@ -159,7 +182,7 @@ pub fn own_places(harness: Harness) -> impl Iterator<Item = (&'static str, usize
     let places: &[&str] = match harness {
         Harness::Claude => &CLAUDE_LOCATIONS,
         Harness::Codex => &CODEX_LOCATIONS,
-        Harness::Antigravity => &[],
+        Harness::Antigravity => &ANTIGRAVITY_LOCATIONS,
     };
     (places.iter()).map(|&place| (place, if place == "skills" { 1 } else { usize::MAX }))
 }
@@ -177,9 +200,9 @@ pub fn own_warnings(harness: Harness, plugin: &Plugin) -> Vec<String> {
 /// plugin in `harness`'s own format.
 #[derive(Debug, Default, PartialEq)]
 pub struct Rendering {
-    /// The directories to copy, each from where it is in the plugin as
-    /// written to where it goes, both relative to the plugin. They are
-    /// copied before anything is taken out.
+    /// The directories and files to copy, each from where it is in the
+    /// plugin as written to where it goes, both relative to the plugin. They
+    /// are copied before anything is taken out.
     pub copied: Vec<(String, String)>,
     /// What to take out, relative to the plugin, each a file or a folder.
     pub removed: Vec<&'static str>,
@@ -205,11 +228,12 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         (rendering.warnings).push(left_out_warning(harness, name, left_out));
     }
     // The hooks on each event the harness fires, and a warning for each
-    // other event, and for Codex, for each type of handler it doesn't have.
-    let fired: &[&str] = match harness {
-        Harness::Claude => &CLAUDE_EVENTS,
-        Harness::Codex => &CODEX_EVENTS,
-        Harness::Antigravity => &[],
+    // other event, and for Codex and Antigravity, for each type of handler
+    // it doesn't have.
+    let (fired, known): (&[&str], &[&str]) = match harness {
+        Harness::Claude => (&CLAUDE_EVENTS, &[]),
+        Harness::Codex => (&CODEX_EVENTS, &CODEX_HANDLERS),
+        Harness::Antigravity => (&ANTIGRAVITY_EVENTS, &ANTIGRAVITY_HANDLERS),
     };
     let mut hook_warnings = Vec::new();
     let mut warn = |warning: String| {
@@ -227,8 +251,33 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             continue;
         }
         let mut group = hook.group.clone();
-        if harness == Harness::Codex {
-            let kinds = take_unknown(&mut group);
+        if harness == Harness::Antigravity {
+            if event == "SessionStart"
+                && let Some(matcher) = group.get("matcher").filter(|it| !at_startup(it))
+            {
+                let matcher = match matcher {
+                    Value::String(matcher) => matcher.clone(),
+                    other => extensions::json::text(other, Layout::Compact),
+                };
+                warn(format!(
+                    "{shown} runs `SessionStart` hooks only when a conversation starts, so `ap` \
+                     leaves out the plugin `{name}`'s `SessionStart` hooks for `{matcher}`"
+                ));
+                continue;
+            }
+            for handler in handlers(&mut group).into_iter().flatten() {
+                let Value::Object(fields) = handler else {
+                    continue;
+                };
+                for (key, value) in fields {
+                    if let ("command", Value::String(command)) = (key.as_str(), value) {
+                        *command = antigravity_command(command);
+                    }
+                }
+            }
+        }
+        if !known.is_empty() {
+            let kinds = take_unknown(&mut group, known);
             for kind in &kinds {
                 warn(format!(
                     "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
@@ -236,7 +285,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 ));
             }
             // A group that this leaves with no handlers goes too, so that it
-            // isn't a hook on an event Codex fires.
+            // isn't a hook on an event the harness fires.
             let handlers = group.get("hooks").and_then(Value::as_array);
             if !kinds.is_empty() && handlers.is_some_and(<[Value]>::is_empty) {
                 continue;
@@ -274,7 +323,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             Harness::Claude => servers.push(for_claude(server, plugin.format)),
             Harness::Codex => match for_codex(server, places.as_ref()) {
                 Ok(server) => {
-                    if let Some(variable) = unexpanded(&server.transport, codex_plugin) {
+                    if let Some(variable) = unexpanded(&server.transport, harness, codex_plugin) {
                         rendering.warnings.push(format!(
                             "Codex expands no `{variable}` in a plugin's MCP server, so the \
                              plugin `{name}`'s MCP server `{}` gets it as it is",
@@ -285,11 +334,54 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
                 Err(why) => rendering.warnings.push(left_out(why)),
             },
-            Harness::Antigravity => {}
+            Harness::Antigravity => match for_antigravity(server, plugin.format, name) {
+                Ok(server) => {
+                    if let Some(variable) = unexpanded(&server.transport, harness, false) {
+                        rendering.warnings.push(format!(
+                            "Antigravity expands no `{variable}` where the plugin `{name}`'s MCP \
+                             server `{}` has it, so the server gets it as it is",
+                            server.name
+                        ));
+                    }
+                    servers.push(server);
+                }
+                Err(why) => rendering.warnings.push(left_out(why)),
+            },
         }
+    }
+    if harness != Harness::Claude {
+        for command in &plugin.commands {
+            rendering.warnings.push(format!(
+                "{shown} has no commands, so `ap` leaves out the plugin `{name}`'s command `{}`",
+                command.name
+            ));
+        }
+    }
+    // Each subagent goes directly in `agents/`, which Claude Code reads, and
+    // the only folder Antigravity reads subagents from.
+    let mut files = Vec::new();
+    for agent in plugin.agents.iter().filter(|_| harness != Harness::Codex) {
+        let file = agent.file.rsplit('/').next().unwrap_or(&agent.file);
+        if files.contains(&file) {
+            rendering.warnings.push(format!(
+                "{shown} reads subagents only from the files directly in `agents/`, and the \
+                 plugin `{name}` has two named `{file}`, so `ap` leaves out its subagent `{}`",
+                agent.name
+            ));
+            continue;
+        }
+        files.push(file);
+        (rendering.copied).push((agent.file.clone(), format!("agents/{file}")));
     }
     match harness {
         Harness::Claude => {
+            if !plugin::claude_name(name) {
+                return Err(format!(
+                    "the plugin `{name}` has a name that `.claude-plugin/plugin.json` can't have, \
+                     which Claude Code needs: one with no whitespace, `@`, `:`, `/`, `\\`, \
+                     control character, or character that changes the direction of text"
+                ));
+            }
             rendering.removed = CLAUDE_LOCATIONS.to_vec();
             rendering.written.push(claude::manifest(name));
             if !servers.is_empty() {
@@ -302,13 +394,6 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                     "the plugin `{name}` has a name that a root `plugin.json` can't have, which \
                      Codex needs: 1 to 64 of `a-z`, `0-9`, `-`, and `.`, starting and ending with \
                      a letter or digit, with no `--` or `..`"
-                ));
-            }
-            for command in &plugin.commands {
-                rendering.warnings.push(format!(
-                    "{shown} has no commands, so `ap` leaves out the plugin `{name}`'s command \
-                     `{}`",
-                    command.name
                 ));
             }
             for agent in &plugin.agents {
@@ -339,34 +424,109 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
             }
         }
-        Harness::Antigravity => {}
+        Harness::Antigravity => {
+            if !plugin::antigravity_name(name) {
+                return Err(format!(
+                    "the plugin `{name}` has a name that can't be the name of a folder, which \
+                     Antigravity keeps each plugin in"
+                ));
+            }
+            rendering.removed = ANTIGRAVITY_LOCATIONS.to_vec();
+            let version = (plugin.version.as_deref())
+                .map(|version| format!(",\n  \"version\": {}", json(version)))
+                .unwrap_or_default();
+            let manifest = format!("{{\n  \"name\": {}{version}\n}}\n", json(name));
+            (rendering.written).push((plugin::ANTIGRAVITY, manifest.into_bytes()));
+            if !servers.is_empty() {
+                (rendering.written).push(("mcp_config.json", antigravity::mcp(&servers)));
+            }
+            if !events.is_empty() {
+                (rendering.written).push(("hooks.json", antigravity_hooks(name, &events)));
+            }
+        }
     }
-    if !events.is_empty() {
+    if !events.is_empty() && harness != Harness::Antigravity {
         rendering.written.push(("hooks/hooks.json", hooks(&events)));
     }
     rendering.warnings.extend(hook_warnings);
     Ok(rendering)
 }
 
-/// Takes out of `group` each handler whose `type` Codex doesn't have, and
-/// gives each such type, in order. The rest of the group stays as written.
-fn take_unknown(group: &mut Value) -> Vec<String> {
+/// Whether a `SessionStart` group with `matcher` runs when a conversation
+/// starts, the only time Antigravity 1.5.30 runs one: with an empty matcher,
+/// `*`, or one that names `startup` among its `|`-separated names. Its own
+/// import of a Claude Code plugin keeps those too, and a regex that matches
+/// `startup`, such as `start.*`, which `ap` has no engine for.
+fn at_startup(matcher: &Value) -> bool {
+    match matcher {
+        Value::Null => true,
+        Value::String(matcher) => {
+            matches!(matcher.as_str(), "" | "*") || matcher.split('|').any(|it| it == "startup")
+        }
+        _ => false,
+    }
+}
+
+/// `command`, from a hook of a plugin written for another harness, as
+/// Antigravity runs it, in a shell in the plugin's folder: Claude Code's
+/// variable for the plugin's directory, braced or not, as `.`, as
+/// `agy plugin import claude` writes it, and the one for its data directory
+/// as `PLUGIN_DATA`, which Antigravity sets. Antigravity 1.5.30 sets
+/// `PLUGIN_ROOT` too, but its validator warns that older versions don't.
+fn antigravity_command(command: &str) -> String {
+    const NAMES: [(&str, &str); 2] = [
+        ("CLAUDE_PLUGIN_ROOT", "."),
+        ("CLAUDE_PLUGIN_DATA", "${PLUGIN_DATA}"),
+    ];
+    let mut out = String::new();
+    let mut rest = command;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let found = NAMES.iter().find_map(|&(name, to)| {
+            let braced = (rest.strip_prefix('{'))
+                .and_then(|it| it.strip_prefix(name))
+                .and_then(|it| it.strip_prefix('}'));
+            let bare = (rest.strip_prefix(name))
+                .filter(|it| !it.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            braced.or(bare).map(|after| (to, after))
+        });
+        match found {
+            Some((to, after)) => {
+                out.push_str(to);
+                rest = after;
+            }
+            None => out.push('$'),
+        }
+    }
+    out + rest
+}
+
+/// Takes out of `group` each handler whose `type` isn't one of `known`,
+/// and gives each such type, in order. The rest of the group stays as
+/// written.
+fn take_unknown(group: &mut Value, known: &[&str]) -> Vec<String> {
     let mut kinds = Vec::new();
-    let Value::Object(members) = group else {
-        return kinds;
-    };
-    for (key, value) in members {
-        let (true, Value::Array(handlers)) = (key == "hooks", value) else {
-            continue;
-        };
+    if let Some(handlers) = handlers(group) {
         handlers.retain(|handler| {
             let kind = handler.get("type").and_then(Value::as_str);
-            let unknown = kind.filter(|kind| !CODEX_HANDLERS.contains(kind));
+            let unknown = kind.filter(|kind| !known.contains(kind));
             kinds.extend(unknown.map(str::to_string));
             unknown.is_none()
         });
     }
     kinds
+}
+
+/// The handlers in a group of hooks, under its `hooks`, if they are a list.
+fn handlers(group: &mut Value) -> Option<&mut Vec<Value>> {
+    let Value::Object(members) = group else {
+        return None;
+    };
+    (members.iter_mut()).find_map(|(key, value)| match (key.as_str(), value) {
+        ("hooks", Value::Array(handlers)) => Some(handlers),
+        _ => None,
+    })
 }
 
 /// The warning for a part of plugin `name` that the neutral model left out.
@@ -383,6 +543,7 @@ fn left_out_warning(harness: Harness, name: &str, left_out: &LeftOut) -> String 
         Part::Hooks => "hooks",
         Part::Apps => "apps",
         Part::OnboardingSkill => "onboarding skill",
+        Part::Rules => "rules",
     };
     let at = match left_out.key {
         Some(key) => format!("`{key}` in `{}`", left_out.file),
@@ -409,14 +570,7 @@ fn for_claude(server: &Server, format: Format) -> Server {
         if let Some(path) = in_plugin(command) {
             *command = join(CLAUDE_VARIABLES[0], &path);
         }
-        *cwd = match (cwd.take(), format) {
-            (None, Format::AgentPlugins) => Some(CLAUDE_VARIABLES[0].to_string()),
-            (None, _) => None,
-            (Some(cwd), _) => Some(match cwd.strip_prefix("./") {
-                Some(path) => join(CLAUDE_VARIABLES[0], path.trim_end_matches('/')),
-                None => cwd,
-            }),
-        };
+        *cwd = plugin_cwd(cwd.take(), format, CLAUDE_VARIABLES[0]);
     }
     Server {
         name: server.name.clone(),
@@ -444,12 +598,7 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
         &AGENT_PLUGINS_VARIABLES,
     );
     if let Transport::Stdio { command, .. } = &mut transport {
-        let root = format!("{}/", AGENT_PLUGINS_VARIABLES[0]);
-        let path = match command.strip_prefix(&root) {
-            Some(path) => Some(path.to_string()),
-            None => in_plugin(command),
-        };
-        let started = match path {
+        let started = match plugin_path(command) {
             Some(path) => format!("./{path}"),
             None => command.clone(),
         };
@@ -474,6 +623,64 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
         name: server.name.clone(),
         transport,
     })
+}
+
+/// `server`, read from a plugin in `format`, as the `mcp_config.json` of an
+/// Antigravity plugin named `name` has it, or why Antigravity can't start
+/// it. Antigravity 1.5.30 expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` only
+/// in a stdio server's `args`, `env`, and `cwd`, so a command that names a
+/// file in the plugin gets its path in the guest. An Agent Plugins server
+/// with no `cwd` starts in the plugin, as Codex starts it, and an Agent
+/// Plugins or Codex server's `./` `cwd` is in the plugin, as Codex reads it.
+fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server, String> {
+    if let Some(missing) = antigravity::missing_transport(&server.transport) {
+        return Err(format!("Antigravity has no `{missing}` transport"));
+    }
+    let mut transport = renamed(
+        &server.transport,
+        &CLAUDE_VARIABLES,
+        &AGENT_PLUGINS_VARIABLES,
+    );
+    if let Transport::Stdio { command, cwd, .. } = &mut transport {
+        if let Some(path) = plugin_path(command) {
+            let dir = antigravity::plugin_dir(name);
+            *command = format!("{}/{dir}/{path}", antigravity::PLUGINS);
+        }
+        *cwd = match format {
+            Format::ClaudeCode => cwd.take(),
+            _ => plugin_cwd(cwd.take(), format, AGENT_PLUGINS_VARIABLES[0]),
+        };
+    }
+    Ok(Server {
+        name: server.name.clone(),
+        transport,
+    })
+}
+
+/// The path in the plugin that a stdio server's `command` names after
+/// `${PLUGIN_ROOT}/`, or as [`in_plugin`] finds it.
+fn plugin_path(command: &str) -> Option<String> {
+    let root = format!("{}/", AGENT_PLUGINS_VARIABLES[0]);
+    match command.strip_prefix(&root) {
+        Some(path) => {
+            (extensions::mcp::inside(path).is_some_and(|depth| depth > 0)).then(|| path.to_string())
+        }
+        None => in_plugin(command),
+    }
+}
+
+/// A stdio server's `cwd`, read from a plugin in `format`, below `root`,
+/// which names the plugin: a `./` path from the plugin, and the plugin
+/// itself for an Agent Plugins server with none.
+fn plugin_cwd(cwd: Option<String>, format: Format, root: &str) -> Option<String> {
+    match (cwd, format) {
+        (None, Format::AgentPlugins) => Some(root.to_string()),
+        (None, _) => None,
+        (Some(cwd), _) => Some(match cwd.strip_prefix("./") {
+            Some(path) => join(root, path.trim_end_matches('/')),
+            None => cwd,
+        }),
+    }
 }
 
 /// The path in the plugin that a stdio server's `command` names, without
@@ -547,33 +754,45 @@ fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport
     }
 }
 
-/// The first `${...}` in a server's values that Codex leaves as it is: any
-/// but the two it sets in `mcp.json`, and any at all in the `.mcp.json` of
-/// a plugin with `.codex-plugin/plugin.json`, as `parse_plugin_mcp_config`
-/// in `codex-rs/codex-mcp/src/plugin_config.rs` reads it at tag
-/// `rust-v0.171.0`.
-fn unexpanded(transport: &Transport, codex_plugin: bool) -> Option<String> {
-    let values: Vec<&str> = match transport {
+/// The first `${...}` in a server's values that `harness` leaves as it is.
+/// Codex leaves any but the two it sets in `mcp.json`, and any at all in the
+/// `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, as
+/// `parse_plugin_mcp_config` in `codex-rs/codex-mcp/src/plugin_config.rs`
+/// reads it at tag `rust-v0.171.0`. Antigravity leaves any but those two in
+/// a stdio server's `args`, `env`, and `cwd`, and any at all elsewhere.
+fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Option<String> {
+    let antigravity = harness == Harness::Antigravity;
+    // Each value, with whether the harness sets the plugin's variables in
+    // it.
+    let values: Vec<(&str, bool)> = match transport {
         Transport::Stdio {
-            command, args, env, ..
-        } => (std::iter::once(command.as_str()))
-            .chain(args.iter().map(String::as_str))
-            .chain(env.values().map(String::as_str))
-            .collect(),
+            command,
+            args,
+            env,
+            cwd,
+        } => {
+            let rest = (args.iter().chain(env.values()))
+                .chain(cwd.iter().filter(|_| antigravity))
+                .map(|value| (value.as_str(), !codex_plugin));
+            (std::iter::once((command.as_str(), !codex_plugin && !antigravity)))
+                .chain(rest)
+                .collect()
+        }
         Transport::Http { url, headers }
         | Transport::Sse { url, headers }
-        | Transport::WebSocket { url, headers } => (std::iter::once(url.as_str()))
-            .chain(headers.values().map(String::as_str))
+        | Transport::WebSocket { url, headers } => (std::iter::once(url))
+            .chain(headers.values())
+            .map(|value| (value.as_str(), !codex_plugin && !antigravity))
             .collect(),
     };
-    values.into_iter().find_map(|value| {
+    values.into_iter().find_map(|(value, set)| {
         let mut rest = value;
         while let Some(start) = rest.find("${") {
             let end = rest[start..]
                 .find('}')
                 .map_or(rest.len(), |end| start + end + 1);
             let variable = &rest[start..end];
-            if codex_plugin || !AGENT_PLUGINS_VARIABLES.contains(&variable) {
+            if !set || !AGENT_PLUGINS_VARIABLES.contains(&variable) {
                 return Some(variable.to_string());
             }
             rest = &rest[end..];
@@ -664,6 +883,32 @@ fn hooks(events: &[(&str, Vec<Value>)]) -> Vec<u8> {
         })
         .collect();
     format!("{{\n  \"hooks\": {{\n{}\n  }}\n}}\n", events.join(",\n")).into_bytes()
+}
+
+/// Antigravity's `hooks.json` for the plugin `name`, with `events`, each
+/// with its groups, in order: one hook named after the plugin. An event
+/// that takes no matcher gets the handlers of its groups in a flat list.
+fn antigravity_hooks(name: &str, events: &[(&str, Vec<Value>)]) -> Vec<u8> {
+    let text = |value: &Value| extensions::json::text(value, Layout::Spaced);
+    let events: Vec<String> = (events.iter())
+        .map(|(event, groups)| {
+            let items: Vec<String> = match plugin::ANTIGRAVITY_GROUPED.contains(event) {
+                true => groups.iter().map(text).collect(),
+                false => (groups.iter())
+                    .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+                    .flatten()
+                    .map(text)
+                    .collect(),
+            };
+            format!("    {}: [{}]", json(event), items.join(", "))
+        })
+        .collect();
+    format!(
+        "{{\n  {}: {{\n{}\n  }}\n}}\n",
+        json(name),
+        events.join(",\n")
+    )
+    .into_bytes()
 }
 
 fn json(text: &str) -> String {

@@ -1392,6 +1392,189 @@ fn antigravity_lists_installed_skills_and_mcp_servers_with_no_credentials() {
     );
 }
 
+/// What `agy plugin list --json` says of each plugin, by name: its
+/// version, skills, subagents, MCP servers, and hooks.
+fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<String>>> {
+    let list = json::parse(text).unwrap_or_else(|| panic!("{text}"));
+    let names = |plugin: &Value, key: &str| -> Vec<String> {
+        match plugin.get(key) {
+            Some(Value::Array(items)) => (items.iter())
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Some(Value::String(text)) => vec![text.clone()],
+            _ => Vec::new(),
+        }
+    };
+    (list.as_array().unwrap_or_default().iter())
+        .map(|plugin| {
+            let name = plugin.get("name").and_then(Value::as_str).unwrap();
+            let keys = ["version", "skills", "agents", "mcpServers", "hooks"];
+            (name.to_owned(), keys.map(|key| names(plugin, key)).to_vec())
+        })
+        .collect()
+}
+
+// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN): An Antigravity plugin's skills come from `skills/` and the folders that its manifest's `skills` names, its subagents from the Markdown files directly in `agents/`, its hooks from `hooks.json`, and its MCP servers from `mcp_config.json`.
+// spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
+#[test]
+fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
+    let scratch = Scratch::new("antigravity-plugins");
+    let pin = pin("antigravity");
+    let dir = scratch.root.join("plugged");
+    let write = |path: &Path, text: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let script = |path: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        write(path, "#!/bin/sh\nexec cat\n");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+
+    // A Claude Code plugin with one of each component.
+    let tools = dir.join("tools");
+    write(
+        &tools.join(".claude-plugin/plugin.json"),
+        r#"{"name": "tools", "version": "1.0.0"}"#,
+    );
+    write(
+        &tools.join("skills/tidy-plugin/SKILL.md"),
+        "---\nname: tidy-plugin\ndescription: Tidies the plugin.\n---\nTidy.\n",
+    );
+    write(
+        &tools.join("commands/hello.md"),
+        "---\ndescription: Says hello.\n---\nSay hello.\n",
+    );
+    write(
+        &tools.join("agents/helper.md"),
+        "---\nname: helper\ndescription: Helps.\n---\nHelp.\n",
+    );
+    write(
+        &tools.join("hooks/hooks.json"),
+        r#"{"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
+    );
+    write(
+        &tools.join(".mcp.json"),
+        r#"{"mcpServers": {"jot": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"}}}"#,
+    );
+    script(&tools.join("server.sh"));
+    script(&tools.join("stop.sh"));
+
+    // An Antigravity plugin, which goes in as it is.
+    let native = dir.join("native");
+    write(
+        &native.join(".antigravity-plugin/plugin.json"),
+        r#"{"name": "native", "version": "2.0.0"}"#,
+    );
+    write(
+        &native.join("skills/native-skill/SKILL.md"),
+        "---\nname: native-skill\ndescription: Is native.\n---\nNative.\n",
+    );
+    write(
+        &native.join("mcp_config.json"),
+        r#"{"mcpServers": {"memo": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"]}}}"#,
+    );
+    script(&native.join("server.sh"));
+
+    let agentfile = format!(
+        "AGENT antigravity:{}\nOS minimal\nAUTH key\nNETWORK -\nPLUGIN ./tools\nPLUGIN ./native\n",
+        pin.version
+    );
+    scratch.build("plugged", &agentfile, &pin.lock);
+    let mut command = scratch.run("plugged");
+    command.env("GEMINI_API_KEY", FAKE_KEY);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    let exec = |arguments: &[&str]| {
+        let mut all = vec!["exec", &name];
+        all.extend(arguments);
+        scratch.ap(&all)
+    };
+
+    // With no credentials, Antigravity lists each plugin's components.
+    let list = exec(&["agy", "plugin", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{list:?}");
+    let listed = plugins_listed(&String::from_utf8_lossy(&list.stdout));
+    let expect = |lists: [&[&str]; 5]| -> Vec<Vec<String>> {
+        (lists.iter())
+            .map(|list| list.iter().map(|name| name.to_string()).collect())
+            .collect()
+    };
+    assert_eq!(
+        listed["tools"],
+        expect([
+            &["1.0.0"],
+            &["tidy-plugin"],
+            &["helper"],
+            &["jot"],
+            &["tools"]
+        ]),
+        "{listed:?}"
+    );
+    assert_eq!(
+        listed["native"],
+        expect([&["2.0.0"], &["native-skill"], &[], &["memo"], &[]]),
+        "{listed:?}"
+    );
+    let skills = exec(&["agy", "-p", "/skills"]);
+    assert_eq!(skills.status.code(), Some(0), "{skills:?}");
+    let skills = String::from_utf8_lossy(&skills.stdout);
+    for skill in ["tools:tidy-plugin", "native:native-skill"] {
+        assert!(skills.contains(skill), "{skills}");
+    }
+
+    // Antigravity's strict validation finds nothing in what `ap` wrote. It
+    // finds the Claude Code files that the plugin keeps, which Antigravity
+    // never loads.
+    let plugins = ap::adapter::antigravity::PLUGINS;
+    for (plugin, kept) in [
+        ("tools", &[".mcp.json", "commands", "hooks/hooks.json"][..]),
+        ("native", &[]),
+    ] {
+        let at = format!("{plugins}/{plugin}");
+        let checked = exec(&["agy", "plugin", "validate", "--strict", "--json", &at]);
+        let text = String::from_utf8_lossy(&checked.stdout);
+        let report = json::parse(&text).unwrap_or_else(|| panic!("{checked:?}"));
+        let found: Vec<String> = (report.get("findings").and_then(Value::as_array))
+            .unwrap_or_default()
+            .iter()
+            .filter(|finding| finding.get("severity").and_then(Value::as_str) != Some("note"))
+            .filter_map(|finding| finding.get("file").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(found, kept, "{text}");
+        let clean = kept.is_empty();
+        assert_eq!(
+            checked.status.code(),
+            Some(if clean { 0 } else { 1 }),
+            "{text}"
+        );
+    }
+
+    // Antigravity's own import of the Claude Code plugin, as `ap` was given
+    // it, lists the same components, and its command as a skill, which
+    // `ap` leaves out with a warning.
+    let oracle = format!(
+        "set -e; o=/tmp/oracle; mkdir -p $o/home/.claude/plugins; cp -R {plugins}/tools $o/tools; \
+         rm -r $o/tools/.antigravity-plugin $o/tools/hooks.json $o/tools/mcp_config.json; \
+         printf '%s' '{{\"version\": 2, \"plugins\": {{\"tools@local\": [{{\"scope\": \"user\", \
+         \"installPath\": \"/tmp/oracle/tools\", \"version\": \"1.0.0\"}}]}}}}' \
+         > $o/home/.claude/plugins/installed_plugins.json; \
+         printf '%s' '{{\"enabledPlugins\": {{\"tools@local\": true}}}}' > $o/home/.claude/settings.json; \
+         HOME=$o/home agy plugin import claude > /dev/null; HOME=$o/home agy plugin list --json"
+    );
+    let imported = exec(&["sh", "-c", &oracle]);
+    assert_eq!(imported.status.code(), Some(0), "{imported:?}");
+    let imported = plugins_listed(&String::from_utf8_lossy(&imported.stdout));
+    let mut tools = imported["tools"].clone();
+    assert_eq!(tools[1], ["tidy-plugin", "tools-cmd-hello"], "{imported:?}");
+    tools[1].retain(|skill| skill != "tools-cmd-hello");
+    assert_eq!(tools, listed["tools"], "{imported:?}");
+}
+
 // spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 #[test]

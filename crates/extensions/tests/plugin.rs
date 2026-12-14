@@ -9,8 +9,8 @@ use std::io;
 use agentfile::Harness;
 use extensions::mcp::{self, MAX_FILE};
 use extensions::plugin::{
-    self, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, LeftOut, Origin, Part, Plugin, Problem,
-    ROOT,
+    self, ANTIGRAVITY, ANTIGRAVITY_SCHEMA, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, LeftOut,
+    Origin, Part, Plugin, Problem, ROOT,
 };
 use extensions::skill::{self, MAX_FRONT_MATTER};
 
@@ -18,6 +18,7 @@ const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json
 const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
 const BOTH: [Harness; 2] = [Harness::Claude, Harness::Codex];
+const ALL: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Antigravity];
 
 /// A source's files, by path.
 struct Source(BTreeMap<String, Vec<u8>>);
@@ -356,6 +357,67 @@ fn a_plugin_with_several_manifests_is_read_from_the_targets_first() {
     }
 }
 
+// spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.
+// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+#[test]
+fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
+    let antigravity_root = format!(r#"{{"$schema": "{ANTIGRAVITY_SCHEMA}", "name": "from-root"}}"#);
+    let all = Source::new(&[
+        (CLAUDE_CODE, &named("from-claude")),
+        (ROOT, &root("from-root")),
+        (CODEX, &named("from-codex")),
+        (ANTIGRAVITY, &named("from-antigravity")),
+    ]);
+    let read = |source: &Source, target| {
+        let plugin = source.plugin(target);
+        (plugin.name, plugin.format)
+    };
+    assert_eq!(read(&all, Harness::Claude).0, "from-claude");
+    assert_eq!(read(&all, Harness::Codex).0, "from-root");
+    assert_eq!(
+        read(&all, Harness::Antigravity),
+        ("from-antigravity".into(), Format::Antigravity)
+    );
+
+    // Agent Plugins comes before the others, and Antigravity's comes last
+    // for another harness.
+    let no_antigravity = Source::new(&[(ROOT, &root("from-root")), (CODEX, &named("from-codex"))]);
+    assert_eq!(read(&no_antigravity, Harness::Antigravity).0, "from-root");
+    let no_root = Source::new(&[
+        (CLAUDE_CODE, &named("from-claude")),
+        (CODEX, &named("from-codex")),
+    ]);
+    assert_eq!(read(&no_root, Harness::Antigravity).0, "from-claude");
+    let last = Source::new(&[
+        (CODEX, &named("from-codex")),
+        (ANTIGRAVITY, &named("from-antigravity")),
+    ]);
+    assert_eq!(read(&last, Harness::Claude).0, "from-codex");
+    let only = Source::new(&[(ANTIGRAVITY, &named("from-antigravity"))]);
+    for target in ALL {
+        assert_eq!(
+            read(&only, target),
+            ("from-antigravity".into(), Format::Antigravity)
+        );
+    }
+
+    // A root `plugin.json` with Antigravity's `$schema` is its manifest,
+    // read after `.antigravity-plugin/plugin.json`.
+    let root_only = Source::new(&[(ROOT, &antigravity_root)]);
+    for target in ALL {
+        assert_eq!(
+            read(&root_only, target),
+            ("from-root".into(), Format::Antigravity)
+        );
+    }
+    let both = Source::new(&[
+        (ROOT, &antigravity_root),
+        (ANTIGRAVITY, &named("from-antigravity")),
+    ]);
+    assert_eq!(read(&both, Harness::Antigravity).0, "from-antigravity");
+}
+
+// spec(PLUGIN): A root `plugin.json` with neither the Agent Plugins 1.0 `$schema` nor Antigravity's, in a plugin with no other manifest, is an error that names the `$schema` it has, if any.
 #[test]
 fn a_root_plugin_json_with_no_agent_plugins_schema_and_no_other_manifest_is_an_error() {
     let other = r#"{"$schema": "https://example.com/plugin.json", "name": "p"}"#;
@@ -373,12 +435,209 @@ fn a_root_plugin_json_with_no_agent_plugins_schema_and_no_other_manifest_is_an_e
         .unwrap_err()
         .to_string();
     assert!(
-        message.contains(ROOT) && message.contains(&older),
+        message.contains(ROOT)
+            && message.contains(&older)
+            && message.contains(SCHEMA)
+            && message.contains(ANTIGRAVITY_SCHEMA),
         "{message}"
     );
     assert_eq!(
         Source::new(&[(ROOT, "[]")]).problem(ROOT),
         Problem::NotObject
+    );
+}
+
+/// An Antigravity plugin with one of each component, and a Claude Code
+/// plugin's folders, which Antigravity doesn't read.
+fn antigravity_plugin() -> Source {
+    Source::new(&[
+        (
+            ANTIGRAVITY,
+            r#"{"name": "ag", "version": "1.2.0", "skills": "./extra"}"#,
+        ),
+        ("skills/tidy/SKILL.md", &skill("tidy")),
+        ("extra/more/SKILL.md", &skill("more")),
+        (
+            "agents/review.md",
+            "---\nname: reviewer\ndescription: Reviews.\n---\nReview.\n",
+        ),
+        (
+            "agents/deep/nested.md",
+            "---\nname: nested\n---\nNot read.\n",
+        ),
+        ("agents/notes.txt", "Not a subagent.\n"),
+        (
+            "hooks.json",
+            r#"{"ag": {"SessionStart": [{"type": "command", "command": "./start.sh"}],
+                "PreToolUse": [{"matcher": "run_command",
+                    "hooks": [{"type": "command", "command": "./check.sh"}]}]},
+              "off": {"enabled": false, "Stop": [{"command": "true"}]}}"#,
+        ),
+        (
+            "mcp_config.json",
+            r#"{"mcpServers": {
+                "local": {"command": "./server.sh", "args": ["${PLUGIN_ROOT}/db"],
+                    "env": {"KEY": "v"}, "cwd": "./work", "timeoutSeconds": 30},
+                "remote": {"serverUrl": "https://example.com/mcp",
+                    "headers": {"X-Key": "k"}},
+                "plain": {"url": "https://example.com/plain", "disabled": false}}}"#,
+        ),
+        ("rules/AGENTS.md", "Be brief.\n"),
+        ("commands/hello.md", "Not read.\n"),
+        (".mcp.json", "not read"),
+        ("hooks/hooks.json", "not read"),
+    ])
+}
+
+// spec(PLUGIN): An Antigravity plugin's skills come from `skills/` and the folders that its manifest's `skills` names, its subagents from the Markdown files directly in `agents/`, its hooks from `hooks.json`, and its MCP servers from `mcp_config.json`.
+#[test]
+fn an_antigravity_plugin_has_its_skills_subagents_hooks_and_servers() {
+    for target in ALL {
+        let plugin = antigravity_plugin().plugin(target);
+        assert_eq!(plugin.format, Format::Antigravity);
+        assert_eq!(plugin.version.as_deref(), Some("1.2.0"));
+        assert_eq!(
+            names(&plugin),
+            listed(&[
+                ("skills", &["tidy", "more"]),
+                ("agents", &["reviewer"]),
+                ("hooks", &["SessionStart", "PreToolUse"]),
+                ("servers", &["local", "remote", "plain"]),
+            ])
+        );
+        assert_eq!(plugin.agents[0].file, "agents/review.md");
+        // A flat list of handlers is one group with no matcher.
+        let groups: Vec<String> = (plugin.hooks.iter())
+            .map(|hook| extensions::json::text(&hook.group, extensions::json::Layout::Compact))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                r#"{"hooks":[{"type":"command","command":"./start.sh"}]}"#,
+                r#"{"matcher":"run_command","hooks":[{"type":"command","command":"./check.sh"}]}"#,
+            ]
+        );
+        let local = mcp::Transport::Stdio {
+            command: "./server.sh".into(),
+            args: vec!["${PLUGIN_ROOT}/db".into()],
+            env: BTreeMap::from([("KEY".into(), "v".into())]),
+            cwd: Some("./work".into()),
+        };
+        let remote = |url: &str, headers: &[(&str, &str)]| mcp::Transport::Http {
+            url: url.into(),
+            headers: (headers.iter())
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        };
+        let transports: Vec<&mcp::Transport> = (plugin.servers.iter())
+            .map(|server| &server.transport)
+            .collect();
+        assert_eq!(
+            transports,
+            [
+                &local,
+                &remote("https://example.com/mcp", &[("X-Key", "k")]),
+                &remote("https://example.com/plain", &[]),
+            ]
+        );
+        // Its rules have no place in the model.
+        assert_eq!(left_out(&plugin), [(Part::Rules, "rules", None)]);
+    }
+}
+
+// spec(PLUGIN): Its `name` is its directory's when its manifest has none or an empty one, and a hook in `hooks.json` that sets `enabled` to false is left out.
+#[test]
+fn an_antigravity_plugin_with_no_name_is_named_after_its_directory() {
+    for manifest in ["{}", r#"{"name": ""}"#] {
+        let source = Source::new(&[(ANTIGRAVITY, manifest), ("skills/a/SKILL.md", &skill("a"))]);
+        assert_eq!(source.plugin(Harness::Antigravity).name, "source");
+    }
+    let off = r#"{"h": {"enabled": false, "Stop": [{"command": "true"}]}}"#;
+    let plugin = Source::new(&[(ANTIGRAVITY, "{}"), ("hooks.json", off)]).plugin(Harness::Claude);
+    assert!(plugin.hooks.is_empty(), "{:?}", plugin.hooks);
+}
+
+// spec(PLUGIN): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
+#[test]
+fn an_antigravity_plugin_whose_name_cant_be_a_folders_is_an_error() {
+    for name in ["..", ".", "a/b", "a\\b", &"x".repeat(256)] {
+        let manifest = format!(r#"{{"name": {:?}}}"#, name);
+        let source = Source::new(&[(ANTIGRAVITY, &manifest)]);
+        for target in ALL {
+            match source.read(target) {
+                Err(Error::Invalid { path, problem }) => {
+                    assert_eq!(path, ANTIGRAVITY);
+                    assert_eq!(problem, Problem::Name(name.to_string()));
+                }
+                other => panic!("expected an error for {name:?}, got {other:?}"),
+            }
+        }
+    }
+    // Antigravity takes a name that isn't kebab-case, as a note.
+    let source = Source::new(&[(ANTIGRAVITY, r#"{"name": "Has Space"}"#)]);
+    assert_eq!(source.plugin(Harness::Antigravity).name, "Has Space");
+    assert!(plugin::antigravity_name("x_y.z"));
+}
+
+// spec(PLUGIN): A subagent with no `name` in its front matter is an error that names its file, because Antigravity loads none without one.
+#[test]
+fn a_broken_antigravity_component_is_an_error_that_names_its_file() {
+    let broken = |path: &str, text: &str| {
+        let source = Source::new(&[(ANTIGRAVITY, "{}"), (path, text)]);
+        match source.read(Harness::Antigravity) {
+            Err(Error::Invalid {
+                path: found,
+                problem,
+            }) => {
+                assert_eq!(found, path);
+                problem
+            }
+            Err(Error::Mcp(mcp::Error::Invalid {
+                path: found,
+                problem,
+                ..
+            })) => {
+                assert_eq!(found, path);
+                Problem::Unknown(problem.to_string())
+            }
+            other => panic!("expected an error in {path}, got {other:?}"),
+        }
+    };
+    // Antigravity loads no subagent without a `name`.
+    assert_eq!(
+        broken("agents/a.md", "---\ndescription: d\n---\nx\n"),
+        Problem::Missing("name")
+    );
+    assert_eq!(
+        broken("agents/a.md", "No front matter.\n"),
+        Problem::Missing("name")
+    );
+    assert_eq!(
+        broken("hooks.json", r#"{"h": []}"#),
+        Problem::Hook("h".into())
+    );
+    assert_eq!(
+        broken("hooks.json", r#"{"h": {"Stop": {}}}"#),
+        Problem::Event("Stop".into())
+    );
+    assert_eq!(
+        broken("hooks.json", r#"{"h": {"enabled": "no"}}"#),
+        Problem::Kind("enabled", "true or false")
+    );
+    assert_eq!(
+        broken("hooks.json", r#"{"h": {"Stop": []}, "h": {}}"#),
+        Problem::Repeated("h".into())
+    );
+    assert_eq!(
+        broken("mcp_config.json", r#"{"mcpServers": {"x": {"args": []}}}"#),
+        Problem::Unknown("it has no `command`".into())
+    );
+    assert_eq!(
+        broken(
+            "mcp_config.json",
+            r#"{"mcpServers": {"x": {"command": 1}}}"#
+        ),
+        Problem::Unknown("`command` must be text".into())
     );
 }
 

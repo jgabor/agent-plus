@@ -466,7 +466,7 @@ fn a_source_with_both_files_is_read_from_the_one_the_caller_prefers() {
         let names: Vec<String> = servers.into_iter().map(|s| s.name).collect();
         let expected: &[&str] = match prefer {
             Format::ClaudeCode | Format::Codex => &["claude"],
-            Format::AgentPlugins => &[],
+            Format::AgentPlugins | Format::Antigravity => &[],
         };
         assert_eq!(names, expected);
     }

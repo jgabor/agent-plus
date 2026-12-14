@@ -1295,7 +1295,8 @@ fn antigravity_lists_installed_skills_and_mcp_servers_with_no_credentials() {
     write_mcp_fixture(&dir.join("mcp"), manifest);
 
     let agentfile = format!(
-        "AGENT antigravity:{}\nOS minimal\nNETWORK -\nMODE full\nPOLICY +helper\n\
+        "AGENT antigravity:{}\nOS minimal\nNETWORK -\nNETWORK +mcp.example.com\n\
+         MODE full\nPOLICY +helper\n\
          ENV NOTES_ROOT /home/agent/notes\nSECRET NOTES_TOKEN @mcp.example.com\n\
          SKILL ./skills\nMCP ./mcp\n",
         pin.version
@@ -1410,7 +1411,8 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     }
   }
 }"#;
-    let extra = "MODE full\nPOLICY +helper\nENV NOTES_ROOT /home/agent/notes\n\
+    let extra = "MODE full\nPOLICY +helper\nNETWORK +mcp.example.com\n\
+                 ENV NOTES_ROOT /home/agent/notes\n\
                  SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n";
     write_mcp_fixture(&scratch.root.join("agy-mcp/mcp"), manifest);
     build_antigravity(&scratch, port, "agy-mcp", extra);
@@ -1534,7 +1536,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         &scratch,
         port,
         "agy-mcp-ask",
-        "MODE ask\nPOLICY +helper\nENV NOTES_ROOT /home/agent/notes\n\
+        "MODE ask\nPOLICY +helper\nNETWORK +mcp.example.com\nENV NOTES_ROOT /home/agent/notes\n\
          SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n",
     );
     forget_requests(&upstream);
@@ -1565,7 +1567,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         &scratch,
         port,
         "agy-mcp-read",
-        "MODE read\nPOLICY +helper\nENV NOTES_ROOT /home/agent/notes\n\
+        "MODE read\nPOLICY +helper\nNETWORK +mcp.example.com\nENV NOTES_ROOT /home/agent/notes\n\
          SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n",
     );
     forget_requests(&upstream);

@@ -1205,6 +1205,10 @@ pub fn joins(tree: &Path, stack: &[Scoring]) -> Result<Option<String>, Problem> 
     Ok(early.map(|(check, _)| format!("on the level below it, it fails `{check}`")))
 }
 
+/// The counts that fell and are allowed to, and the `Budget reason:` that a
+/// value over its band needs.
+type Counted = (Vec<String>, Option<String>);
+
 /// The spec count is compared by the gate. This compares the two that need the
 /// journey and the bench with those of the record `below`, the level below the
 /// PR, judges the budgets that count the spec score against their bands, and
@@ -1223,7 +1227,7 @@ fn compare_counts(
     measured: Option<&BTreeMap<String, f64>>,
     record: &Record,
     scoring: &Scoring,
-) -> Result<Result<(Vec<String>, Option<String>), Failed>, Problem> {
+) -> Result<Result<Counted, Failed>, Problem> {
     let (proven, passing) = below.map_or((0, 0), |below| (below.proven, below.passing));
     let budgets_met = base_values(measured, below).map_or(0, |values| met(budgets, &values).0);
     let met_now = met(budgets, &record.budgets).0;

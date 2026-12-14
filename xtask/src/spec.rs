@@ -381,8 +381,11 @@ pub fn fenced(lines: &[&str]) -> Vec<bool> {
     lines.iter().map(inside).collect()
 }
 
-/// Every heading, with its depth and its line, in document order.
-pub fn headings_of<'a>(lines: &[&'a str], fenced: &[bool]) -> Vec<(usize, &'a str, usize)> {
+/// A heading's depth, its title, and its line.
+pub type Heading<'a> = (usize, &'a str, usize);
+
+/// Every heading, in document order.
+pub fn headings_of<'a>(lines: &[&'a str], fenced: &[bool]) -> Vec<Heading<'a>> {
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if !fenced[index]
@@ -404,10 +407,7 @@ pub fn headings(spec: &str) -> HashSet<String> {
 /// The depth of the heading `title` among `headings`, and the headings nested
 /// in it, which run to the next heading at its depth or above. `None` if there
 /// is no such heading.
-fn section<'h, 'a>(
-    headings: &'h [(usize, &'a str, usize)],
-    title: &str,
-) -> Option<(usize, &'h [(usize, &'a str, usize)])> {
+fn section<'h, 'a>(headings: &'h [Heading<'a>], title: &str) -> Option<(usize, &'h [Heading<'a>])> {
     let at = headings.iter().position(|(_, found, _)| *found == title)?;
     let depth = headings[at].0;
     let after = &headings[at + 1..];

@@ -5220,7 +5220,7 @@ fn auth_login_keeps_antigravity_s_sign_in_and_leaves_settings_unkept() {
 // spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 // spec(PERSIST): The Antigravity adapter maps each name to Antigravity's own files too, and keeps one history per host directory, as Claude Code and Codex do.
 // spec(PERSIST): Under Antigravity, only one run of the agent can be active in a session history at a time, because Antigravity opens the SQLite databases in `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which can't be shared between VMs; a second run in the same history fails.
-// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when present.
+// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
 // spec(PERSIST): Because `ap` reads neither the SQLite tables nor their metadata on the host, two `WORKDIR`s inside the same share, or with no share, share that history, and `ap run --resume` passes `--resume <id>` to `agy`.
 #[test]
 fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
@@ -5296,7 +5296,8 @@ fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
     // Rebuilt with a `-wal` updating `id1`, `--resume` picks `id1`.
     let tree = state(&scratch, "kept").join("sessions/antigravity/agent/tree");
     let wal = tree.join(format!("{id1}.db-wal"));
-    fs::write(&wal, b"wal").unwrap();
+    // A 32-byte header, then a frame.
+    fs::write(&wal, [0u8; 64]).unwrap();
     fs::File::options()
         .write(true)
         .open(&wal)

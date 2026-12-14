@@ -2476,7 +2476,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
 }
 
 // spec(PERSIST): Under Claude Code and Codex, the latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
-// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when present.
+// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
 // spec(PERSIST): Because `ap` reads neither the SQLite tables nor their metadata on the host, two `WORKDIR`s inside the same share, or with no share, share that history, and `ap run --resume` passes `--resume <id>` to `agy`.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
@@ -2521,8 +2521,10 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
             .as_deref(),
         Some(IDS[1])
     );
+    // A write-ahead log holds a 32-byte header, then a frame per change.
+    let frames = [0u8; 64];
     let older_wal = agy_wal.join(format!("{}.db-wal", IDS[0]));
-    fs::write(&older_wal, b"wal").unwrap();
+    fs::write(&older_wal, frames).unwrap();
     set_mtime(&older_wal, 30);
     assert_eq!(
         ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
@@ -2533,7 +2535,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     // A symlink `-wal` isn't followed.
     fs::remove_file(&older_wal).unwrap();
     let target = agy_wal.join("target");
-    fs::write(&target, b"wal").unwrap();
+    fs::write(&target, frames).unwrap();
     set_mtime(&target, 40);
     std::os::unix::fs::symlink(&target, &older_wal).unwrap();
     assert_eq!(
@@ -2542,6 +2544,19 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
             .as_deref(),
         Some(IDS[1])
     );
+    // Antigravity opens every conversation's `-wal` when it starts, so an
+    // empty one, or one with only its header, changed later holds no change.
+    for empty in [&[][..], &frames[..32]] {
+        fs::remove_file(&older_wal).unwrap();
+        fs::write(&older_wal, empty).unwrap();
+        set_mtime(&older_wal, 50);
+        assert_eq!(
+            ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
+                .unwrap()
+                .as_deref(),
+            Some(IDS[1])
+        );
+    }
     // Two `WORKDIR`s in the same Antigravity history see the same latest session.
     assert_eq!(
         ap::adapter::latest_session(

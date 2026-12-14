@@ -3570,7 +3570,8 @@ writing a new copy and moving it over the old one, and writes others in place.
   list shows first for that directory, which is the session that OpenCode
   updated last.
 - Under Antigravity, the latest session is the `<id>.db` SQLite database in
-  that history that changed last, counting its `-wal` file when present.
+  that history that changed last, counting its `-wal` file when it holds a
+  change.
   Because `ap` reads neither the SQLite tables nor their metadata on the
   host, two `WORKDIR`s inside the same share, or with no share, share that
   history, and `ap run --resume` passes `--resume <id>` to `agy`.

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use av1::Frame;
+use av1::{Frame, SUPERBLOCK_SIZE};
 use nanocodec::PlaneIndex;
 use nanocodec::av1::Decoder as NanocodecDecoder;
 
@@ -151,10 +151,42 @@ fn wrap_ivf_sequence(width: u32, height: u32, frames: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-struct TempDir(PathBuf);
+/// Mark all 64x64 superblocks intersecting pixel rectangle `[x, x+w) x [y, y+h)`.
+#[allow(dead_code, reason = "used by inter and webm integration tests")]
+pub fn mark_dirty_rect(
+    mask: &mut [u64],
+    frame_w: usize,
+    frame_h: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let sb_cols = frame_w.div_ceil(SUPERBLOCK_SIZE);
+    let x1 = (x + w).min(frame_w);
+    let y1 = (y + h).min(frame_h);
+    if x >= x1 || y >= y1 {
+        return;
+    }
+    let c0 = x / SUPERBLOCK_SIZE;
+    let c1 = (x1 - 1) / SUPERBLOCK_SIZE;
+    let r0 = y / SUPERBLOCK_SIZE;
+    let r1 = (y1 - 1) / SUPERBLOCK_SIZE;
+    for sr in r0..=r1 {
+        for sc in c0..=c1 {
+            let idx = sr * sb_cols + sc;
+            mask[idx / 64] |= 1u64 << (idx % 64);
+        }
+    }
+}
+
+pub struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Self {
+    pub fn new(tag: &str) -> Self {
         let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("av1-{tag}-{}-{seq}", std::process::id()));
@@ -163,7 +195,7 @@ impl TempDir {
         Self(dir)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }

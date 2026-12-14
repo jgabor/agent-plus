@@ -16,8 +16,10 @@ mod quant;
 mod range;
 mod tables;
 mod transform;
+mod webm;
 
 pub use encoder::{
     Config, DEFAULT_BASE_Q_IDX, DEFAULT_DIRTY_MASK_WORDS, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder,
     Error, Frame, SUPERBLOCK_SIZE, dirty_mask_words,
 };
+pub use webm::{WebmError, WebmMuxer};

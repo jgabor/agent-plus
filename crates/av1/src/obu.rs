@@ -3,12 +3,12 @@
 use crate::bitwriter::{BitWriter, write_leb128};
 
 const OBU_SEQUENCE_HEADER: u8 = 1;
-const OBU_TEMPORAL_DELIMITER: u8 = 2;
+pub(crate) const OBU_TEMPORAL_DELIMITER: u8 = 2;
 const OBU_FRAME: u8 = 6;
 
 /// Select a Main Profile level index whose MaxPicSize / MaxHSize / MaxVSize
 /// accommodates `width x height` (AV1 Annex A.3).
-fn seq_level_idx(width: u32, height: u32) -> u32 {
+pub(crate) fn seq_level_idx(width: u32, height: u32) -> u32 {
     let pixels = u64::from(width) * u64::from(height);
     if width <= 2048 && height <= 1152 && pixels <= 2_359_296 {
         8 // Level 4.0

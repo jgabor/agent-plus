@@ -1,8 +1,8 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
-//! serde_json, png, tiny-skia, agent-client-protocol, `git`, `sha1sum`, or
-//! `tar` does the same job, a target compares the two. miniz_oxide compresses the
+//! serde_json, png, tiny-skia, agent-client-protocol, nanocodec, `git`,
+//! `sha1sum`, or `tar` does the same job, a target compares the two. miniz_oxide compresses the
 //! loose objects that `crates/git` and `git` both read. Those crates are pure
 //! Rust, so the fuzzer adds no C to the tree. A run is reproduced by passing
 //! its seed again.
@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 43] = [
+const TARGETS: [Target; 44] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2593,6 +2593,39 @@ const TARGETS: [Target; 43] = [
             "./",
         ],
     },
+    Target {
+        name: "av1",
+        check: |input| {
+            av1_input(input);
+        },
+        corpus: &[
+            // Empty input (defaults).
+            "",
+            // Small non-8-aligned lossy XRGB sequence with partial dirty masks and keyframe refresh.
+            "\x00\x05\x07\x30\x03\x02\x01\x00\x55\u{aa}\x01\u{80}\u{ff}",
+            // Lossless I420 single-superblock sequence (q=0, palette + WHT).
+            "\x05\x1f\x1f\x00\x02\x00\x03\x10\x20\x30\x40\x50\x60",
+            // Multi-superblock XRGB sequence with clean-SB skip and cluster-spanning VFR gap.
+            "\x00\x40\x40\x28\x03\x04\x00\x00\u{ff}\u{ff}\x02\x01\x00",
+            // Multi-word dirty mask (514x450 -> 72 superblocks = 2 u64 words).
+            "\x0e\x00\x00\x40\x02\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01",
+            // High-q noisy edge case with non-multiple-of-64 dimensions (130x90).
+            "\x00\x40\x2c\u{ff}\x03\x06\u{ff}\u{aa}\x03\x02\x01\u{fe}\x12\x34",
+        ],
+        words: &[
+            "\0",
+            "\x01",
+            "\x04",
+            "\x0e",
+            "\x1f",
+            "\x30",
+            "\x40",
+            "\u{80}",
+            "\u{ff}",
+            "\x00\x00\x00\x00",
+            "\u{ff}\u{ff}\u{ff}\u{ff}",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -4938,6 +4971,340 @@ fn png_input(input: &str) -> bool {
     expected.resize(size, 0);
     assert_eq!(&pixels[..info.buffer_size()], expected);
     rgb.len() >= size
+}
+
+/// Decodes one AV1 temporal unit with `nanocodec::av1::Decoder` and asserts
+/// that every visible Y, U, and V sample matches `recon` bit-for-bit.
+fn assert_av1_matches_nanocodec(
+    dec: &mut nanocodec::av1::Decoder,
+    bitstream: &[u8],
+    recon: &av1::Frame,
+    frame_idx: usize,
+) {
+    let pic = dec
+        .decode(bitstream)
+        .unwrap_or_else(|e| panic!("nanocodec failed to decode frame {frame_idx}: {e:?}"));
+    let y_view = pic.plane(nanocodec::PlaneIndex::Y).view();
+    for r in 0..recon.height() {
+        assert_eq!(
+            &y_view.row(r)[..recon.width()],
+            recon.y_row(r),
+            "nanocodec Y row {r} mismatch on frame {frame_idx}"
+        );
+    }
+    let u_view = pic.plane(nanocodec::PlaneIndex::U).view();
+    for r in 0..recon.height() / 2 {
+        assert_eq!(
+            &u_view.row(r)[..recon.width() / 2],
+            recon.u_row(r),
+            "nanocodec U row {r} mismatch on frame {frame_idx}"
+        );
+    }
+    let v_view = pic.plane(nanocodec::PlaneIndex::V).view();
+    for r in 0..recon.height() / 2 {
+        assert_eq!(
+            &v_view.row(r)[..recon.width() / 2],
+            recon.v_row(r),
+            "nanocodec V row {r} mismatch on frame {frame_idx}"
+        );
+    }
+}
+
+/// Encodes a sequence of arbitrary pixel buffers and superblock dirty masks
+/// with `crates/av1`, muxes the stream into `av1::WebmMuxer`, and checks that
+/// `crates/av1` never panics and that every frame decodes bit-identically to
+/// the encoder's internal `LAST_FRAME` reconstruction in `nanocodec`.
+/// Returns how many frames were encoded and verified.
+fn av1_input(input: &str) -> usize {
+    let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+
+    // Exercise raw invalid-argument / boundary error paths without panicking.
+    if bytes.len() >= 2 {
+        let raw_w = u32::from(bytes[0]) * 17;
+        let raw_h = u32::from(bytes[1]) * 17;
+        let _ = av1::Encoder::new(av1::Config {
+            width: raw_w,
+            height: raw_h,
+            base_q_idx: bytes.get(2).copied().unwrap_or(0),
+        });
+        let _ = av1::WebmMuxer::new(std::io::Cursor::new(Vec::new()), raw_w, raw_h);
+    }
+
+    let flags = bytes.first().copied().unwrap_or(0);
+    let use_i420 = (flags & 0x01) != 0;
+    let lossless = (flags & 0x04) != 0;
+    // Periodically exercise a >64-superblock frame (514x450 = 9x8 = 72 SBs ->
+    // 2 dirty-mask u64 words) while keeping most inputs small and fast.
+    let (width, height) = if (flags & 0x0E) == 0x0E {
+        (514u32, 450u32)
+    } else {
+        let w = 2 * (u32::from(bytes.get(1).copied().unwrap_or(31) % 96) + 1);
+        let h = 2 * (u32::from(bytes.get(2).copied().unwrap_or(31) % 96) + 1);
+        (w, h)
+    };
+    let base_q_idx = if lossless {
+        0
+    } else {
+        bytes.get(3).copied().unwrap_or(av1::DEFAULT_BASE_Q_IDX)
+    };
+    let num_frames = 1 + usize::from(bytes.get(4).copied().unwrap_or(2) % 4);
+
+    let config = av1::Config {
+        width,
+        height,
+        base_q_idx,
+    };
+    let mut enc = av1::Encoder::new(config).expect("valid fuzz AV1 config");
+    let mut dec = nanocodec::av1::Decoder::new();
+    let mut muxer =
+        av1::WebmMuxer::new(std::io::Cursor::new(Vec::new()), width, height).expect("WebmMuxer");
+
+    let w = width as usize;
+    let h = height as usize;
+    let mask_words = enc.dirty_mask_words();
+
+    // Verify error paths on short buffers / missing reference before keyframe.
+    let _ = enc.encode_inter_xrgb(&[], &[]);
+    let _ = enc.encode_keyframe_xrgb(&bytes);
+
+    let mut cursor = 5usize;
+    let mut next_byte = || -> u8 {
+        if bytes.is_empty() {
+            0
+        } else {
+            let b = bytes[cursor % bytes.len()];
+            cursor = cursor.wrapping_add(1);
+            b
+        }
+    };
+
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (bytes.len() as u64);
+    for &b in bytes.iter().take(32) {
+        rng = rng.rotate_left(7) ^ u64::from(b);
+    }
+    if rng == 0 {
+        rng = 1;
+    }
+    let mut prng = || -> u64 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+
+    let mut xrgb = vec![0u8; w * h * 4];
+    let mut y_buf = vec![0u8; w * h];
+    let mut u_buf = vec![128u8; (w / 2) * (h / 2)];
+    let mut v_buf = vec![128u8; (w / 2) * (h / 2)];
+    let mut ts_ms = 0u64;
+    let mut last_projected = 0u64;
+
+    for frame_idx in 0..num_frames {
+        let mode = next_byte();
+        let is_key = frame_idx == 0 || (mode & 0x01) != 0;
+        let pattern = (mode >> 1) & 0x03;
+
+        // Build pixel buffer according to `pattern` to exercise flat, palette,
+        // sharp-edge, and high-frequency noisy inputs.
+        if use_i420 {
+            let c0 = next_byte();
+            let c1 = next_byte();
+            let c2 = next_byte();
+            match pattern {
+                0 => {
+                    // Two-to-three tone crisp blocks (exercises screen-content palette).
+                    for r in 0..h {
+                        for c in 0..w {
+                            let sel = ((r / 4) ^ (c / 4) ^ frame_idx) % 3;
+                            y_buf[r * w + c] = [c0, c1, c2][sel];
+                        }
+                    }
+                    u_buf.fill(c1);
+                    v_buf.fill(c2);
+                }
+                1 => {
+                    // Raw fuzz bytes tiled across planes.
+                    for (i, px) in y_buf.iter_mut().enumerate() {
+                        *px = bytes
+                            .get((i + frame_idx * 7) % bytes.len().max(1))
+                            .copied()
+                            .unwrap_or(c0);
+                    }
+                    for (i, px) in u_buf.iter_mut().enumerate() {
+                        *px = (prng() as u8) ^ c1 ^ (i as u8);
+                    }
+                    for (i, px) in v_buf.iter_mut().enumerate() {
+                        *px = (prng() as u8) ^ c2 ^ (i as u8);
+                    }
+                }
+                2 => {
+                    // Solid background with 1px lines and gradient.
+                    for r in 0..h {
+                        for c in 0..w {
+                            y_buf[r * w + c] = if r == 0 || c == 0 || r == c {
+                                c1
+                            } else {
+                                c0.wrapping_add((c as u8).wrapping_mul(3))
+                            };
+                        }
+                    }
+                    u_buf.fill(128);
+                    v_buf.fill(128);
+                }
+                _ => {
+                    // High-frequency PRNG noise.
+                    for px in &mut y_buf {
+                        *px = prng() as u8;
+                    }
+                    for px in &mut u_buf {
+                        *px = prng() as u8;
+                    }
+                    for px in &mut v_buf {
+                        *px = prng() as u8;
+                    }
+                }
+            }
+        } else {
+            let pal = [
+                (next_byte(), next_byte(), next_byte()),
+                (next_byte(), next_byte(), next_byte()),
+                (next_byte(), next_byte(), next_byte()),
+                (next_byte(), next_byte(), next_byte()),
+            ];
+            match pattern {
+                0 => {
+                    // Crisp 4-color text/UI blocks (palette mode + sharp transitions).
+                    for r in 0..h {
+                        for c in 0..w {
+                            let idx = ((r / 3) + (c / 2) * 3 + frame_idx) & 3;
+                            let (red, g, b) = pal[idx];
+                            let off = (r * w + c) * 4;
+                            xrgb[off] = b;
+                            xrgb[off + 1] = g;
+                            xrgb[off + 2] = red;
+                            xrgb[off + 3] = 0;
+                        }
+                    }
+                }
+                1 => {
+                    // Tiled fuzz bytes.
+                    let n = bytes.len();
+                    if n == 0 {
+                        xrgb.fill(pal[0].0);
+                    } else {
+                        for (i, slot) in xrgb.iter_mut().enumerate() {
+                            *slot = bytes[(i + frame_idx * 13) % n];
+                        }
+                    }
+                }
+                2 => {
+                    // Flat fill with deterministic horizontal/vertical stripes.
+                    for r in 0..h {
+                        for c in 0..w {
+                            let (red, g, b) = if (r + frame_idx) % 11 == 0 || c % 13 == 0 {
+                                pal[1]
+                            } else {
+                                pal[0]
+                            };
+                            let off = (r * w + c) * 4;
+                            xrgb[off] = b;
+                            xrgb[off + 1] = g;
+                            xrgb[off + 2] = red;
+                            xrgb[off + 3] = 0;
+                        }
+                    }
+                }
+                _ => {
+                    // Arbitrary PRNG pixels.
+                    for chunk in xrgb.as_chunks_mut::<4>().0 {
+                        *chunk = (prng() as u32).to_le_bytes();
+                    }
+                }
+            }
+        }
+
+        // Build an arbitrary superblock dirty mask (possibly with extra trailing words).
+        let extra_words = usize::from((mode >> 3) & 0x01);
+        let mut dirty_mask = vec![0u64; mask_words + extra_words];
+        match (mode >> 4) & 0x03 {
+            0 => {} // All clean (O(1) inter skip).
+            1 => dirty_mask.fill(u64::MAX),
+            2 => {
+                // Directly from fuzz input bytes.
+                for word in &mut dirty_mask {
+                    let mut acc = 0u64;
+                    for shift in 0..8 {
+                        acc |= u64::from(next_byte()) << (shift * 8);
+                    }
+                    *word = acc;
+                }
+            }
+            _ => {
+                // Sparse single-bit or PRNG mask.
+                for word in &mut dirty_mask {
+                    *word = prng() & prng();
+                }
+            }
+        }
+
+        let bitstream = if use_i420 {
+            let frame = av1::Frame::from_i420(width, height, &y_buf, &u_buf, &v_buf)
+                .expect("valid fuzz I420 frame");
+            if is_key {
+                enc.encode_keyframe(&frame).expect("encode_keyframe")
+            } else {
+                enc.encode_inter(&frame, &dirty_mask).expect("encode_inter")
+            }
+        } else if is_key {
+            enc.encode_keyframe_xrgb(&xrgb)
+                .expect("encode_keyframe_xrgb")
+        } else {
+            enc.encode_inter_xrgb(&xrgb, &dirty_mask)
+                .expect("encode_inter_xrgb")
+        };
+
+        assert_av1_matches_nanocodec(&mut dec, &bitstream, enc.reconstructed(), frame_idx);
+
+        if frame_idx > 0 {
+            // Monotonic VFR delta, occasionally exceeding i16::MAX (32,767 ms) to
+            // exercise multi-cluster inter rollovers.
+            let lo = u64::from(next_byte());
+            let hi = u64::from(next_byte());
+            let delta = if (mode & 0x80) != 0 {
+                (hi << 8) | lo
+            } else {
+                lo
+            };
+            ts_ms = ts_ms.saturating_add(delta);
+        }
+        last_projected = muxer
+            .projected_total_bytes(&bitstream, ts_ms, is_key)
+            .expect("projected_total_bytes");
+        muxer
+            .write_frame(&bitstream, ts_ms, is_key)
+            .expect("WebmMuxer::write_frame");
+        assert_eq!(
+            muxer.bytes_written(),
+            muxer.writer().get_ref().len() as u64,
+            "WebmMuxer bytes_written drifted from Cursor length"
+        );
+    }
+
+    let finalized = muxer.finish().expect("WebmMuxer::finish").into_inner();
+    assert_eq!(
+        finalized.len() as u64,
+        last_projected,
+        "WebmMuxer finalized length diverged from projected_total_bytes"
+    );
+
+    // Exercise WebmMuxer defensive paths with raw fuzz bytes on an isolated muxer.
+    let mut raw_muxer = av1::WebmMuxer::new(Vec::new(), width, height).expect("raw WebmMuxer");
+    let _ = raw_muxer.write_frame(&bytes, ts_ms, false);
+    if ts_ms > 0 {
+        let _ = raw_muxer.write_frame(&bytes, ts_ms - 1, false);
+    }
+    let _ = raw_muxer.finish_streaming();
+    num_frames
 }
 
 /// Plays a guest against the display device, which serves its control
@@ -9062,6 +9429,47 @@ mod tests {
         for input in ["", "a", "ab", "hello\0world\n", "\x1f\u{8b}\x08\0"] {
             targz_input(input);
         }
+    }
+
+    #[test]
+    fn av1_corpus_encodes_muxes_and_decodes_bit_identically_in_nanocodec() {
+        let target = TARGETS.iter().find(|t| t.name == "av1").unwrap();
+        let mut total_frames = 0usize;
+        for &entry in target.corpus {
+            total_frames += av1_input(entry);
+        }
+        assert!(
+            total_frames >= target.corpus.len(),
+            "expected every AV1 corpus entry to verify at least one frame"
+        );
+        // Also exercise generated mutations across arbitrary damage masks and pixels.
+        let mut random = Random::new(7);
+        for _ in 0..16 {
+            let input = generate(target, &mut random);
+            assert!(av1_input(&input) >= 1);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "nanocodec")]
+    fn an_av1_frame_nanocodec_decodes_differently_is_found() {
+        let mut enc = av1::Encoder::new(av1::Config {
+            width: 16,
+            height: 16,
+            base_q_idx: 0,
+        })
+        .unwrap();
+        let y = vec![100u8; 16 * 16];
+        let u = vec![128u8; 8 * 8];
+        let v = vec![128u8; 8 * 8];
+        let src = av1::Frame::from_i420(16, 16, &y, &u, &v).unwrap();
+        let bs = enc.encode_keyframe(&src).unwrap();
+
+        let mut wrong_y = y;
+        wrong_y[0] ^= 1;
+        let wrong_recon = av1::Frame::from_i420(16, 16, &wrong_y, &u, &v).unwrap();
+        let mut dec = nanocodec::av1::Decoder::new();
+        assert_av1_matches_nanocodec(&mut dec, &bs, &wrong_recon, 0);
     }
 
     #[test]

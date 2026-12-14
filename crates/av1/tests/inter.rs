@@ -9,39 +9,9 @@ use av1::{
     SUPERBLOCK_SIZE, dirty_mask_words,
 };
 use common::{
-    assert_sequence_matches_decoders, flatten_visible_i420, render_desktop_xrgb, set_xrgb,
+    assert_sequence_matches_decoders, flatten_visible_i420, mark_dirty_rect, render_desktop_xrgb,
+    set_xrgb,
 };
-
-/// Mark all 64x64 superblocks intersecting pixel rectangle `[x, x+w) x [y, y+h)`.
-fn mark_dirty_rect(
-    mask: &mut [u64],
-    frame_w: usize,
-    frame_h: usize,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
-) {
-    if w == 0 || h == 0 {
-        return;
-    }
-    let sb_cols = frame_w.div_ceil(SUPERBLOCK_SIZE);
-    let x1 = (x + w).min(frame_w);
-    let y1 = (y + h).min(frame_h);
-    if x >= x1 || y >= y1 {
-        return;
-    }
-    let c0 = x / SUPERBLOCK_SIZE;
-    let c1 = (x1 - 1) / SUPERBLOCK_SIZE;
-    let r0 = y / SUPERBLOCK_SIZE;
-    let r1 = (y1 - 1) / SUPERBLOCK_SIZE;
-    for sr in r0..=r1 {
-        for sc in c0..=c1 {
-            let idx = sr * sb_cols + sc;
-            mask[idx / 64] |= 1u64 << (idx % 64);
-        }
-    }
-}
 
 fn check_sequence(width: u32, height: u32, bitstreams: &[Vec<u8>], recons: &[Frame], label: &str) {
     let bs_refs: Vec<&[u8]> = bitstreams.iter().map(Vec::as_slice).collect();

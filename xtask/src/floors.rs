@@ -38,6 +38,10 @@ const AUDIT_FILE: &str = "harness/build-scripts.txt";
 /// The crate that ships outside `ap`, and the one exception that may link C.
 const COMPOSITOR: &str = "compositor";
 
+/// The workspace crate that holds fuzz targets and their oracle crates, built
+/// outside `ap` with `cargo build --release --locked --package fuzz`.
+const FUZZ: &str = "fuzz";
+
 /// The packages that only the compositor may reach, as HARNESS.md's C floor
 /// names them. Reached only through it, `cc` and `pkg-config` may be built,
 /// and the packages in `COMPOSITOR_C_FILES` may hold C or C++ files, which
@@ -63,11 +67,11 @@ const COMPOSITOR_C_FILES: [(&str, &[&str]); 3] = [
 /// can't.
 const NOT_IN_AP: [&str; 2] = ["smithay", "xkbcommon"];
 
-/// The packages that only dev-dependencies may reach, and the assembly
-/// extensions they may hold, as HARNESS.md's C floor names them.
+/// The packages that only dev-dependencies or `crates/fuzz` may reach, and the
+/// assembly extensions they may hold, as HARNESS.md's C floor names them.
 /// `nanocodec-dsp` includes its `.s` and `.S` files with `global_asm!`, so
 /// rustc's integrated assembler compiles them with no C toolchain.
-const DEV_ONLY_ASM_FILES: [(&str, &[&str]); 1] = [("nanocodec-dsp", &["s", "S"])];
+const ORACLE_ASM_FILES: [(&str, &[&str]); 1] = [("nanocodec-dsp", &["s", "S"])];
 
 /// Set when Cargo runs this program in place of rustc, to the host it stands
 /// in for.
@@ -393,7 +397,7 @@ fn inspect(
         on_host: false,
         in_compositor: false,
         in_ap: false,
-        in_dev: false,
+        in_dev_or_fuzz: false,
     };
     let mut stack: Vec<(&str, Walk)> = members.iter().map(|id| (*id, start)).collect();
     while let Some((id, mut walk)) = stack.pop() {
@@ -404,10 +408,12 @@ fn inspect(
             .get(id)
             .ok_or_else(|| format!("no package for `{id}`"))?;
         walk.on_host = walk.on_host || has_target_kind(package, "proc-macro")?;
+        let mut is_fuzz_root = false;
         if members.contains(id) {
             let name = text(package, "name")?;
             walk.in_compositor = walk.in_compositor || name == COMPOSITOR;
             walk.in_ap = walk.in_ap || name == "ap";
+            is_fuzz_root = walk.at_root && name == FUZZ;
         }
         let side = if walk.on_host {
             built.host_side
@@ -420,7 +426,7 @@ fn inspect(
         let reach = reached.entry(id).or_default();
         reach.outside_compositor = reach.outside_compositor || !walk.in_compositor;
         reach.in_ap = reach.in_ap || walk.in_ap;
-        reach.outside_dev = reach.outside_dev || !walk.in_dev;
+        reach.outside_dev_or_fuzz = reach.outside_dev_or_fuzz || !walk.in_dev_or_fuzz;
         if let Some(deps) = edges.get(id) {
             for &(dep, kind) in deps {
                 // Cargo builds dev-dependencies only for the workspace member
@@ -431,7 +437,9 @@ fn inspect(
                 let next = Walk {
                     at_root: false,
                     on_host: walk.on_host || kind == DepKind::Build,
-                    in_dev: walk.in_dev || kind == DepKind::Dev,
+                    in_dev_or_fuzz: walk.in_dev_or_fuzz
+                        || kind == DepKind::Dev
+                        || (is_fuzz_root && kind == DepKind::Normal),
                     ..walk
                 };
                 stack.push((dep, next));
@@ -462,7 +470,7 @@ struct Walk {
     on_host: bool,
     in_compositor: bool,
     in_ap: bool,
-    in_dev: bool,
+    in_dev_or_fuzz: bool,
 }
 
 /// How the walks reached a package.
@@ -472,8 +480,9 @@ struct Reach {
     outside_compositor: bool,
     /// Some path to it comes through `ap`.
     in_ap: bool,
-    /// Some path to it doesn't come through a dev-dependency.
-    outside_dev: bool,
+    /// Some path to it doesn't start with a dev-dependency or a normal
+    /// dependency of `crates/fuzz`.
+    outside_dev_or_fuzz: bool,
 }
 
 fn has_target_kind(package: &Json, wanted: &str) -> Result<bool, String> {
@@ -499,7 +508,7 @@ fn inspect_package(
     let label = format!("{name} {version}");
     let compositor_only = COMPOSITOR_ONLY.contains(&name);
     let excepted = compositor_only && !reach.outside_compositor;
-    let dev_only_asm = DEV_ONLY_ASM_FILES
+    let oracle_asm = ORACLE_ASM_FILES
         .iter()
         .find(|(package, _)| *package == name)
         .map(|(_, extensions)| *extensions);
@@ -513,9 +522,9 @@ fn inspect_package(
             "{label}: only crates/{COMPOSITOR} may depend on it. Remove what else does"
         ));
     }
-    if dev_only_asm.is_some() && reach.outside_dev {
+    if oracle_asm.is_some() && reach.outside_dev_or_fuzz {
         findings.insert(format!(
-            "{label}: only dev-dependencies may depend on it. Remove what else does"
+            "{label}: only dev-dependencies or crates/{FUZZ} may depend on it. Remove what else does"
         ));
     }
     if C_BUILDERS.contains(&name) && !excepted {
@@ -542,8 +551,8 @@ fn inspect_package(
 
     let manifest = Path::new(text(package, "manifest_path")?);
     let directory = manifest.parent().ok_or("a manifest has no parent")?;
-    let allowed = dev_only_asm
-        .filter(|_| !reach.outside_dev)
+    let allowed = oracle_asm
+        .filter(|_| !reach.outside_dev_or_fuzz)
         .or_else(|| {
             COMPOSITOR_C_FILES
                 .iter()
@@ -648,21 +657,21 @@ mod tests {
     /// `normal`, `build`, or `dev`.
     type Edge<'a> = (&'a str, &'a str, &'a str);
 
-    /// A made-up workspace of `ap`, the compositor, `vmm`, and `av1`, with
-    /// `edges` as `(from, to, kind)`, where kind is `normal`, `build`, or
+    /// A made-up workspace of `ap`, the compositor, `vmm`, `av1`, and `fuzz`,
+    /// with `edges` as `(from, to, kind)`, where kind is `normal`, `build`, or
     /// `dev`. Each package has a directory of its own under the system's
     /// temporary directory, and `files` are paths in those directories, such
     /// as `smithay/probe.c`.
     fn findings_for(name: &str, edges: &[Edge<'_>], files: &[&str]) -> Vec<String> {
         let root = env::temp_dir().join(format!("xtask-floors-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm", "av1"];
+        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm", "av1", FUZZ];
         for (from, to, _) in edges {
             names.extend([*from, *to]);
         }
         names.sort_unstable();
         names.dedup();
-        let members = ["ap", COMPOSITOR, "vmm", "av1"];
+        let members = ["ap", COMPOSITOR, "vmm", "av1", FUZZ];
         let mut packages = Vec::new();
         let mut built = HashSet::new();
         for name in &names {
@@ -700,7 +709,7 @@ mod tests {
             })
             .collect();
         let metadata = format!(
-            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm","av1"],"resolve":{{"nodes":[{}]}}}}"#,
+            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm","av1","{FUZZ}"],"resolve":{{"nodes":[{}]}}}}"#,
             packages.join(","),
             nodes.join(",")
         );
@@ -918,6 +927,34 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_may_reach_nanocodec_dsp_assembly_as_a_normal_dependency() {
+        let tree = [
+            (FUZZ, "nanocodec", "normal"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let findings = findings_for("nanocodec-fuzz", &tree, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let direct = [(FUZZ, "nanocodec-dsp", "normal")];
+        let findings = findings_for("nanocodec-fuzz-direct", &direct, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let combined = [
+            (FUZZ, "av1", "normal"),
+            (FUZZ, "nanocodec", "normal"),
+            ("av1", "nanocodec", "dev"),
+            ("nanocodec", "nanocodec-dsp", "normal"),
+        ];
+        let findings = findings_for("nanocodec-fuzz-and-dev", &combined, &NANOCODEC_DSP_FILES);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        // Other crates under fuzz still can't hold assembly files.
+        let other = [(FUZZ, "other", "normal")];
+        let findings = findings_for("other-fuzz-asm", &other, &["other/a.s", "other/b.S"]);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+    }
+
+    #[test]
     fn ap_depending_normally_on_av1_keeps_nanocodec_dsp_dev_only() {
         let tree = [
             ("ap", "av1", "normal"),
@@ -945,12 +982,28 @@ mod tests {
                     ("nanocodec", "nanocodec-dsp", "normal"),
                 ],
             ),
+            (
+                "fuzz-build",
+                &[
+                    (FUZZ, "nanocodec", "build"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            ("fuzz-direct-build", &[(FUZZ, "nanocodec-dsp", "build")]),
             ("direct-normal", &[("vmm", "nanocodec-dsp", "normal")]),
             ("direct-build", &[("vmm", "nanocodec-dsp", "build")]),
             (
                 "mixed-dev-and-normal",
                 &[
                     ("av1", "nanocodec", "dev"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                    ("ap", "nanocodec", "normal"),
+                ],
+            ),
+            (
+                "mixed-fuzz-and-ap-normal",
+                &[
+                    (FUZZ, "nanocodec", "normal"),
                     ("nanocodec", "nanocodec-dsp", "normal"),
                     ("ap", "nanocodec", "normal"),
                 ],
@@ -964,6 +1017,22 @@ mod tests {
                 ],
             ),
             (
+                "ap-via-fuzz-normal",
+                &[
+                    ("ap", FUZZ, "normal"),
+                    (FUZZ, "nanocodec", "normal"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            (
+                "fuzz-via-av1-normal",
+                &[
+                    (FUZZ, "av1", "normal"),
+                    ("av1", "nanocodec", "normal"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            (
                 "compositor-normal",
                 &[(COMPOSITOR, "nanocodec-dsp", "normal")],
             ),
@@ -972,9 +1041,9 @@ mod tests {
             let findings =
                 findings_for(&format!("nanocodec-bad-{name}"), tree, &NANOCODEC_DSP_FILES);
             assert!(
-                findings
-                    .iter()
-                    .any(|f| f.starts_with("nanocodec-dsp 1.0.0: only dev-dependencies")),
+                findings.iter().any(|f| {
+                    f.starts_with("nanocodec-dsp 1.0.0: only dev-dependencies or crates/fuzz")
+                }),
                 "{name}: {findings:?}"
             );
             let contains = findings
@@ -991,15 +1060,29 @@ mod tests {
         );
         assert_eq!(
             findings,
-            ["nanocodec-dsp 1.0.0: only dev-dependencies may depend on it. Remove what else does"]
+            [
+                "nanocodec-dsp 1.0.0: only dev-dependencies or crates/fuzz may depend on it. Remove what else does"
+            ]
         );
     }
 
     #[test]
     fn nanocodec_dsp_may_hold_no_other_foreign_file() {
-        let tree = [
-            ("av1", "nanocodec", "dev"),
-            ("nanocodec", "nanocodec-dsp", "normal"),
+        let trees: &[(&str, &[Edge<'_>])] = &[
+            (
+                "dev",
+                &[
+                    ("av1", "nanocodec", "dev"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
+            (
+                "fuzz",
+                &[
+                    (FUZZ, "nanocodec", "normal"),
+                    ("nanocodec", "nanocodec-dsp", "normal"),
+                ],
+            ),
         ];
         let bad = [
             "nanocodec-dsp/probe.c",
@@ -1013,14 +1096,16 @@ mod tests {
         ];
         let mut files = NANOCODEC_DSP_FILES.to_vec();
         files.extend(bad);
-        let findings = findings_for("nanocodec-other-foreign", &tree, &files);
-        assert_eq!(findings.len(), bad.len(), "{findings:?}");
-        for file in bad {
-            let end = format!("/{file}, which is C, assembly, or a prebuilt library");
-            assert!(
-                findings.iter().any(|f| f.ends_with(&end)),
-                "{file}: {findings:?}"
-            );
+        for (name, tree) in trees {
+            let findings = findings_for(&format!("nanocodec-other-foreign-{name}"), tree, &files);
+            assert_eq!(findings.len(), bad.len(), "{name}: {findings:?}");
+            for file in bad {
+                let end = format!("/{file}, which is C, assembly, or a prebuilt library");
+                assert!(
+                    findings.iter().any(|f| f.ends_with(&end)),
+                    "{name}/{file}: {findings:?}"
+                );
+            }
         }
     }
 }

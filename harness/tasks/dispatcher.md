@@ -18,7 +18,7 @@ Worker targets:
 
 1. Run `df -Pk .`, which works on Linux and on a Mac. If its `Available`
    column shows less than 52428800, which is 50 GiB in KiB, say so and stop.
-2. On Linux, check all three worker targets with `to11y rate_limit_status`:
+2. Check all three worker targets with `to11y rate_limit_status`:
 
    - `to11y rate_limit_status --harness antigravity --profile t3-4ffd12`
      (scope `gemini`)
@@ -41,8 +41,7 @@ Worker targets:
    ended or changed, and a worker started against a limit stops at its first
    turn. Skip every confirmed-blocked target. If all three targets are
    confirmed blocked, say that every worker target is blocked (with no usage
-   figure, plan, or reset time), and stop. On a Mac, skip this step and keep
-   all three targets available.
+   figure, plan, or reset time), and stop.
 3. Run `cargo xtask next`, which prints a JSON array. It names only the
    issues that start on this machine. If it exits with an error, report the
    error and stop. If the array is empty, say so and stop.

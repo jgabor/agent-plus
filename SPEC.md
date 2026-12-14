@@ -3542,9 +3542,8 @@ writing a new copy and moving it over the old one, and writes others in place.
   because Antigravity opens the SQLite databases in
   `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which
   can't be shared between VMs; a second run in the same history fails. Files
-  the adapter
-  manages (the harness binary and its generated configuration) are
-  regenerated from the image on every run. For other files that both the
+  the adapter manages (the harness binary and its generated configuration)
+  are regenerated from the image on every run. For other files that both the
   agent and a rebuild changed, the agent's version wins. A repository from
   `REPO` counts as one file here (see [REPO](#repo)). A share isn't part of
   a persisted home: its destination always shows the share, and its changes

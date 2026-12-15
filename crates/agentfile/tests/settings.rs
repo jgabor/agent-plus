@@ -252,7 +252,7 @@ fn effort_takes_exactly_one_argument() {
     }
 }
 
-// spec(EFFORT): Except under OpenCode, `EFFORT` works with or without `MODEL`.
+// spec(EFFORT): `EFFORT` works with or without `MODEL`.
 #[test]
 fn effort_works_with_or_without_model() {
     let alone = settings_after_agent("EFFORT high\n");

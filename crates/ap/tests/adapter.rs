@@ -860,7 +860,7 @@ fn shares(agent: &str) -> (String, Vec<String>) {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): The adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
 #[test]
 fn every_share_joins_the_claude_workspace() {
@@ -875,7 +875,7 @@ fn every_share_joins_the_claude_workspace() {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): The adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
 // spec(Run under Codex): The Codex adapter marks every share as trusted (`trust_level = "trusted"`), so Codex loads a repository's own configuration, hooks, and rules.
 #[test]
@@ -1926,7 +1926,7 @@ fn plugin_layer(
     listing.into_bytes()
 }
 
-// spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
@@ -2890,7 +2890,7 @@ fn antigravity_model_passes_unchanged() {
 }
 
 // spec(EFFORT): The adapter maps the level to the harness's own setting.
-// spec(EFFORT): Except under OpenCode, `EFFORT` works with or without `MODEL`.
+// spec(EFFORT): `EFFORT` works with or without `MODEL`.
 #[test]
 fn antigravity_effort_works_with_or_without_model() {
     let mut lines = String::new();
@@ -2970,7 +2970,7 @@ fn antigravity_modes_settings_and_auto_fallback_match_golden() {
 }
 
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
-// spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
+// spec(MODE): The adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 #[test]
 fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
     let shares = [

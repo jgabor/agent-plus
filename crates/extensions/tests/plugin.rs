@@ -431,9 +431,9 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
     }
 
     // `.gemini-plugin/plugin.json` is its manifest too, read between them.
-    let gemini = (GEMINI, named("from-gemini"));
-    let gemini_only = Source::new(&[(gemini.0, &gemini.1)]);
-    let gemini_and_root = Source::new(&[(gemini.0, &gemini.1), (ROOT, &antigravity_root)]);
+    let gemini = named("from-gemini");
+    let gemini_only = Source::new(&[(GEMINI, &gemini)]);
+    let gemini_and_root = Source::new(&[(GEMINI, &gemini), (ROOT, &antigravity_root)]);
     for source in [&gemini_only, &gemini_and_root] {
         for target in ALL {
             assert_eq!(
@@ -442,10 +442,7 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
             );
         }
     }
-    let gemini_last = Source::new(&[
-        (gemini.0, &gemini.1),
-        (ANTIGRAVITY, &named("from-antigravity")),
-    ]);
+    let gemini_last = Source::new(&[(GEMINI, &gemini), (ANTIGRAVITY, &named("from-antigravity"))]);
     for target in ALL {
         assert_eq!(read(&gemini_last, target).0, "from-antigravity");
     }
@@ -455,7 +452,7 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
         (ROOT, root("from-root"), "from-root"),
         (CODEX, named("from-codex"), "from-codex"),
     ] {
-        let source = Source::new(&[(gemini.0, &gemini.1), (file, &text)]);
+        let source = Source::new(&[(GEMINI, &gemini), (file, &text)]);
         assert_eq!(read(&source, Harness::Antigravity).0, "from-gemini");
         for target in BOTH {
             assert_eq!(read(&source, target).0, name);

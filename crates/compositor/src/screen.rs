@@ -13,6 +13,15 @@ pub const SIZE: (i32, i32) = (1280, 800);
 /// The most rectangles one flush takes: the kernel's
 /// `DRM_MODE_FB_DIRTY_MAX_CLIPS`.
 pub const MAX_CLIPS: usize = 256;
+/// Width (in 32-bit pixels) of the 1-row off-scanout dumb buffer used to
+/// forward optional motion hints (`100 * 4 = 400` bytes).
+const HINT_BUFFER_WIDTH: u32 = 100;
+/// Byte capacity of the off-scanout motion-hint dumb buffer.
+#[allow(
+    dead_code,
+    reason = "checked by compositor against MOTION_HINT_BUFFER_BYTES"
+)]
+pub const HINT_BUFFER_BYTES: usize = HINT_BUFFER_WIDTH as usize * 4;
 
 const CONNECTED: u32 = 1;
 const MODE_TYPE_PREFERRED: u32 = 1 << 3;
@@ -36,13 +45,89 @@ impl Rect {
     };
 }
 
+/// A dumb buffer mapped into this process.
+struct MappedDumb {
+    handle: u32,
+    pixels: *mut u8,
+    len: usize,
+    stride: i32,
+    width: u32,
+}
+
+impl MappedDumb {
+    /// Creates and maps a 32-bit dumb buffer of `width x height` pixels.
+    fn create(card: &File, width: u32, height: u32) -> io::Result<Self> {
+        let mut dumb = CreateDumb {
+            width,
+            height,
+            bpp: 32,
+            ..CreateDumb::default()
+        };
+        request(card, 0xb2, "create dumb", &mut dumb)?;
+        let mut map = MapDumb {
+            handle: dumb.handle,
+            ..MapDumb::default()
+        };
+        request(card, 0xb3, "map dumb", &mut map)?;
+        let len = usize::try_from(dumb.size).map_err(io::Error::other)?;
+        let stride = i32::try_from(dumb.pitch).map_err(io::Error::other)?;
+        let min_stride = i32::try_from(width)
+            .ok()
+            .and_then(|w| w.checked_mul(4))
+            .ok_or_else(|| io::Error::other("dumb buffer width overflow"))?;
+        let min_len = (dumb.pitch as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| io::Error::other("dumb buffer size overflow"))?;
+        if stride < min_stride || len < min_len {
+            return Err(io::Error::other(format!(
+                "the buffer's pitch is {stride}, and its size {len}"
+            )));
+        }
+        let offset = libc::off_t::try_from(map.offset).map_err(io::Error::other)?;
+        // SAFETY: a new shared mapping of the buffer, which replaces nothing.
+        let pixels = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                card.as_raw_fd(),
+                offset,
+            )
+        };
+        if pixels == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            handle: dumb.handle,
+            pixels: pixels.cast(),
+            len,
+            stride,
+            width,
+        })
+    }
+
+    fn pixels_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping is `len` bytes, readable and writable, and
+        // lives as long as `self`, which this borrows mutably.
+        unsafe { slice::from_raw_parts_mut(self.pixels, self.len) }
+    }
+}
+
+impl Drop for MappedDumb {
+    fn drop(&mut self) {
+        // SAFETY: `pixels` is the mapping `create` made, `len` bytes long, and
+        // nothing borrows it once `self` goes.
+        unsafe { libc::munmap(self.pixels.cast(), self.len) };
+    }
+}
+
 /// A dumb buffer that the display shows, mapped into this process.
 pub struct Screen {
     card: File,
     framebuffer: u32,
-    pixels: *mut u8,
-    len: usize,
-    stride: i32,
+    scanout: MappedDumb,
+    hints: Option<MappedDumb>,
 }
 
 impl Screen {
@@ -102,56 +187,23 @@ impl Screen {
         }
 
         let (width, height) = (SIZE.0.unsigned_abs(), SIZE.1.unsigned_abs());
-        let mut dumb = CreateDumb {
-            width,
-            height,
-            bpp: 32,
-            ..CreateDumb::default()
-        };
-        request(&card, 0xb2, "create dumb", &mut dumb)?;
+        let scanout = MappedDumb::create(&card, width, height)?;
         let mut framebuffer = Framebuffer {
             width,
             height,
-            pitch: dumb.pitch,
+            pitch: scanout.stride as u32,
             bpp: 32,
             depth: 24,
-            handle: dumb.handle,
+            handle: scanout.handle,
             ..Framebuffer::default()
         };
         request(&card, 0xae, "add framebuffer", &mut framebuffer)?;
-        let mut map = MapDumb {
-            handle: dumb.handle,
-            ..MapDumb::default()
-        };
-        request(&card, 0xb3, "map dumb", &mut map)?;
-        let len = usize::try_from(dumb.size).map_err(io::Error::other)?;
-        let stride = i32::try_from(dumb.pitch).map_err(io::Error::other)?;
-        if stride < SIZE.0 * 4 || len < dumb.pitch as usize * height as usize {
-            return Err(io::Error::other(format!(
-                "the buffer's pitch is {stride}, and its size {len}"
-            )));
-        }
-        let offset = libc::off_t::try_from(map.offset).map_err(io::Error::other)?;
-        // SAFETY: a new shared mapping of the buffer, which replaces nothing.
-        let pixels = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                card.as_raw_fd(),
-                offset,
-            )
-        };
-        if pixels == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        let hints = MappedDumb::create(&card, HINT_BUFFER_WIDTH, 1).ok();
         let mut screen = Self {
             card,
             framebuffer: framebuffer.id,
-            pixels: pixels.cast(),
-            len,
-            stride,
+            scanout,
+            hints,
         };
         let mut set = Crtc {
             connectors: ptr::from_ref(&connector) as u64,
@@ -171,13 +223,54 @@ impl Screen {
     /// The buffer's pixels, as XRGB8888, in rows [`Self::stride`] bytes
     /// apart.
     pub fn pixels(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping is `len` bytes, readable and writable, and
-        // lives as long as `self`, which this borrows mutably.
-        unsafe { slice::from_raw_parts_mut(self.pixels, self.len) }
+        self.scanout.pixels_mut()
     }
 
     pub fn stride(&self) -> i32 {
-        self.stride
+        self.scanout.stride
+    }
+
+    /// Whether the optional off-scanout motion-hint buffer is open.
+    #[allow(
+        dead_code,
+        reason = "compositor checks this before probing scroll hints; t1 probes directly"
+    )]
+    pub fn has_hint_buffer(&self) -> bool {
+        self.hints.is_some()
+    }
+
+    /// Transfers optional hint bytes to the host GPU before the next
+    /// [`Self::flush`]. Callers may ignore errors because hints are advisory.
+    pub fn send_hint_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let Some(hints) = &mut self.hints else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "hint buffer unavailable",
+            ));
+        };
+        let dst = hints.pixels_mut();
+        let copy_len = bytes.len().min(dst.len());
+        if copy_len == 0 {
+            return Ok(());
+        }
+        dst[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        let mut transfer = VirtgpuTransferToHost {
+            bo_handle: hints.handle,
+            box_: VirtgpuBox {
+                x: 0,
+                y: 0,
+                z: 0,
+                w: hints.width,
+                h: 1,
+                d: 1,
+            },
+            level: 0,
+            offset: 0,
+            stride: 0,
+            layer_stride: 0,
+        };
+        // `DRM_COMMAND_BASE (0x40) + DRM_VIRTGPU_TRANSFER_TO_HOST (0x07)`.
+        request(&self.card, 0x47, "transfer hint buffer", &mut transfer)
     }
 
     /// Shows what was drawn inside `rects`, and nothing else, or the whole
@@ -194,14 +287,6 @@ impl Screen {
             ..DirtyFramebuffer::default()
         };
         request(&self.card, 0xb1, "dirty framebuffer", &mut dirty)
-    }
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        // SAFETY: `pixels` is the mapping `open` made, `len` bytes long, and
-        // nothing borrows it once `self` goes.
-        unsafe { libc::munmap(self.pixels.cast(), self.len) };
     }
 }
 
@@ -375,6 +460,30 @@ struct ClipRect {
     y1: u16,
     x2: u16,
     y2: u16,
+}
+
+/// `struct drm_virtgpu_3d_box`
+#[repr(C)]
+#[derive(Default)]
+struct VirtgpuBox {
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+}
+
+/// `struct drm_virtgpu_3d_transfer_to_host`
+#[repr(C)]
+#[derive(Default)]
+struct VirtgpuTransferToHost {
+    bo_handle: u32,
+    box_: VirtgpuBox,
+    level: u32,
+    offset: u32,
+    stride: u32,
+    layer_stride: u32,
 }
 
 #[cfg(test)]

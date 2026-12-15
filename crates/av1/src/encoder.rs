@@ -5,7 +5,9 @@
 use crate::cdf::FrameCdfs;
 use crate::coeff::{PlaneType, find_eob, write_txb};
 use crate::intra::{IntraEdges, IntraMode};
-use crate::motion::{DecodedUnits, MotionGrid};
+use crate::motion::{
+    DecodedUnits, MAX_MV_PIXELS, MotionGrid, Mv, MvStack, predict_inter_plane, write_mv_diff,
+};
 use crate::obu::{
     FrameHeaderParams, write_frame_obu, write_sequence_header, write_temporal_delimiter,
 };
@@ -26,8 +28,97 @@ pub const DEFAULT_HEIGHT: u32 = 800;
 pub const SUPERBLOCK_SIZE: usize = 64;
 /// Default quantization parameter (`base_q_idx`, 0 = lossless, 255 = coarsest).
 pub const DEFAULT_BASE_Q_IDX: u8 = 48;
+/// Crisp quantization parameter used for settle-quality inter frames.
+pub const SETTLE_BASE_Q_IDX: u8 = 8;
+/// Maximum number of motion hints considered per inter frame.
+const MAX_HINTS: usize = 16;
 /// Number of `u64` words in a 64x64 superblock dirty bitmask for 1280x800 (`20 * 13 = 260` SBs).
 pub const DEFAULT_DIRTY_MASK_WORDS: usize = dirty_mask_words(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+
+/// An untrusted optimization hint describing a candidate integer-pixel
+/// translation `(dx, dy)` for a destination rectangle `(x, y, width, height)`
+/// relative to `LAST_FRAME`: destination pixel `(x, y)` came from reference
+/// pixel `(x - dx, y - dy)`.
+///
+/// Hints are advisory only and validated strictly against `LAST_FRAME` before
+/// any motion vector is emitted; out-of-bounds, overflowing, or inaccurate
+/// hints are ignored safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionHint {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// Sanitized, in-bounds motion hint with its AV1 motion vector (`(-dy, -dx)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ValidHint {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    mv: Mv,
+}
+
+impl ValidHint {
+    #[inline]
+    fn overlaps(&self, x: usize, y: usize, size: usize) -> bool {
+        x < self.x1 && x + size > self.x0 && y < self.y1 && y + size > self.y0
+    }
+}
+
+/// Sanitize untrusted guest motion hints against `(width, height)`.
+fn sanitize_hints(hints: &[MotionHint], width: usize, height: usize) -> Vec<ValidHint> {
+    let mut valid = Vec::new();
+    let fw = width as i64;
+    let fh = height as i64;
+    for &hint in hints.iter().take(MAX_HINTS) {
+        if hint.width == 0 || hint.height == 0 || (hint.dx == 0 && hint.dy == 0) {
+            continue;
+        }
+        if hint.dx == i32::MIN || hint.dy == i32::MIN {
+            continue;
+        }
+        let dx = i64::from(hint.dx);
+        let dy = i64::from(hint.dy);
+        if dx.abs() >= fw || dy.abs() >= fh {
+            continue;
+        }
+        // AV1 MV points from current block to reference block: `ref = cur + mv`.
+        let Some(mv) = Mv::from_pixels(-hint.dy, -hint.dx) else {
+            continue;
+        };
+        let x0 = i64::from(hint.x).clamp(0, fw);
+        let y0 = i64::from(hint.y).clamp(0, fh);
+        let x1 = (i64::from(hint.x) + i64::from(hint.width)).clamp(x0, fw);
+        let y1 = (i64::from(hint.y) + i64::from(hint.height)).clamp(y0, fh);
+        if x1 - x0 < 8 || y1 - y0 < 8 {
+            continue;
+        }
+        // Check that the shifted source region overlaps the frame by at least 8x8.
+        let sx0 = (x0 - dx).max(0);
+        let sy0 = (y0 - dy).max(0);
+        let sx1 = (x1 - dx).min(fw);
+        let sy1 = (y1 - dy).min(fh);
+        if sx1 - sx0 < 8 || sy1 - sy0 < 8 {
+            continue;
+        }
+        let cand = ValidHint {
+            x0: x0 as usize,
+            y0: y0 as usize,
+            x1: x1 as usize,
+            y1: y1 as usize,
+            mv,
+        };
+        if !valid.contains(&cand) {
+            valid.push(cand);
+        }
+    }
+    valid
+}
 
 const MAX_DIM: u32 = 4096;
 /// Maximum superblocks in one AV1 tile (`MAX_TILE_AREA = 4096 * 2304`, AV1 §5.9.15).
@@ -328,6 +419,15 @@ impl Frame {
         let start = row * stride;
         &self.v[start..start + self.width / 2]
     }
+
+    fn copy_from(&mut self, other: &Self) {
+        debug_assert_eq!(self.y.len(), other.y.len());
+        debug_assert_eq!(self.u.len(), other.u.len());
+        debug_assert_eq!(self.v.len(), other.v.len());
+        self.y.copy_from_slice(&other.y);
+        self.u.copy_from_slice(&other.u);
+        self.v.copy_from_slice(&other.v);
+    }
 }
 
 /// Replicate right and bottom edges of a plane from `src_w x src_h` to `dst_w x dst_h`.
@@ -532,6 +632,7 @@ const fn size_group(size_mi: usize) -> usize {
 pub struct Encoder {
     config: Config,
     reconstructed: Frame,
+    reference: Option<Frame>,
     staging: Frame,
     saved_cdfs: Box<FrameCdfs>,
     has_reference: bool,
@@ -541,6 +642,8 @@ pub struct Encoder {
     last_tx_blocks_coded: usize,
     #[cfg(test)]
     last_palette_blocks_coded: usize,
+    #[cfg(test)]
+    last_mv_blocks_coded: usize,
 }
 
 impl Encoder {
@@ -553,6 +656,7 @@ impl Encoder {
         Ok(Self {
             config,
             reconstructed,
+            reference: None,
             staging,
             saved_cdfs,
             has_reference: false,
@@ -562,6 +666,8 @@ impl Encoder {
             last_tx_blocks_coded: 0,
             #[cfg(test)]
             last_palette_blocks_coded: 0,
+            #[cfg(test)]
+            last_mv_blocks_coded: 0,
         })
     }
 
@@ -608,11 +714,11 @@ impl Encoder {
         {
             self.last_xrgb_converted_sbs = 0;
         }
-        let tile_bytes = self.encode_tile_impl(Some(src), None);
+        let tile_bytes = self.encode_tile_impl(Some(src), None, self.config.base_q_idx, &[]);
         pad_frame_edges(&mut self.reconstructed);
         self.has_reference = true;
 
-        Ok(self.wrap_temporal_unit(true, &tile_bytes))
+        Ok(self.wrap_temporal_unit(true, self.config.base_q_idx, &tile_bytes))
     }
 
     /// Convert a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer and
@@ -627,11 +733,11 @@ impl Encoder {
         {
             self.last_xrgb_converted_sbs = self.superblock_cols() * self.superblock_rows();
         }
-        let tile_bytes = self.encode_tile_impl(None, None);
+        let tile_bytes = self.encode_tile_impl(None, None, self.config.base_q_idx, &[]);
         pad_frame_edges(&mut self.reconstructed);
         self.has_reference = true;
 
-        Ok(self.wrap_temporal_unit(true, &tile_bytes))
+        Ok(self.wrap_temporal_unit(true, self.config.base_q_idx, &tile_bytes))
     }
 
     /// Encode an I420 frame as a damage-driven AV1 inter temporal unit
@@ -644,6 +750,18 @@ impl Encoder {
     /// 1280x800). Clean superblocks emit O(1) `(0, 0)` inter `SKIP` blocks with
     /// zero transform work and never read `src`.
     pub fn encode_inter(&mut self, src: &Frame, dirty_mask: &[u64]) -> Result<Vec<u8>, Error> {
+        self.encode_inter_with_hints(src, dirty_mask, &[])
+    }
+
+    /// Encode an I420 frame as a damage-driven AV1 inter temporal unit,
+    /// validating untrusted motion `hints` against `LAST_FRAME` to reuse exact
+    /// integer motion vectors on moved windows and scrolled regions.
+    pub fn encode_inter_with_hints(
+        &mut self,
+        src: &Frame,
+        dirty_mask: &[u64],
+        hints: &[MotionHint],
+    ) -> Result<Vec<u8>, Error> {
         if !self.has_reference {
             return Err(Error::MissingReferenceFrame);
         }
@@ -654,10 +772,11 @@ impl Encoder {
         {
             self.last_xrgb_converted_sbs = 0;
         }
-        let tile_bytes = self.encode_tile_impl(Some(src), Some(dirty_mask));
+        let tile_bytes =
+            self.encode_tile_impl(Some(src), Some(dirty_mask), self.config.base_q_idx, hints);
         pad_frame_edges(&mut self.reconstructed);
 
-        Ok(self.wrap_temporal_unit(false, &tile_bytes))
+        Ok(self.wrap_temporal_unit(false, self.config.base_q_idx, &tile_bytes))
     }
 
     /// Encode a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer as a
@@ -667,12 +786,96 @@ impl Encoder {
     /// XRGB8888 to I420; clean superblocks perform zero XRGB-to-I420 conversion
     /// and zero transform work.
     pub fn encode_inter_xrgb(&mut self, xrgb: &[u8], dirty_mask: &[u64]) -> Result<Vec<u8>, Error> {
+        self.encode_inter_xrgb_with_hints(xrgb, dirty_mask, &[])
+    }
+
+    /// Encode an `xrgb8888` buffer as a damage-driven AV1 inter temporal unit,
+    /// validating untrusted motion `hints` against `LAST_FRAME`.
+    pub fn encode_inter_xrgb_with_hints(
+        &mut self,
+        xrgb: &[u8],
+        dirty_mask: &[u64],
+        hints: &[MotionHint],
+    ) -> Result<Vec<u8>, Error> {
         if !self.has_reference {
             return Err(Error::MissingReferenceFrame);
         }
         self.validate_xrgb_len(xrgb)?;
         self.validate_dirty_mask(dirty_mask)?;
 
+        self.stage_dirty_xrgb(xrgb, dirty_mask);
+
+        let tile_bytes =
+            self.encode_tile_impl(None, Some(dirty_mask), self.config.base_q_idx, hints);
+        pad_frame_edges(&mut self.reconstructed);
+
+        Ok(self.wrap_temporal_unit(false, self.config.base_q_idx, &tile_bytes))
+    }
+
+    /// Encode a higher-quality settle inter frame at `settle_q_idx` over the
+    /// dirty superblocks in `dirty_mask` that still differ from `LAST_FRAME`
+    /// beyond the crisp settle tolerance. Returns `Ok(None)` when every dirty
+    /// superblock is already crisp (avoiding redundant settle frames).
+    pub fn encode_settle(
+        &mut self,
+        src: &Frame,
+        dirty_mask: &[u64],
+        settle_q_idx: u8,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if !self.has_reference {
+            return Err(Error::MissingReferenceFrame);
+        }
+        self.validate_frame_dims(src)?;
+        self.validate_dirty_mask(dirty_mask)?;
+
+        #[cfg(test)]
+        {
+            self.last_xrgb_converted_sbs = 0;
+        }
+        let Some(refine_mask) = self.build_settle_mask(src, dirty_mask, settle_q_idx) else {
+            return Ok(None);
+        };
+        let tile_bytes = self.encode_tile_impl(Some(src), Some(&refine_mask), settle_q_idx, &[]);
+        pad_frame_edges(&mut self.reconstructed);
+
+        Ok(Some(self.wrap_temporal_unit(
+            false,
+            settle_q_idx,
+            &tile_bytes,
+        )))
+    }
+
+    /// Encode a higher-quality settle inter frame from an `xrgb8888` buffer at
+    /// `settle_q_idx`. Returns `Ok(None)` when every superblock in `dirty_mask`
+    /// is already within crisp settle tolerance of `LAST_FRAME`.
+    pub fn encode_settle_xrgb(
+        &mut self,
+        xrgb: &[u8],
+        dirty_mask: &[u64],
+        settle_q_idx: u8,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if !self.has_reference {
+            return Err(Error::MissingReferenceFrame);
+        }
+        self.validate_xrgb_len(xrgb)?;
+        self.validate_dirty_mask(dirty_mask)?;
+
+        self.stage_dirty_xrgb(xrgb, dirty_mask);
+        let Some(refine_mask) = self.build_settle_mask(&self.staging, dirty_mask, settle_q_idx)
+        else {
+            return Ok(None);
+        };
+        let tile_bytes = self.encode_tile_impl(None, Some(&refine_mask), settle_q_idx, &[]);
+        pad_frame_edges(&mut self.reconstructed);
+
+        Ok(Some(self.wrap_temporal_unit(
+            false,
+            settle_q_idx,
+            &tile_bytes,
+        )))
+    }
+
+    fn stage_dirty_xrgb(&mut self, xrgb: &[u8], dirty_mask: &[u64]) {
         let w = self.config.width as usize;
         let h = self.config.height as usize;
         let sb_cols = self.superblock_cols();
@@ -696,14 +899,45 @@ impl Encoder {
             self.last_xrgb_converted_sbs = converted;
         }
         let _ = converted;
-
-        let tile_bytes = self.encode_tile_impl(None, Some(dirty_mask));
-        pad_frame_edges(&mut self.reconstructed);
-
-        Ok(self.wrap_temporal_unit(false, &tile_bytes))
     }
 
-    fn wrap_temporal_unit(&self, is_keyframe: bool, tile_bytes: &[u8]) -> Vec<u8> {
+    /// Filter `dirty_mask` down to superblocks whose visible Y/U/V samples
+    /// differ from `self.reconstructed` by more than the crisp settle threshold.
+    fn build_settle_mask(
+        &self,
+        src: &Frame,
+        dirty_mask: &[u64],
+        settle_q_idx: u8,
+    ) -> Option<Vec<u64>> {
+        let tol = if settle_q_idx == 0 {
+            0
+        } else {
+            (settle_q_idx / 2).clamp(2, 6)
+        };
+        let sb_cols = self.superblock_cols();
+        let sb_rows = self.superblock_rows();
+        let mut refine = vec![0u64; self.dirty_mask_words()];
+        let mut any = false;
+        for sb_row in 0..sb_rows {
+            let y0 = sb_row * SUPERBLOCK_SIZE;
+            let y1 = (y0 + SUPERBLOCK_SIZE).min(src.height);
+            for sb_col in 0..sb_cols {
+                if !is_sb_dirty(dirty_mask, sb_cols, sb_col, sb_row) {
+                    continue;
+                }
+                let x0 = sb_col * SUPERBLOCK_SIZE;
+                let x1 = (x0 + SUPERBLOCK_SIZE).min(src.width);
+                if sb_exceeds_tol(src, &self.reconstructed, x0, y0, x1, y1, tol) {
+                    let idx = sb_row * sb_cols + sb_col;
+                    refine[idx / 64] |= 1u64 << (idx % 64);
+                    any = true;
+                }
+            }
+        }
+        any.then_some(refine)
+    }
+
+    fn wrap_temporal_unit(&self, is_keyframe: bool, base_q_idx: u8, tile_bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + tile_bytes.len());
         write_temporal_delimiter(&mut out);
         if is_keyframe {
@@ -715,7 +949,7 @@ impl Encoder {
                 is_keyframe,
                 width: self.config.width,
                 height: self.config.height,
-                base_q_idx: self.config.base_q_idx,
+                base_q_idx,
                 disable_cdf_update: false,
                 allow_screen_content_tools: true,
             },
@@ -758,19 +992,46 @@ impl Encoder {
         Ok(())
     }
 
-    fn encode_tile_impl(&mut self, src: Option<&Frame>, dirty_mask: Option<&[u64]>) -> Vec<u8> {
+    fn encode_tile_impl(
+        &mut self,
+        src: Option<&Frame>,
+        dirty_mask: Option<&[u64]>,
+        frame_q_idx: u8,
+        hints: &[MotionHint],
+    ) -> Vec<u8> {
         let is_inter_frame = dirty_mask.is_some();
         let cdfs = if is_inter_frame {
             self.saved_cdfs.clone()
         } else {
-            FrameCdfs::new(self.config.base_q_idx)
+            FrameCdfs::new(frame_q_idx)
+        };
+        let valid_hints = if is_inter_frame && !hints.is_empty() {
+            sanitize_hints(
+                hints,
+                self.config.width as usize,
+                self.config.height as usize,
+            )
+        } else {
+            Vec::new()
+        };
+        let ref_frame = if !valid_hints.is_empty() {
+            let rf = self.reference.get_or_insert_with(|| {
+                Frame::new(self.config.width, self.config.height)
+                    .expect("validated encoder dimensions")
+            });
+            rf.copy_from(&self.reconstructed);
+            Some(&*rf)
+        } else {
+            None
         };
         let src_ref = src.unwrap_or(&self.staging);
-        let (tile_bytes, mut end_cdfs, tx_coded, pal_coded) = encode_tile_inner(
-            self.config.base_q_idx,
+        let (tile_bytes, mut end_cdfs, tx_coded, pal_coded, mv_coded) = encode_tile_inner(
+            frame_q_idx,
             is_inter_frame,
             dirty_mask,
+            &valid_hints,
             cdfs,
+            ref_frame,
             &mut self.reconstructed,
             src_ref,
         );
@@ -780,29 +1041,72 @@ impl Encoder {
         {
             self.last_tx_blocks_coded = tx_coded;
             self.last_palette_blocks_coded = pal_coded;
+            self.last_mv_blocks_coded = mv_coded;
         }
-        let _ = (tx_coded, pal_coded);
+        let _ = (tx_coded, pal_coded, mv_coded);
         tile_bytes
     }
 }
 
+/// Whether any visible Y, U, or V sample inside `[x0..x1) x [y0..y1)` differs
+/// between `src` and `recon` by more than `tol`.
+fn sb_exceeds_tol(
+    src: &Frame,
+    recon: &Frame,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    tol: u8,
+) -> bool {
+    let stride = src.coded_w;
+    for r in y0..y1 {
+        let sr = &src.y[r * stride + x0..r * stride + x1];
+        let rr = &recon.y[r * stride + x0..r * stride + x1];
+        if sr.iter().zip(rr).any(|(&a, &b)| a.abs_diff(b) > tol) {
+            return true;
+        }
+    }
+    let uv_stride = stride / 2;
+    let ux0 = x0 / 2;
+    let ux1 = x1 / 2;
+    for r in (y0 / 2)..(y1 / 2) {
+        let su = &src.u[r * uv_stride + ux0..r * uv_stride + ux1];
+        let ru = &recon.u[r * uv_stride + ux0..r * uv_stride + ux1];
+        if su.iter().zip(ru).any(|(&a, &b)| a.abs_diff(b) > tol) {
+            return true;
+        }
+        let sv = &src.v[r * uv_stride + ux0..r * uv_stride + ux1];
+        let rv = &recon.v[r * uv_stride + ux0..r * uv_stride + ux1];
+        if sv.iter().zip(rv).any(|(&a, &b)| a.abs_diff(b) > tol) {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal tile encoder entry")]
 fn encode_tile_inner(
     base_q_idx: u8,
     is_inter_frame: bool,
     dirty_mask: Option<&[u64]>,
+    hints: &[ValidHint],
     cdfs: Box<FrameCdfs>,
+    ref_frame: Option<&Frame>,
     recon: &mut Frame,
     src: &Frame,
-) -> (Vec<u8>, Box<FrameCdfs>, usize, usize) {
+) -> (Vec<u8>, Box<FrameCdfs>, usize, usize, usize) {
     let mi_cols = recon.coded_w / 4;
     let mi_rows = recon.coded_h / 4;
     let sb_cols = recon.width.div_ceil(SUPERBLOCK_SIZE);
     let mut state = TileState::new(
         base_q_idx,
         is_inter_frame,
+        hints,
         mi_cols,
         mi_rows,
         cdfs,
+        ref_frame,
         recon,
         src,
     );
@@ -819,9 +1123,10 @@ fn encode_tile_inner(
 
     let tx_coded = state.tx_blocks_coded;
     let pal_coded = state.palette_blocks_coded;
+    let mv_coded = state.mv_blocks_coded;
     let end_cdfs = state.cdfs;
     let tile_bytes = state.enc.finalize();
-    (tile_bytes, end_cdfs, tx_coded, pal_coded)
+    (tile_bytes, end_cdfs, tx_coded, pal_coded, mv_coded)
 }
 
 /// Reusable scratch buffers for tile encoding (keeps stack frames tiny and
@@ -872,10 +1177,13 @@ struct TileState<'a> {
     ac_q: i32,
     mi_cols: usize,
     mi_rows: usize,
+    hints: &'a [ValidHint],
+    ref_frame: Option<&'a Frame>,
     recon: &'a mut Frame,
     src: &'a Frame,
     tx_blocks_coded: usize,
     palette_blocks_coded: usize,
+    mv_blocks_coded: usize,
 
     // Per-4x4-MI neighbor state for the tile.
     above_part_w_log2: Vec<u8>,
@@ -904,12 +1212,18 @@ struct TileState<'a> {
 }
 
 impl<'a> TileState<'a> {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal tile encoder constructor"
+    )]
     fn new(
         base_q_idx: u8,
         is_inter_frame: bool,
+        hints: &'a [ValidHint],
         mi_cols: usize,
         mi_rows: usize,
         cdfs: Box<FrameCdfs>,
+        ref_frame: Option<&'a Frame>,
         recon: &'a mut Frame,
         src: &'a Frame,
     ) -> Self {
@@ -925,10 +1239,13 @@ impl<'a> TileState<'a> {
             ac_q: AC_QLOOKUP[q],
             mi_cols,
             mi_rows,
+            hints,
+            ref_frame,
             recon,
             src,
             tx_blocks_coded: 0,
             palette_blocks_coded: 0,
+            mv_blocks_coded: 0,
             above_part_w_log2: vec![0; mi_cols],
             left_part_h_log2: [0; 16],
             above_skip: vec![false; mi_cols],
@@ -938,7 +1255,7 @@ impl<'a> TileState<'a> {
             above_y_mode: vec![0; mi_cols],
             left_y_mode: [0; 16],
             palette: PaletteState::new(mi_cols),
-            motion_grid: MotionGrid::new(mi_cols),
+            motion_grid: MotionGrid::new(mi_cols, mi_rows),
             decoded: DecodedUnits::new(mi_cols, mi_rows),
             above_coeff_y: vec![0; mi_cols],
             left_coeff_y: [0; 16],
@@ -947,6 +1264,11 @@ impl<'a> TileState<'a> {
             above_coeff_v: vec![0; mi_cols / 2],
             left_coeff_v: [0; 8],
         }
+    }
+
+    #[inline]
+    fn ref_frame(&self) -> &Frame {
+        self.ref_frame.unwrap_or(self.recon)
     }
 
     fn start_sb_row(&mut self) {
@@ -1009,6 +1331,7 @@ impl<'a> TileState<'a> {
             PartitionChoice::IntraLeaf
             | PartitionChoice::IntraSkipLarge(_)
             | PartitionChoice::InterSkip
+            | PartitionChoice::InterMvSkip(_)
             | PartitionChoice::DirtyInterLeaf => PARTITION_NONE,
         };
         let nsyms = if size_mi == 2 { 4 } else { 10 };
@@ -1025,7 +1348,12 @@ impl<'a> TileState<'a> {
             PartitionChoice::IntraSkipLarge(mode) => {
                 self.encode_intra_leaf(mi_col, mi_row, size_mi, Some(mode));
             }
-            PartitionChoice::InterSkip => self.encode_inter_skip_leaf(mi_col, mi_row, size_mi),
+            PartitionChoice::InterSkip => {
+                self.encode_inter_mv_skip_leaf(mi_col, mi_row, size_mi, Mv::ZERO, false);
+            }
+            PartitionChoice::InterMvSkip(mv) => {
+                self.encode_inter_mv_skip_leaf(mi_col, mi_row, size_mi, mv, true);
+            }
             PartitionChoice::DirtyInterLeaf => {
                 self.encode_dirty_inter_leaf(mi_col, mi_row, size_mi);
             }
@@ -1061,6 +1389,16 @@ impl<'a> TileState<'a> {
             return PartitionChoice::InterSkip;
         }
 
+        // Validate any overlapping compositor motion hints for exact/near-exact inter SKIP
+        // on 64x64, 32x32, and 16x16 blocks (leaving predictions in `self.scratch`).
+        if self.is_inter_frame
+            && size_mi >= 4
+            && !self.hints.is_empty()
+            && let Some(mv) = self.try_hint_mv_skip(mi_col, mi_row, size_mi)
+        {
+            return PartitionChoice::InterMvSkip(mv);
+        }
+
         if size_mi <= 2 {
             return if self.is_inter_frame {
                 PartitionChoice::DirtyInterLeaf
@@ -1084,9 +1422,12 @@ impl<'a> TileState<'a> {
         }
 
         // For 16x16 (`size_mi == 4`): split to 8x8 if high detail (sharp desktop text/edges)
-        // or if only part of a dirty inter 16x16 block changed from LAST_FRAME.
+        // or if only part of a dirty inter 16x16 block matches LAST_FRAME or a hint MV.
         if self.has_high_detail_16x16(mi_col, mi_row)
-            || (self.is_inter_frame && self.has_partial_change_16x16(mi_col, mi_row))
+            || (self.is_inter_frame
+                && (self.has_partial_change_16x16(mi_col, mi_row)
+                    || (!self.hints.is_empty()
+                        && self.has_partial_hint_match_16x16(mi_col, mi_row))))
         {
             PartitionChoice::Split
         } else if self.is_inter_frame {
@@ -1106,44 +1447,22 @@ impl<'a> TileState<'a> {
     }
 
     /// Check whether a square block in a dirty superblock matches `LAST_FRAME`
-    /// (`self.recon`) closely enough across Y, U, and V to emit as inter `SKIP`.
+    /// closely enough across Y, U, and V to emit as `(0, 0)` inter `SKIP`.
     fn inter_block_unchanged(&self, mi_col: usize, mi_row: usize, size_mi: usize) -> bool {
         let tol = self.inter_skip_tolerance();
         let size = size_mi * 4;
         let x = mi_col * 4;
         let y = mi_row * 4;
-        if !planes_match_within(
-            &self.src.y,
-            &self.recon.y,
-            self.src.coded_w,
-            x,
-            y,
-            size,
-            tol,
-        ) {
+        let rf = self.ref_frame();
+        if !planes_match_within(&self.src.y, &rf.y, self.src.coded_w, x, y, size, tol) {
             return false;
         }
         let uv_size = size / 2;
         let uv_x = x / 2;
         let uv_y = y / 2;
         let uv_stride = self.src.coded_w / 2;
-        planes_match_within(
-            &self.src.u,
-            &self.recon.u,
-            uv_stride,
-            uv_x,
-            uv_y,
-            uv_size,
-            tol,
-        ) && planes_match_within(
-            &self.src.v,
-            &self.recon.v,
-            uv_stride,
-            uv_x,
-            uv_y,
-            uv_size,
-            tol,
-        )
+        planes_match_within(&self.src.u, &rf.u, uv_stride, uv_x, uv_y, uv_size, tol)
+            && planes_match_within(&self.src.v, &rf.v, uv_stride, uv_x, uv_y, uv_size, tol)
     }
 
     /// Check if at least one 8x8 quadrant of a dirty 16x16 block is unchanged
@@ -1152,17 +1471,191 @@ impl<'a> TileState<'a> {
         let tol = self.inter_skip_tolerance();
         let x = mi_col * 4;
         let y = mi_row * 4;
+        let rf = self.ref_frame();
         for &(dy, dx) in &[(0usize, 0usize), (0, 8), (8, 0), (8, 8)] {
-            if planes_match_within(
+            if planes_match_within(&self.src.y, &rf.y, self.src.coded_w, x + dx, y + dy, 8, tol) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Check if `mv` keeps the entire `size x size` reference rectangle inside
+    /// visible frame bounds and can be coded against `stack` within `±MAX_MV_PIXELS`.
+    fn hint_mv_usable(&self, x: usize, y: usize, size: usize, mv: Mv, stack: &MvStack) -> bool {
+        let rx = x as i32 + mv.col_px();
+        let ry = y as i32 + mv.row_px();
+        if rx < 0
+            || ry < 0
+            || rx + size as i32 > self.src.width as i32
+            || ry + size as i32 > self.src.height as i32
+        {
+            return false;
+        }
+        if stack.count > 0 && (0..stack.count.min(4)).any(|i| stack.vector(i) == mv) {
+            return true;
+        }
+        let max_drl = stack.count.clamp(1, 3);
+        (0..max_drl).any(|i| {
+            let pred = stack.vector(i);
+            (mv.row_px() - pred.row_px()).abs() <= MAX_MV_PIXELS
+                && (mv.col_px() - pred.col_px()).abs() <= MAX_MV_PIXELS
+        })
+    }
+
+    /// Predict Y, U, and V for `(x, y, size)` from `LAST_FRAME` using `mv` into
+    /// `self.scratch.{best_y_pred, u_pred, v_pred}`.
+    fn predict_inter_block_into_scratch(&mut self, x: usize, y: usize, size: usize, mv: Mv) {
+        let uv_size = size / 2;
+        let uv_x = x / 2;
+        let uv_y = y / 2;
+        let area_y = size * size;
+        let area_uv = uv_size * uv_size;
+        let rf = self.ref_frame.unwrap_or(self.recon);
+        predict_inter_plane(
+            &rf.y,
+            rf.coded_w,
+            rf.width,
+            rf.height,
+            x,
+            y,
+            size,
+            mv.row_px(),
+            mv.col_px(),
+            false,
+            &mut self.scratch.best_y_pred[..area_y],
+        );
+        predict_inter_plane(
+            &rf.u,
+            rf.coded_w / 2,
+            rf.width / 2,
+            rf.height / 2,
+            uv_x,
+            uv_y,
+            uv_size,
+            mv.row_px(),
+            mv.col_px(),
+            true,
+            &mut self.scratch.u_pred[..area_uv],
+        );
+        predict_inter_plane(
+            &rf.v,
+            rf.coded_w / 2,
+            rf.width / 2,
+            rf.height / 2,
+            uv_x,
+            uv_y,
+            uv_size,
+            mv.row_px(),
+            mv.col_px(),
+            true,
+            &mut self.scratch.v_pred[..area_uv],
+        );
+    }
+
+    /// Test overlapping motion hints for an exact/near-exact inter SKIP match
+    /// on a `size_mi x size_mi` block. On success, leaves the winning Y/U/V
+    /// predictions in `self.scratch.{best_y_pred, u_pred, v_pred}`.
+    fn try_hint_mv_skip(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) -> Option<Mv> {
+        let size = size_mi * 4;
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        let uv_size = size / 2;
+        let uv_x = x / 2;
+        let uv_y = y / 2;
+        let uv_stride = self.src.coded_w / 2;
+        let area_uv = uv_size * uv_size;
+        let tol = self.inter_skip_tolerance();
+
+        let mut stack = None;
+        for hint in self.hints {
+            if !hint.overlaps(x, y, size) {
+                continue;
+            }
+            let st = *stack.get_or_insert_with(|| {
+                self.motion_grid
+                    .find_mv_stack(mi_col, mi_row, size_mi, &self.decoded)
+            });
+            if !self.hint_mv_usable(x, y, size, hint.mv, &st) {
+                continue;
+            }
+            // Fast luma check before touching chroma.
+            let rf = self.ref_frame.unwrap_or(self.recon);
+            let rx = (x as i32 + hint.mv.col_px()) as usize;
+            let ry = (y as i32 + hint.mv.row_px()) as usize;
+            if !planes_match_offset_within(
                 &self.src.y,
-                &self.recon.y,
+                &rf.y,
                 self.src.coded_w,
-                x + dx,
-                y + dy,
-                8,
+                x,
+                y,
+                rx,
+                ry,
+                size,
                 tol,
             ) {
-                return true;
+                continue;
+            }
+            self.predict_inter_block_into_scratch(x, y, size, hint.mv);
+            if pred_matches_within(
+                &self.src.u,
+                uv_stride,
+                uv_x,
+                uv_y,
+                uv_size,
+                &self.scratch.u_pred[..area_uv],
+                tol,
+            ) && pred_matches_within(
+                &self.src.v,
+                uv_stride,
+                uv_x,
+                uv_y,
+                uv_size,
+                &self.scratch.v_pred[..area_uv],
+                tol,
+            ) {
+                return Some(hint.mv);
+            }
+        }
+        None
+    }
+
+    /// Check whether at least one 8x8 quadrant of a 16x16 block matches an
+    /// overlapping hint MV in luma (so splitting to 8x8 lets that quadrant skip).
+    fn has_partial_hint_match_16x16(&self, mi_col: usize, mi_row: usize) -> bool {
+        let tol = self.inter_skip_tolerance();
+        let x = mi_col * 4;
+        let y = mi_row * 4;
+        let rf = self.ref_frame();
+        for hint in self.hints {
+            if !hint.overlaps(x, y, 16) {
+                continue;
+            }
+            for &(dy, dx) in &[(0usize, 0usize), (0, 8), (8, 0), (8, 8)] {
+                let qx = x + dx;
+                let qy = y + dy;
+                let rx = qx as i32 + hint.mv.col_px();
+                let ry = qy as i32 + hint.mv.row_px();
+                if rx < 0
+                    || ry < 0
+                    || rx + 8 > self.src.width as i32
+                    || ry + 8 > self.src.height as i32
+                {
+                    continue;
+                }
+                if planes_match_offset_within(
+                    &self.src.y,
+                    &rf.y,
+                    self.src.coded_w,
+                    qx,
+                    qy,
+                    rx as usize,
+                    ry as usize,
+                    8,
+                    tol,
+                ) {
+                    return true;
+                }
             }
         }
         false
@@ -1302,8 +1795,31 @@ impl<'a> TileState<'a> {
         }
     }
 
-    /// Write `is_inter = 1`, `single_ref = LAST_FRAME`, and `GLOBALMV` (`(0, 0)` MV).
-    fn write_inter_global_last_header(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+    /// Write `drl_mode` bits selecting `target_idx` starting at list position
+    /// `first` (`0` for `NEWMV`, `1` for `NEARMV`, AV1 §5.11.26).
+    fn write_drl(&mut self, stack: &MvStack, first: usize, target_idx: usize) {
+        for pos in first..first + 2 {
+            if stack.count > pos + 1 {
+                let keep_going = target_idx > pos;
+                self.enc
+                    .encode_bool(keep_going, &mut self.cdfs.drl[stack.drl_ctx(pos)]);
+                if !keep_going {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Write `is_inter = 1`, `single_ref = LAST_FRAME`, and the optimal single-ref
+    /// inter mode (`GLOBALMV`, `NEARESTMV`, `NEARMV`, or `NEWMV`) for `mv`.
+    /// Returns whether `NEWMV` was coded (needed for `NewMvCount` in later neighbors).
+    fn write_inter_mv_header(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        mv: Mv,
+    ) -> bool {
         let ii_ctx = self.intra_inter_ctx(mi_col, mi_row);
         self.enc
             .encode_bool(true, &mut self.cdfs.intra_inter[ii_ctx]);
@@ -1321,38 +1837,139 @@ impl<'a> TileState<'a> {
         self.enc
             .encode_bool(false, &mut self.cdfs.single_ref[ref_ctx][3]); // single_ref_p4
 
-        // `inter_mode = GLOBALMV` (`new_mv = 1`, `zero_mv = 0`).
-        let new_mv_ctx = self
+        let stack = self
             .motion_grid
-            .new_mv_context(mi_col, mi_row, size_mi, &self.decoded);
+            .find_mv_stack(mi_col, mi_row, size_mi, &self.decoded);
+
+        if mv.is_zero() {
+            // `GLOBALMV` (`new_mv = 1`, `zero_mv = 0`).
+            self.enc
+                .encode_bool(true, &mut self.cdfs.new_mv[stack.new_mv_ctx]);
+            self.enc.encode_bool(false, &mut self.cdfs.zero_mv[0]);
+            return false;
+        }
+
+        self.mv_blocks_coded += 1;
+
+        // `NEARESTMV` (`stack.vector(0) == mv`): zero MV delta bits.
+        if stack.count > 0 && stack.vector(0) == mv {
+            self.enc
+                .encode_bool(true, &mut self.cdfs.new_mv[stack.new_mv_ctx]);
+            self.enc.encode_bool(true, &mut self.cdfs.zero_mv[0]);
+            self.enc
+                .encode_bool(false, &mut self.cdfs.ref_mv[stack.ref_mv_ctx]);
+            return false;
+        }
+
+        // `NEARMV` (`stack.vector(idx) == mv` for `idx in 1..stack.count.min(4)`).
+        if let Some(near_idx) = (1..stack.count.min(4)).find(|&idx| stack.vector(idx) == mv) {
+            self.enc
+                .encode_bool(true, &mut self.cdfs.new_mv[stack.new_mv_ctx]);
+            self.enc.encode_bool(true, &mut self.cdfs.zero_mv[0]);
+            self.enc
+                .encode_bool(true, &mut self.cdfs.ref_mv[stack.ref_mv_ctx]);
+            self.write_drl(&stack, 1, near_idx);
+            return false;
+        }
+
+        // `NEWMV`: pick the DRL predictor in `0..=2` minimizing L1 pixel delta.
+        let max_drl = stack.count.clamp(1, 3);
+        let mut best_idx = 0usize;
+        let mut best_cost = i32::MAX;
+        for idx in 0..max_drl {
+            let pred = stack.vector(idx);
+            let dr = mv.row_px() - pred.row_px();
+            let dc = mv.col_px() - pred.col_px();
+            if dr.abs() <= MAX_MV_PIXELS && dc.abs() <= MAX_MV_PIXELS {
+                let cost = dr.abs() + dc.abs();
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_idx = idx;
+                }
+            }
+        }
+        let pred = stack.vector(best_idx);
+        let dr = mv.row_px() - pred.row_px();
+        let dc = mv.col_px() - pred.col_px();
+        debug_assert!(dr.abs() <= MAX_MV_PIXELS && dc.abs() <= MAX_MV_PIXELS);
+
         self.enc
-            .encode_bool(true, &mut self.cdfs.new_mv[new_mv_ctx]);
-        self.enc.encode_bool(false, &mut self.cdfs.zero_mv[0]);
+            .encode_bool(false, &mut self.cdfs.new_mv[stack.new_mv_ctx]);
+        self.write_drl(&stack, 0, best_idx);
+        write_mv_diff(&mut self.enc, &mut self.cdfs, dr, dc);
+        true
     }
 
-    /// Emit an O(1) `(0, 0)` inter `SKIP` leaf block of any in-bounds square size
-    /// (`8x8`, `16x16`, `32x32`, `64x64`). Performs zero pixel reads/writes and
-    /// zero transforms (`self.recon` already holds `LAST_FRAME`).
-    fn encode_inter_skip_leaf(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
+    /// Emit an inter `SKIP` leaf block of any in-bounds square size (`8x8`..=`64x64`)
+    /// with motion vector `mv`. For `Mv::ZERO`, performs zero pixel reads/writes
+    /// (`self.recon` already holds `LAST_FRAME`). For non-zero `mv`, writes the
+    /// predicted samples (already in `self.scratch` when `pred_ready` is true) into
+    /// `self.recon`.
+    fn encode_inter_mv_skip_leaf(
+        &mut self,
+        mi_col: usize,
+        mi_row: usize,
+        size_mi: usize,
+        mv: Mv,
+        pred_ready: bool,
+    ) {
         debug_assert!(self.is_inter_frame);
         debug_assert!(mi_col + size_mi <= self.mi_cols && mi_row + size_mi <= self.mi_rows);
 
         let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
             + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
         self.enc.encode_bool(true, &mut self.cdfs.skip[skip_ctx]);
-        self.write_inter_global_last_header(mi_col, mi_row, size_mi);
+        let is_new_mv = self.write_inter_mv_header(mi_col, mi_row, size_mi, mv);
+
+        if !mv.is_zero() {
+            let size = size_mi * 4;
+            let x = mi_col * 4;
+            let y = mi_row * 4;
+            let uv_size = size / 2;
+            let uv_x = x / 2;
+            let uv_y = y / 2;
+            let uv_stride = self.recon.coded_w / 2;
+            if !pred_ready {
+                self.predict_inter_block_into_scratch(x, y, size, mv);
+            }
+            copy_pred_to_recon(
+                &self.scratch.best_y_pred[..size * size],
+                size,
+                &mut self.recon.y,
+                self.recon.coded_w,
+                x,
+                y,
+            );
+            copy_pred_to_recon(
+                &self.scratch.u_pred[..uv_size * uv_size],
+                uv_size,
+                &mut self.recon.u,
+                uv_stride,
+                uv_x,
+                uv_y,
+            );
+            copy_pred_to_recon(
+                &self.scratch.v_pred[..uv_size * uv_size],
+                uv_size,
+                &mut self.recon.v,
+                uv_stride,
+                uv_x,
+                uv_y,
+            );
+        }
 
         // Reset coefficient contexts (`reset_block_context()`, AV1 §5.11.5).
         self.reset_coeff_contexts(mi_col, mi_row, size_mi);
 
         // Record block state for later neighbors.
         self.palette.record_none(mi_col, mi_row, size_mi);
-        self.record_block_state(mi_col, mi_row, size_mi, true, true, 0);
+        self.record_block_state(mi_col, mi_row, size_mi, true, true, is_new_mv, mv, 0);
     }
 
     /// Encode a dirty `8x8` or `16x16` leaf block inside an inter frame, picking
-    /// the best among `(0, 0)` inter skip, `(0, 0)` inter DCT/WHT residual,
-    /// intra screen-content palette mode, and intra directional/DC/Smooth/Paeth DCT.
+    /// the best among `(0, 0)` inter skip, validated hint-MV inter skip/residual,
+    /// `(0, 0)` inter DCT/WHT residual, intra screen-content palette mode, and
+    /// intra directional/DC/Smooth/Paeth DCT.
     fn encode_dirty_inter_leaf(&mut self, mi_col: usize, mi_row: usize, size_mi: usize) {
         debug_assert!(self.is_inter_frame && (size_mi == 2 || size_mi == 4));
         debug_assert!(mi_col + size_mi <= self.mi_cols && mi_row + size_mi <= self.mi_rows);
@@ -1367,23 +1984,82 @@ impl<'a> TileState<'a> {
         let area_y = size * size;
         let area_uv = uv_size * uv_size;
 
-        // 1. Measure `(0, 0)` inter prediction error against `LAST_FRAME` (`self.recon`).
+        // 1. Measure `(0, 0)` inter prediction error against `LAST_FRAME`.
         let tol = i32::from(self.inter_skip_tolerance());
+        let rf = self.ref_frame();
         let (inter_y_sad, inter_y_peak) =
-            plane_diff_stats(&self.src.y, &self.recon.y, self.src.coded_w, x, y, size);
+            plane_diff_stats(&self.src.y, &rf.y, self.src.coded_w, x, y, size);
         let (_, inter_u_peak) =
-            plane_diff_stats(&self.src.u, &self.recon.u, uv_stride, uv_x, uv_y, uv_size);
+            plane_diff_stats(&self.src.u, &rf.u, uv_stride, uv_x, uv_y, uv_size);
         let (_, inter_v_peak) =
-            plane_diff_stats(&self.src.v, &self.recon.v, uv_stride, uv_x, uv_y, uv_size);
+            plane_diff_stats(&self.src.v, &rf.v, uv_stride, uv_x, uv_y, uv_size);
 
         if inter_y_peak <= tol && inter_u_peak <= tol && inter_v_peak <= tol {
-            self.encode_inter_skip_leaf(mi_col, mi_row, size_mi);
+            self.encode_inter_mv_skip_leaf(mi_col, mi_row, size_mi, Mv::ZERO, false);
             return;
         }
 
-        // 2. When inter residual is non-trivial (e.g. scrolled text, moved windows,
-        // or high-contrast cursor flip), check screen-content palette and intra modes.
-        if inter_y_sad > (area_y as u64) * 6 {
+        // 1b. Evaluate any overlapping validated motion hints against `LAST_FRAME`.
+        let mut chosen_mv = Mv::ZERO;
+        let mut chosen_inter_y_sad = inter_y_sad;
+        if !self.hints.is_empty() {
+            let mut stack = None;
+            let mut best_hint: Option<(Mv, u64)> = None;
+            for hint in self.hints {
+                if !hint.overlaps(x, y, size) {
+                    continue;
+                }
+                let st = *stack.get_or_insert_with(|| {
+                    self.motion_grid
+                        .find_mv_stack(mi_col, mi_row, size_mi, &self.decoded)
+                });
+                if !self.hint_mv_usable(x, y, size, hint.mv, &st) {
+                    continue;
+                }
+                self.predict_inter_block_into_scratch(x, y, size, hint.mv);
+                let (hy_sad, hy_peak) = block_err_stats(
+                    &self.src.y,
+                    self.src.coded_w,
+                    x,
+                    y,
+                    size,
+                    &self.scratch.best_y_pred[..area_y],
+                );
+                let (_, hu_peak) = block_err_stats(
+                    &self.src.u,
+                    uv_stride,
+                    uv_x,
+                    uv_y,
+                    uv_size,
+                    &self.scratch.u_pred[..area_uv],
+                );
+                let (_, hv_peak) = block_err_stats(
+                    &self.src.v,
+                    uv_stride,
+                    uv_x,
+                    uv_y,
+                    uv_size,
+                    &self.scratch.v_pred[..area_uv],
+                );
+                if hy_peak <= tol && hu_peak <= tol && hv_peak <= tol {
+                    self.encode_inter_mv_skip_leaf(mi_col, mi_row, size_mi, hint.mv, true);
+                    return;
+                }
+                if best_hint.is_none_or(|(_, s)| hy_sad < s) {
+                    best_hint = Some((hint.mv, hy_sad));
+                }
+            }
+            if let Some((mv, hy_sad)) = best_hint
+                && hy_sad + (area_y as u64) * 2 < inter_y_sad
+            {
+                chosen_mv = mv;
+                chosen_inter_y_sad = hy_sad;
+            }
+        }
+
+        // 2. When inter residual is non-trivial (e.g. uncovered background,
+        // newly drawn text, or cursor flip), check screen-content palette and intra modes.
+        if chosen_inter_y_sad > (area_y as u64) * 6 {
             let palette_cand = find_palette_candidate(
                 &self.src.y,
                 self.src.coded_w,
@@ -1407,43 +2083,48 @@ impl<'a> TileState<'a> {
             let (best_intra_mode, best_intra_sad) = self.search_intra_luma(x, y, size, area_y);
             if let Some(ref pal) = palette_cand
                 && palette_beats_intra(pal, best_intra_sad, area_y)
-                && pal.y_sad * 2 < inter_y_sad
+                && pal.y_sad * 2 < chosen_inter_y_sad
             {
                 self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, IntraMode::Dc, Some(pal));
                 return;
             }
             // Small 2/px bias toward inter to avoid mode churn on subtle changes.
-            if best_intra_sad + (area_y as u64) * 2 < inter_y_sad {
+            if best_intra_sad + (area_y as u64) * 2 < chosen_inter_y_sad {
                 self.encode_intra_leaf_resolved(mi_col, mi_row, size_mi, best_intra_mode, None);
                 return;
             }
         }
 
-        // 3. Encode `(0, 0)` inter block with quantized DCT (or 4x4 WHT when lossless) residual.
-        copy_recon_to_pred(
-            &self.recon.y,
-            self.recon.coded_w,
-            x,
-            y,
-            size,
-            &mut self.scratch.best_y_pred[..area_y],
-        );
-        copy_recon_to_pred(
-            &self.recon.u,
-            uv_stride,
-            uv_x,
-            uv_y,
-            uv_size,
-            &mut self.scratch.u_pred[..area_uv],
-        );
-        copy_recon_to_pred(
-            &self.recon.v,
-            uv_stride,
-            uv_x,
-            uv_y,
-            uv_size,
-            &mut self.scratch.v_pred[..area_uv],
-        );
+        // 3. Encode inter block (`chosen_mv`) with quantized DCT (or 4x4 WHT when lossless) residual.
+        if chosen_mv.is_zero() {
+            let rf = self.ref_frame.unwrap_or(self.recon);
+            copy_recon_to_pred(
+                &rf.y,
+                rf.coded_w,
+                x,
+                y,
+                size,
+                &mut self.scratch.best_y_pred[..area_y],
+            );
+            copy_recon_to_pred(
+                &rf.u,
+                uv_stride,
+                uv_x,
+                uv_y,
+                uv_size,
+                &mut self.scratch.u_pred[..area_uv],
+            );
+            copy_recon_to_pred(
+                &rf.v,
+                uv_stride,
+                uv_x,
+                uv_y,
+                uv_size,
+                &mut self.scratch.v_pred[..area_uv],
+            );
+        } else {
+            self.predict_inter_block_into_scratch(x, y, size, chosen_mv);
+        }
 
         if self.lossless {
             debug_assert_eq!(size, 8);
@@ -1483,14 +2164,14 @@ impl<'a> TileState<'a> {
                 &mut self.scratch.v_q[..16],
             );
             if !any_nonzero && u_eob == 0 && v_eob == 0 {
-                self.encode_inter_skip_leaf(mi_col, mi_row, size_mi);
+                self.encode_inter_mv_skip_leaf(mi_col, mi_row, size_mi, chosen_mv, true);
                 return;
             }
 
             let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
                 + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
             self.enc.encode_bool(false, &mut self.cdfs.skip[skip_ctx]);
-            self.write_inter_global_last_header(mi_col, mi_row, size_mi);
+            let is_new_mv = self.write_inter_mv_header(mi_col, mi_row, size_mi, chosen_mv);
 
             for sub in 0..4 {
                 let sy_mi = sub / 2;
@@ -1520,7 +2201,9 @@ impl<'a> TileState<'a> {
             self.code_and_reconstruct_wht4_uv(mi_col, mi_row, true, 0, u_eob, v_eob);
             self.tx_blocks_coded += 6;
             self.palette.record_none(mi_col, mi_row, size_mi);
-            self.record_block_state(mi_col, mi_row, size_mi, false, true, 0);
+            self.record_block_state(
+                mi_col, mi_row, size_mi, false, true, is_new_mv, chosen_mv, 0,
+            );
             return;
         }
 
@@ -1579,21 +2262,23 @@ impl<'a> TileState<'a> {
         self.tx_blocks_coded += 3;
 
         if y_eob == 0 && u_eob == 0 && v_eob == 0 {
-            self.encode_inter_skip_leaf(mi_col, mi_row, size_mi);
+            self.encode_inter_mv_skip_leaf(mi_col, mi_row, size_mi, chosen_mv, true);
             return;
         }
 
         let skip_ctx = usize::from(mi_row > 0 && self.above_skip[mi_col])
             + usize::from(mi_col > 0 && self.left_skip[mi_row & 15]);
         self.enc.encode_bool(false, &mut self.cdfs.skip[skip_ctx]);
-        self.write_inter_global_last_header(mi_col, mi_row, size_mi);
+        let is_new_mv = self.write_inter_mv_header(mi_col, mi_row, size_mi, chosen_mv);
 
         self.code_and_reconstruct_lossy_yuv(
             mi_col, mi_row, size_mi, true, 0, y_tx, uv_tx, y_eob, u_eob, v_eob,
         );
 
         self.palette.record_none(mi_col, mi_row, size_mi);
-        self.record_block_state(mi_col, mi_row, size_mi, false, true, 0);
+        self.record_block_state(
+            mi_col, mi_row, size_mi, false, true, is_new_mv, chosen_mv, 0,
+        );
     }
 
     /// Evaluate the 7 luma intra candidates into `self.scratch.best_y_pred`,
@@ -2071,7 +2756,16 @@ impl<'a> TileState<'a> {
         }
 
         // Update neighbor maps across the block's MI span.
-        self.record_block_state(mi_col, mi_row, size_mi, skip, false, best_y_mode as u8);
+        self.record_block_state(
+            mi_col,
+            mi_row,
+            size_mi,
+            skip,
+            false,
+            false,
+            Mv::ZERO,
+            best_y_mode as u8,
+        );
     }
 
     #[allow(
@@ -2225,6 +2919,7 @@ impl<'a> TileState<'a> {
         self.left_coeff_v[uv_mi_row..uv_mi_row + uv_mi_size].fill(0);
     }
 
+    #[allow(clippy::too_many_arguments, reason = "neighbor state update fields")]
     fn record_block_state(
         &mut self,
         mi_col: usize,
@@ -2232,6 +2927,8 @@ impl<'a> TileState<'a> {
         size_mi: usize,
         skip: bool,
         is_inter: bool,
+        is_new_mv: bool,
+        mv: Mv,
         y_mode: u8,
     ) {
         let bsl = size_mi.ilog2() as u8;
@@ -2245,7 +2942,8 @@ impl<'a> TileState<'a> {
         self.above_y_mode[mi_col..mi_col + size_mi].fill(y_mode);
         self.left_y_mode[row..row + size_mi].fill(y_mode);
         if self.is_inter_frame {
-            self.motion_grid.fill(mi_col, mi_row, size_mi, is_inter);
+            self.motion_grid
+                .fill(mi_col, mi_row, size_mi, is_inter, is_new_mv, mv);
             self.decoded.mark(mi_col, mi_row, size_mi);
         }
     }
@@ -2438,10 +3136,20 @@ fn planes_match_within(
     size: usize,
     tol: u8,
 ) -> bool {
+    planes_match_offset_within(a, b, stride, x, y, x, y, size, tol)
+}
+
+fn blocks_match_within(
+    a: &[u8],
+    a_stride: usize,
+    b: &[u8],
+    b_stride: usize,
+    size: usize,
+    tol: u8,
+) -> bool {
     for r in 0..size {
-        let off = (y + r) * stride + x;
-        let ra = &a[off..off + size];
-        let rb = &b[off..off + size];
+        let ra = &a[r * a_stride..r * a_stride + size];
+        let rb = &b[r * b_stride..r * b_stride + size];
         if tol == 0 {
             if ra != rb {
                 return false;
@@ -2455,6 +3163,40 @@ fn planes_match_within(
         }
     }
     true
+}
+
+#[allow(clippy::too_many_arguments, reason = "offset plane block comparison")]
+fn planes_match_offset_within(
+    a: &[u8],
+    b: &[u8],
+    stride: usize,
+    ax: usize,
+    ay: usize,
+    bx: usize,
+    by: usize,
+    size: usize,
+    tol: u8,
+) -> bool {
+    blocks_match_within(
+        &a[ay * stride + ax..],
+        stride,
+        &b[by * stride + bx..],
+        stride,
+        size,
+        tol,
+    )
+}
+
+fn pred_matches_within(
+    src: &[u8],
+    stride: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    pred: &[u8],
+    tol: u8,
+) -> bool {
+    blocks_match_within(&src[y * stride + x..], stride, pred, size, size, tol)
 }
 
 /// Compute `(sad, max_abs_err)` between two `size x size` blocks with independent strides.
@@ -2494,6 +3236,7 @@ enum PartitionChoice {
     IntraLeaf,
     IntraSkipLarge(IntraMode),
     InterSkip,
+    InterMvSkip(Mv),
     DirtyInterLeaf,
 }
 

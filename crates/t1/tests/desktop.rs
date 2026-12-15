@@ -5,12 +5,17 @@
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, Guest, Input, Report};
+use ap::window;
 use guest::protocol::{Button, Computer, Point, ToGuest, ToHost};
 use std::fs;
+use std::os::unix::fs::FileExt;
 use std::time::Duration;
 use t1::{first_difference, guest_binary, kernel, pattern};
 use vmm::deadline::Deadline;
-use vmm::gpu::{HEIGHT, WIDTH};
+use vmm::gpu::{
+    HEIGHT, MOTION_HINT_BUFFER_BYTES, MotionHint, SHARED_BYTES, SHARED_HINTS_BYTES, Shared, WIDTH,
+    encode_motion_hints, read_shared_hints,
+};
 use vmm::initramfs::Entry;
 use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, Event, Kind, REL_WHEEL};
 
@@ -390,5 +395,89 @@ fn the_host_carries_out_each_pixel_level_tool_on_the_guest_s_devices() {
             "3 0 0", "3 1 0", syn, "2 6 -2", "2 8 -3", syn,
         ],
         "{events}"
+    );
+}
+
+#[test]
+fn a_motion_hint_from_the_guest_reaches_the_host_shared_mailbox() {
+    let image = fs::read(kernel::vmlinux()).unwrap();
+    let init = fs::read(guest_binary::build("guest-probe")).unwrap();
+    let (_host_screen, sharing) = window::Screen::new().unwrap();
+    let hints_file = sharing.file.try_clone().unwrap();
+    let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
+
+    let drawn = vec![0x40_u8; SHARED_BYTES];
+    let expected_hint = MotionHint {
+        x: 128,
+        y: 64,
+        width: 512,
+        height: 320,
+        dx: 0,
+        dy: -24,
+    };
+    let mut encoded_hints = [0u8; MOTION_HINT_BUFFER_BYTES];
+    encode_motion_hints(&[expected_hint], &mut encoded_hints);
+
+    let before = encoded(&ToHost::Ready(b"probe".to_vec()));
+    let after = encoded(&ToHost::Exited(0));
+    let files = [
+        Entry::File {
+            path: "before",
+            mode: 0o644,
+            contents: &before,
+        },
+        Entry::File {
+            path: "await-run",
+            mode: 0o644,
+            contents: b"",
+        },
+        Entry::File {
+            path: "draw",
+            mode: 0o644,
+            contents: &drawn,
+        },
+        Entry::File {
+            path: "hints",
+            mode: 0o644,
+            contents: &encoded_hints,
+        },
+        Entry::File {
+            path: "after",
+            mode: 0o644,
+            contents: &after,
+        },
+    ];
+    let guest = Guest {
+        kernel: (&image).into(),
+        init: (&init).into(),
+        files: &files,
+        layers: Vec::new(),
+        request: Some(ToGuest::Run {
+            argv: vec![b"draw".to_vec()],
+        }),
+        deadline: Deadline::after(TIMEOUT),
+        confine: false,
+        input: None,
+    };
+    let mut screen = None;
+    let mut stderr = Vec::new();
+    let status = boot::boot_desktop(guest, Some(shared), &mut screen, |report| {
+        if let Report::Stderr(bytes) = report {
+            stderr.extend_from_slice(bytes);
+        }
+    });
+    let stderr = String::from_utf8_lossy(&stderr);
+    assert_eq!(status.unwrap(), Some(0), "the probe said: {stderr}");
+
+    #[repr(C, align(4))]
+    struct AlignedPage([u8; SHARED_HINTS_BYTES]);
+    let mut page = AlignedPage([0u8; SHARED_HINTS_BYTES]);
+    hints_file
+        .read_exact_at(&mut page.0, SHARED_BYTES as u64)
+        .unwrap();
+    let mut last_seq = 0;
+    assert_eq!(
+        read_shared_hints(&page.0, &mut last_seq),
+        Some(vec![expected_hint])
     );
 }

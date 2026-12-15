@@ -3,11 +3,13 @@
 
 use crate::range::Cdf;
 use crate::tables::{
-    ANGLE_DELTA_CDF, COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, EOB_EXTRA_CDF,
-    EOB_PT_16_CDF, EOB_PT_64_CDF, EOB_PT_256_CDF, INTER_EXT_TX_SET3_CDF, INTRA_EXT_TX_SET2_CDF,
-    INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PALETTE_UV_COLOR_INDEX_CDF, PALETTE_UV_MODE_CDF,
-    PALETTE_UV_SIZE_CDF, PALETTE_Y_COLOR_INDEX_CDF, PALETTE_Y_MODE_CDF, PALETTE_Y_SIZE_CDF,
-    PARTITION_CDF, SINGLE_REF_CDF, SKIP_CDF, TXB_SKIP_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DRL_CDF,
+    EOB_EXTRA_CDF, EOB_PT_16_CDF, EOB_PT_64_CDF, EOB_PT_256_CDF, INTER_EXT_TX_SET3_CDF,
+    INTRA_EXT_TX_SET2_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MV_BITS_CDF, MV_CLASS_CDF,
+    MV_CLASS0_BIT_CDF, MV_JOINT_CDF, MV_SIGN_CDF, NEWMV_CDF, PALETTE_UV_COLOR_INDEX_CDF,
+    PALETTE_UV_MODE_CDF, PALETTE_UV_SIZE_CDF, PALETTE_Y_COLOR_INDEX_CDF, PALETTE_Y_MODE_CDF,
+    PALETTE_Y_SIZE_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, TXB_SKIP_CDF,
+    UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 
 /// Map `base_q_idx` (0..=255) to the AV1 coefficient CDF set index `0..4` (§7.20).
@@ -56,6 +58,13 @@ pub(crate) struct FrameCdfs {
     pub(crate) single_ref: [[Cdf<2>; 6]; 3],
     pub(crate) new_mv: [Cdf<2>; 6],
     pub(crate) zero_mv: [Cdf<2>; 2],
+    pub(crate) ref_mv: [Cdf<2>; 6],
+    pub(crate) drl: [Cdf<2>; 3],
+    pub(crate) mv_joint: Cdf<4>,
+    pub(crate) mv_sign: [Cdf<2>; 2],
+    pub(crate) mv_class: [Cdf<11>; 2],
+    pub(crate) mv_class0_bit: [Cdf<2>; 2],
+    pub(crate) mv_bits: [[Cdf<2>; 10]; 2],
     pub(crate) palette_y_mode: [[Cdf<2>; 3]; 7],
     pub(crate) palette_uv_mode: [Cdf<2>; 2],
     pub(crate) palette_y_size: [Cdf<7>; 7],
@@ -98,6 +107,13 @@ impl FrameCdfs {
             }),
             new_mv: std::array::from_fn(|i| Cdf::new(NEWMV_CDF[i])),
             zero_mv: std::array::from_fn(|i| Cdf::new(ZEROMV_CDF[i])),
+            ref_mv: std::array::from_fn(|i| Cdf::new(REFMV_CDF[i])),
+            drl: std::array::from_fn(|i| Cdf::new(DRL_CDF[i])),
+            mv_joint: Cdf::new(MV_JOINT_CDF),
+            mv_sign: std::array::from_fn(|_| Cdf::new(MV_SIGN_CDF)),
+            mv_class: std::array::from_fn(|_| Cdf::new(MV_CLASS_CDF)),
+            mv_class0_bit: std::array::from_fn(|_| Cdf::new(MV_CLASS0_BIT_CDF)),
+            mv_bits: std::array::from_fn(|_| std::array::from_fn(|b| Cdf::new(MV_BITS_CDF[b]))),
             palette_y_mode: std::array::from_fn(|s| {
                 std::array::from_fn(|c| Cdf::new(PALETTE_Y_MODE_CDF[s][c]))
             }),
@@ -158,6 +174,13 @@ impl FrameCdfs {
         self.single_ref.reset_counters();
         self.new_mv.reset_counters();
         self.zero_mv.reset_counters();
+        self.ref_mv.reset_counters();
+        self.drl.reset_counters();
+        self.mv_joint.reset_counters();
+        self.mv_sign.reset_counters();
+        self.mv_class.reset_counters();
+        self.mv_class0_bit.reset_counters();
+        self.mv_bits.reset_counters();
         self.palette_y_mode.reset_counters();
         self.palette_uv_mode.reset_counters();
         self.palette_y_size.reset_counters();

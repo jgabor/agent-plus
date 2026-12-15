@@ -5,8 +5,8 @@
 mod common;
 
 use av1::{
-    Config, DEFAULT_DIRTY_MASK_WORDS, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder, Frame,
-    SUPERBLOCK_SIZE, dirty_mask_words,
+    Config, DEFAULT_BASE_Q_IDX, DEFAULT_DIRTY_MASK_WORDS, DEFAULT_HEIGHT, DEFAULT_WIDTH, Encoder,
+    Frame, MotionHint, SETTLE_BASE_Q_IDX, SUPERBLOCK_SIZE, dirty_mask_words,
 };
 use common::{
     assert_sequence_matches_decoders, flatten_visible_i420, mark_dirty_rect, render_desktop_xrgb,
@@ -477,4 +477,357 @@ fn clean_64x64_neighbors_of_partial_palette_dirty_superblock_decode_bit_identica
     let r1 = enc.reconstructed().clone();
 
     check_sequence(w, h, &[b0, b1], &[r0, r1], "use-step-16-64x64-edges");
+}
+
+#[test]
+fn scrolling_with_motion_hints_reduces_bits_and_decodes_bit_identically() {
+    let w = DEFAULT_WIDTH as usize;
+    let h = DEFAULT_HEIGHT as usize;
+    // Scroll terminal region `(140, 160, 1000, 500)` by both even (16 px) and odd (15 px)
+    // vertical steps, comparing encoded size with and without compositor scroll hints.
+    let mut base_enc = Encoder::new(Config::default()).unwrap();
+    let mut hint_enc = Encoder::new(Config::default()).unwrap();
+
+    let mut f = render_desktop_xrgb(w, h, 0, false, None);
+    let _ = base_enc.encode_keyframe_xrgb(&f).unwrap();
+    let kf = hint_enc.encode_keyframe_xrgb(&f).unwrap();
+
+    let mut bitstreams = vec![kf];
+    let mut recons = vec![hint_enc.reconstructed().clone()];
+
+    let mut term_mask = [0u64; DEFAULT_DIRTY_MASK_WORDS];
+    mark_dirty_rect(&mut term_mask, w, h, 140, 160, 1000, 500);
+
+    let mut base_bytes = 0usize;
+    let mut hint_bytes = 0usize;
+
+    // Alternating even and odd vertical scroll deltas (up and down) plus horizontal scroll.
+    let shifts: [(i32, i32); 6] = [(0, -16), (0, -15), (0, -32), (0, 17), (0, -24), (-13, 0)];
+    for (step, &(dx, dy)) in shifts.iter().enumerate() {
+        let mut next = f.clone();
+        // Shift interior of `(140..1140, 160..660)` by `(dx, dy)` and paint new revealed strip.
+        for y in 160usize..660 {
+            for x in 140usize..1140 {
+                let sx = x as i32 - dx;
+                let sy = y as i32 - dy;
+                if (140..1140).contains(&sx) && (160..660).contains(&sy) {
+                    let src_off = (sy as usize * w + sx as usize) * 4;
+                    let dst_off = (y * w + x) * 4;
+                    next[dst_off..dst_off + 4].copy_from_slice(&f[src_off..src_off + 4]);
+                } else {
+                    let ink = ((x + step * 7) % 10 < 4) && ((y + step * 3) % 12 < 6);
+                    let (r, g, b) = if ink { (220, 230, 240) } else { (24, 28, 36) };
+                    set_xrgb(&mut next, w, x, y, r, g, b);
+                }
+            }
+        }
+        let hint = MotionHint {
+            x: 140,
+            y: 160,
+            width: 1000,
+            height: 500,
+            dx,
+            dy,
+        };
+        let b_no_hint = base_enc.encode_inter_xrgb(&next, &term_mask).unwrap();
+        let b_hint = hint_enc
+            .encode_inter_xrgb_with_hints(&next, &term_mask, &[hint])
+            .unwrap();
+        base_bytes += b_no_hint.len();
+        hint_bytes += b_hint.len();
+        bitstreams.push(b_hint);
+        recons.push(hint_enc.reconstructed().clone());
+        f = next;
+    }
+
+    assert!(
+        hint_bytes * 2 < base_bytes,
+        "scroll motion hints must cut bits by >2x (hint={hint_bytes} B vs baseline={base_bytes} B)"
+    );
+    check_sequence(
+        DEFAULT_WIDTH,
+        DEFAULT_HEIGHT,
+        &bitstreams,
+        &recons,
+        "scrolling-motion-hints",
+    );
+}
+
+#[test]
+fn window_drag_with_motion_hints_reduces_bits_and_decodes_bit_identically() {
+    let w = DEFAULT_WIDTH as usize;
+    let h = DEFAULT_HEIGHT as usize;
+    let mut base_enc = Encoder::new(Config::default()).unwrap();
+    let mut hint_enc = Encoder::new(Config::default()).unwrap();
+
+    let mut prev_pos = (80usize, 96usize);
+    let win_w = 240usize;
+    let win_h = 160usize;
+
+    let f0 = render_desktop_xrgb(w, h, 0, false, Some(prev_pos));
+    let _ = base_enc.encode_keyframe_xrgb(&f0).unwrap();
+    let kf = hint_enc.encode_keyframe_xrgb(&f0).unwrap();
+
+    let mut bitstreams = vec![kf];
+    let mut recons = vec![hint_enc.reconstructed().clone()];
+
+    let mut base_bytes = 0usize;
+    let mut hint_bytes = 0usize;
+
+    // Include both even and odd diagonal drag vectors.
+    let deltas: [(i32, i32); 6] = [
+        (44, 32),
+        (37, 25),
+        (48, -19),
+        (-31, 29),
+        (40, 24),
+        (-45, -21),
+    ];
+    for &(dx, dy) in &deltas {
+        let next_pos = (
+            (prev_pos.0 as i32 + dx) as usize,
+            (prev_pos.1 as i32 + dy) as usize,
+        );
+        let mut mask = [0u64; DEFAULT_DIRTY_MASK_WORDS];
+        mark_dirty_rect(&mut mask, w, h, prev_pos.0, prev_pos.1, win_w, win_h);
+        mark_dirty_rect(&mut mask, w, h, next_pos.0, next_pos.1, win_w, win_h);
+
+        let fx = render_desktop_xrgb(w, h, 0, false, Some(next_pos));
+        let hint = MotionHint {
+            x: next_pos.0 as u32,
+            y: next_pos.1 as u32,
+            width: win_w as u32,
+            height: win_h as u32,
+            dx,
+            dy,
+        };
+        let b_no_hint = base_enc.encode_inter_xrgb(&fx, &mask).unwrap();
+        let b_hint = hint_enc
+            .encode_inter_xrgb_with_hints(&fx, &mask, &[hint])
+            .unwrap();
+        base_bytes += b_no_hint.len();
+        hint_bytes += b_hint.len();
+        bitstreams.push(b_hint);
+        recons.push(hint_enc.reconstructed().clone());
+        prev_pos = next_pos;
+    }
+
+    assert!(
+        hint_bytes * 5 < base_bytes * 4,
+        "window-drag motion hints must measurably reduce bits (hint={hint_bytes} B vs baseline={base_bytes} B)"
+    );
+    check_sequence(
+        DEFAULT_WIDTH,
+        DEFAULT_HEIGHT,
+        &bitstreams,
+        &recons,
+        "window-drag-motion-hints",
+    );
+}
+
+#[test]
+fn adversarial_untrusted_motion_hints_never_panic_or_corrupt_output() {
+    let w = 256u32;
+    let h = 192u32;
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut enc = Encoder::new(Config {
+        width: w,
+        height: h,
+        base_q_idx: DEFAULT_BASE_Q_IDX,
+    })
+    .unwrap();
+
+    let f0 = render_desktop_xrgb(wu, hu, 0, false, Some((32, 32)));
+    let f1 = render_desktop_xrgb(wu, hu, 1, true, Some((64, 48)));
+    let mut mask = vec![u64::MAX; dirty_mask_words(w, h)];
+
+    let mut adversarial = vec![
+        MotionHint {
+            x: u32::MAX,
+            y: u32::MAX,
+            width: u32::MAX,
+            height: u32::MAX,
+            dx: i32::MAX,
+            dy: i32::MIN,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 100,
+            dx: 10,
+            dy: 10,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 0,
+            dx: 10,
+            dy: 10,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            dx: 0,
+            dy: 0,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            dx: 5000,
+            dy: -5000,
+        },
+        MotionHint {
+            x: 10,
+            y: 10,
+            width: 200,
+            height: 150,
+            dx: -120,
+            dy: 110,
+        },
+        MotionHint {
+            x: 10,
+            y: 10,
+            width: 200,
+            height: 150,
+            dx: 120,
+            dy: -110,
+        },
+        MotionHint {
+            x: w - 4,
+            y: h - 4,
+            width: 100,
+            height: 100,
+            dx: 3,
+            dy: 3,
+        },
+    ];
+    // Flood past the internal MAX_HINTS cap with bogus overlapping hints.
+    for i in 0..40i32 {
+        adversarial.push(MotionHint {
+            x: (i as u32 * 7) % w,
+            y: (i as u32 * 5) % h,
+            width: 96,
+            height: 96,
+            dx: i * 3 - 50,
+            dy: 40 - i * 2,
+        });
+    }
+
+    let b0 = enc.encode_keyframe_xrgb(&f0).unwrap();
+    let r0 = enc.reconstructed().clone();
+    let b1 = enc
+        .encode_inter_xrgb_with_hints(&f1, &mask, &adversarial)
+        .unwrap();
+    let r1 = enc.reconstructed().clone();
+    // Follow up with a clean frame to ensure CDFs and motion grid stay bit-exact.
+    mask.fill(0);
+    let b2 = enc.encode_inter_xrgb(&f1, &mask).unwrap();
+    let r2 = enc.reconstructed().clone();
+
+    check_sequence(
+        w,
+        h,
+        &[b0, b1, b2],
+        &[r0, r1, r2],
+        "adversarial-motion-hints",
+    );
+}
+
+#[test]
+fn settle_quality_frame_snaps_antialiased_text_and_skips_once_settled() {
+    let w = 256u32;
+    let h = 192u32;
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut enc = Encoder::new(Config {
+        width: w,
+        height: h,
+        base_q_idx: DEFAULT_BASE_Q_IDX,
+    })
+    .unwrap();
+
+    // Synthesize rich anti-aliased desktop text + colored UI gradient that loses
+    // crispness at `DEFAULT_BASE_Q_IDX = 48`.
+    let mut xrgb = vec![0u8; wu * hu * 4];
+    for y in 0..hu {
+        for x in 0..wu {
+            let glyph_x = x % 11;
+            let glyph_y = y % 15;
+            let shade = match (glyph_x, glyph_y) {
+                (2 | 8, 2..=12) | (3..=7, 2 | 7) => 240u8,
+                (1 | 3 | 7 | 9, 2..=12) => ((x * 19 + y * 29) % 180 + 40) as u8,
+                _ => (20 + ((x + y) % 16)) as u8,
+            };
+            let r = shade;
+            let g = shade.saturating_sub(((x * 3) % 17) as u8);
+            let b = shade.saturating_add(((y * 5) % 13) as u8);
+            set_xrgb(&mut xrgb, wu, x, y, r, g, b);
+        }
+    }
+    let src_frame = Frame::from_xrgb8888(w, h, &xrgb).unwrap();
+    let all_dirty = vec![u64::MAX; dirty_mask_words(w, h)];
+
+    let b0 = enc.encode_keyframe_xrgb(&xrgb).unwrap();
+    let r0 = enc.reconstructed().clone();
+
+    let err_metric = |recon: &Frame| -> (u64, u8) {
+        let mut sad = 0u64;
+        let mut max_e = 0u8;
+        for y in 0..hu {
+            for (&s, &r) in src_frame.y_row(y).iter().zip(recon.y_row(y)) {
+                let d = s.abs_diff(r);
+                sad += u64::from(d);
+                max_e = max_e.max(d);
+            }
+        }
+        (sad, max_e)
+    };
+    let (sad_before, max_before) = err_metric(&r0);
+
+    // First settle emits a crisp frame at `SETTLE_BASE_Q_IDX`.
+    let b1 = enc
+        .encode_settle_xrgb(&xrgb, &all_dirty, SETTLE_BASE_Q_IDX)
+        .unwrap()
+        .expect("anti-aliased text should require settle refinement");
+    let r1 = enc.reconstructed().clone();
+    let (sad_after, max_after) = err_metric(&r1);
+    assert!(
+        sad_after * 2 < sad_before && max_after < max_before,
+        "settle frame must sharpen text (before: sad={sad_before}, max={max_before}; after: sad={sad_after}, max={max_after})"
+    );
+
+    // Calling settle again on the settled frame produces no extra frame once crisp.
+    assert!(
+        enc.encode_settle_xrgb(&xrgb, &all_dirty, SETTLE_BASE_Q_IDX)
+            .unwrap()
+            .is_none(),
+        "already-settled frame should emit no redundant settle frame"
+    );
+
+    // Also verify a lossless settle (`q = 0`) followed by returning to `DEFAULT_BASE_Q_IDX`.
+    let b2 = enc
+        .encode_settle_xrgb(&xrgb, &all_dirty, 0)
+        .unwrap()
+        .expect("lossless settle refines remaining 1-2 level diffs");
+    let r2 = enc.reconstructed().clone();
+    assert_eq!(flatten_visible_i420(&r2), flatten_visible_i420(&src_frame));
+
+    let clean = vec![0u64; dirty_mask_words(w, h)];
+    let b3 = enc.encode_inter_xrgb(&xrgb, &clean).unwrap();
+    let r3 = enc.reconstructed().clone();
+
+    check_sequence(
+        w,
+        h,
+        &[b0, b1, b2, b3],
+        &[r0, r1, r2, r3],
+        "settle-quality-sequence",
+    );
 }

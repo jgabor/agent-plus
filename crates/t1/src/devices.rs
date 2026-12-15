@@ -25,6 +25,14 @@ pub fn draw(screen: &[u8]) -> Result<(), String> {
     Display::open()?.draw(screen)
 }
 
+/// Transfers `hints` over the off-scanout hint buffer before drawing and
+/// flushing `screen`.
+pub fn draw_with_hints(screen: &[u8], hints: &[u8]) -> Result<(), String> {
+    let mut display = Display::open()?;
+    display.send_hint_bytes(hints)?;
+    display.draw(screen)
+}
+
 /// The display's scanout, through the compositor's own dumb buffer, for as
 /// long as this is open.
 pub struct Display(screen::Screen);
@@ -34,6 +42,13 @@ impl Display {
         let shown =
             screen::Screen::open(Path::new(CARD)).map_err(|error| format!("{CARD}: {error}"))?;
         Ok(Display(shown))
+    }
+
+    /// Transfers raw hint bytes to the host GPU ahead of the next flush.
+    pub fn send_hint_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.0
+            .send_hint_bytes(bytes)
+            .map_err(|error| format!("hint transfer: {error}"))
     }
 
     /// Shows `screen`, XRGB8888 pixels row by row, and flushes all of it.

@@ -38,9 +38,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use std::{env, mem, ptr, slice};
 
-use av1::{Config, DEFAULT_BASE_Q_IDX, Encoder, SUPERBLOCK_SIZE, WebmWriter};
+use av1::{
+    Config, DEFAULT_BASE_Q_IDX, Encoder, MotionHint as Av1MotionHint, SETTLE_BASE_Q_IDX,
+    SUPERBLOCK_SIZE, WebmWriter,
+};
 use guest::protocol::MAX_KEYMAP;
-use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH};
+use vmm::gpu::{
+    DAMAGE, HEIGHT, MAX_MOTION_HINTS, MotionHint, Rect, SHARED_BYTES, SHARED_HINTS_BYTES, Settle,
+    Settling, WIDTH, read_shared_hints, validate_motion_hint,
+};
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
     KEYS, Kind, REL_HWHEEL, REL_WHEEL,
@@ -156,7 +162,11 @@ pub struct Sharing {
 impl Screen {
     /// A black screen, and what the VMM gets of it.
     pub fn new() -> io::Result<(Screen, Sharing)> {
-        let file = memory_file(c"ap-screen", libc::MFD_ALLOW_SEALING, SHARED_BYTES)?;
+        let file = memory_file(
+            c"ap-screen",
+            libc::MFD_ALLOW_SEALING,
+            SHARED_BYTES + SHARED_HINTS_BYTES,
+        )?;
         // A file that shrank would fault the window that reads past its end.
         let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
         // SAFETY: the call takes plain integers.
@@ -223,12 +233,19 @@ struct Changes {
 }
 
 /// What changed, as one rectangle that holds it, for a window, and as the
-/// superblocks it touched, for a recording.
+/// superblocks it touched plus any bounded motion hints, for a recording.
 #[derive(Default)]
 struct Waiting {
     rect: Option<Rect>,
     blocks: Blocks,
+    hints: Vec<MotionHint>,
     ended: bool,
+}
+
+enum NextChange {
+    Changed(Blocks, Vec<MotionHint>),
+    Timeout,
+    Ended,
 }
 
 impl Changes {
@@ -236,12 +253,18 @@ impl Changes {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds `rect`, which touched the superblocks `touched`, to what hasn't
-    /// been heard. False once nothing hears more.
-    fn add(&self, rect: Rect, touched: &Blocks) -> bool {
+    /// Adds `rect`, which touched the superblocks `touched` and carried
+    /// `new_hints`, to what hasn't been heard. False once nothing hears more.
+    fn add(&self, rect: Rect, touched: &Blocks, new_hints: &[MotionHint]) -> bool {
         let mut waiting = self.lock();
         if waiting.ended {
             return false;
+        }
+        if waiting.rect.is_none() {
+            waiting.hints.clear();
+            waiting.hints.extend_from_slice(new_hints);
+        } else {
+            waiting.hints = compose_hints(&waiting.hints, new_hints);
         }
         waiting.rect = Some(waiting.rect.map_or(rect, |waiting| waiting.union(rect)));
         for (word, touched) in waiting.blocks.iter_mut().zip(touched) {
@@ -257,13 +280,17 @@ impl Changes {
     }
 
     /// Waits for a change, and takes what changed since the last: the
-    /// rectangle that holds it, and the superblocks it touched. `None` once
-    /// nothing hears more.
-    fn next(&self) -> Option<(Rect, Blocks)> {
+    /// rectangle that holds it, the superblocks it touched, and any bounded
+    /// motion hints. `None` once nothing hears more.
+    fn next(&self) -> Option<(Rect, Blocks, Vec<MotionHint>)> {
         let mut waiting = self.lock();
         loop {
             if let Some(rect) = waiting.rect.take() {
-                return Some((rect, mem::take(&mut waiting.blocks)));
+                return Some((
+                    rect,
+                    mem::take(&mut waiting.blocks),
+                    mem::take(&mut waiting.hints),
+                ));
             }
             if waiting.ended {
                 return None;
@@ -275,15 +302,81 @@ impl Changes {
         }
     }
 
+    /// Waits until a change arrives, the stream ends, or `deadline` passes.
+    fn next_until(&self, deadline: Instant) -> NextChange {
+        let mut waiting = self.lock();
+        loop {
+            if waiting.rect.take().is_some() {
+                return NextChange::Changed(
+                    mem::take(&mut waiting.blocks),
+                    mem::take(&mut waiting.hints),
+                );
+            }
+            if waiting.ended {
+                return NextChange::Ended;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return NextChange::Timeout;
+            };
+            let (guard, result) = self
+                .changed
+                .wait_timeout(waiting, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            waiting = guard;
+            if result.timed_out() && waiting.rect.is_none() && !waiting.ended {
+                return NextChange::Timeout;
+            }
+        }
+    }
+
     /// Tells the window on `stream` what changed, as it changes, until it
     /// hears no more.
     fn tell(&self, stream: &UnixStream) {
-        while let Some((rect, _)) = self.next() {
+        while let Some((rect, _, _)) = self.next() {
             if (&*stream).write_all(&damage_message(rect)).is_err() {
                 return self.end();
             }
         }
     }
+}
+
+/// Composes two consecutive flush hint sets when flushes coalesce before the
+/// recorder drains them: consecutive scrolls on the same rectangle or chained
+/// moves of the same window accumulate `(dx, dy)`; anything else drops hints.
+fn compose_hints(prev: &[MotionHint], next: &[MotionHint]) -> Vec<MotionHint> {
+    if prev.is_empty() || next.is_empty() {
+        return Vec::new();
+    }
+    let mut composed = Vec::new();
+    for &b in next {
+        if composed.len() >= MAX_MOTION_HINTS {
+            break;
+        }
+        let matching = prev.iter().find(|a| {
+            a.width == b.width
+                && a.height == b.height
+                && ((a.x == b.x && a.y == b.y)
+                    || (i64::from(b.x) - i64::from(b.dx) == i64::from(a.x)
+                        && i64::from(b.y) - i64::from(b.dy) == i64::from(a.y)))
+        });
+        let Some(&a) = matching else {
+            continue;
+        };
+        let (Some(dx), Some(dy)) = (a.dx.checked_add(b.dx), a.dy.checked_add(b.dy)) else {
+            continue;
+        };
+        if let Some(valid) = validate_motion_hint(MotionHint {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height,
+            dx,
+            dy,
+        }) {
+            composed.push(valid);
+        }
+    }
+    composed
 }
 
 /// The superblocks that `rect`, which lies on the screen, touches.
@@ -305,12 +398,15 @@ impl Screens {
     /// or until it refuses a change, and tells `refused` why.
     pub fn new(screen: Screen, refused: impl FnOnce(String) + Send + 'static) -> io::Result<Self> {
         let Screen { file, damage } = screen;
+        let hints_map = (file.metadata()?.len() >= (SHARED_BYTES + SHARED_HINTS_BYTES) as u64)
+            .then(|| Pixels::map(&file, SHARED_BYTES + SHARED_HINTS_BYTES, libc::PROT_READ))
+            .transpose()?;
         let windows = Arc::new(Mutex::new(Some(Vec::new())));
         let told = Arc::clone(&windows);
         thread::Builder::new()
             .name("ap-screens".to_owned())
             .spawn(move || {
-                let bad = pass_on(&damage, &told);
+                let bad = pass_on(&damage, hints_map.as_ref(), &told);
                 let windows = told.lock().unwrap_or_else(PoisonError::into_inner).take();
                 for window in windows.into_iter().flatten() {
                     window.end();
@@ -379,11 +475,12 @@ impl Screens {
 }
 
 /// The screen, recorded to a file as AV1 video in a WebM container, from
-/// the first change on: a frame then, and one for each change after, timed
-/// from the first. A screen that never changes leaves no file. It ends when
-/// the VMM's end hangs up, or once the next frame would take the file past
-/// its bound, and its file is whole then. A file that a recording ending
-/// some other way leaves holds each frame written before that.
+/// the first change on: a frame then, one for each change after, timed from
+/// the first, and at most one higher-quality settle frame on the 250 ms quiet
+/// boundary with no frames while settled. A screen that never changes leaves
+/// no file. It ends when the VMM's end hangs up, or once the next frame would
+/// take the file past its bound, and its file is whole then. A file that a
+/// recording ending some other way leaves holds each frame written before that.
 pub struct Recording(JoinHandle<()>);
 
 impl Recording {
@@ -425,6 +522,8 @@ fn record(
         .encode_keyframe_xrgb(pixels.bytes())
         .map_err(cant(path))?;
     let mut at = 0;
+    let mut unsettled = blocks(Rect::SCREEN);
+    let mut settling = Some(Settling::after(started));
     loop {
         if video.bytes_written() + frame.len() as u64 + RECORDING_SLACK > most {
             tell(&format!(
@@ -435,16 +534,73 @@ fn record(
             break;
         }
         video.write_frame(&frame, at).map_err(cant(path))?;
-        let Some((_, blocks)) = changes.next() else {
+
+        let next = loop {
+            let change = match settling.map(|wait| wait.at(Instant::now())) {
+                Some(Settle::Until(deadline)) => match changes.next_until(deadline) {
+                    NextChange::Changed(dirty, hints) => Some((dirty, hints)),
+                    NextChange::Timeout => continue,
+                    NextChange::Ended => break None,
+                },
+                Some(Settle::Settled | Settle::Unsettled) => {
+                    match changes.next_until(Instant::now()) {
+                        NextChange::Changed(dirty, hints) => Some((dirty, hints)),
+                        NextChange::Ended => break None,
+                        NextChange::Timeout => {
+                            let now = Instant::now();
+                            let dirty = mem::take(&mut unsettled);
+                            settling = None;
+                            if let Some(crisp) = encoder
+                                .encode_settle_xrgb(pixels.bytes(), &dirty, SETTLE_BASE_Q_IDX)
+                                .map_err(cant(path))?
+                            {
+                                break Some((
+                                    crisp,
+                                    now.duration_since(started).as_millis() as u64,
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+                }
+                None => changes.next().map(|(_, dirty, hints)| (dirty, hints)),
+            };
+            let Some((dirty, hints)) = change else {
+                break None;
+            };
+            let now = Instant::now();
+            let av1_hints = to_av1_hints(&hints);
+            let encoded = encoder
+                .encode_inter_xrgb_with_hints(pixels.bytes(), &dirty, &av1_hints)
+                .map_err(cant(path))?;
+            for (dst, src) in unsettled.iter_mut().zip(&dirty) {
+                *dst |= *src;
+            }
+            settling = Some(Settling::after(Instant::now()));
+            break Some((encoded, now.duration_since(started).as_millis() as u64));
+        };
+        let Some((next_frame, next_at)) = next else {
             break;
         };
-        at = started.elapsed().as_millis() as u64;
-        frame = encoder
-            .encode_inter_xrgb(pixels.bytes(), &blocks)
-            .map_err(cant(path))?;
+        frame = next_frame;
+        at = next_at;
     }
     video.finish().map_err(cant(path))?;
     Ok(())
+}
+
+fn to_av1_hints(hints: &[MotionHint]) -> Vec<Av1MotionHint> {
+    hints
+        .iter()
+        .map(|h| Av1MotionHint {
+            x: h.x,
+            y: h.y,
+            width: h.width,
+            height: h.height,
+            dx: h.dx,
+            dy: h.dy,
+        })
+        .collect()
 }
 
 /// Why the recording to `path` stops, for `error`.
@@ -470,9 +626,14 @@ fn damage_message(rect: Rect) -> [u8; DAMAGE] {
 /// Reads the stream of what changed on the screen, and adds each change to
 /// what each window hasn't heard. Returns once the stream ends, with why a
 /// change was refused, if one was.
-fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> Option<String> {
+fn pass_on(
+    damage: &UnixStream,
+    hints_map: Option<&Pixels>,
+    windows: &Mutex<Option<Vec<Arc<Changes>>>>,
+) -> Option<String> {
     let mut reader = Damage::default();
     let mut read = vec![0; DAMAGE_READ];
+    let mut last_seq = 0u32;
     loop {
         let len = match (&*damage).read(&mut read) {
             Ok(0) => return None,
@@ -483,9 +644,12 @@ fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> O
         match reader.read(&read[..len]) {
             Ok(Some(rect)) => {
                 let touched = blocks(rect);
+                let hints = hints_map
+                    .and_then(|map| read_shared_hints(&map.bytes()[SHARED_BYTES..], &mut last_seq))
+                    .unwrap_or_default();
                 let mut windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(windows) = &mut *windows {
-                    windows.retain(|window| window.add(rect, &touched));
+                    windows.retain(|window| window.add(rect, &touched, &hints));
                 }
             }
             Ok(None) => {}
@@ -1610,18 +1774,8 @@ mod tests {
     /// The last frame of the WebM file at `path`, as `ffmpeg` decodes it,
     /// in RGB.
     fn last_frame(path: &Path) -> Vec<u8> {
-        let decoded = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(path)
-            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
-            .args(["-pix_fmt", "rgb24", "-"])
-            .output()
-            .expect("ffmpeg, which decodes the recording");
-        let stderr = String::from_utf8_lossy(&decoded.stderr);
-        assert!(decoded.status.success() && stderr.is_empty(), "{stderr}");
-        let frame = (WIDTH * HEIGHT * 3) as usize;
-        assert!(decoded.stdout.len() >= frame, "no frame was decoded");
-        decoded.stdout[decoded.stdout.len() - frame..].to_vec()
+        let mut frames = all_frames_rgb(path);
+        frames.pop().expect("no frame was decoded")
     }
 
     /// Whether the pixel at `x`, `y` of `frame`, in RGB, is about `color`,
@@ -1646,7 +1800,9 @@ mod tests {
                 telling.lock().unwrap().push(message.to_owned())
             })
             .unwrap();
-        let settled = std::time::Duration::from_millis(300);
+        // A quiet period past the 250 ms settle boundary proves no frames are
+        // emitted once the screen is settled.
+        let settled = std::time::Duration::from_millis(350);
         let pause = || {
             #[expect(
                 clippy::disallowed_methods,
@@ -1656,7 +1812,8 @@ mod tests {
         };
         let (red, green) = (0x00c0_2020, 0x0020_c020);
         // The first frame is the whole screen, which shows each change
-        // before it, though it touched one part.
+        // before it, though it touched one part. Flat gray needs no settle
+        // refinement, so staying settled writes no extra frame.
         sharing.file.write_all_at(&[0x40; SHARED_BYTES], 0).unwrap();
         draw(
             &sharing.file,
@@ -1666,13 +1823,15 @@ mod tests {
         );
         recorded(&path, 1);
         pause();
+        // Drawing a colored rectangle emits its frame, then one crisp settle
+        // frame on the 250 ms boundary, and nothing while staying settled.
         draw(
             &sharing.file,
             &sharing.damage,
             rect(100, 100, 200, 100),
             red,
         );
-        recorded(&path, 2);
+        recorded(&path, 3);
         pause();
         draw(
             &sharing.file,
@@ -1680,20 +1839,25 @@ mod tests {
             rect(700, 500, 300, 200),
             green,
         );
-        recorded(&path, 3);
+        recorded(&path, 4);
         drop(sharing);
         recording.wait();
 
         let frames = frames(&path);
-        assert_eq!(frames.len(), 3, "{frames:?}");
+        assert_eq!(frames.len(), 4, "{frames:?}");
         assert_eq!(frames[0], (0, true), "{frames:?}");
-        for pair in frames.windows(2) {
-            assert!(!pair[1].1, "{frames:?}");
-            assert!(
-                pair[1].0 >= pair[0].0 + settled.as_millis() as u64,
-                "{frames:?}"
-            );
-        }
+        assert!(
+            !frames[1].1 && frames[1].0 >= settled.as_millis() as u64,
+            "{frames:?}"
+        );
+        assert!(
+            !frames[2].1 && frames[2].0 >= frames[1].0 + 240,
+            "{frames:?}"
+        );
+        assert!(
+            !frames[3].1 && frames[3].0 >= frames[2].0 + settled.as_millis() as u64,
+            "{frames:?}"
+        );
         let last = last_frame(&path);
         for (x, y, color) in [(10, 10, 0x0040_4040), (200, 150, red), (850, 600, green)] {
             assert!(about(&last, x, y, color), "{x}, {y}");
@@ -1856,10 +2020,316 @@ mod tests {
     #[test]
     fn a_screen_starts_black_and_can_t_shrink_or_grow() {
         let (screen, sharing) = Screen::new().unwrap();
-        assert_eq!(sharing.file.metadata().unwrap().len(), SHARED_BYTES as u64);
-        assert!(sharing.file.set_len(SHARED_BYTES as u64 - 1).is_err());
-        assert!(sharing.file.set_len(SHARED_BYTES as u64 + 1).is_err());
+        let total = (SHARED_BYTES + SHARED_HINTS_BYTES) as u64;
+        assert_eq!(sharing.file.metadata().unwrap().len(), total);
+        assert!(sharing.file.set_len(total - 1).is_err());
+        assert!(sharing.file.set_len(total + 1).is_err());
         let pixels = Pixels::map(&screen.file, SHARED_BYTES, libc::PROT_READ).unwrap();
         assert!(pixels.bytes().iter().all(|byte| *byte == 0));
+    }
+
+    /// Decodes every frame of `path` as raw RGB24 using `ffmpeg`.
+    fn all_frames_rgb(path: &Path) -> Vec<Vec<u8>> {
+        let decoded = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-fps_mode",
+                "passthrough",
+                "-enc_time_base",
+                "1:1000",
+                "-f",
+                "rawvideo",
+            ])
+            .args(["-pix_fmt", "rgb24", "-"])
+            .output()
+            .expect("ffmpeg, which decodes the recording");
+        let stderr = String::from_utf8_lossy(&decoded.stderr);
+        assert!(decoded.status.success() && stderr.is_empty(), "{stderr}");
+        let frame_bytes = (WIDTH * HEIGHT * 3) as usize;
+        assert_eq!(decoded.stdout.len() % frame_bytes, 0);
+        decoded
+            .stdout
+            .chunks_exact(frame_bytes)
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+
+    // spec(Run): When the screen settles, a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
+    #[test]
+    fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
+        let path = scratch("settle-quality").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens.record(path.clone(), |_| {}).unwrap();
+
+        // Draw grayscale anti-aliased desktop text detail in `(128..384, 128..320)`.
+        let mut xrgb = vec![0x20u8; SHARED_BYTES];
+        for y in 128..320u32 {
+            for x in 128..384u32 {
+                let gx = x % 11;
+                let gy = y % 15;
+                let shade = match (gx, gy) {
+                    (2 | 8, 2..=12) | (3..=7, 2 | 7) => 240u8,
+                    (1 | 3 | 7 | 9, 2..=12) => ((x * 19 + y * 29) % 180 + 40) as u8,
+                    _ => (24 + ((x + y) % 16)) as u8,
+                };
+                let off = ((y * WIDTH + x) * 4) as usize;
+                xrgb[off] = shade;
+                xrgb[off + 1] = shade;
+                xrgb[off + 2] = shade;
+                xrgb[off + 3] = 0;
+            }
+        }
+        sharing.file.write_all_at(&xrgb, 0).unwrap();
+        (&sharing.damage)
+            .write_all(&damage_message(Rect::SCREEN))
+            .unwrap();
+
+        // Frame 0 (initial at DEFAULT_BASE_Q_IDX) + Frame 1 (crisp settle frame at ~250 ms).
+        recorded(&path, 2);
+        // Stay idle well past another quiet period to verify zero frames emit once settled.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "verifies no extra frames emit while settled"
+        )]
+        thread::sleep(std::time::Duration::from_millis(450));
+        drop(sharing);
+        recording.wait();
+
+        let meta = frames(&path);
+        assert_eq!(meta.len(), 2, "expected initial + 1 settle frame: {meta:?}");
+        assert_eq!(meta[0], (0, true));
+        assert!(!meta[1].1);
+        assert!(meta[1].0 >= 240, "settle frame too early: {meta:?}");
+
+        let decoded = all_frames_rgb(&path);
+        assert_eq!(decoded.len(), 2);
+        let region_sad = |rgb: &[u8]| -> u64 {
+            let mut sad = 0u64;
+            for y in 128..320usize {
+                for x in 128..384usize {
+                    let src_off = (y * WIDTH as usize + x) * 4;
+                    let dst_off = (y * WIDTH as usize + x) * 3;
+                    sad += u64::from(rgb[dst_off].abs_diff(xrgb[src_off + 2]));
+                    sad += u64::from(rgb[dst_off + 1].abs_diff(xrgb[src_off + 1]));
+                    sad += u64::from(rgb[dst_off + 2].abs_diff(xrgb[src_off]));
+                }
+            }
+            sad
+        };
+        let sad_initial = region_sad(&decoded[0]);
+        let sad_settled = region_sad(&decoded[1]);
+        assert!(
+            sad_settled * 2 < sad_initial,
+            "settle frame must sharpen text (initial SAD={sad_initial}, settled SAD={sad_settled})"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Byte sizes of each video packet in the WebM file at `path`, from `ffprobe`.
+    fn packet_sizes(path: &Path) -> Vec<u64> {
+        let probed = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "packet=size", "-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .expect("ffprobe, which reads the recording");
+        let stderr = String::from_utf8_lossy(&probed.stderr);
+        assert!(probed.status.success() && stderr.is_empty(), "{stderr}");
+        String::from_utf8_lossy(&probed.stdout)
+            .lines()
+            .map(|line| line.trim().parse().expect("packet size"))
+            .collect()
+    }
+
+    #[test]
+    fn compose_hints_accumulates_scrolls_and_chained_moves_and_drops_mismatches() {
+        let scroll = MotionHint {
+            x: 100,
+            y: 100,
+            width: 400,
+            height: 300,
+            dx: 0,
+            dy: -16,
+        };
+        assert_eq!(
+            compose_hints(&[scroll], &[scroll]),
+            vec![MotionHint { dy: -32, ..scroll }]
+        );
+
+        let move1 = MotionHint {
+            x: 120,
+            y: 110,
+            width: 300,
+            height: 200,
+            dx: 20,
+            dy: 10,
+        };
+        let move2 = MotionHint {
+            x: 150,
+            y: 135,
+            width: 300,
+            height: 200,
+            dx: 30,
+            dy: 25,
+        };
+        assert_eq!(
+            compose_hints(&[move1], &[move2]),
+            vec![MotionHint {
+                dx: 50,
+                dy: 35,
+                ..move2
+            }]
+        );
+
+        let unrelated = MotionHint {
+            x: 500,
+            y: 400,
+            width: 120,
+            height: 90,
+            dx: -8,
+            dy: 0,
+        };
+        assert_eq!(compose_hints(&[move1], &[unrelated]), Vec::new());
+        assert_eq!(compose_hints(&[move1], &[]), Vec::new());
+    }
+
+    #[test]
+    fn a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints() {
+        let region = rect(128, 128, 1024, 512);
+        let dy: i32 = -16;
+        // Build an anti-aliased initial frame (which always emits one settle
+        // frame so `settling` becomes `None`) and one scrolled frame. Inspect
+        // packet 2 directly so a late settle frame after packet 2 under heavy
+        // load cannot change the result.
+        let mut initial = vec![0x18u8; SHARED_BYTES];
+        for y in 128..640usize {
+            for x in 128..1152usize {
+                let gx = x % 11;
+                let gy = y % 15;
+                let shade = match (gx, gy) {
+                    (2 | 8, 2..=12) | (3..=7, 2 | 7) => 236u8,
+                    (1 | 3 | 7 | 9, 2..=12) => ((x * 19 + y * 29) % 160 + 48) as u8,
+                    _ => (24 + ((x + y) % 12)) as u8,
+                };
+                let off = (y * WIDTH as usize + x) * 4;
+                initial[off] = shade;
+                initial[off + 1] = shade;
+                initial[off + 2] = shade;
+                initial[off + 3] = 0;
+            }
+        }
+        let mut scrolled = initial.clone();
+        for y in 128..640usize {
+            for x in 128..1152usize {
+                let sy = y as i32 - dy;
+                let dst = (y * WIDTH as usize + x) * 4;
+                if (128..640).contains(&sy) {
+                    let src = (sy as usize * WIDTH as usize + x) * 4;
+                    scrolled[dst..dst + 4].copy_from_slice(&initial[src..src + 4]);
+                } else {
+                    let shade = if ((x + 5) % 9 < 4) && (y % 7 < 4) {
+                        220u8
+                    } else {
+                        28u8
+                    };
+                    scrolled[dst] = shade;
+                    scrolled[dst + 1] = shade;
+                    scrolled[dst + 2] = shade;
+                    scrolled[dst + 3] = 0;
+                }
+            }
+        }
+        let rows_start = (128 * WIDTH as usize) * 4;
+        let rows_end = (640 * WIDTH as usize) * 4;
+
+        let run_once = |name: &str, mode: Option<bool>| -> (u64, Vec<u8>) {
+            let path = scratch(name).join("screen.webm");
+            let (screen, sharing) = Screen::new().unwrap();
+            let screens = Screens::new(screen, |_| {}).unwrap();
+            let recording = screens.record(path.clone(), |_| {}).unwrap();
+
+            sharing.file.write_all_at(&initial, 0).unwrap();
+            (&sharing.damage)
+                .write_all(&damage_message(Rect::SCREEN))
+                .unwrap();
+            // Wait for frame 0 + its settle frame so no settle timer is running.
+            recorded(&path, 2);
+
+            sharing
+                .file
+                .write_all_at(&scrolled[rows_start..rows_end], rows_start as u64)
+                .unwrap();
+            if let Some(corrupt) = mode {
+                let page = if corrupt {
+                    let mut junk = [0xFFu8; SHARED_HINTS_BYTES];
+                    junk[..4].copy_from_slice(&2u32.to_le_bytes());
+                    junk
+                } else {
+                    vmm::gpu::shared_hints_page(
+                        2,
+                        &[MotionHint {
+                            x: region.x,
+                            y: region.y,
+                            width: region.width,
+                            height: region.height,
+                            dx: 0,
+                            dy,
+                        }],
+                    )
+                };
+                sharing
+                    .file
+                    .write_all_at(&page, SHARED_BYTES as u64)
+                    .unwrap();
+            }
+            (&sharing.damage)
+                .write_all(&damage_message(region))
+                .unwrap();
+            recorded(&path, 3);
+            drop(sharing);
+            recording.wait();
+            let sizes = packet_sizes(&path);
+            let scroll_packet_bytes = sizes[2];
+            let scroll_frame = all_frames_rgb(&path).swap_remove(2);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            (scroll_packet_bytes, scroll_frame)
+        };
+
+        let (base_delta, last_base) = run_once("scroll-no-hints", None);
+        let (hint_delta, last_hint) = run_once("scroll-with-hints", Some(false));
+        let (_, last_corrupt) = run_once("scroll-corrupt-hints", Some(true));
+        assert!(
+            hint_delta * 2 < base_delta,
+            "motion hints must reduce scrolled inter-frame bytes by >2x (hint={hint_delta} B vs base={base_delta} B)"
+        );
+        // Corrupt hints must decode to the same pixels as the unhinted recording
+        // and stay faithful to the scrolled framebuffer.
+        assert_eq!(last_corrupt, last_base);
+        let mean_abs_err = |rgb: &[u8]| -> f64 {
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for y in 128..640usize {
+                for x in 128..1152usize {
+                    let s = (y * WIDTH as usize + x) * 4;
+                    let d = (y * WIDTH as usize + x) * 3;
+                    sum += u64::from(rgb[d].abs_diff(scrolled[s + 2]));
+                    sum += u64::from(rgb[d + 1].abs_diff(scrolled[s + 1]));
+                    sum += u64::from(rgb[d + 2].abs_diff(scrolled[s]));
+                    count += 3;
+                }
+            }
+            sum as f64 / count as f64
+        };
+        assert!(
+            mean_abs_err(&last_hint) < 16.0,
+            "hinted frame drifted from scrolled fb"
+        );
+        assert!(
+            mean_abs_err(&last_corrupt) < 16.0,
+            "corrupt-hint frame drifted from scrolled fb"
+        );
+        assert!(about(&last_corrupt, 16, 16, 0x0018_1818));
     }
 }

@@ -25,6 +25,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU32, Ordering, fence};
 use std::time::{Duration, Instant};
 
 use crate::memory::GuestMemory;
@@ -40,9 +41,214 @@ pub const HEIGHT: u32 = 800;
 /// pixels, row by row from the top left, each four bytes of blue, green,
 /// red, and zero, which Wayland calls `xrgb8888`.
 pub const SHARED_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
+/// Optional shared-memory mailbox page appended after [`SHARED_BYTES`] for
+/// bounded, untrusted compositor motion hints.
+pub const SHARED_HINTS_BYTES: usize = 4096;
+/// Maximum number of untrusted motion hints carried per flush.
+pub const MAX_MOTION_HINTS: usize = 16;
+/// Wire header bytes for a guest-to-VMM motion hint transfer (`APMHINT1`,
+/// count, reserved).
+pub const MOTION_HINT_HEADER: usize = 16;
+/// Wire bytes for one [`MotionHint`] (`x, y, width, height, dx, dy`).
+pub const MOTION_HINT_SIZE: usize = 24;
+/// Bytes of the guest hint transfer buffer (`100 x 1` 32-bit pixels = 400 B).
+pub const MOTION_HINT_BUFFER_BYTES: usize =
+    MOTION_HINT_HEADER + MAX_MOTION_HINTS * MOTION_HINT_SIZE;
+const MOTION_HINT_MAGIC: [u8; 8] = *b"APMHINT1";
+/// Number of `u32` words per hint in the shared mailbox (`x, y, w, h, dx, dy`).
+const SHARED_HINT_WORDS: usize = 6;
 /// The bytes of a message that says which part of the screen changed: the
 /// rectangle's left, top, width, and height, each a little-endian `u32`.
 pub const DAMAGE: usize = 16;
+
+/// A bounded, untrusted optimization hint from the guest compositor saying
+/// that pixels in destination rectangle `(x, y, width, height)` moved by
+/// `(dx, dy)` pixels from the previous frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionHint {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// Strictly validates an untrusted [`MotionHint`] against the screen bounds.
+pub fn validate_motion_hint(hint: MotionHint) -> Option<MotionHint> {
+    if hint.width == 0 || hint.height == 0 || (hint.dx == 0 && hint.dy == 0) {
+        return None;
+    }
+    if hint.dx == i32::MIN || hint.dy == i32::MIN {
+        return None;
+    }
+    let right = hint.x.checked_add(hint.width)?;
+    let bottom = hint.y.checked_add(hint.height)?;
+    if right > WIDTH || bottom > HEIGHT {
+        return None;
+    }
+    if hint.dx.abs() >= WIDTH as i32 || hint.dy.abs() >= HEIGHT as i32 {
+        return None;
+    }
+    // At least part of the shifted source rectangle must lie on the screen.
+    let sx0 = (i64::from(hint.x) - i64::from(hint.dx)).max(0);
+    let sy0 = (i64::from(hint.y) - i64::from(hint.dy)).max(0);
+    let sx1 = (i64::from(right) - i64::from(hint.dx)).min(i64::from(WIDTH));
+    let sy1 = (i64::from(bottom) - i64::from(hint.dy)).min(i64::from(HEIGHT));
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return None;
+    }
+    Some(hint)
+}
+
+/// Packs a [`MotionHint`] into its 6 wire `u32` words (`x, y, width, height, dx, dy`).
+const fn hint_words(hint: MotionHint) -> [u32; SHARED_HINT_WORDS] {
+    [
+        hint.x,
+        hint.y,
+        hint.width,
+        hint.height,
+        hint.dx as u32,
+        hint.dy as u32,
+    ]
+}
+
+/// Encodes up to [`MAX_MOTION_HINTS`] hints into `out` (at least
+/// [`MOTION_HINT_BUFFER_BYTES`] bytes) for transfer over a 2D virtio-gpu buffer.
+pub fn encode_motion_hints(hints: &[MotionHint], out: &mut [u8]) {
+    if out.len() < MOTION_HINT_HEADER {
+        return;
+    }
+    let max_fit = ((out.len() - MOTION_HINT_HEADER) / MOTION_HINT_SIZE).min(MAX_MOTION_HINTS);
+    let mut written = 0usize;
+    for &hint in hints {
+        if written >= max_fit {
+            break;
+        }
+        let Some(hint) = validate_motion_hint(hint) else {
+            continue;
+        };
+        let off = MOTION_HINT_HEADER + written * MOTION_HINT_SIZE;
+        for (i, field) in hint_words(hint).into_iter().enumerate() {
+            out[off + i * 4..off + i * 4 + 4].copy_from_slice(&field.to_le_bytes());
+        }
+        written += 1;
+    }
+    out[..8].copy_from_slice(&MOTION_HINT_MAGIC);
+    out[8..12].copy_from_slice(&(written as u32).to_le_bytes());
+    out[12..16].copy_from_slice(&0_u32.to_le_bytes());
+}
+
+/// Decodes and strictly validates a guest hint buffer. Returns `None` if the
+/// buffer does not carry the hint header magic or has malformed framing.
+pub fn decode_motion_hints(bytes: &[u8]) -> Option<Vec<MotionHint>> {
+    if bytes.len() < MOTION_HINT_HEADER || bytes[..8] != MOTION_HINT_MAGIC {
+        return None;
+    }
+    let count = u32_at(bytes, 8) as usize;
+    let reserved = u32_at(bytes, 12);
+    if reserved != 0 || count > MAX_MOTION_HINTS {
+        return None;
+    }
+    let needed = MOTION_HINT_HEADER.checked_add(count.checked_mul(MOTION_HINT_SIZE)?)?;
+    if bytes.len() < needed {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for idx in 0..count {
+        let off = MOTION_HINT_HEADER + idx * MOTION_HINT_SIZE;
+        let hint = MotionHint {
+            x: u32_at(bytes, off),
+            y: u32_at(bytes, off + 4),
+            width: u32_at(bytes, off + 8),
+            height: u32_at(bytes, off + 12),
+            dx: u32_at(bytes, off + 16) as i32,
+            dy: u32_at(bytes, off + 20) as i32,
+        };
+        if let Some(valid) = validate_motion_hint(hint) {
+            out.push(valid);
+        }
+    }
+    Some(out)
+}
+
+/// Serializes `hints` into a [`SHARED_HINTS_BYTES`] mailbox snapshot at even
+/// seqlock sequence `seq` (used by tests simulating the VMM side).
+pub fn shared_hints_page(seq: u32, hints: &[MotionHint]) -> [u8; SHARED_HINTS_BYTES] {
+    let mut page = [0u8; SHARED_HINTS_BYTES];
+    let even_seq = seq & !1;
+    let mut count = 0usize;
+    for &hint in hints {
+        if count >= MAX_MOTION_HINTS {
+            break;
+        }
+        let Some(hint) = validate_motion_hint(hint) else {
+            continue;
+        };
+        let off = 8 + count * SHARED_HINT_WORDS * 4;
+        for (i, word) in hint_words(hint).into_iter().enumerate() {
+            page[off + i * 4..off + i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        count += 1;
+    }
+    page[..4].copy_from_slice(&even_seq.to_le_bytes());
+    page[4..8].copy_from_slice(&(count as u32).to_le_bytes());
+    page
+}
+
+/// Reads the latest bounded motion hints from a 4-byte-aligned shared mailbox
+/// page (`SHARED_HINTS_BYTES` bytes) using a lock-free atomic seqlock.
+/// Returns `None` if the writer is active, torn, or no new sequence arrived.
+pub fn read_shared_hints(page: &[u8], last_seq: &mut u32) -> Option<Vec<MotionHint>> {
+    if page.len() < SHARED_HINTS_BYTES || !page.as_ptr().cast::<AtomicU32>().is_aligned() {
+        return None;
+    }
+    // SAFETY: `page` is at least `SHARED_HINTS_BYTES` bytes long and 4-byte
+    // aligned; `AtomicU32` has the same size and alignment as `u32`, and the
+    // VMM writes the same words atomically.
+    let words = unsafe {
+        std::slice::from_raw_parts(page.as_ptr().cast::<AtomicU32>(), SHARED_HINTS_BYTES / 4)
+    };
+    // Rust restricts atomic loads on `PROT_READ` memory to `Relaxed`, paired
+    // with an acquire fence to establish seqlock ordering.
+    let s1 = words[0].load(Ordering::Relaxed);
+    fence(Ordering::Acquire);
+    if s1 & 1 != 0 || s1 == *last_seq {
+        return None;
+    }
+    let count = (words[1].load(Ordering::Relaxed) as usize).min(MAX_MOTION_HINTS);
+    let mut raw = [MotionHint {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        dx: 0,
+        dy: 0,
+    }; MAX_MOTION_HINTS];
+    for (idx, slot) in raw[..count].iter_mut().enumerate() {
+        let base = 2 + idx * SHARED_HINT_WORDS;
+        *slot = MotionHint {
+            x: words[base].load(Ordering::Relaxed),
+            y: words[base + 1].load(Ordering::Relaxed),
+            width: words[base + 2].load(Ordering::Relaxed),
+            height: words[base + 3].load(Ordering::Relaxed),
+            dx: words[base + 4].load(Ordering::Relaxed) as i32,
+            dy: words[base + 5].load(Ordering::Relaxed) as i32,
+        };
+    }
+    fence(Ordering::Acquire);
+    let s2 = words[0].load(Ordering::Relaxed);
+    if s1 != s2 {
+        return None;
+    }
+    *last_seq = s1;
+    let valid = raw[..count]
+        .iter()
+        .copied()
+        .filter_map(validate_motion_hint)
+        .collect();
+    Some(valid)
+}
 /// How long the screen must go without a flush to have settled.
 pub const QUIET: Duration = Duration::from_millis(250);
 /// How long after an action's last input the screen has to settle.
@@ -99,6 +305,8 @@ pub struct Gpu {
     scanout: Option<Scanout>,
     screen: Option<Box<[u8]>>,
     shared: Option<Shared>,
+    /// Bounded, untrusted motion hints received for the next scanout flush.
+    pending_hints: Vec<MotionHint>,
     /// How many flushes have reached the screen.
     drawn: u64,
 }
@@ -168,6 +376,8 @@ impl Settling {
 /// waits, merged into one rectangle, for the next flush.
 pub struct Shared {
     pixels: Mapping,
+    /// Whether the mapping holds a [`SHARED_HINTS_BYTES`] mailbox after [`SHARED_BYTES`].
+    has_hints: bool,
     /// The stream, written with `write(2)`, which the confined VMM may make.
     /// A `UnixStream` writes with `sendto`. Rust programs ignore `SIGPIPE`,
     /// so a window that is gone fails the write instead.
@@ -185,15 +395,23 @@ impl Shared {
     /// [`SHARED_BYTES`] and can't shrink, and `damage`. It maps the file, so
     /// a process that will confine itself makes this first.
     pub fn new(file: &File, damage: UnixStream) -> io::Result<Self> {
-        if file.metadata()?.len() < SHARED_BYTES as u64 {
+        let len = file.metadata()?.len();
+        if len < SHARED_BYTES as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the shared screen's file is too small",
             ));
         }
+        let has_hints = len >= (SHARED_BYTES + SHARED_HINTS_BYTES) as u64;
+        let map_len = if has_hints {
+            SHARED_BYTES + SHARED_HINTS_BYTES
+        } else {
+            SHARED_BYTES
+        };
         damage.set_nonblocking(true)?;
         Ok(Self {
-            pixels: Mapping::shared(file.as_fd(), SHARED_BYTES)?,
+            pixels: Mapping::shared(file.as_fd(), map_len)?,
+            has_hints,
             damage: File::from(OwnedFd::from(damage)),
             waiting: None,
             unsent: Vec::new(),
@@ -201,16 +419,48 @@ impl Shared {
         })
     }
 
-    /// The file's bytes.
+    /// The screen's pixel bytes (`SHARED_BYTES`).
     fn pixels(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping holds `len` bytes, readable and writable, for
-        // as long as `self` lives, and this borrows `self` mutably. Another
-        // process can write them meanwhile, which changes only the pixels.
-        unsafe { std::slice::from_raw_parts_mut(self.pixels.start(), self.pixels.len()) }
+        // SAFETY: the mapping holds at least `SHARED_BYTES` readable and
+        // writable bytes for as long as `self` lives, and this borrows `self`
+        // mutably. Another process can read them meanwhile.
+        unsafe { std::slice::from_raw_parts_mut(self.pixels.start(), SHARED_BYTES) }
     }
 
-    /// Says that `rect` of the screen changed, with what waited before it.
-    fn changed(&mut self, rect: Rect) {
+    /// Publishes `hints` into the shared seqlock mailbox page before signaling
+    /// damage, if the shared file carries a hints page.
+    fn write_hints(&self, hints: &[MotionHint]) {
+        if !self.has_hints {
+            return;
+        }
+        // SAFETY: `has_hints` guarantees the mapping has `SHARED_BYTES +
+        // SHARED_HINTS_BYTES` bytes, `Mapping::shared` is page-aligned, and
+        // `SHARED_BYTES` is a multiple of 4096, so the hints page is 4-byte
+        // aligned for `AtomicU32` access.
+        let words = unsafe {
+            let ptr = self.pixels.start().add(SHARED_BYTES).cast::<AtomicU32>();
+            std::slice::from_raw_parts(ptr, SHARED_HINTS_BYTES / 4)
+        };
+        let count = hints.len().min(MAX_MOTION_HINTS);
+        let prev = words[0].load(Ordering::Relaxed);
+        let odd = prev.wrapping_add(1) | 1;
+        words[0].store(odd, Ordering::Relaxed);
+        fence(Ordering::AcqRel);
+        words[1].store(count as u32, Ordering::Relaxed);
+        for (idx, &hint) in hints.iter().take(count).enumerate() {
+            let base = 2 + idx * SHARED_HINT_WORDS;
+            for (i, word) in hint_words(hint).into_iter().enumerate() {
+                words[base + i].store(word, Ordering::Relaxed);
+            }
+        }
+        words[0].store(odd.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Says that `rect` of the screen changed, with what waited before it, and
+    /// publishes bounded motion `hints` when no unsent damage is coalesced.
+    fn changed(&mut self, rect: Rect, hints: &[MotionHint]) {
+        let coalesced = self.waiting.is_some() || !self.unsent.is_empty();
+        self.write_hints(if coalesced { &[] } else { hints });
         self.waiting = Some(self.waiting.map_or(rect, |waiting| waiting.union(rect)));
         if self.gone {
             return;
@@ -319,6 +569,7 @@ impl Gpu {
             scanout: None,
             screen: None,
             shared: None,
+            pending_hints: Vec::new(),
             drawn: 0,
         }
     }
@@ -366,6 +617,7 @@ impl Gpu {
             self.bytes = 0;
             self.pieces = 0;
             self.scanout = None;
+            self.pending_hints.clear();
         }
         let Some(index) = notified.map(usize::from) else {
             return false;
@@ -545,14 +797,18 @@ impl Gpu {
         if left >= right || top >= bottom {
             return Ok(());
         }
+        let hints = std::mem::take(&mut self.pending_hints);
         self.drawn += 1;
         if let Some(shared) = &mut self.shared {
-            shared.changed(Rect {
-                x: left - shown.rect.x,
-                y: top - shown.rect.y,
-                width: right - left,
-                height: bottom - top,
-            });
+            shared.changed(
+                Rect {
+                    x: left - shown.rect.x,
+                    y: top - shown.rect.y,
+                    width: right - left,
+                    height: bottom - top,
+                },
+                &hints,
+            );
         }
         Ok(())
     }
@@ -587,6 +843,19 @@ impl Gpu {
             if !backing.read(memory, offset + row * stride, pixels) {
                 return Err(ERR_UNSPEC);
             }
+        }
+        let is_scanout = self
+            .scanout
+            .as_ref()
+            .is_some_and(|shown| shown.resource == id);
+        if !is_scanout
+            && rect.x == 0
+            && rect.y == 0
+            && rect.height == 1
+            && resource.height == 1
+            && let Some(hints) = decode_motion_hints(&resource.pixels)
+        {
+            self.pending_hints = hints;
         }
         Ok(())
     }
@@ -1755,5 +2024,82 @@ mod tests {
         let (vmm, _window) = UnixStream::pair().unwrap();
         let error = Shared::new(&file, vmm).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn motion_hints_validate_strictly_and_flow_through_shared_mailbox() {
+        let path = std::env::temp_dir().join(format!("ap-gpu-hints-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        file.set_len((SHARED_BYTES + SHARED_HINTS_BYTES) as u64)
+            .unwrap();
+        let (vmm, mut window) = UnixStream::pair().unwrap();
+        let mut driver = Driver::with(Gpu::sharing(Shared::new(&file, vmm).unwrap()));
+        driver.shown(1);
+
+        // Attach a small 1-row hint resource (id = 2) at a separate backing address.
+        let hint_w = (MOTION_HINT_BUFFER_BYTES / 4) as u32;
+        let hint_backing = BACKING + 0x50_0000;
+        assert_eq!(driver.create(2, hint_w, 1), OK_NODATA);
+        assert_eq!(driver.attach(2, &[(hint_backing, 4096)]), OK_NODATA);
+
+        let good = MotionHint {
+            x: 100,
+            y: 120,
+            width: 300,
+            height: 200,
+            dx: 24,
+            dy: -16,
+        };
+        let mut buf = vec![0u8; MOTION_HINT_BUFFER_BYTES];
+        encode_motion_hints(&[good], &mut buf);
+        driver.memory.write(hint_backing, &buf).unwrap();
+        assert_eq!(driver.transfer(2, [0, 0, hint_w, 1], 0), OK_NODATA);
+        assert_eq!(driver.flush(1, [100, 120, 300, 200]), OK_NODATA);
+        assert_eq!(told(&mut window), [[100, 120, 300, 200]]);
+
+        // Read the shared mailbox page as the host recorder does.
+        #[repr(C, align(4))]
+        struct AlignedPage([u8; SHARED_HINTS_BYTES]);
+        let mut page = AlignedPage([0u8; SHARED_HINTS_BYTES]);
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut page.0, SHARED_BYTES as u64).unwrap();
+        let mut last_seq = 0;
+        assert_eq!(read_shared_hints(&page.0, &mut last_seq), Some(vec![good]));
+        assert_eq!(read_shared_hints(&page.0, &mut last_seq), None);
+
+        // A subsequent flush with no new hints clears the mailbox (empty vec, new seq).
+        assert_eq!(driver.flush(1, [0, 0, 16, 16]), OK_NODATA);
+        assert_eq!(told(&mut window), [[0, 0, 16, 16]]);
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut page.0, SHARED_BYTES as u64).unwrap();
+        assert_eq!(read_shared_hints(&page.0, &mut last_seq), Some(Vec::new()));
+
+        // Malformed / out-of-bounds / overflow hints from an untrusted guest are filtered out.
+        let mut raw = vec![0u8; MOTION_HINT_BUFFER_BYTES];
+        raw[..8].copy_from_slice(&MOTION_HINT_MAGIC);
+        raw[8..12].copy_from_slice(&3_u32.to_le_bytes());
+        let bad_hints = [
+            // Overflowing width.
+            [u32::MAX, 0, 100, 100, 10, 0],
+            // Zero delta.
+            [10, 10, 50, 50, 0, 0],
+            // Delta larger than screen.
+            [10, 10, 50, 50, WIDTH, 0],
+        ];
+        for (idx, fields) in bad_hints.iter().enumerate() {
+            let off = MOTION_HINT_HEADER + idx * MOTION_HINT_SIZE;
+            for (i, &w) in fields.iter().enumerate() {
+                raw[off + i * 4..off + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        assert_eq!(decode_motion_hints(&raw), Some(Vec::new()));
+        // Count past MAX_MOTION_HINTS is rejected.
+        raw[8..12].copy_from_slice(&((MAX_MOTION_HINTS as u32) + 1).to_le_bytes());
+        assert_eq!(decode_motion_hints(&raw), None);
     }
 }

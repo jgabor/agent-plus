@@ -54,7 +54,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
-use t1::devices::{Devices, draw};
+use t1::devices::{Devices, draw, draw_with_hints};
 
 const O_NONBLOCK: i32 = 0o4000;
 const FLUSH: Duration = Duration::from_secs(1);
@@ -77,9 +77,10 @@ impl Channel for Probe {
         if let Ok(frames) = fs::read("/call") {
             let _ = send_stdout(&mut host, &ask(CALL_PORT, &frames));
         }
-        let drawn = match fs::read("/draw") {
-            Ok(screen) => draw(&screen),
-            Err(_) => Ok(()),
+        let drawn = match (fs::read("/draw"), fs::read("/hints")) {
+            (Ok(screen), Ok(hints)) => draw_with_hints(&screen, &hints),
+            (Ok(screen), Err(_)) => draw(&screen),
+            (Err(_), _) => Ok(()),
         };
         let computer = fs::read("/computer").ok();
         let read = drawn.and_then(|()| match (fs::read("/input"), computer) {

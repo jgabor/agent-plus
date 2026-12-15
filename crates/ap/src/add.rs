@@ -381,6 +381,7 @@ impl Layer {
                 extensions::plugin::ROOT,
                 extensions::plugin::CODEX,
                 extensions::plugin::ANTIGRAVITY,
+                extensions::plugin::GEMINI,
             ];
             match (names.is_empty(), found) {
                 (true, Some(format)) if !manifests.iter().any(|it| files.contains_key(*it)) => {

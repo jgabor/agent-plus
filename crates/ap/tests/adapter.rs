@@ -1087,7 +1087,7 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
     lines
 }
 
-// spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+// spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)), in place of `~/.claude` and `~`.
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
@@ -1485,7 +1485,7 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
 // Claude Code keeps a record for each directory it ran in, which trusts it
 // only once you accept the trust dialog, and writes its state as
 // `JSON.stringify(state, null, 2)` does.
-// spec(PERSIST under Claude Code): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
+// spec(PERSIST under Claude Code): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run under Claude Code](#run-under-claude-code) says.
 // spec(PERSIST under Claude Code): It changes nothing else the file holds.
 // spec(PERSIST under Claude Code): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
 // spec(PERSIST under Claude Code): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
@@ -1558,7 +1558,7 @@ fn a_kept_state_gains_only_the_trust_it_lacks() {
 
 // A key's placeholder is new on each run. Claude Code keeps each key you
 // approve after the ones before, and each key you refuse in `rejected`.
-// spec(PERSIST under Claude Code): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
+// spec(PERSIST under Claude Code): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH under Claude Code](#auth-under-claude-code) says.
 // spec(PERSIST under Claude Code): It changes nothing else the file holds.
 // spec(PERSIST under Claude Code): With `AUTH key`, it also leaves alone one whose `customApiKeyResponses`, if it has one, isn't an object, or whose `approved` there, if it has one, isn't an array.
 #[test]

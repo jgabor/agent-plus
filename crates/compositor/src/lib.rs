@@ -2094,191 +2094,183 @@ fn detect_scroll_hint(
         Some(u32::from_le_bytes(bytes) & 0x00ff_ffff)
     };
 
-    const PROBES: usize = 16;
-
-    // 1. Probe vertical scroll: pick a non-uniform interior row.
-    let xs: [i32; PROBES] = std::array::from_fn(|i| {
-        rx + rw / 8 + ((rw * 3 / 4) * i as i32) / (PROBES as i32 - 1)
-    });
-    let mid_y = ry + rh / 2;
-    let mut probe_y = None;
-    let mut probe_row = [0u32; PROBES];
-    let mut anchor_idx = 0usize;
-    for step in 0..8i32 {
-        let cand_y = if step % 2 == 0 {
-            mid_y + (step / 2) * 8
-        } else {
-            mid_y - ((step + 1) / 2) * 8
-        };
-        if cand_y < ry + 8 || cand_y >= ry + rh - 8 {
-            continue;
-        }
-        let mut ok = true;
-        for (i, &x) in xs.iter().enumerate() {
-            match new_px(x, cand_y) {
-                Some(p) => probe_row[i] = p,
-                None => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok {
-            continue;
-        }
-        // Skip flat solid rows (background) and pick an anchor pixel differing from pixel 0.
-        if let Some(idx) = probe_row.iter().position(|&p| p != probe_row[0]) {
-            probe_y = Some(cand_y);
-            anchor_idx = idx;
-            break;
-        }
+    // Probe vertical scroll first (terminals, browsers, editors), then horizontal.
+    if let Some(dy) = probe_scroll_axis(
+        (ry, rh),
+        (rx, rw),
+        |main, cross| new_px(cross, main),
+        |main, cross| prev_px(cross, main),
+    ) {
+        return validate_motion_hint(MotionHint {
+            x: rx as u32,
+            y: ry as u32,
+            width: rw as u32,
+            height: rh as u32,
+            dx: 0,
+            dy,
+        });
     }
-
-    if let Some(py) = probe_y {
-        let max_dy = (rh / 2).min(MAX_SCROLL_SHIFT);
-        let anchor_x = xs[anchor_idx];
-        let anchor_val = probe_row[anchor_idx];
-        for mag in 1..=max_dy {
-            for dy in [-mag, mag] {
-                let ref_y = py - dy;
-                if ref_y < ry || ref_y >= ry + rh {
-                    continue;
-                }
-                if prev_px(anchor_x, ref_y) != Some(anchor_val) {
-                    continue;
-                }
-                let mut matched = 0usize;
-                for (i, &x) in xs.iter().enumerate() {
-                    if prev_px(x, ref_y) == Some(probe_row[i]) {
-                        matched += 1;
-                    }
-                }
-                if matched < 14 {
-                    continue;
-                }
-                // Verify on two additional interior rows spaced away from `py`.
-                let mut checks = 0usize;
-                let mut hits = 0usize;
-                for delta in [-24i32, 24] {
-                    let cy = py + delta;
-                    let rcy = cy - dy;
-                    if cy < ry || cy >= ry + rh || rcy < ry || rcy >= ry + rh {
-                        continue;
-                    }
-                    for &x in xs.iter().step_by(2) {
-                        if let (Some(np), Some(pp)) = (new_px(x, cy), prev_px(x, rcy)) {
-                            checks += 1;
-                            if np == pp {
-                                hits += 1;
-                            }
-                        }
-                    }
-                }
-                if checks >= 8 && hits * 4 >= checks * 3 {
-                    return validate_motion_hint(MotionHint {
-                        x: rx as u32,
-                        y: ry as u32,
-                        width: rw as u32,
-                        height: rh as u32,
-                        dx: 0,
-                        dy,
-                    });
-                }
-            }
-        }
+    if let Some(dx) = probe_scroll_axis(
+        (rx, rw),
+        (ry, rh),
+        |main, cross| new_px(main, cross),
+        |main, cross| prev_px(main, cross),
+    ) {
+        return validate_motion_hint(MotionHint {
+            x: rx as u32,
+            y: ry as u32,
+            width: rw as u32,
+            height: rh as u32,
+            dx,
+            dy: 0,
+        });
     }
-
-    // 2. Probe horizontal scroll if vertical found no shift.
-    let ys: [i32; PROBES] = std::array::from_fn(|i| {
-        ry + rh / 8 + ((rh * 3 / 4) * i as i32) / (PROBES as i32 - 1)
-    });
-    let mid_x = rx + rw / 2;
-    let mut probe_x = None;
-    let mut probe_col = [0u32; PROBES];
-    let mut anchor_idx = 0usize;
-    for step in 0..8i32 {
-        let cand_x = if step % 2 == 0 {
-            mid_x + (step / 2) * 8
-        } else {
-            mid_x - ((step + 1) / 2) * 8
-        };
-        if cand_x < rx + 8 || cand_x >= rx + rw - 8 {
-            continue;
-        }
-        let mut ok = true;
-        for (i, &y) in ys.iter().enumerate() {
-            match new_px(cand_x, y) {
-                Some(p) => probe_col[i] = p,
-                None => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok {
-            continue;
-        }
-        if let Some(idx) = probe_col.iter().position(|&p| p != probe_col[0]) {
-            probe_x = Some(cand_x);
-            anchor_idx = idx;
-            break;
-        }
-    }
-
-    if let Some(px) = probe_x {
-        let max_dx = (rw / 2).min(MAX_SCROLL_SHIFT);
-        let anchor_y = ys[anchor_idx];
-        let anchor_val = probe_col[anchor_idx];
-        for mag in 1..=max_dx {
-            for dx in [-mag, mag] {
-                let ref_x = px - dx;
-                if ref_x < rx || ref_x >= rx + rw {
-                    continue;
-                }
-                if prev_px(ref_x, anchor_y) != Some(anchor_val) {
-                    continue;
-                }
-                let mut matched = 0usize;
-                for (i, &y) in ys.iter().enumerate() {
-                    if prev_px(ref_x, y) == Some(probe_col[i]) {
-                        matched += 1;
-                    }
-                }
-                if matched < 14 {
-                    continue;
-                }
-                let mut checks = 0usize;
-                let mut hits = 0usize;
-                for delta in [-24i32, 24] {
-                    let cx = px + delta;
-                    let rcx = cx - dx;
-                    if cx < rx || cx >= rx + rw || rcx < rx || rcx >= rx + rw {
-                        continue;
-                    }
-                    for &y in ys.iter().step_by(2) {
-                        if let (Some(np), Some(pp)) = (new_px(cx, y), prev_px(rcx, y)) {
-                            checks += 1;
-                            if np == pp {
-                                hits += 1;
-                            }
-                        }
-                    }
-                }
-                if checks >= 8 && hits * 4 >= checks * 3 {
-                    return validate_motion_hint(MotionHint {
-                        x: rx as u32,
-                        y: ry as u32,
-                        width: rw as u32,
-                        height: rh as u32,
-                        dx,
-                        dy: 0,
-                    });
-                }
-            }
-        }
-    }
-
     None
+}
+
+/// Probes one axis (`main_start..main_start + main_len`) for an integer scroll
+/// shift `delta` (`new(m, c) == prev(m - delta, c)`), verifying both overall
+/// and non-background pixel agreement across multiple contrasting scanlines.
+fn probe_scroll_axis(
+    (main_start, main_len): (i32, i32),
+    (cross_start, cross_len): (i32, i32),
+    new_at: impl Fn(i32, i32) -> Option<u32>,
+    prev_at: impl Fn(i32, i32) -> Option<u32>,
+) -> Option<i32> {
+    const PROBES: usize = 32;
+    let cross_coords: [i32; PROBES] = std::array::from_fn(|i| {
+        cross_start + cross_len / 8 + ((cross_len * 3 / 4) * i as i32) / (PROBES as i32 - 1)
+    });
+
+    // Collect up to 3 contrasting (non-uniform) scanlines near the middle.
+    let mut lines: [(i32, [u32; PROBES], u32, usize); 3] = [(0, [0; PROBES], 0, 0); 3];
+    let mut line_count = 0usize;
+    let mid = main_start + main_len / 2;
+    for step in 0..24i32 {
+        if line_count == lines.len() {
+            break;
+        }
+        let m = if step % 2 == 0 {
+            mid + (step / 2) * 7
+        } else {
+            mid - ((step + 1) / 2) * 7
+        };
+        if m < main_start + 8 || m >= main_start + main_len - 8 {
+            continue;
+        }
+        let mut samples = [0u32; PROBES];
+        let mut ok = true;
+        for (i, &c) in cross_coords.iter().enumerate() {
+            match new_at(m, c) {
+                Some(p) => samples[i] = p,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        // Estimate the dominant (background) pixel on this line and require at least
+        // 2 non-background pixels so sparse text lines still have real ink anchors.
+        let bg = dominant_color(&samples);
+        let Some(anchor_idx) = samples.iter().position(|&p| p != bg) else {
+            continue;
+        };
+        if samples.iter().filter(|&&p| p != bg).count() < 2 {
+            continue;
+        }
+        lines[line_count] = (m, samples, bg, anchor_idx);
+        line_count += 1;
+    }
+    if line_count == 0 {
+        return None;
+    }
+
+    let (m0, ref row0, bg0, anchor0) = lines[0];
+    let anchor_cross = cross_coords[anchor0];
+    let anchor_val = row0[anchor0];
+    let max_shift = (main_len / 2).min(MAX_SCROLL_SHIFT);
+
+    for mag in 1..=max_shift {
+        for delta in [-mag, mag] {
+            let ref_m0 = m0 - delta;
+            if ref_m0 < main_start || ref_m0 >= main_start + main_len {
+                continue;
+            }
+            if prev_at(ref_m0, anchor_cross) != Some(anchor_val) {
+                continue;
+            }
+            if !line_matches(ref_m0, &cross_coords, row0, bg0, &prev_at) {
+                continue;
+            }
+            // Verify every additional contrasting scanline that stays in bounds.
+            let mut verified = 0usize;
+            let mut ok = true;
+            for &(mi, ref row_i, bg_i, _) in &lines[1..line_count] {
+                let ref_mi = mi - delta;
+                if ref_mi < main_start || ref_mi >= main_start + main_len {
+                    continue;
+                }
+                if line_matches(ref_mi, &cross_coords, row_i, bg_i, &prev_at) {
+                    verified += 1;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && (verified > 0 || line_count == 1) {
+                return Some(delta);
+            }
+        }
+    }
+    None
+}
+
+/// Returns the most frequent color in `samples` (Boyer-Moore majority vote),
+/// used to separate background from foreground ink pixels.
+fn dominant_color(samples: &[u32]) -> u32 {
+    let mut cand = samples[0];
+    let mut count = 0usize;
+    for &p in samples {
+        if count == 0 {
+            cand = p;
+            count = 1;
+        } else if p == cand {
+            count += 1;
+        } else {
+            count -= 1;
+        }
+    }
+    cand
+}
+
+/// Checks that `samples` match `prev_at(ref_main, c)` on at least 90% of all
+/// probes AND at least 75% of foreground (non-`bg`) probes.
+fn line_matches(
+    ref_main: i32,
+    cross_coords: &[i32],
+    samples: &[u32],
+    bg: u32,
+    prev_at: &impl Fn(i32, i32) -> Option<u32>,
+) -> bool {
+    let mut matched = 0usize;
+    let mut fg_total = 0usize;
+    let mut fg_matched = 0usize;
+    for (&c, &want) in cross_coords.iter().zip(samples) {
+        let hit = prev_at(ref_main, c) == Some(want);
+        if hit {
+            matched += 1;
+        }
+        if want != bg {
+            fg_total += 1;
+            if hit {
+                fg_matched += 1;
+            }
+        }
+    }
+    matched * 10 >= samples.len() * 9 && fg_total > 0 && fg_matched * 4 >= fg_total * 3
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top

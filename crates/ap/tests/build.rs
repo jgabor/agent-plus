@@ -8409,7 +8409,11 @@ fn a_plugin_with_a_gemini_manifest_keeps_its_components_under_antigravity() {
             "skills/lint/SKILL.md"
         ]
     );
-    for path in [".gemini-plugin/plugin.json", "hooks.json", "mcp_config.json"] {
+    for path in [
+        ".gemini-plugin/plugin.json",
+        "hooks.json",
+        "mcp_config.json",
+    ] {
         let written = fs::read_to_string(tools.join(path)).unwrap();
         assert_eq!(file_text(&found, path), written);
     }

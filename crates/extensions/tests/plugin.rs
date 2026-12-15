@@ -10,8 +10,8 @@ use agentfile::Harness;
 use extensions::marketplace;
 use extensions::mcp::{self, MAX_FILE};
 use extensions::plugin::{
-    self, ANTIGRAVITY, ANTIGRAVITY_SCHEMA, Body, CLAUDE_CODE, CODEX, Error, Format, GEMINI, Kind, LeftOut,
-    Origin, Part, Plugin, Problem, ROOT,
+    self, ANTIGRAVITY, ANTIGRAVITY_SCHEMA, Body, CLAUDE_CODE, CODEX, Error, Format, GEMINI, Kind,
+    LeftOut, Origin, Part, Plugin, Problem, ROOT,
 };
 use extensions::skill::{self, MAX_FRONT_MATTER};
 

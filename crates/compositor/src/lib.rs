@@ -1947,8 +1947,16 @@ fn window_move_hints<S: PartialEq>(
         let dy = new_rect.loc.y.saturating_sub(old_rect.loc.y);
         let x0 = new_rect.loc.x.clamp(0, SIZE.0);
         let y0 = new_rect.loc.y.clamp(0, SIZE.1);
-        let x1 = new_rect.loc.x.saturating_add(new_rect.size.w).clamp(x0, SIZE.0);
-        let y1 = new_rect.loc.y.saturating_add(new_rect.size.h).clamp(y0, SIZE.1);
+        let x1 = new_rect
+            .loc
+            .x
+            .saturating_add(new_rect.size.w)
+            .clamp(x0, SIZE.0);
+        let y1 = new_rect
+            .loc
+            .y
+            .saturating_add(new_rect.size.h)
+            .clamp(y0, SIZE.1);
         if x1 - x0 < 16 || y1 - y0 < 16 {
             continue;
         }
@@ -2985,9 +2993,8 @@ mod tests {
         // Draw non-periodic text-like glyph pattern inside `(100..500, 100..400)`.
         for y in 100..400i32 {
             for x in 100..500i32 {
-                let mut hash = (x as u32)
-                    .wrapping_mul(0x9e37_79b1)
-                    ^ (y as u32).wrapping_mul(0x85eb_ca77);
+                let mut hash =
+                    (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
                 hash ^= hash >> 16;
                 hash = hash.wrapping_mul(0x7feb_352d);
                 hash ^= hash >> 15;

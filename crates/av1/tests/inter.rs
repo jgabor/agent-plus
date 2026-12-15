@@ -575,7 +575,14 @@ fn window_drag_with_motion_hints_reduces_bits_and_decodes_bit_identically() {
     let mut hint_bytes = 0usize;
 
     // Include both even and odd diagonal drag vectors.
-    let deltas: [(i32, i32); 6] = [(44, 32), (37, 25), (48, -19), (-31, 29), (40, 24), (-45, -21)];
+    let deltas: [(i32, i32); 6] = [
+        (44, 32),
+        (37, 25),
+        (48, -19),
+        (-31, 29),
+        (40, 24),
+        (-45, -21),
+    ];
     for &(dx, dy) in &deltas {
         let next_pos = (
             (prev_pos.0 as i32 + dx) as usize,
@@ -636,14 +643,70 @@ fn adversarial_untrusted_motion_hints_never_panic_or_corrupt_output() {
     let mut mask = vec![u64::MAX; dirty_mask_words(w, h)];
 
     let mut adversarial = vec![
-        MotionHint { x: u32::MAX, y: u32::MAX, width: u32::MAX, height: u32::MAX, dx: i32::MAX, dy: i32::MIN },
-        MotionHint { x: 0, y: 0, width: 0, height: 100, dx: 10, dy: 10 },
-        MotionHint { x: 0, y: 0, width: 100, height: 0, dx: 10, dy: 10 },
-        MotionHint { x: 0, y: 0, width: w, height: h, dx: 0, dy: 0 },
-        MotionHint { x: 0, y: 0, width: w, height: h, dx: 5000, dy: -5000 },
-        MotionHint { x: 10, y: 10, width: 200, height: 150, dx: -120, dy: 110 },
-        MotionHint { x: 10, y: 10, width: 200, height: 150, dx: 120, dy: -110 },
-        MotionHint { x: w - 4, y: h - 4, width: 100, height: 100, dx: 3, dy: 3 },
+        MotionHint {
+            x: u32::MAX,
+            y: u32::MAX,
+            width: u32::MAX,
+            height: u32::MAX,
+            dx: i32::MAX,
+            dy: i32::MIN,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 100,
+            dx: 10,
+            dy: 10,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 0,
+            dx: 10,
+            dy: 10,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            dx: 0,
+            dy: 0,
+        },
+        MotionHint {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            dx: 5000,
+            dy: -5000,
+        },
+        MotionHint {
+            x: 10,
+            y: 10,
+            width: 200,
+            height: 150,
+            dx: -120,
+            dy: 110,
+        },
+        MotionHint {
+            x: 10,
+            y: 10,
+            width: 200,
+            height: 150,
+            dx: 120,
+            dy: -110,
+        },
+        MotionHint {
+            x: w - 4,
+            y: h - 4,
+            width: 100,
+            height: 100,
+            dx: 3,
+            dy: 3,
+        },
     ];
     // Flood past the internal MAX_HINTS cap with bogus overlapping hints.
     for i in 0..40i32 {
@@ -668,7 +731,13 @@ fn adversarial_untrusted_motion_hints_never_panic_or_corrupt_output() {
     let b2 = enc.encode_inter_xrgb(&f1, &mask).unwrap();
     let r2 = enc.reconstructed().clone();
 
-    check_sequence(w, h, &[b0, b1, b2], &[r0, r1, r2], "adversarial-motion-hints");
+    check_sequence(
+        w,
+        h,
+        &[b0, b1, b2],
+        &[r0, r1, r2],
+        "adversarial-motion-hints",
+    );
 }
 
 #[test]

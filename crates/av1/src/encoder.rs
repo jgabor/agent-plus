@@ -903,7 +903,12 @@ impl Encoder {
 
     /// Filter `dirty_mask` down to superblocks whose visible Y/U/V samples
     /// differ from `self.reconstructed` by more than the crisp settle threshold.
-    fn build_settle_mask(&self, src: &Frame, dirty_mask: &[u64], settle_q_idx: u8) -> Option<Vec<u64>> {
+    fn build_settle_mask(
+        &self,
+        src: &Frame,
+        dirty_mask: &[u64],
+        settle_q_idx: u8,
+    ) -> Option<Vec<u64>> {
         let tol = if settle_q_idx == 0 {
             0
         } else {
@@ -1001,7 +1006,11 @@ impl Encoder {
             FrameCdfs::new(frame_q_idx)
         };
         let valid_hints = if is_inter_frame && !hints.is_empty() {
-            sanitize_hints(hints, self.config.width as usize, self.config.height as usize)
+            sanitize_hints(
+                hints,
+                self.config.width as usize,
+                self.config.height as usize,
+            )
         } else {
             Vec::new()
         };
@@ -1203,7 +1212,10 @@ struct TileState<'a> {
 }
 
 impl<'a> TileState<'a> {
-    #[allow(clippy::too_many_arguments, reason = "internal tile encoder constructor")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal tile encoder constructor"
+    )]
     fn new(
         base_q_idx: u8,
         is_inter_frame: bool,
@@ -1414,7 +1426,8 @@ impl<'a> TileState<'a> {
         if self.has_high_detail_16x16(mi_col, mi_row)
             || (self.is_inter_frame
                 && (self.has_partial_change_16x16(mi_col, mi_row)
-                    || (!self.hints.is_empty() && self.has_partial_hint_match_16x16(mi_col, mi_row))))
+                    || (!self.hints.is_empty()
+                        && self.has_partial_hint_match_16x16(mi_col, mi_row))))
         {
             PartitionChoice::Split
         } else if self.is_inter_frame {
@@ -1441,38 +1454,15 @@ impl<'a> TileState<'a> {
         let x = mi_col * 4;
         let y = mi_row * 4;
         let rf = self.ref_frame();
-        if !planes_match_within(
-            &self.src.y,
-            &rf.y,
-            self.src.coded_w,
-            x,
-            y,
-            size,
-            tol,
-        ) {
+        if !planes_match_within(&self.src.y, &rf.y, self.src.coded_w, x, y, size, tol) {
             return false;
         }
         let uv_size = size / 2;
         let uv_x = x / 2;
         let uv_y = y / 2;
         let uv_stride = self.src.coded_w / 2;
-        planes_match_within(
-            &self.src.u,
-            &rf.u,
-            uv_stride,
-            uv_x,
-            uv_y,
-            uv_size,
-            tol,
-        ) && planes_match_within(
-            &self.src.v,
-            &rf.v,
-            uv_stride,
-            uv_x,
-            uv_y,
-            uv_size,
-            tol,
-        )
+        planes_match_within(&self.src.u, &rf.u, uv_stride, uv_x, uv_y, uv_size, tol)
+            && planes_match_within(&self.src.v, &rf.v, uv_stride, uv_x, uv_y, uv_size, tol)
     }
 
     /// Check if at least one 8x8 quadrant of a dirty 16x16 block is unchanged
@@ -1483,15 +1473,7 @@ impl<'a> TileState<'a> {
         let y = mi_row * 4;
         let rf = self.ref_frame();
         for &(dy, dx) in &[(0usize, 0usize), (0, 8), (8, 0), (8, 8)] {
-            if planes_match_within(
-                &self.src.y,
-                &rf.y,
-                self.src.coded_w,
-                x + dx,
-                y + dy,
-                8,
-                tol,
-            ) {
+            if planes_match_within(&self.src.y, &rf.y, self.src.coded_w, x + dx, y + dy, 8, tol) {
                 return true;
             }
         }
@@ -1615,9 +1597,23 @@ impl<'a> TileState<'a> {
                 continue;
             }
             self.predict_inter_block_into_scratch(x, y, size, hint.mv);
-            if pred_matches_within(&self.src.u, uv_stride, uv_x, uv_y, uv_size, &self.scratch.u_pred[..area_uv], tol)
-                && pred_matches_within(&self.src.v, uv_stride, uv_x, uv_y, uv_size, &self.scratch.v_pred[..area_uv], tol)
-            {
+            if pred_matches_within(
+                &self.src.u,
+                uv_stride,
+                uv_x,
+                uv_y,
+                uv_size,
+                &self.scratch.u_pred[..area_uv],
+                tol,
+            ) && pred_matches_within(
+                &self.src.v,
+                uv_stride,
+                uv_x,
+                uv_y,
+                uv_size,
+                &self.scratch.v_pred[..area_uv],
+                tol,
+            ) {
                 return Some(hint.mv);
             }
         }
@@ -2205,7 +2201,9 @@ impl<'a> TileState<'a> {
             self.code_and_reconstruct_wht4_uv(mi_col, mi_row, true, 0, u_eob, v_eob);
             self.tx_blocks_coded += 6;
             self.palette.record_none(mi_col, mi_row, size_mi);
-            self.record_block_state(mi_col, mi_row, size_mi, false, true, is_new_mv, chosen_mv, 0);
+            self.record_block_state(
+                mi_col, mi_row, size_mi, false, true, is_new_mv, chosen_mv, 0,
+            );
             return;
         }
 
@@ -2278,7 +2276,9 @@ impl<'a> TileState<'a> {
         );
 
         self.palette.record_none(mi_col, mi_row, size_mi);
-        self.record_block_state(mi_col, mi_row, size_mi, false, true, is_new_mv, chosen_mv, 0);
+        self.record_block_state(
+            mi_col, mi_row, size_mi, false, true, is_new_mv, chosen_mv, 0,
+        );
     }
 
     /// Evaluate the 7 luma intra candidates into `self.scratch.best_y_pred`,

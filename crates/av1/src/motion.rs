@@ -391,10 +391,7 @@ impl MotionGrid {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors AV1 scan_row_mbmi state"
-    )]
+    #[allow(clippy::too_many_arguments, reason = "mirrors AV1 scan_row_mbmi state")]
     fn scan_row(
         &self,
         mi_row: usize,
@@ -433,10 +430,7 @@ impl MotionGrid {
         matches
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors AV1 scan_col_mbmi state"
-    )]
+    #[allow(clippy::too_many_arguments, reason = "mirrors AV1 scan_col_mbmi state")]
     fn scan_col(
         &self,
         mi_row: usize,
@@ -528,7 +522,12 @@ impl ScanState {
     }
 }
 
-fn sort_by_weight(mvs: &mut [Mv; MAX_REF_MV_STACK_SIZE], weights: &mut [u16; MAX_REF_MV_STACK_SIZE], start: usize, end: usize) {
+fn sort_by_weight(
+    mvs: &mut [Mv; MAX_REF_MV_STACK_SIZE],
+    weights: &mut [u16; MAX_REF_MV_STACK_SIZE],
+    start: usize,
+    end: usize,
+) {
     let mut len = end;
     while len > start {
         let mut last_swap = start;

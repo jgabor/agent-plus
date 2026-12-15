@@ -2118,12 +2118,7 @@ fn detect_scroll_hint(
             dy,
         });
     }
-    if let Some(dx) = probe_scroll_axis(
-        (rx, rw),
-        (ry, rh),
-        |main, cross| new_px(main, cross),
-        |main, cross| prev_px(main, cross),
-    ) {
+    if let Some(dx) = probe_scroll_axis((rx, rw), (ry, rh), new_px, prev_px) {
         return validate_motion_hint(MotionHint {
             x: rx as u32,
             y: ry as u32,

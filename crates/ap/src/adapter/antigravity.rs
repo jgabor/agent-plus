@@ -20,8 +20,9 @@
 //! plugin in [`PLUGINS`] brings, has its directory in [`MCP_STARTED`],
 //! because `agy acp` answers `session/new` before it has started them, and
 //! `PERSIST home` leaves [`MCP_STARTED`] out, so a directory from an earlier
-//! run doesn't count. Its environment turns automatic updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity
-//! 1.5.30 still spawns its background updater when the variable is `"1"`.
+//! run doesn't count. Its environment turns automatic updates off with
+//! `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity 1.5.30 still
+//! spawns its background updater when the variable is `"1"`.
 //!
 //! Antigravity 1.5.30 accepts all five `EFFORT` levels (`low` to `max`) on
 //! `--effort`, honors `cwd` natively for stdio MCP servers, supports only

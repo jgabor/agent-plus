@@ -1469,10 +1469,29 @@ const TARGETS: [Target; 44] = [
                 "set 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\nset 0xa0 0x3000 4\n",
                 "set 0x44 1 4\nset 0x70 4 4\nset 0x50 0 4\n",
             ),
+            // Creates a 100x1 off-scanout resource carrying an `APMHINT1`
+            // motion-hint payload, backs it, and transfers it to the host.
+            concat!(
+                "mem 0x4000 0x101\nmem 0x4018 0x200000001\nmem 0x4020 0x100000064\n",
+                "mem 0x1000 0x4000\nmem 0x1008 0x1000100000028\n",
+                "mem 0x1010 0x8000\nmem 0x1018 0x200000018\n",
+                "mem 0x4100 0x106\nmem 0x4118 0x100000001\nmem 0x4120 0x9000\n",
+                "mem 0x4128 0x190\nmem 0x1020 0x4100\nmem 0x1028 0x3000100000030\n",
+                "mem 0x1030 0x8040\nmem 0x1038 0x200000018\n",
+                "mem 0x4200 0x105\nmem 0x4220 0x100000064\nmem 0x4230 0x1\n",
+                "mem 0x1040 0x4200\nmem 0x1048 0x5000100000038\n",
+                "mem 0x1050 0x8080\nmem 0x1058 0x200000018\n",
+                "mem 0x2000 0x2000000030000\nmem 0x2008 0x4\n",
+                "mem 0x9000 0x31544e49484d5041\nmem 0x9008 0x1\n",
+                "mem 0x9010 0x4000000080\nmem 0x9018 0x10000000200\nmem 0x9020 0xfffffff000000000\n",
+                "set 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\nset 0xa0 0x3000 4\n",
+                "set 0x44 1 4\nset 0x70 4 4\nset 0x50 0 4\n",
+            ),
         ],
         words: &[
             "mem ",
             "set ",
+            "0x31544e49484d5041",
             "get ",
             " 4\n",
             "0x",
@@ -7914,7 +7933,7 @@ mod tests {
             .iter()
             .map(|input| display_input(input))
             .collect();
-        assert_eq!(drawn, [false, false, true]);
+        assert_eq!(drawn, [false, false, true, false]);
     }
 
     #[test]

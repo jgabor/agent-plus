@@ -16,6 +16,12 @@ pub const MAX_CLIPS: usize = 256;
 /// Width (in 32-bit pixels) of the 1-row off-scanout dumb buffer used to
 /// forward optional motion hints (`100 * 4 = 400` bytes).
 const HINT_BUFFER_WIDTH: u32 = 100;
+/// Byte capacity of the off-scanout motion-hint dumb buffer.
+#[allow(
+    dead_code,
+    reason = "checked by compositor against MOTION_HINT_BUFFER_BYTES"
+)]
+pub const HINT_BUFFER_BYTES: usize = HINT_BUFFER_WIDTH as usize * 4;
 
 const CONNECTED: u32 = 1;
 const MODE_TYPE_PREFERRED: u32 = 1 << 3;

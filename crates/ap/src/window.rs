@@ -2127,16 +2127,82 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// Byte sizes of each video packet in the WebM file at `path`, from `ffprobe`.
+    fn packet_sizes(path: &Path) -> Vec<u64> {
+        let probed = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "packet=size", "-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .expect("ffprobe, which reads the recording");
+        let stderr = String::from_utf8_lossy(&probed.stderr);
+        assert!(probed.status.success() && stderr.is_empty(), "{stderr}");
+        String::from_utf8_lossy(&probed.stdout)
+            .lines()
+            .map(|line| line.trim().parse().expect("packet size"))
+            .collect()
+    }
+
+    #[test]
+    fn compose_hints_accumulates_scrolls_and_chained_moves_and_drops_mismatches() {
+        let scroll = MotionHint {
+            x: 100,
+            y: 100,
+            width: 400,
+            height: 300,
+            dx: 0,
+            dy: -16,
+        };
+        assert_eq!(
+            compose_hints(&[scroll], &[scroll]),
+            vec![MotionHint { dy: -32, ..scroll }]
+        );
+
+        let move1 = MotionHint {
+            x: 120,
+            y: 110,
+            width: 300,
+            height: 200,
+            dx: 20,
+            dy: 10,
+        };
+        let move2 = MotionHint {
+            x: 150,
+            y: 135,
+            width: 300,
+            height: 200,
+            dx: 30,
+            dy: 25,
+        };
+        assert_eq!(
+            compose_hints(&[move1], &[move2]),
+            vec![MotionHint {
+                dx: 50,
+                dy: 35,
+                ..move2
+            }]
+        );
+
+        let unrelated = MotionHint {
+            x: 500,
+            y: 400,
+            width: 120,
+            height: 90,
+            dx: -8,
+            dy: 0,
+        };
+        assert_eq!(compose_hints(&[move1], &[unrelated]), Vec::new());
+        assert_eq!(compose_hints(&[move1], &[]), Vec::new());
+    }
+
     #[test]
     fn a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints() {
         let region = rect(128, 128, 1024, 512);
         let dy: i32 = -16;
         // Build an anti-aliased initial frame (which always emits one settle
-        // frame so `settling` becomes `None`) and one scrolled frame. Once
-        // frame 0 settles (`recorded(&path, 2)`), no settle timer is active;
-        // writing the scrolled frame and immediately dropping `sharing` then
-        // guarantees exactly 3 frames (0: key, 1: settle, 2: scrolled) with
-        // zero timer race regardless of CPU load.
+        // frame so `settling` becomes `None`) and one scrolled frame. Inspect
+        // packet 2 directly so a late settle frame after packet 2 under heavy
+        // load cannot change the result.
         let mut initial = vec![0x18u8; SHARED_BYTES];
         for y in 128..640usize {
             for x in 128..1152usize {
@@ -2190,7 +2256,6 @@ mod tests {
                 .unwrap();
             // Wait for frame 0 + its settle frame so no settle timer is running.
             recorded(&path, 2);
-            let before_scroll_bytes = std::fs::metadata(&path).unwrap().len();
 
             sharing
                 .file
@@ -2222,22 +2287,14 @@ mod tests {
             (&sharing.damage)
                 .write_all(&damage_message(region))
                 .unwrap();
-            // Closing the damage stream right after writing guarantees `record()`
-            // encodes the scrolled frame and exits before any settle timer fires.
+            recorded(&path, 3);
             drop(sharing);
             recording.wait();
-            assert_eq!(
-                frames(&path).len(),
-                3,
-                "{name}: expected key + settle + scroll"
-            );
-            let delta = std::fs::metadata(&path)
-                .unwrap()
-                .len()
-                .saturating_sub(before_scroll_bytes);
-            let last = last_frame(&path);
+            let sizes = packet_sizes(&path);
+            let scroll_packet_bytes = sizes[2];
+            let scroll_frame = all_frames_rgb(&path).swap_remove(2);
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-            (delta, last)
+            (scroll_packet_bytes, scroll_frame)
         };
 
         let (base_delta, last_base) = run_once("scroll-no-hints", None);

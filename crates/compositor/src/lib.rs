@@ -1595,6 +1595,7 @@ impl State {
                 }
             }
             if !hints.is_empty() {
+                const _: () = assert!(screen::HINT_BUFFER_BYTES == MOTION_HINT_BUFFER_BYTES);
                 let mut buf = [0u8; MOTION_HINT_BUFFER_BYTES];
                 encode_motion_hints(&hints, &mut buf);
                 let _ = screen.send_hint_bytes(&buf);

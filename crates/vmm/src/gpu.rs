@@ -209,7 +209,10 @@ pub fn read_shared_hints(page: &[u8], last_seq: &mut u32) -> Option<Vec<MotionHi
     let words = unsafe {
         std::slice::from_raw_parts(page.as_ptr().cast::<AtomicU32>(), SHARED_HINTS_BYTES / 4)
     };
-    let s1 = words[0].load(Ordering::Acquire);
+    // Rust restricts atomic loads on `PROT_READ` memory to `Relaxed`, paired
+    // with an acquire fence to establish seqlock ordering.
+    let s1 = words[0].load(Ordering::Relaxed);
+    fence(Ordering::Acquire);
     if s1 & 1 != 0 || s1 == *last_seq {
         return None;
     }

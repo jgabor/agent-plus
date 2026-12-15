@@ -2971,10 +2971,13 @@ mod tests {
     fn scroll_probe_detects_vertical_and_horizontal_shifts_and_ignores_flat_frames() {
         let stride = SIZE.0 * 4;
         let mut prev = vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize];
-        // Draw textured text-like pattern inside `(100..500, 100..400)`.
+        // Draw non-periodic text-like glyph pattern inside `(100..500, 100..400)`.
         for y in 100..400i32 {
             for x in 100..500i32 {
-                let ink = ((x * 7 + y * 13) % 19 < 5) && ((y % 11) < 6);
+                let hash = (x as u32)
+                    .wrapping_mul(0x9e37_79b1)
+                    .wrapping_add((y as u32).wrapping_mul(0x85eb_ca77));
+                let ink = ((hash >> 24) < 64) && ((y % 11) < 6);
                 let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
                 let off = (y * SIZE.0 + x) as usize * 4;
                 prev[off..off + 4].copy_from_slice(&color.to_le_bytes());

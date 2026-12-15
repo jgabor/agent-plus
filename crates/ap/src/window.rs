@@ -535,53 +535,49 @@ fn record(
         video.write_frame(&frame, at).map_err(cant(path))?;
 
         let next = loop {
-            if let Some(wait) = settling {
+            let change = if let Some(wait) = settling {
                 match wait.at(Instant::now()) {
-                    Settle::Settled => {
-                        let dirty = mem::take(&mut unsettled);
-                        settling = None;
-                        if let Some(crisp) = encoder
-                            .encode_settle_xrgb(pixels.bytes(), &dirty, SETTLE_BASE_Q_IDX)
-                            .map_err(cant(path))?
-                        {
-                            break Some((crisp, started.elapsed().as_millis() as u64));
+                    Settle::Settled => match changes.next_until(Instant::now()) {
+                        NextChange::Changed(dirty, hints) => Some((dirty, hints)),
+                        NextChange::Ended => break None,
+                        NextChange::Timeout => {
+                            let dirty = mem::take(&mut unsettled);
+                            settling = None;
+                            if let Some(crisp) = encoder
+                                .encode_settle_xrgb(pixels.bytes(), &dirty, SETTLE_BASE_Q_IDX)
+                                .map_err(cant(path))?
+                            {
+                                break Some((crisp, started.elapsed().as_millis() as u64));
+                            }
+                            continue;
                         }
-                    }
+                    },
                     Settle::Unsettled => {
                         settling = None;
+                        continue;
                     }
                     Settle::Until(deadline) => match changes.next_until(deadline) {
-                        NextChange::Changed(dirty, hints) => {
-                            let now = Instant::now();
-                            let av1_hints = to_av1_hints(&hints);
-                            let encoded = encoder
-                                .encode_inter_xrgb_with_hints(pixels.bytes(), &dirty, &av1_hints)
-                                .map_err(cant(path))?;
-                            for (dst, src) in unsettled.iter_mut().zip(&dirty) {
-                                *dst |= *src;
-                            }
-                            settling = Some(Settling::after(now));
-                            break Some((encoded, now.duration_since(started).as_millis() as u64));
-                        }
-                        NextChange::Timeout => {}
+                        NextChange::Changed(dirty, hints) => Some((dirty, hints)),
+                        NextChange::Timeout => continue,
                         NextChange::Ended => break None,
                     },
                 }
             } else {
-                let Some((_, dirty, hints)) = changes.next() else {
-                    break None;
-                };
-                let now = Instant::now();
-                let av1_hints = to_av1_hints(&hints);
-                let encoded = encoder
-                    .encode_inter_xrgb_with_hints(pixels.bytes(), &dirty, &av1_hints)
-                    .map_err(cant(path))?;
-                for (dst, src) in unsettled.iter_mut().zip(&dirty) {
-                    *dst |= *src;
-                }
-                settling = Some(Settling::after(now));
-                break Some((encoded, now.duration_since(started).as_millis() as u64));
+                changes.next().map(|(_, dirty, hints)| (dirty, hints))
+            };
+            let Some((dirty, hints)) = change else {
+                break None;
+            };
+            let now = Instant::now();
+            let av1_hints = to_av1_hints(&hints);
+            let encoded = encoder
+                .encode_inter_xrgb_with_hints(pixels.bytes(), &dirty, &av1_hints)
+                .map_err(cant(path))?;
+            for (dst, src) in unsettled.iter_mut().zip(&dirty) {
+                *dst |= *src;
             }
+            settling = Some(Settling::after(Instant::now()));
+            break Some((encoded, now.duration_since(started).as_millis() as u64));
         };
         let Some((next_frame, next_at)) = next else {
             break;
@@ -2127,51 +2123,64 @@ mod tests {
 
     #[test]
     fn a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints() {
+        let region = rect(128, 128, 1024, 512);
+        let dy: i32 = -16;
+        // Precompute the initial frame and 5 scrolled frames so the recording loop
+        // only copies prebuilt buffers and doesn't trip settle timers under load.
+        let mut sequence = Vec::with_capacity(6);
+        let mut fb = vec![0x18u8; SHARED_BYTES];
+        for y in 128..640usize {
+            for x in 128..1152usize {
+                let ink = ((x * 7 + y * 13) % 19 < 5) && ((y % 11) < 6);
+                let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
+                let off = (y * WIDTH as usize + x) * 4;
+                fb[off..off + 4].copy_from_slice(&color.to_le_bytes());
+            }
+        }
+        sequence.push(fb.clone());
+        for step in 1usize..=5 {
+            let mut next = fb.clone();
+            for y in 128..640usize {
+                for x in 128..1152usize {
+                    let sy = y as i32 - dy;
+                    let dst = (y * WIDTH as usize + x) * 4;
+                    if (128..640).contains(&sy) {
+                        let src = (sy as usize * WIDTH as usize + x) * 4;
+                        next[dst..dst + 4].copy_from_slice(&fb[src..src + 4]);
+                    } else {
+                        let ink = ((x + step * 5) % 9 < 4) && (y % 7 < 4);
+                        let color: u32 = if ink { 0x00d0_e0f0 } else { 0x0018_1c24 };
+                        next[dst..dst + 4].copy_from_slice(&color.to_le_bytes());
+                    }
+                }
+            }
+            fb = next;
+            sequence.push(fb.clone());
+        }
+        let rows_start = (128 * WIDTH as usize) * 4;
+        let rows_end = (640 * WIDTH as usize) * 4;
+
         let run_scroll = |name: &str, with_hints: bool, corrupt_last: bool| -> (u64, Vec<u8>) {
             let path = scratch(name).join("screen.webm");
             let (screen, sharing) = Screen::new().unwrap();
             let screens = Screens::new(screen, |_| {}).unwrap();
             let recording = screens.record(path.clone(), |_| {}).unwrap();
 
-            // Paint high-contrast terminal-like text in `(128..1152, 128..640)`.
-            let mut fb = vec![0x18u8; SHARED_BYTES];
-            for y in 128..640usize {
-                for x in 128..1152usize {
-                    let ink = ((x * 7 + y * 13) % 19 < 5) && ((y % 11) < 6);
-                    let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
-                    let off = (y * WIDTH as usize + x) * 4;
-                    fb[off..off + 4].copy_from_slice(&color.to_le_bytes());
-                }
-            }
-            sharing.file.write_all_at(&fb, 0).unwrap();
+            sharing.file.write_all_at(&sequence[0], 0).unwrap();
             (&sharing.damage)
                 .write_all(&damage_message(Rect::SCREEN))
                 .unwrap();
             recorded(&path, 1);
 
-            let region = rect(128, 128, 1024, 512);
             let mut seq = 2u32;
-            for step in 1usize..=5 {
-                let dy: i32 = -16;
-                let mut next = fb.clone();
-                for y in 128..640usize {
-                    for x in 128..1152usize {
-                        let sy = y as i32 - dy;
-                        let dst = (y * WIDTH as usize + x) * 4;
-                        if (128..640).contains(&sy) {
-                            let src = (sy as usize * WIDTH as usize + x) * 4;
-                            next[dst..dst + 4].copy_from_slice(&fb[src..src + 4]);
-                        } else {
-                            let ink = ((x + step * 5) % 9 < 4) && (y % 7 < 4);
-                            let color: u32 = if ink { 0x00d0_e0f0 } else { 0x0018_1c24 };
-                            next[dst..dst + 4].copy_from_slice(&color.to_le_bytes());
-                        }
-                    }
-                }
-                fb = next;
-                sharing.file.write_all_at(&fb, 0).unwrap();
+            for (step, frame) in sequence[1..].iter().enumerate() {
+                let before = frames(&path).len();
+                sharing
+                    .file
+                    .write_all_at(&frame[rows_start..rows_end], rows_start as u64)
+                    .unwrap();
                 if with_hints {
-                    let page = if corrupt_last && step == 5 {
+                    let page = if corrupt_last && step == 4 {
                         // Inject malformed count and out-of-bounds hint words directly.
                         let mut junk = [0xFFu8; SHARED_HINTS_BYTES];
                         junk[..4].copy_from_slice(&seq.to_le_bytes());
@@ -2198,7 +2207,7 @@ mod tests {
                 (&sharing.damage)
                     .write_all(&damage_message(region))
                     .unwrap();
-                recorded(&path, step + 1);
+                recorded(&path, before + 1);
             }
             drop(sharing);
             recording.wait();

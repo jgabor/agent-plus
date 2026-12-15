@@ -41,6 +41,10 @@ impl Rect {
 
 /// A tiny off-scanout dumb buffer mapped for forwarding optional hint bytes
 /// over `DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST`.
+#[allow(
+    dead_code,
+    reason = "t1's guest probe includes screen.rs without sending hints"
+)]
 struct HintBuffer {
     handle: u32,
     pixels: *mut u8,
@@ -197,6 +201,10 @@ impl Screen {
 
     /// Best-effort transfers optional hint bytes to the host GPU before the
     /// next [`Self::flush`]. Errors are ignored because hints are advisory.
+    #[allow(
+        dead_code,
+        reason = "t1's guest probe includes screen.rs without sending hints"
+    )]
     pub fn send_hint_bytes(&mut self, bytes: &[u8]) {
         let Some(hints) = &self.hints else {
             return;
@@ -476,6 +484,10 @@ struct ClipRect {
 /// `struct drm_virtgpu_3d_box`
 #[repr(C)]
 #[derive(Default)]
+#[allow(
+    dead_code,
+    reason = "t1's guest probe includes screen.rs without sending hints"
+)]
 struct VirtgpuBox {
     x: u32,
     y: u32,
@@ -488,6 +500,10 @@ struct VirtgpuBox {
 /// `struct drm_virtgpu_3d_transfer_to_host`
 #[repr(C)]
 #[derive(Default)]
+#[allow(
+    dead_code,
+    reason = "t1's guest probe includes screen.rs without sending hints"
+)]
 struct VirtgpuTransferToHost {
     bo_handle: u32,
     box_: VirtgpuBox,

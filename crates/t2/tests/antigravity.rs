@@ -1584,7 +1584,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         );
     }
 
-    // A subagent starts, with the tools that its own became.
+    // A subagent starts, with the tools that its own became, and those of
+    // MCP servers, which Antigravity keeps from none.
     let call = r#"{"name":"invoke_subagent","args":{"TypeName":"reviewer","Role":"Reviewer","Prompt":"Start."}}"#;
     set_tool(&upstream, Some(call));
     let run = Run {
@@ -1603,6 +1604,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let offers = |tool: &str| asked.contains(&format!("\"name\":\"{tool}\""));
     assert!(offers("read_file") && offers("run_command"), "{asked}");
     assert!(!offers("write_file") && !offers("search_web"), "{asked}");
+    assert!(offers("call_mcp_tool"), "{asked}");
 
     // Antigravity's own import of the Claude Code plugin, with its subagents
     // as `ap` wrote them, lists the same components, and its command as a

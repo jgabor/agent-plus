@@ -8232,7 +8232,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
 // spec(PLUGIN under Antigravity): A subagent whose name Antigravity keeps for one of its own, which are `self`, `deepagent`, `review-agent`, and `teamwork`, is left out with a build warning that names it, and so is the second of two with one name in different folders, because Antigravity loads neither.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's `Read`, `Glob`, and `Grep` become `read_file`, its `Edit` and `MultiEdit` `edit_file`, its `Write` `write_file`, its `Bash` `run_command` and `manage_task`, and its `WebSearch` and `WebFetch` `search_web`, as Antigravity's own guide maps them.
 // spec(PLUGIN under Antigravity): A subagent that sets no `tools` gets all of those, and none keeps one that its `disallowedTools` maps to.
-// spec(PLUGIN under Antigravity): Both count a tool without what follows it in parentheses, so `Bash(git:*)` is `Bash`, as in Claude Code.
+// spec(PLUGIN under Antigravity): `tools` and `disallowedTools` count a tool without what follows it in parentheses, so `Bash(git:*)` is `Bash`, as in Claude Code.
 // spec(PLUGIN under Antigravity): Any other tool is left out with a build warning that names it, because Antigravity doesn't start a subagent that names a tool it doesn't have.
 // spec(PLUGIN under Antigravity): A tool of an MCP server gets no such warning, because Antigravity gives each subagent the tools of every server, whatever its `tools` says.
 // spec(PLUGIN under Antigravity): One that `disallowedTools` names gets a build warning that the subagent keeps it.
@@ -8291,6 +8291,8 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
     let prompt = "\n# Prompt\n\n---\n\nUse `Read`.\n";
     let left_out = [
         ("self", ""),
+        ("deepagent", ""),
+        ("review-agent", ""),
         ("other", "---\nname: teamwork\n---\n"),
         ("z/z/second", "---\nname: twin\n---\n"),
     ];
@@ -8313,8 +8315,14 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
          plugin `tools`'s subagent `denied` keeps `mcp__notes__drop`, which its \
          `disallowedTools` names\n\
          Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
+         and the plugin `tools` has one named `deepagent`, so `ap` leaves out its subagent \
+         `deepagent`\n\
+         Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
          and the plugin `tools` has one named `teamwork`, so `ap` leaves out its subagent \
          `teamwork`\n\
+         Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
+         and the plugin `tools` has one named `review-agent`, so `ap` leaves out its subagent \
+         `review-agent`\n\
          Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
          and the plugin `tools` has one named `self`, so `ap` leaves out its subagent `self`\n\
          Agentfile:3: warning: Antigravity has no `TodoWrite` tool, so `ap` leaves it out of \

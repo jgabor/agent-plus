@@ -1585,7 +1585,13 @@ fn a_subagent_has_the_description_and_tools_of_its_front_matter() {
             "tools: Read\nhooks:\n\tStop:\n\t\t- matcher: a\n",
             some(&["Read"]),
         ),
+        // It takes a tab after a key too, wherever the key is.
         ("tools:\tRead\n", some(&["Read"])),
+        (
+            "description: |\n  Reviews.\ntools:\tRead\n",
+            some(&["Read"]),
+        ),
+        ("tools: Read\nhooks:\n  Stop:\tfoo\n", some(&["Read"])),
         // YAML takes neither value as it is written.
         ("description: Use this: now\ntools: *\n", None),
         (

@@ -4547,13 +4547,15 @@ The only channel for `antigravity` is `latest`.
 - In a plugin rendered for Antigravity, `ap` reads a matcher as Claude Code
   does. One with nothing but letters, digits, `_`, `-`, spaces, `|`, and `,` is
   a list of whole names. Any other is a regular expression, which also matches a
-  part of a name, so `Edit|mcp__.*` covers `NotebookEdit` too. In one, `ap`
-  reads names, `|`, groups, `^`, `$`, and a `.*` before or after a name or a
-  group, and nothing else. `mcp__.*` becomes `call_mcp_tool`, which is
-  Antigravity's one name for the tools of every MCP server. Each part of a
-  matcher that `ap` knows no tool for, such as `Skill` or `mcp__github__.*`, is
-  left out with a build warning that names it, and a group whose matcher has no
-  other part is left out too.
+  part of one of Claude Code's names, so `Edit|mcp__.*` covers `NotebookEdit`
+  too. In one, each part between two `|` is a name or a group of such parts,
+  with a `^`, `$`, or `.*` at its ends, and groups go up to 8 deep. `mcp__.*`
+  becomes `call_mcp_tool`, which is Antigravity's one name for the tools of
+  every MCP server. A matcher with a part that matches every name, such as
+  `Bash|.*`, becomes `*`. Each other part that `ap` knows no tool for, such as
+  `Skill`, `mcp__github__.*`, or `Web(Fetch|Search)`, is left out with a build
+  warning that names it, and a group whose matcher has no other part is left out
+  too.
 - In a plugin rendered for Antigravity, a `SessionStart` group whose
   matcher isn't empty, `*`, or one that names `startup` among its
   `|`-separated names is left out with a build warning that names it,
@@ -4566,8 +4568,9 @@ The only channel for `antigravity` is `latest`.
 - In a plugin rendered for Antigravity, a hook handler whose `timeout` is
   missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import
   of a Claude Code plugin writes, and not the 30 that Antigravity gives one
-  without. A fraction of a second is rounded up, because Antigravity loads no
-  hooks from a file that has one.
+  without. A fraction of a second is rounded up, and a `timeout` above
+  2147483647 becomes that, because Antigravity loads no hooks from a file that
+  has either.
 - In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
   MCP servers. In a hook's command, which Antigravity runs in the plugin's

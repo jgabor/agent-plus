@@ -8461,12 +8461,13 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
 // spec(PLUGIN under Antigravity): A matcher that is empty, `*`, or `.*` stays as written, and so does each name of a tool of Antigravity's own.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `ap` reads a matcher as Claude Code does.
 // spec(PLUGIN under Antigravity): One with nothing but letters, digits, `_`, `-`, spaces, `|`, and `,` is a list of whole names.
-// spec(PLUGIN under Antigravity): Any other is a regular expression, which also matches a part of a name, so `Edit|mcp__.*` covers `NotebookEdit` too.
-// spec(PLUGIN under Antigravity): In one, `ap` reads names, `|`, groups, `^`, `$`, and a `.*` before or after a name or a group, and nothing else.
+// spec(PLUGIN under Antigravity): Any other is a regular expression, which also matches a part of one of Claude Code's names, so `Edit|mcp__.*` covers `NotebookEdit` too.
+// spec(PLUGIN under Antigravity): In one, each part between two `|` is a name or a group of such parts, with a `^`, `$`, or `.*` at its ends, and groups go up to 8 deep.
 // spec(PLUGIN under Antigravity): `mcp__.*` becomes `call_mcp_tool`, which is Antigravity's one name for the tools of every MCP server.
-// spec(PLUGIN under Antigravity): Each part of a matcher that `ap` knows no tool for, such as `Skill` or `mcp__github__.*`, is left out with a build warning that names it, and a group whose matcher has no other part is left out too.
+// spec(PLUGIN under Antigravity): A matcher with a part that matches every name, such as `Bash|.*`, becomes `*`.
+// spec(PLUGIN under Antigravity): Each other part that `ap` knows no tool for, such as `Skill`, `mcp__github__.*`, or `Web(Fetch|Search)`, is left out with a build warning that names it, and a group whose matcher has no other part is left out too.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
-// spec(PLUGIN under Antigravity): A fraction of a second is rounded up, because Antigravity loads no hooks from a file that has one.
+// spec(PLUGIN under Antigravity): A fraction of a second is rounded up, and a `timeout` above 2147483647 becomes that, because Antigravity loads no hooks from a file that has either.
 #[test]
 fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
     let scratch = Scratch::new("plugin-hooks-to-antigravity");
@@ -8475,8 +8476,11 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
     );
     let edits = "replace_file_content|edit_file|multi_replace_file_content|notebook_edit";
+    let every_edit = format!("{edits}|call_mcp_tool");
+    let nested = |depth: usize| format!("^{}Bash{}$", "(".repeat(depth), ")".repeat(depth));
+    let (deep, deeper) = (nested(8), nested(9));
     // Each matcher, the one it becomes, and the parts of it that are left out.
-    let cases: [(&str, Option<&str>, &[&str]); 43] = [
+    let cases: [(&str, Option<&str>, &[&str]); 54] = [
         ("Bash", Some("run_command"), &[]),
         ("Read", Some("view_file|read_file"), &[]),
         ("Write", Some("write_to_file|write_file"), &[]),
@@ -8531,6 +8535,21 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         ("^(view_file|Bash)$", Some("view_file|run_command"), &[]),
         ("mcp__.*", Some("call_mcp_tool"), &[]),
         ("^mcp__", Some("call_mcp_tool"), &[]),
+        ("mcp.*", Some("call_mcp_tool"), &[]),
+        ("Edit|mcp__.*", Some(&every_edit), &[]),
+        ("^(Bash|)$", Some("run_command"), &[]),
+        ("^$", None, &["^$"]),
+        (&deep, Some("run_command"), &[]),
+        (&deeper, None, &["(Bash)"]),
+        ("Web(Fetch|Search)", None, &["Web(Fetch|Search)"]),
+        // Only Antigravity has a name with these in it.
+        (".*file.*", None, &[".*file.*"]),
+        ("Bash|.*_.*", Some("run_command"), &[".*_.*"]),
+        (
+            "replace_file_content|mcp__.*",
+            Some("replace_file_content|call_mcp_tool"),
+            &[],
+        ),
         ("Bash|mcp__.*", Some("run_command|call_mcp_tool"), &[]),
         (
             "Bash|mcp__github__(get|put).*",
@@ -8538,6 +8557,7 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
             &["mcp__github__(get|put).*"],
         ),
         ("^mcp__$", None, &["^mcp__$"]),
+        ("Bash|.*", Some("*"), &[]),
         ("Bash|(LS|.*)", Some("*"), &[]),
         ("(?!Bash).*", None, &["(?!Bash).*"]),
         (

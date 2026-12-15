@@ -706,18 +706,18 @@ fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
     }
     let mut tools: Vec<&str> = Vec::new();
     let mut unknown = Vec::new();
-    if parts.is_empty() {
-        unknown.push(matcher);
-    }
     for part in &parts {
-        if part.name.is_empty() && !(part.start && part.end) {
+        if part.name.is_empty() {
+            if part.start && part.end {
+                continue;
+            }
             return (Some("*".to_string()), Vec::new());
         }
-        let every_mcp_tool = part.name == "mcp__" && !part.end;
+        let every_mcp_tool = !part.end && "mcp__".starts_with(part.name);
         let found: Vec<&str> = (ANTIGRAVITY_MATCHES.iter())
             .filter(|(tool, _)| part.covers(tool))
             .flat_map(|(_, tools)| tools.iter().copied())
-            .chain((ANTIGRAVITY_OWN_MATCHES.into_iter()).filter(|tool| part.covers(tool)))
+            .chain((ANTIGRAVITY_OWN_MATCHES.into_iter()).filter(|tool| part.name == *tool))
             .chain(every_mcp_tool.then_some(ANTIGRAVITY_MCP_TOOL))
             .collect();
         if found.is_empty() {
@@ -728,6 +728,9 @@ fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
                 tools.push(tool);
             }
         }
+    }
+    if tools.is_empty() && unknown.is_empty() {
+        unknown.push(matcher);
     }
     ((!tools.is_empty()).then(|| tools.join("|")), unknown)
 }

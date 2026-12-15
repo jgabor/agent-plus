@@ -127,9 +127,11 @@ fn a_rebuild_is_a_hit() {}
 const GH: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 printf '%s\n' "$*" >> "$d/calls"
-case "$1 $2" in
-  "issue list") cat "$d/issues.json" ;;
-  "pr list") cat "$d/prs.json" ;;
+case "$*" in
+  "issue list --state open "*) cat "$d/open.json" ;;
+  "issue list --state all "*) cat "$d/issues.json" ;;
+  "api -X GET search/issues "*) cat "$d/search.json" ;;
+  "pr list "*) cat "$d/prs.json" ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 "#;
@@ -176,18 +178,28 @@ const PLAIN: Issue = Issue {
 };
 
 impl Issue<'_> {
-    fn json(&self) -> String {
+    /// One row of `gh issue list`, with how many sub-issues closed, of how many.
+    fn json(&self, (closed, total): (usize, usize)) -> String {
         let parent = self.parent.map_or("null".to_string(), |parent| {
             format!("{{\"number\":{parent},\"url\":\"https://github.com/o/r/issues/{parent}\"}}")
         });
         format!(
-            "{{\"number\":{0},\"state\":{1},\"title\":{2},\"body\":{3},\"labels\":[{4}],\"url\":\"https://github.com/o/r/issues/{0}\",\"parent\":{parent},\"createdAt\":{5}}}",
+            "{{\"number\":{0},\"state\":{1},\"title\":{2},\"body\":{3},\"labels\":[{4}],\"url\":\"https://github.com/o/r/issues/{0}\",\"parent\":{parent},\"createdAt\":{5},\"subIssuesSummary\":{{\"completed\":{closed},\"percentCompleted\":0,\"total\":{total}}}}}",
             self.number,
             quoted(self.state),
             quoted(self.title),
             quoted(self.body),
             labels(self.labels),
             quoted(self.created),
+        )
+    }
+
+    /// One item of GitHub's search, which has other names for some fields.
+    fn found(&self, (closed, total): (usize, usize)) -> String {
+        format!(
+            "{{\"number\":{},\"state\":\"closed\",\"body\":{},\"sub_issues_summary\":{{\"total\":{total},\"completed\":{closed},\"percent_completed\":0}}}}",
+            self.number,
+            quoted(self.body),
         )
     }
 }
@@ -206,6 +218,10 @@ fn pr(number: u64, title: &str, names: &[&str], closes: &[u64]) -> String {
         labels(names),
         closes.join(",")
     )
+}
+
+fn list(rows: &[String]) -> String {
+    format!("[{}]", rows.join(","))
 }
 
 struct Repo {
@@ -247,16 +263,43 @@ impl Repo {
     }
 
     fn set(&self, issues: &[Issue], prs: &[String]) {
-        let issues: Vec<String> = issues.iter().map(Issue::json).collect();
-        self.set_json(&issues, prs);
+        let mut all = Vec::new();
+        let mut open = Vec::new();
+        let mut found = Vec::new();
+        for issue in issues {
+            let under = issues.iter().filter(|sub| sub.parent == Some(issue.number));
+            let closed = under.clone().filter(|sub| sub.state == "CLOSED").count();
+            let subs = (closed, under.count());
+            all.push(issue.json(subs));
+            if issue.state == "OPEN" {
+                open.push(issue.json(subs));
+            } else if issue.body.contains("Milestone:") {
+                found.push(issue.found(subs));
+            }
+        }
+        self.set_json(&open, prs);
+        self.write("issues.json", &list(&all));
+        self.set_found(found.len(), false, &found);
     }
 
-    fn set_json(&self, issues: &[String], prs: &[String]) {
-        let write = |name: &str, rows: &[String]| {
-            fs::write(self.bin.join(name), format!("[{}]\n", rows.join(","))).unwrap();
-        };
-        write("issues.json", issues);
-        write("prs.json", prs);
+    /// Sets each open issue's row.
+    fn set_json(&self, open: &[String], prs: &[String]) {
+        self.write("issues.json", &list(open));
+        self.write("open.json", &list(open));
+        self.write("prs.json", &list(prs));
+    }
+
+    /// Sets what GitHub's search finds, and what it says about that.
+    fn set_found(&self, total: usize, incomplete: bool, items: &[String]) {
+        let items = list(items);
+        let found = format!(
+            "{{\"total_count\":{total},\"incomplete_results\":{incomplete},\"items\":{items}}}"
+        );
+        self.write("search.json", &found);
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.bin.join(name), text).unwrap();
     }
 
     fn calls(&self) -> Vec<String> {
@@ -628,14 +671,110 @@ fn a_command_the_readme_doesnt_describe_is_shown_by_name() {
 #[test]
 fn the_roadmap_reads_github_and_writes_nothing() {
     let repo = Repo::new("reads");
+    let open = "issue list --state open --limit 2000 --json number,title,body,labels,parent,url,createdAt,subIssuesSummary";
+    let prs = "pr list --state open --limit 1000 --json number,title,labels,url,isCrossRepository,headRefName,headRefOid,closingIssuesReferences,autoMergeRequest";
     repo.roadmap();
-    assert_eq!(
-        repo.calls(),
-        [
-            "issue list --state all --limit 2000 --json number,state,title,body,labels,parent,url,createdAt",
-            "pr list --state open --limit 1000 --json number,title,labels,url,isCrossRepository,headRefName,headRefOid,closingIssuesReferences,autoMergeRequest",
-        ]
+    assert_eq!(repo.calls(), [open]);
+
+    // The details name each milestone's parent, so they also look for the
+    // closed ones, and only for a milestone with no open parent.
+    let search = |names: &str| {
+        format!(
+            "api -X GET search/issues -f advanced_search=true -f per_page=100 -F q=repo:{{owner}}/{{repo}} is:issue is:closed in:body ({names})"
+        )
+    };
+    let parent = |number: u64, body: &'static str| Issue {
+        number,
+        body,
+        ..PLAIN
+    };
+    let (boot, author, run) = (
+        parent(7, "Milestone: Boot."),
+        parent(8, "Milestone: Author."),
+        parent(9, "Milestone: Run."),
     );
+    for (issues, names) in [
+        (
+            vec![],
+            Some("\"Milestone: Boot\" OR \"Milestone: Author\" OR \"Milestone: Run\""),
+        ),
+        (vec![boot, run], Some("\"Milestone: Author\"")),
+    ] {
+        repo.set(&issues, &[]);
+        fs::remove_file(repo.bin.join("calls")).unwrap();
+        repo.details();
+        let mut calls = vec![open.to_string()];
+        calls.extend(names.map(search));
+        calls.push(prs.to_string());
+        assert_eq!(repo.calls(), calls);
+    }
+}
+
+/// Closed issues pile up without end, so the roadmap never lists them.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_roadmap_works_past_2000_issues() {
+    let repo = Repo::new("thousands");
+    let (mut issues, prs) = full();
+    issues.extend((100..2_200).map(|number| Issue {
+        number,
+        state: "CLOSED",
+        ..PLAIN
+    }));
+    issues.push(Issue {
+        number: 2_200,
+        state: "CLOSED",
+        body: "Milestone: Run.",
+        ..PLAIN
+    });
+    for (number, state) in [(2_201, "CLOSED"), (2_202, "CLOSED"), (2_203, "OPEN")] {
+        issues.push(Issue {
+            number,
+            state,
+            labels: &["auto:merge"],
+            parent: Some(2_200),
+            ..PLAIN
+        });
+    }
+    repo.set(&issues, &prs);
+    assert_eq!(repo.roadmap(), format!("{HEADER}{FULL}"));
+    let details = FULL_DETAILS.replace(
+        "Parent: none.",
+        "Parent: #2200, closed, with 2 of 3 sub-issues closed.",
+    );
+    assert_eq!(repo.details(), format!("{DETAILS_HEADER}{details}"));
+}
+
+/// An issue that was left out without a word would look like one that isn't
+/// there.
+#[test]
+fn a_listing_that_could_leave_an_issue_out_is_an_error() {
+    let repo = Repo::new("left-out");
+    let refused = |args: &[&str], said: &str| {
+        let output = repo.xtask(args);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(said), "{stderr}");
+    };
+    let one = Issue {
+        number: 7,
+        state: "CLOSED",
+        body: "Milestone: Boot.",
+        ..PLAIN
+    };
+    let left_out = "GitHub's search left out closed issues";
+    repo.set_found(2, false, &[one.found((0, 0))]);
+    refused(&["roadmap", "--details"], left_out);
+    // GitHub says so when its search ran out of time.
+    repo.set_found(1, true, &[one.found((0, 0))]);
+    refused(&["roadmap", "--details"], left_out);
+
+    let open: Vec<Issue> = (1..=2_000)
+        .map(|number| Issue { number, ..PLAIN })
+        .collect();
+    repo.set(&open, &[]);
+    refused(&["roadmap"], "2000 open issues or more");
 }
 
 /// GitHub lists the newest first, and its order isn't the roadmap's.
@@ -826,8 +965,8 @@ fn only_this_repositorys_sub_issues_count() {
     for home in ["o/other", "o/r2"] {
         let parent =
             format!("\"parent\":{{\"number\":1,\"url\":\"https://github.com/{home}/issues/1\"}}");
-        let foreign = foreign.json().replace("\"parent\":null", &parent);
-        repo.set_json(&[roadmap.json(), foreign], &[]);
+        let foreign = foreign.json((0, 0)).replace("\"parent\":null", &parent);
+        repo.set_json(&[roadmap.json((0, 0)), foreign], &[]);
         let text = repo.details();
         let after = "## After v0.1.0\n\n- `ap push`: later\n- `ap mcp`: a proposal\n\n## Waiting";
         assert!(text.contains(after), "{home}: {text}");
@@ -839,7 +978,9 @@ fn only_this_repositorys_sub_issues_count() {
 #[test]
 fn a_parent_that_is_not_an_issue_is_a_problem() {
     let repo = Repo::new("odd-parent");
-    let odd = PLAIN.json().replace("\"parent\":null", "\"parent\":{}");
+    let odd = PLAIN
+        .json((0, 0))
+        .replace("\"parent\":null", "\"parent\":{}");
     repo.set_json(&[odd], &[]);
     let output = repo.xtask(&["roadmap"]);
     assert_eq!(output.status.code(), Some(2));

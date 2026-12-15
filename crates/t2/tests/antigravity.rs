@@ -1448,7 +1448,6 @@ fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<Stri
 #[test]
 fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let scratch = Scratch::new("antigravity-plugins");
-    let pin = pin("antigravity");
     let dir = scratch.root.join("plugged");
     let write = |path: &Path, text: &str| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1479,6 +1478,15 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         "---\nname: helper\ndescription: Helps.\n---\nHelp.\n",
     );
     write(
+        &tools.join("agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews.\ntools: Read, Bash, TodoWrite\n\
+         model: sonnet\n---\nReview it.\n",
+    );
+    write(
+        &tools.join("agents/unnamed.md"),
+        "---\ndescription: Use this: now.\n---\nGo.\n",
+    );
+    write(
         &tools.join("hooks/hooks.json"),
         r#"{"hooks": {"Stop": [{"hooks": [
             {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
@@ -1506,15 +1514,10 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     );
     script(&native.join("server.sh"));
 
-    let agentfile = format!(
-        "AGENT antigravity:{}\nOS minimal\nAUTH key\nNETWORK -\nPLUGIN ./tools\nPLUGIN ./native\n",
-        pin.version
-    );
-    scratch.build("plugged", &agentfile, &pin.lock);
-    let mut command = scratch.run("plugged");
-    command.env("GEMINI_API_KEY", FAKE_KEY);
-    let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let extra = "PLUGIN ./tools\nPLUGIN ./native\n";
+    let (_run, name) = start_antigravity(&scratch, &upstream, port, "plugged", extra);
     let exec = |arguments: &[&str]| {
         let mut all = vec!["exec", &name];
         all.extend(arguments);
@@ -1535,7 +1538,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         expect([
             &["1.0.0"],
             &["tidy-plugin"],
-            &["helper"],
+            &["helper", "reviewer", "unnamed"],
             &["jot"],
             &["tools"]
         ]),
@@ -1581,9 +1584,29 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         );
     }
 
-    // Antigravity's own import of the Claude Code plugin, as `ap` was given
-    // it, lists the same components, and its command as a skill, which
-    // `ap` leaves out with a warning.
+    // A subagent starts, with the tools that its own became.
+    let call = r#"{"name":"invoke_subagent","args":{"TypeName":"reviewer","Role":"Reviewer","Prompt":"Start."}}"#;
+    set_tool(&upstream, Some(call));
+    let run = Run {
+        cwd: "/home/agent",
+        model: None,
+        effort: None,
+        mode: Mode::Full,
+        auth: Some(Auth::Key),
+        workspace: &[],
+    };
+    let (code, stdout, stderr, _) = exec_agy(&scratch, &name, run);
+    assert_eq!(code, Some(0), "out={stdout} err={stderr}");
+    let seen = requests(&upstream);
+    let asked = (seen.iter().find(|request| request.contains("Review it.")))
+        .unwrap_or_else(|| panic!("the subagent never asked the model: {seen:?}"));
+    let offers = |tool: &str| asked.contains(&format!("\"name\":\"{tool}\""));
+    assert!(offers("read_file") && offers("run_command"), "{asked}");
+    assert!(!offers("write_file") && !offers("search_web"), "{asked}");
+
+    // Antigravity's own import of the Claude Code plugin, with its subagents
+    // as `ap` wrote them, lists the same components, and its command as a
+    // skill, which `ap` leaves out with a warning.
     let oracle = format!(
         "set -e; o=/tmp/oracle; mkdir -p $o/home/.claude/plugins; cp -R {plugins}/tools $o/tools; \
          rm -r $o/tools/.antigravity-plugin $o/tools/hooks.json $o/tools/mcp_config.json; \

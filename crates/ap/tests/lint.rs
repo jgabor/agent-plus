@@ -536,6 +536,17 @@ fn lint_prints_none_of_what_build_reports() {
     // build`'s, and not a rule's finding.
     scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./kept\n")]);
     assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    // So is a subagent's tool that Antigravity doesn't have.
+    scratch.write(&[
+        ("Agentfile", "AGENT antigravity\nPLUGIN ./tools\n"),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        (
+            "tools/agents/plan.md",
+            "---\ndescription: Plans.\ntools: TodoWrite\n---\nPlan.\n",
+        ),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
 }
 
 // spec(ap lint): It reads a remote source at the commit that `Agentfile.lock` records, from the download cache, where `ap build` keeps what it fetched.

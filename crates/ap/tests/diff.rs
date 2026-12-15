@@ -692,7 +692,6 @@ fn first_line(
 }
 
 /// The same, in a repository made with the arguments `init`.
-#[cfg(target_os = "linux")]
 fn first_line_in(
     name: &str,
     init: &[&str],

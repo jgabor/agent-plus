@@ -776,7 +776,7 @@ fn one_harness_may_use_what_the_other_keeps() {
     assert_eq!(reserved_errors("codex", claude).len(), 4);
 }
 
-// spec(ENV): With [`AUTH key`](#auth), a value that reads the host variable the key comes from is an error too, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides.
+// spec(ENV): | With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
 #[test]
 fn an_env_value_cannot_read_the_key_auth_key_hides() {
     for (agent, key) in [("claude", claude::KEY), ("codex", codex::KEY)] {

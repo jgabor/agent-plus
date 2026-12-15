@@ -5545,7 +5545,8 @@ fn skill_at_root(scratch: &Scratch) -> Remote {
 /// empty file, and none of them holds a `SKILL.md`: about 15 million
 /// entries from a few small objects. `ap build` stops when finding the
 /// skills would read 4 GiB, within a fixed memory and time.
-// spec(SKILL): It fails the same way when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one.
+// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
+// spec(SKILL): | 4 GiB of tree read while finding skills | Fails when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
@@ -5577,7 +5578,8 @@ fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 /// search for skills stops at the root's `SKILL.md`, and each entry of the
 /// skill takes a block, so `ap build` stops when the skills would take
 /// 4 GiB, within a fixed memory and time.
-// spec(SKILL): It fails the same way when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one.
+// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
+// spec(SKILL): | 4 GiB in the skills' layer | Fails when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
@@ -5606,8 +5608,8 @@ fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
 /// From #1225: the remote's root is a skill that holds `big`, a byte more
 /// than 512 MiB of zeros, which git compresses to about half a MiB. `ap
 /// build` fails before it inflates it, within a fixed memory.
-// spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB.
-// spec(SKILL): At a larger one, it fails with an error that names the source.
+// spec(SKILL): | 512 MiB per object or pack index | `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB |
+// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
@@ -5635,9 +5637,9 @@ fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() 
 /// `oversize_pack_indexes` makes them. Every build reads the skills from
 /// the cached fetch, so the next one fails before it reads an index,
 /// within a fixed memory.
-// spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB.
-// spec(SKILL): At a larger one, it fails with an error that names the source.
-// spec(SKILL): It fails the same way when a remote `SKILL`'s pack indexes are larger than 512 MiB in all, before it reads one.
+// spec(SKILL): | 512 MiB per object or pack index | `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB |
+// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
+// spec(SKILL): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `SKILL`'s pack indexes are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
@@ -5664,7 +5666,8 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// fails before it reads any `SKILL.md`, and with two of them named, it
 /// installs those two. A name that none has fails as it would with fewer.
 /// Under Codex, the 256 skills inside `s001` are skills of their own too.
-// spec(SKILL): It fails the same way when it would install more than 256 skills.
+// spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
+// spec(SKILL): | 256 skills | Fails when `ap build` would install more than 256 skills |
 // spec(SKILL): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {

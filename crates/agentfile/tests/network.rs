@@ -306,6 +306,7 @@ fn a_host_name_is_at_most_253_characters() {
     error_of(&format!("NETWORK +{name}a\n"));
 }
 
+// spec(NETWORK): | A path that doesn't start with `/` | Denied | Not applicable (a URL rule's path starts with `/`) |
 #[test]
 fn a_url_rule_reads_its_scheme_host_and_path() {
     assert_eq!(
@@ -340,6 +341,7 @@ fn a_url_scheme_is_read_in_any_case() {
     );
 }
 
+// spec(NETWORK): | A `%` that two hex digits don't follow | Denied | Refused |
 #[test]
 fn a_url_path_is_written_as_rfc_3986_allows() {
     for line in [
@@ -364,6 +366,8 @@ fn a_url_path_is_written_as_rfc_3986_allows() {
     );
 }
 
+// spec(NETWORK): | Encoded slashes (`%2F`) | Denied | Refused |
+// spec(NETWORK): | A `#` in the request target or URL rule | Denied, because an HTTP request target can't have one, and some servers read what follows it as part of the path | Refused, because a URL rule has no fragment |
 #[test]
 fn a_url_rule_is_a_host_and_a_plain_path() {
     for line in [
@@ -383,7 +387,7 @@ fn a_url_rule_is_a_host_and_a_plain_path() {
     }
 }
 
-// spec(NETWORK): A URL rule's path can't have an empty segment, as in `/a//b`, because a request path with one is denied, but it may end with one `/`.
+// spec(NETWORK): | An empty segment, as in `/a//b` (a path may end with one `/`) | Denied | Refused, because a request path with one is denied |
 #[test]
 fn a_url_rule_path_has_no_empty_segment() {
     for path in ["//", "//a", "/a//", "/a//b", "/a///b", "/a/b//"] {
@@ -397,7 +401,8 @@ fn a_url_rule_path_has_no_empty_segment() {
     }
 }
 
-// spec(NETWORK): A URL rule's path can't have a backslash or a `;`, even escaped, because a request path with one is denied.
+// spec(NETWORK): | A backslash, even escaped | Denied, because some servers read a backslash as a slash | Refused, because a request path with one is denied |
+// spec(NETWORK): | A `;`, even escaped | Denied, because some servers drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
 #[test]
 fn a_url_rule_path_has_no_backslash_or_semicolon() {
     for path in [
@@ -421,7 +426,7 @@ fn a_url_rule_path_has_no_backslash_or_semicolon() {
     }
 }
 
-// spec(NETWORK): A URL rule's path can't have a `.` or `..` segment, even one written with `%2e`, because a normalized request path never has one.
+// spec(NETWORK): | A `.` or `..` segment, even written with `%2e` | Denied | Refused, because a normalized request path never has one |
 #[test]
 fn a_url_rule_path_has_no_escaped_dot_segment() {
     for path in [

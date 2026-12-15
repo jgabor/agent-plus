@@ -780,13 +780,6 @@ What it reads:
 - It reads a host path outside the build context only when the Agentfile's
   stored approval covers it, and a source that needs your git credentials
   only when that approval covers them.
-- It reads each file only up to a fixed size. The size is 1 MiB.
-- A `SYSTEM` file past that size gets one finding of `system-size`, which
-  says that the file is past the size, and no other rule reads the `SYSTEM`
-  text.
-- A `SKILL.md` past that size gets one finding of `skill-size`, which says
-  that the file is past the size, and no other rule reads that skill.
-- Any other file past that size gets a `not checked` warning.
 - A rule that depends on the harness's version uses the version that
   `Agentfile.lock` records, or with no lockfile, the version that `AGENT`
   names when that is exact.
@@ -796,6 +789,15 @@ What it reads:
   variable that an `ENV` value reads.
 - It writes nothing, so the directory, `Agentfile.lock`, the store, and the
   download cache stay as they were.
+- It reads each file only up to a fixed size. The size is 1 MiB.
+
+When a file is past that size:
+
+| File | Result |
+|---|---|
+| A `SYSTEM` file | One finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text |
+| A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
+| Any other file | A `not checked` warning |
 
 What it can't read:
 
@@ -2513,17 +2515,18 @@ SKILL ./skills/my-skill
   limits the set.
 - A subdirectory that the source's commit doesn't have is an error that
   names it.
-- `ap build` reads none of a remote `SKILL`'s objects or pack indexes
-  larger than 512 MiB. At a larger one, it fails with an error that names
-  the source. It fails the same way when a remote `SKILL`'s pack indexes
-  are larger than 512 MiB in all, before it reads one. It fails the same
-  way when it would install more than 256 skills. It fails the
-  same way when the skills would take more than 4 GiB in their layer,
-  where each file, directory, and symlink takes its size in whole blocks
-  of 4 KiB, and at least one. It fails the same way when finding the
-  skills would read more than 4 GiB of the tree below the source's
-  subdirectory, where each entry it reads takes its path's length in
-  whole blocks of 4 KiB, and at least one.
+
+Past any of these limits on a remote `SKILL`, `ap build` fails with an error
+that names the source.
+
+| Limit | Rule |
+|---|---|
+| 512 MiB per object or pack index | `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB |
+| 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when a remote `SKILL`'s pack indexes are larger than 512 MiB in all |
+| 256 skills | Fails when `ap build` would install more than 256 skills |
+| 4 GiB in the skills' layer | Fails when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
+| 4 GiB of tree read while finding skills | Fails when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
+
 - The adapter writes skills to the harness's skills directory.
 - Under OpenCode, that is `~/.config/opencode/skills`. OpenCode reads it
   after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins
@@ -2739,19 +2742,17 @@ ENV EDITOR ${EDITOR:-vi}
   a host variable is a [grant](#grants).
 - Every `ENV` value is visible to the agent and to every process in the VM.
   Never put credentials in `ENV`; use `SECRET`.
-- A value that reads the host variable of a hidden `SECRET` is an error,
-  as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it
-  would hand the agent the value the secret hides. A value can read the
-  variable of a `visible` secret.
-- A value that reads the host variable of a hidden `SEAL` is an error too,
-  as in `ENV TOKEN $DEPLOY_TOKEN` with
-  `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built
-  the agent, the variable usually holds the value the seal hides, and the
-  agent would read it. A value can read the variable of a `visible` seal.
-- With [`AUTH key`](#auth), a value that reads the host variable the key
-  comes from is an error too, as in `ENV LEAK $ANTHROPIC_API_KEY` with
-  `AGENT claude`, because it would hand the agent the key that `AUTH key`
-  hides.
+
+Whether an `ENV` value can read a secret's host variable:
+
+| Host variable | Reading it in an `ENV` value |
+|---|---|
+| The host variable of a hidden `SECRET` | Error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides |
+| The host variable of a `visible` `SECRET` | Allowed |
+| The host variable of a hidden `SEAL` | Error, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it |
+| The host variable of a `visible` `SEAL` | Allowed |
+| With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
+
 - Setting the same key twice, or a key that a `SECRET` or `SEAL` also names,
   is an error. So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the
   certificate variables under [SECRET](#secret), and a name the harness
@@ -3585,22 +3586,21 @@ Matching follows boundaries:
   because `agent-plus.git` is a different path segment. Downloads that
   redirect to another host, such as GitHub release assets, need a rule for
   that host too.
-- Request paths are normalized (RFC 3986) before matching. Requests whose
-  paths contain encoded slashes (`%2F`) or dot segments under a host with
-  URL rules are denied. So are paths there that don't start with `/`, and
-  paths with a `%` that two hex digits don't follow. So are paths there with
-  an empty segment, as in `/a//b`, though a path may end with one `/`.
-  So are paths there with a backslash or a `;`, even escaped, because some
-  servers read a backslash as a slash, or drop a `;` and what follows it in
-  its segment. So are request targets there with a `#`, because an HTTP
-  request target can't have one, and some servers read what follows it as
-  part of the path.
-- A URL rule's path can't have a `.` or `..` segment, even one written with
-  `%2e`, because a normalized request path never has one.
-- A URL rule's path can't have an empty segment, as in `/a//b`, because a
-  request path with one is denied, but it may end with one `/`.
-- A URL rule's path can't have a backslash or a `;`, even escaped, because
-  a request path with one is denied.
+- Request paths are normalized (RFC 3986) before matching.
+
+What happens to a path with each of these shapes:
+
+| Shape | Request under a host with URL rules | URL rule path |
+|---|---|---|
+| Encoded slashes (`%2F`) | Denied | Refused |
+| A `.` or `..` segment, even written with `%2e` | Denied | Refused, because a normalized request path never has one |
+| A path that doesn't start with `/` | Denied | Not applicable (a URL rule's path starts with `/`) |
+| A `%` that two hex digits don't follow | Denied | Refused |
+| An empty segment, as in `/a//b` (a path may end with one `/`) | Denied | Refused, because a request path with one is denied |
+| A backslash, even escaped | Denied, because some servers read a backslash as a slash | Refused, because a request path with one is denied |
+| A `;`, even escaped | Denied, because some servers drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
+| A `#` in the request target or URL rule | Denied, because an HTTP request target can't have one, and some servers read what follows it as part of the path | Refused, because a URL rule has no fragment |
+
 - A port suffix limits a host or IP rule to that port. IPv6 addresses go in
   brackets.
 - Names match in any case, with or without a final dot. An IPv4-mapped IPv6

@@ -316,13 +316,13 @@ fn assert_env_cannot_read(declaration: &str, name: &str, kind: &str) {
     }
 }
 
-// spec(ENV): A value that reads the host variable of a hidden `SECRET` is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides.
+// spec(ENV): | The host variable of a hidden `SECRET` | Error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides |
 #[test]
 fn an_env_value_cannot_read_a_hidden_secret() {
     assert_env_cannot_read("SECRET GITHUB_TOKEN", "GITHUB_TOKEN", "SECRET");
 }
 
-// spec(ENV): A value that reads the host variable of a hidden `SEAL` is an error too, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it.
+// spec(ENV): | The host variable of a hidden `SEAL` | Error, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it |
 #[test]
 fn an_env_value_cannot_read_a_hidden_seal() {
     assert_env_cannot_read(
@@ -332,7 +332,7 @@ fn an_env_value_cannot_read_a_hidden_seal() {
     );
 }
 
-// spec(ENV): A value that reads the host variable of a hidden `SECRET` is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides.
+// spec(ENV): | The host variable of a hidden `SECRET` | Error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides |
 #[test]
 fn a_run_cannot_read_a_hidden_secret_into_env() {
     // `ap run` reads a built agent's instructions with `Secrets::read`, not
@@ -366,7 +366,7 @@ fn an_env_value_that_reads_a_hidden_secret_twice_has_one_error() {
     assert!(errors[1].message.contains("`$OTHER`"), "{errors:?}");
 }
 
-// spec(ENV): A value can read the variable of a `visible` secret.
+// spec(ENV): | The host variable of a `visible` `SECRET` | Allowed |
 #[test]
 fn an_env_value_can_read_a_visible_secret() {
     for lines in [
@@ -379,7 +379,7 @@ fn an_env_value_can_read_a_visible_secret() {
     }
 }
 
-// spec(ENV): A value can read the variable of a `visible` seal.
+// spec(ENV): | The host variable of a `visible` `SEAL` | Allowed |
 #[test]
 fn an_env_value_can_read_a_visible_seal() {
     for lines in [
@@ -939,7 +939,7 @@ fn reserved_errors(lines: &str) -> Vec<Error> {
     reserved(&instructions, &lists)
 }
 
-// spec(ENV): With [`AUTH key`](#auth), a value that reads the host variable the key comes from is an error too, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides.
+// spec(ENV): | With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
 #[test]
 fn an_env_value_cannot_read_the_variable_auth_key_reads() {
     for value in [

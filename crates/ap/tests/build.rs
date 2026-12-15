@@ -8290,6 +8290,71 @@ fn an_antigravity_plugin_is_installed_as_it_is_under_antigravity() {
     assert!(found.contains_key(".mcp.json"), "{found:?}");
 }
 
+// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as a fallback | none |
+// spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
+#[test]
+fn an_antigravity_plugin_is_one_plugin_and_never_a_marketplace() {
+    let scratch = Scratch::new("plugin-antigravity-no-market");
+    let dir = scratch.project("notes", "AGENT antigravity:1.5.30\nOS minimal\n");
+    antigravity_plugin(&dir.join("folder"), "folder");
+    antigravity_plugin(&dir.join("root"), "root");
+    fs::remove_dir_all(dir.join("root/.antigravity-plugin")).unwrap();
+    fs::write(
+        dir.join("root/plugin.json"),
+        "{\"$schema\": \"https://antigravity.google/schemas/v1/plugin.json\", \
+         \"name\": \"root\"}\n",
+    )
+    .unwrap();
+    for name in ["folder", "root"] {
+        let line = format!("PLUGIN ./{name}");
+        let agentfile = format!("AGENT antigravity:1.5.30\nOS minimal\n{line}\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        scratch.build(&dir, &[]);
+        let at = format!("{ANTIGRAVITY_PLUGINS}/{name}");
+        let found = plugin_files(&scratch, "notes", &line, &at);
+        // Read in any other format, the plugin would lose this file.
+        assert!(found.contains_key("mcp_config.json"), "{found:?}");
+    }
+
+    // Each name is the plugin's own, so only the missing marketplace is wrong.
+    let names_fail = || {
+        for harness in ["antigravity:1.5.30", "claude", "codex:0.171.0"] {
+            scratch.write_agentfile(
+                &dir,
+                &format!(
+                    "AGENT {harness}\nOS minimal\nPLUGIN ./folder folder\nPLUGIN ./root root\n"
+                ),
+            );
+            let output = scratch.ap(&dir, &["build"]);
+            assert_eq!(output.status.code(), Some(1), "{harness}");
+            let message = stderr(&output);
+            let lines: Vec<&str> = message.lines().collect();
+            assert_eq!(lines.len(), 2, "{harness}: {message}");
+            for (line, number) in lines.iter().zip(3..) {
+                let start = format!("Agentfile:{number}: ");
+                assert!(line.starts_with(&start), "{harness}: {message}");
+                assert!(line.contains("isn't a marketplace"), "{harness}: {message}");
+            }
+        }
+    };
+    names_fail();
+
+    // A `marketplace.json` beside Antigravity's manifest doesn't make one.
+    for name in ["folder", "root"] {
+        let folder = dir.join(name).join(".antigravity-plugin");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("marketplace.json"),
+            format!(
+                "{{\"name\": \"mine\", \"owner\": {{\"name\": \"Me\"}}, \"plugins\": \
+                 [{{\"name\": \"{name}\", \"source\": \"./\"}}]}}\n"
+            ),
+        )
+        .unwrap();
+    }
+    names_fail();
+}
+
 // spec(PLUGIN under Antigravity): Under `AGENT antigravity`, a plugin's MCP server may share its name with one from another plugin or from `MCP`, because Antigravity shows it as `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
 // spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 #[test]

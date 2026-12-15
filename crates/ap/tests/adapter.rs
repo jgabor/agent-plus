@@ -207,9 +207,9 @@ fn each_effort_maps_to_a_level_the_version_accepts() {
     golden("effort.txt", lines.as_bytes());
 }
 
-// spec(EFFORT): With Codex 0.145.0 and later, the adapter also sets the effort a subagent starts with (`agents.default_subagent_reasoning_effort`), so a project can't use that key to pick another.
-// spec(EFFORT): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
-// spec(EFFORT): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
+// spec(EFFORT under Codex): With Codex 0.145.0 and later, the adapter also sets the effort a subagent starts with (`agents.default_subagent_reasoning_effort`), so a project can't use that key to pick another.
+// spec(EFFORT under Codex): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
+// spec(EFFORT under Codex): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
 #[test]
 fn a_codex_project_cant_change_a_subagents_effort() {
     // Real Codex refuses a subagent, or runs one at another effort, in T2.
@@ -449,7 +449,7 @@ fn each_codex_effort_maps_to_a_level_the_version_accepts() {
     golden_in("codex", "effort.txt", lines.as_bytes());
 }
 
-// spec(EFFORT): With Codex, the adapter also sets the effort of plan mode (`plan_mode_reasoning_effort`), so plan mode uses the same level, and a project's settings can't pick another.
+// spec(EFFORT under Codex): With Codex, the adapter also sets the effort of plan mode (`plan_mode_reasoning_effort`), so plan mode uses the same level, and a project's settings can't pick another.
 #[test]
 fn codex_plan_mode_gets_the_effort() {
     for version in CODEX_VERSIONS {
@@ -492,9 +492,9 @@ fn codex_plan_mode_gets_the_effort() {
 // spec(MODE across harnesses): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
 // spec(MODE across harnesses): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
 // spec(MODE across harnesses): Except under OpenCode, the adapter sets the mode on the harness's command line, with flags, Codex's `-c` overrides, or a settings file it writes, or with `session/set_mode` in an Antigravity session, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
-// spec(MODE): With `auto`, the adapter turns it on (`sandbox_workspace_write.network_access`), because `NETWORK` already decides what the agent can reach.
-// spec(MODE): With `edit`, it stays off, so Codex asks before commands that need the network.
-// spec(MODE): In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`, which selects the same sandbox, approval policy, and reviewer.
+// spec(MODE under Codex): With `auto`, the adapter turns it on (`sandbox_workspace_write.network_access`), because `NETWORK` already decides what the agent can reach.
+// spec(MODE under Codex): With `edit`, it stays off, so Codex asks before commands that need the network.
+// spec(MODE under Codex): In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`, which selects the same sandbox, approval policy, and reviewer.
 #[test]
 fn each_codex_mode_is_set_on_the_command_line() {
     let mut lines = String::new();
@@ -523,9 +523,9 @@ fn each_codex_mode_is_set_on_the_command_line() {
     golden_in("codex", "mode.txt", lines.as_bytes());
 }
 
-// spec(MODE): In a session, `codex app-server` takes only `-c` overrides.
-// spec(MODE): So `full` is the `danger-full-access` sandbox and approval `never`, which `--dangerously-bypass-approvals-and-sandbox` sets.
-// spec(MODE): With `edit` and `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to the workspace, in place of `--add-dir` and of the empty list.
+// spec(MODE under Codex): In a session, `codex app-server` takes only `-c` overrides.
+// spec(MODE under Codex): So `full` is the `danger-full-access` sandbox and approval `never`, which `--dangerously-bypass-approvals-and-sandbox` sets.
+// spec(MODE under Codex): With `edit` and `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to the workspace, in place of `--add-dir` and of the empty list.
 #[test]
 fn a_codex_session_sets_what_an_interactive_run_does_with_overrides() {
     let (model, effort) = (Some("gpt-5.5-codex"), Some(Effort::High));
@@ -567,7 +567,7 @@ fn a_codex_session_sets_what_an_interactive_run_does_with_overrides() {
     golden_in("codex", "session.txt", lines.as_bytes());
 }
 
-// spec(MODE): With `edit` and `auto`, the Codex adapter also empties `sandbox_workspace_write.writable_roots`, so a project's settings can't add directories the sandbox lets the agent write.
+// spec(MODE under Codex): With `edit` and `auto`, the Codex adapter also empties `sandbox_workspace_write.writable_roots`, so a project's settings can't add directories the sandbox lets the agent write.
 #[test]
 fn a_codex_project_cant_add_writable_roots() {
     let empty = "sandbox_workspace_write.writable_roots=[]";
@@ -583,7 +583,7 @@ fn a_codex_project_cant_add_writable_roots() {
     }
 }
 
-// spec(MODE): With `auto`, the Codex adapter also keeps `features.guardian_approval` on, and blanks the instructions a project can give the reviewer in `[auto_review]`, such as `policy`, so a project can't turn the reviewer off or give it instructions with those keys.
+// spec(MODE under Codex): With `auto`, the Codex adapter also keeps `features.guardian_approval` on, and blanks the instructions a project can give the reviewer in `[auto_review]`, such as `policy`, so a project can't turn the reviewer off or give it instructions with those keys.
 #[test]
 fn a_codex_project_cant_change_the_reviewer() {
     let on = "features.guardian_approval=true";
@@ -620,7 +620,7 @@ fn a_codex_project_cant_change_the_reviewer() {
 /// The override that keeps Codex's guardian v2 off.
 const GUARDIAN_V2_OFF: &str = "features.guardianv2=false";
 
-// spec(MODE): With `auto`, the Codex adapter also keeps `features.guardianv2` off, as it is by default, so a project can't use that key to turn on the classifier that lets Codex approve an action without asking the reviewer.
+// spec(MODE under Codex): With `auto`, the Codex adapter also keeps `features.guardianv2` off, as it is by default, so a project can't use that key to turn on the classifier that lets Codex approve an action without asking the reviewer.
 #[test]
 fn a_codex_project_cant_skip_the_reviewer() {
     for version in CODEX_VERSIONS {
@@ -634,7 +634,7 @@ fn a_codex_project_cant_skip_the_reviewer() {
     }
 }
 
-// spec(WORKDIR): A headless Codex run can start in a directory that isn't a git repository, such as `/home/agent`, because the adapter passes `codex exec --skip-git-repo-check`.
+// spec(WORKDIR under Codex): A headless Codex run can start in a directory that isn't a git repository, such as `/home/agent`, because the adapter passes `codex exec --skip-git-repo-check`.
 #[test]
 fn a_headless_codex_run_skips_the_git_repository_check() {
     for version in CODEX_VERSIONS {
@@ -877,7 +877,7 @@ fn every_share_joins_the_claude_workspace() {
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
 // spec(MODE): Except under OpenCode, the adapter adds those on the harness's command line, with `--add-dir` or a configuration override.
 // spec(MODE): For a single file, it adds the parent directory, unless that is the home directory.
-// spec(Run): The Codex adapter marks every share as trusted (`trust_level = "trusted"`), so Codex loads a repository's own configuration, hooks, and rules.
+// spec(Run under Codex): The Codex adapter marks every share as trusted (`trust_level = "trusted"`), so Codex loads a repository's own configuration, hooks, and rules.
 #[test]
 fn every_share_joins_the_codex_workspace_and_is_trusted() {
     let (shown, directories) = shares("codex");
@@ -896,7 +896,7 @@ fn every_share_joins_the_codex_workspace_and_is_trusted() {
     );
 }
 
-// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
+// spec(MODE under Codex): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
 #[test]
 fn the_codex_adapter_adds_no_directory_to_a_read_only_sandbox() {
     // Real Codex starts in T2. This checks the adapter's part: `--add-dir`
@@ -922,11 +922,11 @@ fn the_codex_adapter_adds_no_directory_to_a_read_only_sandbox() {
     }
 }
 
-// spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
-// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
-// spec(Run): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
-// spec(Run): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
-// spec(Run): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
+// spec(Run under Codex): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
+// spec(Run under Codex): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
+// spec(Run under Codex): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
+// spec(Run under Codex): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
+// spec(Run under Codex): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
 #[test]
 fn the_codex_adapter_points_at_no_shares_codex_directory() {
     // Real Codex decides which share's `.codex` it loads in T2. This checks
@@ -949,8 +949,8 @@ fn the_codex_adapter_points_at_no_shares_codex_directory() {
     }
 }
 
-// spec(MODE): With `read`, `ask`, `edit`, or `auto`, when the working directory is a share, a rule in its `.codex/rules` that allows a command lets Codex run that command outside its sandbox without asking.
-// spec(MODE): With `auto`, when the working directory is a share, its `.codex/config.toml` can still name a model catalog (`model_catalog_json`) that gives Codex's reviewer its own policy, policy template, and model, and turns guardian v2's classifier on with its own threshold and instructions.
+// spec(MODE under Codex): With `read`, `ask`, `edit`, or `auto`, when the working directory is a share, a rule in its `.codex/rules` that allows a command lets Codex run that command outside its sandbox without asking.
+// spec(MODE under Codex): With `auto`, when the working directory is a share, its `.codex/config.toml` can still name a model catalog (`model_catalog_json`) that gives Codex's reviewer its own policy, policy template, and model, and turns guardian v2's classifier on with its own threshold and instructions.
 #[test]
 fn a_codex_share_that_is_the_working_directory_keeps_its_rules() {
     // Real Codex follows the rule and loads the catalog in T2. This checks
@@ -987,12 +987,12 @@ fn a_codex_share_that_is_the_working_directory_keeps_its_rules() {
     }
 }
 
-// spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
-// spec(Run): Such a hook runs outside Codex's sandbox.
-// spec(Run): A hook that Codex takes from a linked worktree's main checkout also runs without asking you to review it, in a headless and an interactive run, and outside Codex's sandbox.
-// spec(Run): In a headless run, Codex warns that the flag is on.
-// spec(PLUGIN): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run](#run) says.
-// spec(PLUGIN): Such a hook runs outside Codex's sandbox.
+// spec(Run under Codex): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
+// spec(Run under Codex): Such a hook runs outside Codex's sandbox.
+// spec(Run under Codex): A hook that Codex takes from a linked worktree's main checkout also runs without asking you to review it, in a headless and an interactive run, and outside Codex's sandbox.
+// spec(Run under Codex): In a headless run, Codex warns that the flag is on.
+// spec(PLUGIN under Codex): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run under Codex](#run-under-codex) says.
+// spec(PLUGIN under Codex): Such a hook runs outside Codex's sandbox.
 #[test]
 fn every_codex_run_bypasses_hook_trust() {
     // Real Codex runs the hooks, from a share and from a plugin, in T2.
@@ -1928,7 +1928,7 @@ fn plugin_layer(
 
 // spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
-// spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
     use agentfile::Harness::{Antigravity, Claude, Codex};
@@ -1966,7 +1966,7 @@ fn each_adapter_translates_a_plugin_written_for_the_other_harness() {
     );
 }
 
-// spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+// spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
 #[test]
 fn the_codex_adapter_renders_a_plugin_with_a_hook_codex_fires() {
     use agentfile::Harness::{Claude, Codex};
@@ -2282,8 +2282,8 @@ fn git_signs_in_to_github_with_the_token_and_to_no_other_host() {
     assert_eq!(filled(&visible, "example.com", &value), None);
 }
 
-// spec(MCP): On Codex, which expands no `${VAR}` in its configuration, the adapter gives Codex the variable's name where Codex reads one from the guest environment: a stdio server's `env` entry `X` whose value is `${X}`, a header whose value is `${VAR}`, and a server's one `Authorization` header when its value is `Bearer ${VAR}`, where the name is a letter or `_`, then letters, digits, and `_`.
-// spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
+// spec(MCP under Codex): On Codex, which expands no `${VAR}` in its configuration, the adapter gives Codex the variable's name where Codex reads one from the guest environment: a stdio server's `env` entry `X` whose value is `${X}`, a header whose value is `${VAR}`, and a server's one `Authorization` header when its value is `Bearer ${VAR}`, where the name is a letter or `_`, then letters, digits, and `_`.
+// spec(MCP under Codex): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
 #[test]
 fn codex_reads_a_whole_variable_from_the_guest_environment() {
     use extensions::mcp::{Server, Transport};

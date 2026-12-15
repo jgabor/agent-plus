@@ -4183,8 +4183,8 @@ fn concurrent_runs_share_the_sessions_and_their_locks() {
 // spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
 // spec(PERSIST across harnesses): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
 // spec(PERSIST across harnesses): For Claude Code and Codex, the adapter maps each name to that harness's own files, so a `PERSIST` line still works after you change `AGENT` from one to the other.
-// spec(PERSIST): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
-// spec(PERSIST): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
+// spec(PERSIST under Codex): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
+// spec(PERSIST under Codex): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
 #[test]
 fn persist_sessions_keeps_each_harness_s_own_history() {
     let scratch = scratch("persist-harnesses");

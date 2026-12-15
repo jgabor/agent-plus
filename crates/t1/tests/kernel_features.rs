@@ -33,7 +33,7 @@ const NEEDED: [&str; 13] = [
     "seccomp_filter",
 ];
 
-// spec(MODE): Every Codex mode except `full` relies on Codex's own sandbox, so the guest kernel has to support that sandbox.
+// spec(MODE under Codex): Every Codex mode except `full` relies on Codex's own sandbox, so the guest kernel has to support that sandbox.
 #[test]
 fn the_guest_kernel_has_what_runs_shares_and_harnesses_need() {
     let image = fs::read(kernel::vmlinux()).unwrap();

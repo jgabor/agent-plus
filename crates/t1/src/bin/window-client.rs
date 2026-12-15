@@ -23,7 +23,7 @@
 //! - `key <code> <state> <keysym>` for each key it gets, with the evdev
 //!   code, and the keysym that the key types with no modifier under the
 //!   keymap the client last got, in the layout of it last selected: a
-//!   letter or a digit as itself, `Escape`, `Control_L`, and
+//!   letter or a digit of Latin-1 as itself, `Escape`, `Control_L`, and
 //!   `ISO_Level3_Shift` as their numbers, another keysym as XKB text gives
 //!   it, or `?`.
 //! - `keymap <layout>` for each keymap it gets once it has said `shown`,
@@ -435,14 +435,16 @@ mod client {
         named.unwrap_or("?")
     }
 
-    /// The keysyms other than letters and digits that keys type with no
-    /// modifier in the checks of `desktop_window.rs`, by the names that
+    /// The keysyms other than ASCII letters and digits that keys type with no
+    /// modifier in the checks that run this, by the names that
     /// libxkbcommon before 1.12 gives them in XKB text, and the numbers
     /// that later versions give.
-    const NUMBERED: [(&str, &str); 3] = [
+    const NUMBERED: [(&str, &str); 5] = [
         ("Escape", "0xff1b"),
         ("Control_L", "0xffe3"),
         ("ISO_Level3_Shift", "0xfe03"),
+        ("udiaeresis", "0xfc"),
+        ("ssharp", "0xdf"),
     ];
 
     /// The keysym that the key with the evdev code `code` types with no
@@ -451,8 +453,8 @@ mod client {
     /// names counts, and the bracket of that name doesn't. A key with fewer
     /// lists than that wraps around to its first, as XKB does. XKB text
     /// gives a keysym as a number, as libxkbcommon 1.12 and later write it,
-    /// or by its name, as earlier versions do. A letter or a digit is its
-    /// own character, and a name in [`NUMBERED`] is its number, so that
+    /// or by its name, as earlier versions do. A letter or a digit of Latin-1
+    /// is its own character, and a name in [`NUMBERED`] is its number, so that
     /// either form gives the same.
     fn keysym(keymap: &str, code: u32, layout: u32) -> Option<String> {
         let keysym = named_keysym(keymap, code, layout)?;
@@ -463,7 +465,9 @@ mod client {
             .strip_prefix("0x")
             .map(|hex| u32::from_str_radix(hex, 16));
         match number.and_then(Result::ok).and_then(char::from_u32) {
-            Some(character) if character.is_ascii_alphanumeric() => Some(character.to_string()),
+            Some(character @ ..='\u{ff}') if character.is_alphanumeric() => {
+                Some(character.to_string())
+            }
             _ => Some(keysym.to_owned()),
         }
     }

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 use compositor::{Headless, Socket};
+use smithay::input::keyboard::xkb;
 // Smithay's copy, which has `net`. A dev-dependency of our own would change
 // the compositor's manifest, and so the digest that pins its guest layer.
 use smithay::reexports::rustix::{
@@ -88,6 +89,18 @@ impl Deref for Compositor {
     fn deref(&self) -> &Headless {
         &self.headless
     }
+}
+
+/// The keymap that libxkbcommon compiles from `text`, as XKB text, with
+/// nothing from the environment.
+pub fn compiled(text: &str) -> xkb::Keymap {
+    let keymap = xkb::Keymap::new_from_string(
+        &xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES),
+        text.to_owned(),
+        xkb::KEYMAP_FORMAT_TEXT_V1,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    );
+    keymap.unwrap_or_else(|| panic!("{text}"))
 }
 
 /// Globals that our compositor doesn't have, through which a client asks

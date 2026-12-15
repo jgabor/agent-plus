@@ -670,7 +670,7 @@ fn computer_cases(tripwire: &Path) -> Vec<Case> {
         outside(1280, 799),
         format!("no key is named {unknown_key:?}"),
         "no key is named \"\"".to_owned(),
-        "the guest's keyboard has no key that types '\\u{1b}'".to_owned(),
+        "no key".to_owned(),
     ];
     let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
 

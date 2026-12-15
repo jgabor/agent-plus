@@ -7,11 +7,13 @@
 //! there, as an app opens a menu, filled with `0xcc6633`. Once it has asked
 //! X to map its windows, it prints `window <id>`, with the window's ID in
 //! decimal, and `menu <id>` for the menu. Then it prints `key <code>
-//! <state>` for each key that reaches the window, with the evdev code,
-//! which is X's keycode less 8, and 1 for a press or 0 for a release. Once
-//! a button is released over the window, it exits. When it can't connect,
-//! it says why, and exits with 2. It speaks X11 through `x11rb`'s own
-//! connection, which is Rust all the way down.
+//! <state> <character>` for each key that reaches the window, with the
+//! evdev code, which is X's keycode less 8, 1 for a press or 0 for a
+//! release, and the Latin-1 character that the key types with no modifier by
+//! the core protocol's rules, or `?`. It asks X for that once it has the
+//! key, as X11 apps do. Once a button is released over the window, it exits.
+//! When it can't connect, it says why, and exits with 2. It speaks X11
+//! through `x11rb`'s own connection, which is Rust all the way down.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -102,10 +104,24 @@ fn main() {
     if let Some(menu) = menu {
         println!("menu {menu}");
     }
+    let say = |keycode: u8, state: u8| {
+        let asked = connection.get_keyboard_mapping(keycode, 1).unwrap();
+        // The keysym of a Latin-1 character is its number. A letter with no
+        // second keysym beside it stands for its lowercase and its capital.
+        let character = match asked.reply().unwrap().keysyms[..] {
+            [keysym @ 0x20..=0xff, 0, ..] => {
+                let letter = char::from_u32(keysym).unwrap();
+                letter.to_lowercase().next().unwrap()
+            }
+            [keysym @ 0x20..=0xff, ..] => char::from_u32(keysym).unwrap(),
+            _ => '?',
+        };
+        println!("key {} {state} {character}", keycode - 8);
+    };
     while let Ok(event) = connection.wait_for_event() {
         match event {
-            Event::KeyPress(key) => println!("key {} 1", key.detail - 8),
-            Event::KeyRelease(key) => println!("key {} 0", key.detail - 8),
+            Event::KeyPress(key) => say(key.detail, 1),
+            Event::KeyRelease(key) => say(key.detail, 0),
             Event::ButtonRelease(_) => return,
             _ => {}
         }

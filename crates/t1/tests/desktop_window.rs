@@ -527,7 +527,7 @@ fn check_computer_layout() {
         [
             "shown 1280 300",
             // German has `^` only on a dead key.
-            "refused the guest's keyboard has no key that types '^'",
+            "refused no key is named \"asciicircum\"",
             // `yz` types the keys that give `y` and `z` in German, which
             // give `z` and `y` in US English.
             "key 44 1 y",

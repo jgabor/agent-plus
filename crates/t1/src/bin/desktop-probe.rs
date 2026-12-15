@@ -44,11 +44,11 @@
 //!
 //! With `computer-layout`, it waits for the compositor, as `window-layout`
 //! does, and starts `/window-client`. Once the client shows its window, it
-//! types `yz`, presses `ctrl+z`, types `@` and then `^`, and presses
+//! types `yz`, presses `ctrl+z`, types `@`, and presses `asciicircum` and
 //! `Escape`, with the pixel-level tools, and prints `refused <reason>` for
 //! each tool the host refuses. It prints each line the client prints, until
-//! the client says `Escape`'s key is released, and then clicks the window
-//! at 100 by 50, and prints the client's lines until it is done.
+//! the client says `Escape`'s key is released, and then clicks the window at
+//! 100 by 50, and prints the client's lines until it is done.
 //!
 //! With `noisy`, it connects to the desktop's Wayland socket, which starts
 //! the compositor, and prints `compositor <line>` with the first line the
@@ -208,7 +208,7 @@ fn computer_layout() {
         Computer::Type("yz".to_owned()),
         Computer::Key("ctrl+z".to_owned()),
         Computer::Type("@".to_owned()),
-        Computer::Type("^".to_owned()),
+        Computer::Key("asciicircum".to_owned()),
         Computer::Key("Escape".to_owned()),
     ];
     for request in requests {

@@ -1629,7 +1629,8 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 let layout = self.input.map_or_else(Arc::default, Input::layout);
                 match computer_reports(&request, &layout) {
                     Ok(reports) => Computing::Pressing(reports.into()),
-                    Err(reason) => refused(&reason),
+                    Err(Unfit::Refused(reason)) => refused(&reason),
+                    Err(Unfit::NoKey) => answer(&[ToGuest::NoKey]),
                 }
             }
         }
@@ -1938,22 +1939,39 @@ fn refused(reason: &str) -> Computing {
     answer(&[ToGuest::Refused(reason.as_bytes().to_vec())])
 }
 
+/// Why the host doesn't carry out a computer-use tool.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// It can't be carried out, for this reason.
+    Refused(String),
+    /// The text to type has a character that the host has no key for, as
+    /// [`ToGuest::NoKey`] says.
+    NoKey,
+}
+
+impl From<String> for Unfit {
+    fn from(reason: String) -> Self {
+        Self::Refused(reason)
+    }
+}
+
 /// The reports that carry out a computer-use tool other than a screenshot,
 /// each for the keyboard or the pointer, with the keys of `layout`, or why
-/// it can't be carried out: a point outside the screen, a click's count
+/// the host doesn't carry it out: a point outside the screen, a click's count
 /// other than 1, 2, or 3, or a key name or a character with no key. A
 /// screenshot has none.
 pub fn computer_reports(
     request: &Computer,
     layout: &Layout,
-) -> Result<Vec<(Kind, Vec<InputEvent>)>, String> {
+) -> Result<Vec<(Kind, Vec<InputEvent>)>, Unfit> {
     let event = |kind, code, value| InputEvent { kind, code, value };
-    let to = |at: &Point| -> Result<(Kind, Vec<InputEvent>), String> {
+    let to = |at: &Point| -> Result<(Kind, Vec<InputEvent>), Unfit> {
         if u32::from(at.x) >= WIDTH || u32::from(at.y) >= HEIGHT {
-            return Err(format!(
+            let reason = format!(
                 "({}, {}) is outside the {WIDTH} by {HEIGHT} screen",
                 at.x, at.y
-            ));
+            );
+            return Err(reason.into());
         }
         let moved = [
             event(EV_ABS, ABS_X, i32::from(at.x)),
@@ -1977,7 +1995,8 @@ pub fn computer_reports(
         } => {
             let moved = to(at)?;
             if !(1..=3).contains(count) {
-                return Err(format!("a click's count is 1, 2, or 3, not {count}"));
+                let reason = format!("a click's count is 1, 2, or 3, not {count}");
+                return Err(reason.into());
             }
             let code = match which {
                 Button::Left => BTN_LEFT,
@@ -2005,7 +2024,7 @@ pub fn computer_reports(
             [moved].into_iter().chain(turned).collect()
         }
         Computer::Key(keys) => each_key(layout.key_events(keys)?),
-        Computer::Type(text) => each_key(layout.type_events(text)?),
+        Computer::Type(text) => each_key(layout.type_events(text).ok_or(Unfit::NoKey)?),
     })
 }
 
@@ -4205,13 +4224,14 @@ mod tests {
         assert_eq!(typed, [key(1), key(0)]);
     }
 
+    // spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
     #[test]
     fn computer_use_types_in_the_layout_of_your_keymap() {
         let input = Input::new([-1, -1]);
         let typed = |text: &str| {
             let request = Computer::Type(text.to_owned());
             let reports = computer_reports(&request, &input.layout())?;
-            Ok::<_, String>(reports.into_iter().flat_map(|(_, events)| events).collect())
+            Ok::<_, Unfit>(reports.into_iter().flat_map(|(_, events)| events).collect())
         };
         assert_eq!(*input.layout(), Layout::default());
         // A keymap whose only key, A on a US keyboard, gives q.
@@ -4224,8 +4244,7 @@ mod tests {
             value,
         };
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
-        let none = "the guest's keyboard has no key that types 'a'";
-        assert_eq!(typed("a"), Err(none.to_owned()));
+        assert_eq!(typed("a"), Err(Unfit::NoKey));
         // A keymap too large to send changes nothing.
         assert!(input.keymap(&vec![b' '; MAX_KEYMAP + 1]).is_err());
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
@@ -4282,7 +4301,7 @@ mod tests {
             ] {
                 assert_eq!(
                     computer_reports(&request, &Layout::default()),
-                    Err(reason.clone()),
+                    Err(reason.clone().into()),
                     "{request:?}"
                 );
             }
@@ -4294,7 +4313,10 @@ mod tests {
                 count,
             };
             let reason = format!("a click's count is 1, 2, or 3, not {count}");
-            assert_eq!(computer_reports(&click, &Layout::default()), Err(reason));
+            assert_eq!(
+                computer_reports(&click, &Layout::default()),
+                Err(reason.into())
+            );
         }
     }
 }

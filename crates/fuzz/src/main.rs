@@ -4618,7 +4618,7 @@ fn device_input(input: &str) -> usize {
 /// takes it only when it is empty. Returns whether the host would carry it
 /// out.
 fn computer_input(input: &str) -> bool {
-    for answer in [ToGuest::Done, ToGuest::Unsettled] {
+    for answer in [ToGuest::Done, ToGuest::Unsettled, ToGuest::NoKey] {
         let mut tagged = Vec::new();
         answer.write(&mut tagged).unwrap();
         let mut wire = u32::try_from(input.len() + 1)
@@ -4666,7 +4666,8 @@ fn computer_input(input: &str) -> bool {
 /// as a JSON array of as many windows, each with the values it read.
 /// Returns whether the compositor reads a request, and whether the server
 /// takes a list, a capture, a change to a window, a launch's window, and a
-/// UI tree. It takes an act on an element just as it takes a change.
+/// UI tree. It takes an act on an element, and a text typed, just as it
+/// takes a change.
 fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool, bool) {
     let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
     let mut framed = u32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec();
@@ -4731,12 +4732,14 @@ fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool, bool) {
         element: "/a/1".to_owned(),
         action: "press".to_owned(),
     };
-    let acted = match guest::mcp::compositor_answer(&mut bytes.as_slice(), &act) {
-        Ok(Carried::Settled | Carried::Unsettled) => true,
-        Ok(other) => panic!("{input:?} read as {other:?}"),
-        Err(_) => false,
-    };
-    assert_eq!(acted, changed, "{input:?}");
+    for request in [act, ToCompositor::Type(String::new())] {
+        let took = match guest::mcp::compositor_answer(&mut bytes.as_slice(), &request) {
+            Ok(Carried::Settled | Carried::Unsettled) => true,
+            Ok(other) => panic!("{input:?} read as {other:?}"),
+            Err(_) => false,
+        };
+        assert_eq!(took, changed, "{request:?}: {input:?}");
+    }
     (request, listed, captured, changed, launched, tree)
 }
 

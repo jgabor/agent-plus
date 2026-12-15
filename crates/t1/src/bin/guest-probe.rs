@@ -23,7 +23,8 @@
 //!   once every input device is open, beside the reading of events. The
 //!   probe sends each answer as stdout, after any events: `Agent+ done `,
 //!   the length of the PNG in decimal, a newline, and the PNG, or `Agent+
-//!   refused `, the reason, and a newline, or `Agent+ ended` and a newline
+//!   refused `, the reason, and a newline, with `no key` as the reason for
+//!   text that the host has no keys for, or `Agent+ ended` and a newline
 //!   for a connection that ended with no answer.
 //! - `/call`, if present, holds frames that ask the host to call an agent.
 //!   Each goes on a connection of its own, as for `/computer`, and the
@@ -158,6 +159,7 @@ fn ask(port: u32, frames: &[u8]) -> Vec<u8> {
                         let reason = String::from_utf8_lossy(&reason);
                         return format!("Agent+ refused {reason}\n").into_bytes();
                     }
+                    Ok(Some(ToGuest::NoKey)) => return b"Agent+ refused no key\n".to_vec(),
                     _ => return b"Agent+ ended\n".to_vec(),
                 }
             }

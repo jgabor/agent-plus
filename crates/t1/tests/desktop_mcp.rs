@@ -775,6 +775,9 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
 // spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 // spec(OS): | `type` | `text` | Types the text |
+// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
+// spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
 fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {
@@ -795,7 +798,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     let (wayland, rest) = frames(rest, "wayland");
     assert_eq!(
         (status, answers.len(), x11.len(), wayland.len(), rest),
-        (Some(0), 11, 1, 1, &b""[..]),
+        (Some(0), 13, 1, 1, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -828,23 +831,54 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     );
 
     // The X11 window got `a` and `b` as it opened with the keyboard, and
-    // `x` once focus gave the keyboard back to it, though the pointer was
-    // never over it, so only X's input focus sent them there.
+    // `Grüße` and `x` once focus gave the keyboard back to it, though the
+    // pointer was never over it, so only X's input focus sent them there.
+    // The compositor gave the text's letters keys from `1` on, and `x` has
+    // its own again.
     assert_eq!(
         lines(x11[0]),
         [
-            "key 30 1", "key 30 0", "key 48 1", "key 48 0", "key 45 1", "key 45 0",
+            "key 30 1 a",
+            "key 30 0 a",
+            "key 48 1 b",
+            "key 48 0 b",
+            "key 2 1 G",
+            "key 2 0 G",
+            "key 3 1 r",
+            "key 3 0 r",
+            "key 4 1 ü",
+            "key 4 0 ü",
+            "key 5 1 ß",
+            "key 5 0 ß",
+            "key 6 1 e",
+            "key 6 0 e",
+            "key 45 1 x",
+            "key 45 0 x",
         ],
         "{stderr}"
     );
-    // The Wayland window got `w` as it opened with the keyboard, and `y`
-    // once focus gave the keyboard back to it, and nothing while the X11
-    // window had it.
+    // The Wayland window got `w` as it opened with the keyboard, and
+    // `Grüße` and `y` once focus gave the keyboard back to it, and no key
+    // while the X11 window had it, but each keymap, as every client does.
     assert_eq!(
         lines(wayland[0]),
         [
             "key 17 1 w",
             "key 17 0 w",
+            "keymap ?",
+            "keymap English (US)",
+            "keymap ?",
+            "key 2 1 G",
+            "key 2 0 G",
+            "key 3 1 r",
+            "key 3 0 r",
+            "key 4 1 ü",
+            "key 4 0 ü",
+            "key 5 1 ß",
+            "key 5 0 ß",
+            "key 6 1 e",
+            "key 6 0 e",
+            "keymap English (US)",
             "key 21 1 y",
             "key 21 0 y",
             "button 272 1 at 10 10",

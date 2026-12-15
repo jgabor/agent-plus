@@ -5,8 +5,9 @@
 //! [`Offered`] says. An agent that may call an agent gets the tools that call
 //! one, which the host carries out, as [`call_host`] says. A boot with a
 //! desktop gets the computer-use tools that SPEC.md's `OS` tables name, and
-//! the server carries out each pixel-level one through the host, and asks the
-//! compositor for the rest, as [`carry_out`] says. `launch` starts its
+//! the server carries out each pixel-level one through the host, but for text
+//! that the desktop's keyboard layout can't type, and asks the compositor for
+//! the rest, as [`carry_out`] says. `launch` starts its
 //! program as the [`Launch`] it is given says, before it asks the compositor
 //! for the program's first window, and stops waiting for it once the
 //! program, and every process in its group, has ended. `batch` calls the
@@ -45,9 +46,9 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitStatus;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -89,6 +90,10 @@ pub const MAX_STEPS: usize = 32;
 /// How long the server waits for the compositor's whole answer, which may
 /// first have to start, past the [`LAUNCH_WAIT`] that `launch` waits.
 const COMPOSITOR_ANSWER: Duration = Duration::from_secs(10);
+/// How long the server waits past that for the compositor to type a text. A
+/// guard against a hang: the compositor may wait for the screen to settle
+/// after each 48 characters of [`MAX_TEXT`], 3 seconds at most each time.
+const TYPE_WAIT: Duration = Duration::from_secs(300);
 /// How often, in milliseconds, `launch` checks whether its program, and
 /// every process in its group, has ended, while it waits for the
 /// compositor's answer.
@@ -959,10 +964,23 @@ fn computer_tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, S
                     dy: steps("dy")? as i16,
                 },
                 "key" => Computer::Key(arguments.text("keys")?),
-                _ => Computer::Type(arguments.text("text")?),
+                _ => Computer::Type(lines(&arguments.text("text")?)?),
             }))
         }),
     )
+}
+
+/// `text` to type, with each line's end, a line feed, a carriage return, or
+/// the two together, as one line feed. No key types any other control
+/// character but a tab, so text with one is refused.
+fn lines(text: &str) -> Result<String, String> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    match (text.chars()).find(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+        Some(control) => Err(format!(
+            "text has the control character {control:?}, which no key types"
+        )),
+        None => Ok(text),
+    }
 }
 
 /// A point from coordinates that [`Arguments::number`] has kept to a
@@ -1142,6 +1160,10 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
             // A compositor that can't start says why itself, and the host
             // carries out the tool without it.
             let _ = ask_compositor(&ToCompositor::Windows, || None);
+            // The host carries out one at a time, but it doesn't know how
+            // long the compositor types.
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
             ask_host(request)
         }
         Tool::Compositor(request) => ask_compositor(request, || None),
@@ -1170,7 +1192,9 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
 /// Asks the host to carry out `request`, on a connection of its own to
 /// [`COMPUTER_PORT`], and returns what it did, or its reason for refusing.
 /// The host answers a tool that sends input once the screen settles, or
-/// once the time limit passes.
+/// once the time limit passes. It types nothing of a text that has a
+/// character with no key in the desktop's keyboard layout, so the compositor
+/// types that text.
 pub fn ask_host(request: &Computer) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the host: {error}");
     let mut host = linux::connect_to_host(COMPUTER_PORT).map_err(failed)?;
@@ -1188,6 +1212,9 @@ pub fn ask_host(request: &Computer) -> Result<Carried, String> {
                 });
             }
             Ok(Some(ToGuest::Unsettled)) => return Ok(Carried::Unsettled),
+            Ok(Some(ToGuest::NoKey)) if let Computer::Type(text) = request => {
+                return ask_compositor(&ToCompositor::Type(text.clone()), || None);
+            }
             Ok(Some(ToGuest::Refused(reason))) => {
                 return Err(String::from_utf8_lossy(&reason).into_owned());
             }
@@ -1250,6 +1277,7 @@ fn ask_compositor(
     let failed = |error: io::Error| format!("can't ask the compositor: {error}");
     let waits = match request {
         ToCompositor::Launched(_) => LAUNCH_WAIT,
+        ToCompositor::Type(_) => TYPE_WAIT,
         _ => Duration::ZERO,
     };
     let deadline = Instant::now() + waits + COMPOSITOR_ANSWER;
@@ -1292,14 +1320,14 @@ impl Read for Until<'_> {
 /// [`ToCompositor::UiTree`], from 1 to [`MAX_TREE`] bytes of UTF-8, then
 /// [`FromCompositor::Done`], for [`ToCompositor::Launched`], one
 /// [`FromCompositor::Opened`], and for it and each request that changes a
-/// window or acts on one, then [`FromCompositor::Done`] or
+/// window, acts on one, or types, then [`FromCompositor::Done`] or
 /// [`FromCompositor::Unsettled`]. A refusal is the compositor's reason.
 pub fn compositor_answer(
     answer: &mut impl Read,
     request: &ToCompositor,
 ) -> Result<Carried, String> {
     use FromCompositor::{Done, Opened, Png, Refused, Tree, Unsettled};
-    use ToCompositor::{Capture, Close, Focus, Launched, Move, UiAct, UiTree, Windows};
+    use ToCompositor::{Capture, Close, Focus, Launched, Move, Type, UiAct, UiTree, Windows};
     let (mut windows, mut bytes, mut opened) = (Vec::new(), Vec::new(), None);
     loop {
         let settled = match (FromCompositor::read(answer), request) {
@@ -1326,12 +1354,13 @@ pub fn compositor_answer(
                     .map(Carried::Tree)
                     .map_err(|_| MALFORMED.to_owned());
             }
-            (Ok(Some(Done)), Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. }) => {
-                true
-            }
+            (
+                Ok(Some(Done)),
+                Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. } | Type(_),
+            ) => true,
             (
                 Ok(Some(Unsettled)),
-                Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. },
+                Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. } | Type(_),
             ) => false,
             (Ok(Some(Refused(reason))), _) if opened.is_none() => {
                 return Err(String::from_utf8_lossy(&reason).into_owned());
@@ -1434,7 +1463,9 @@ mod tests {
                     ToCompositor::UiTree(id) | ToCompositor::UiAct { window: id, .. },
                 ) => Err(format!("no window has the ID {id}")),
                 Tool::Compositor(ToCompositor::Launched(group)) => panic!("{group}"),
-                Tool::Compositor(ToCompositor::Keymap) => panic!("no tool reads a keymap"),
+                Tool::Compositor(request @ (ToCompositor::Keymap | ToCompositor::Type(_))) => {
+                    panic!("no tool is {request:?}")
+                }
                 Tool::Launch(command) => match command[0].as_str() {
                     "/opens" | "/spins" => Ok(Carried::Opened {
                         window: 3,
@@ -2494,6 +2525,33 @@ mod tests {
         }
     }
 
+    // spec(OS): `type` types a line feed, a carriage return, and the two together as one newline each, and refuses a text with any other control character but a tab.
+    #[test]
+    fn type_types_each_line_s_end_as_one_newline_and_refuses_other_control_characters() {
+        let host = FakeHost::default();
+        let calls = [
+            call(1, "type", r#"{"text":"ü\r\n\ra\n\r\n\tb"}"#),
+            call(2, "type", r#"{"text":"a\u001bb"}"#),
+            call(3, "type", r#"{"text":"\u0000"}"#),
+            call(4, "type", r#"{"text":"\u0085"}"#),
+        ];
+        let answers = exchange(&calls.concat(), &host);
+        let typed = Computer::Type("ü\n\na\n\n\tb".to_owned());
+        assert_eq!(*host.0.borrow(), [Tool::Host(typed)]);
+        let refused: Vec<(String, String)> = (answers[1..].iter())
+            .map(|(_, body)| {
+                let result = json::parse(body).unwrap().get("result").unwrap().clone();
+                let reason = text(&result, &["content", "0", "text"]);
+                (text(&result, &["isError"]), reason)
+            })
+            .collect();
+        let reasons = [r"'\u{1b}'", r"'\0'", r"'\u{85}'"].map(|control| {
+            let reason = format!("text has the control character {control}, which no key types");
+            ("true".to_owned(), reason)
+        });
+        assert_eq!(refused, reasons);
+    }
+
     // spec(OS): `windows` returns a JSON array, with an object for each window, whose fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`.
     #[test]
     fn windows_lists_each_window_as_json_and_capture_returns_one_as_a_png() {
@@ -2601,7 +2659,17 @@ mod tests {
             from_compositor(&capture, &[refused]),
             Err("no window has the ID 1".to_owned())
         );
+        let typing = ToCompositor::Type("ü".to_owned());
+        assert_eq!(
+            from_compositor(&typing, &[FromCompositor::Done]),
+            Ok(Carried::Settled)
+        );
+        assert_eq!(
+            from_compositor(&typing, &[FromCompositor::Unsettled]),
+            Ok(Carried::Unsettled)
+        );
         let malformed = Err("the compositor's answer is malformed".to_owned());
+        assert_eq!(from_compositor(&typing, &[window()]), malformed);
         let ended = Err("the compositor ended with no answer".to_owned());
         assert_eq!(
             from_compositor(&ToCompositor::Windows, &[png(b"a")]),

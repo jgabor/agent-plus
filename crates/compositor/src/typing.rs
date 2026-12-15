@@ -4,15 +4,13 @@
 //! takes a keyboard layout's.
 
 use std::fmt::Write;
-use vmm::input::{KEY_ENTER, KEY_TAB};
+use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB};
 
 /// The keys that a keymap can give characters, by their evdev codes: those
 /// that type characters on a US keyboard, but for the space bar, and the key
 /// beside the left Shift that most others have too. An app can act on any
 /// other key by its code, as Chromium reloads a page on F5.
 const KEYS: [std::ops::RangeInclusive<u16>; 5] = [2..=13, 16..=27, 30..=41, 43..=53, 86..=86];
-/// The left Shift key.
-const KEY_LEFTSHIFT: u16 = 42;
 /// The most characters to type before the window must catch up. Each takes
 /// two events of 24 bytes, and a client's socket has room for that many. A
 /// client that the compositor can't write to is dropped.

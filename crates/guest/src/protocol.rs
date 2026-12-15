@@ -12,10 +12,11 @@
 //! computer-use tool on the same connection, with [`ToGuest::Png`] for each
 //! part of a screenshot, then [`ToGuest::Done`], with
 //! [`ToGuest::Unsettled`], with [`ToGuest::NoKey`], or with
-//! [`ToGuest::Refused`]. It answers a call on the same connection too: with a [`ToGuest::Agent`] for each agent the
-//! guest may call, then [`ToGuest::Done`], with a [`ToGuest::Text`] for each
-//! part of what the called agent wrote in its turn, then [`ToGuest::Turn`],
-//! with [`ToGuest::Done`] once a run stopped, or with [`ToGuest::Refused`].
+//! [`ToGuest::Refused`]. It answers a call on the same connection too: with
+//! a [`ToGuest::Agent`] for each agent the guest may call, then
+//! [`ToGuest::Done`], with a [`ToGuest::Text`] for each part of what the
+//! called agent wrote in its turn, then [`ToGuest::Turn`], with
+//! [`ToGuest::Done`] once a run stopped, or with [`ToGuest::Refused`].
 //!
 //! Inside the guest, the init asks the desktop's compositor for what only it
 //! knows with a [`ToCompositor`], on a connection of its own to the
@@ -25,8 +26,8 @@
 //! [`FromCompositor::Tree`] for each part of a window's UI tree, then
 //! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. A request
 //! that changes a window, acts on one of its elements, types text, or waits
-//! for a window to open, ends with [`FromCompositor::Done`] once the screen settles, or with
-//! [`FromCompositor::Unsettled`] at the time limit, after a
+//! for a window to open, ends with [`FromCompositor::Done`] once the screen
+//! settles, or with [`FromCompositor::Unsettled`] at the time limit, after a
 //! [`FromCompositor::Opened`] for the window that opened. Its frames are
 //! framed as the host's are.
 //!

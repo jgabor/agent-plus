@@ -1140,20 +1140,20 @@ A milestone never waits for its parent to be written. When that milestone, or
 the one after it, has no issue that names it in a `Milestone:` line, open or
 closed, the planner has a drafter write one, before it checks the worker slots.
 The drafter runs on `claude-fable-5-2` through `claudeAgent` as its primary,
-because every sub-issue builds on the parent. On Linux, the planner checks
-`to11y rate_limit_status` first (`--harness claude-code`, scope `fable`) and
-falls back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile
-`t3-4ffd12`, scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`,
-scope `gemini`) when a target is confirmed blocked (by the same rule as
-[Dispatch](#dispatch), including a stale reading with `local_activity_since:
-false`, `"blocked": true`, and a future `depleted_until` in
-`last_known.scopes`) or fails. A draft has `answer-needed` and no `auto:*`
-label, so nothing claims it or plans under it, and the roadmap lists it under
-what waits on the owner. Its decisions separate what it chose from what needs
-the owner's answer. Once the owner labels it and removes `answer-needed`, the
-planner files sub-issues under it. Until then, the planner says which
-milestone waits on the owner, and stops. No program closes a parent, because
-closing it is the owner's acceptance of the milestone.
+because every sub-issue builds on the parent. The planner checks `to11y
+rate_limit_status` first (`--harness claude-code`, scope `fable`) and falls
+back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile `t3-4ffd12`,
+scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`, scope `gemini`)
+when a target is confirmed blocked (by the same rule as [Dispatch](#dispatch),
+including a stale reading with `local_activity_since: false`, `"blocked":
+true`, and a future `depleted_until` in `last_known.scopes`) or fails. A draft
+has `answer-needed` and no `auto:*` label, so nothing claims it or plans under
+it, and the roadmap lists it under what waits on the owner. Its decisions
+separate what it chose from what needs the owner's answer. Once the owner
+labels it and removes `answer-needed`, the planner files sub-issues under it.
+Until then, the planner says which milestone waits on the owner, and stops. No
+program closes a parent, because closing it is the owner's acceptance of the
+milestone.
 
 The order of the milestones in `harness/journey.toml` is the order of the work.
 
@@ -1343,17 +1343,16 @@ provider in `harness/tasks/worker.md` (an Antigravity worker tries
 `claudeAgent`, then the other Antigravity provider with `claude-opus-5-5` and
 then `gemini-4-neon`, then its own Antigravity provider with `claude-opus-5-5`
 and then `gemini-4-neon`; a `claudeAgent` worker tries `antigravity_jg`, then
-`antigravity`, then `claudeAgent`). Before it asks a reviewer, a worker on
-Linux checks that target's harness, profile, and scope with `to11y
-rate_limit_status`, using the same confirmed-blocked rule as
-[Dispatch](#dispatch) (including a stale reading with `local_activity_since:
-false`, `"blocked": true`, and a future `depleted_until` in
-`last_known.scopes`), and skips it while it is confirmed blocked. On any
-other stale result it asks the reviewer anyway, and goes on to the next if
-that fails. The PR names a skipped reviewer, and one it couldn't check
-because a stale result didn't confirm a block, and nothing else from `to11y`,
-so no usage figure, plan, or reset time reaches GitHub. When a stale result
-didn't confirm a block, it never says the reviewer was blocked.
+`antigravity`, then `claudeAgent`). Before it asks a reviewer, a worker checks
+that target's harness, profile, and scope with `to11y rate_limit_status`, using
+the same confirmed-blocked rule as [Dispatch](#dispatch) (including a stale
+reading with `local_activity_since: false`, `"blocked": true`, and a future
+`depleted_until` in `last_known.scopes`), and skips it while it is confirmed
+blocked. On any other stale result it asks the reviewer anyway, and goes on to
+the next if that fails. The PR names a skipped reviewer, and one it couldn't
+check because a stale result didn't confirm a block, and nothing else from
+`to11y`, so no usage figure, plan, or reset time reaches GitHub. When a stale
+result didn't confirm a block, it never says the reviewer was blocked.
 
 ### Merge sequence
 

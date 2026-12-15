@@ -8015,6 +8015,13 @@ fn antigravity_plugin(dir: &Path, name: &str) {
     plugin_script(dir);
 }
 
+/// Writes an Antigravity plugin named `name` at `dir`, as
+/// [`antigravity_plugin`] does, with its manifest in `.gemini-plugin/`.
+fn gemini_plugin(dir: &Path, name: &str) {
+    antigravity_plugin(dir, name);
+    fs::rename(dir.join(".antigravity-plugin"), dir.join(".gemini-plugin")).unwrap();
+}
+
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json` gets the `version` that the plugin's manifest sets, when it is text.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.
@@ -8290,7 +8297,7 @@ fn an_antigravity_plugin_is_installed_as_it_is_under_antigravity() {
     assert!(found.contains_key(".mcp.json"), "{found:?}");
 }
 
-// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as a fallback | none |
+// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with `.gemini-plugin/plugin.json` and then a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as fallbacks | none |
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
 #[test]
 fn an_antigravity_plugin_is_one_plugin_and_never_a_marketplace() {
@@ -8305,7 +8312,8 @@ fn an_antigravity_plugin_is_one_plugin_and_never_a_marketplace() {
          \"name\": \"root\"}\n",
     )
     .unwrap();
-    for name in ["folder", "root"] {
+    gemini_plugin(&dir.join("gemini"), "gemini");
+    for name in ["folder", "root", "gemini"] {
         let line = format!("PLUGIN ./{name}");
         let agentfile = format!("AGENT antigravity:1.5.30\nOS minimal\n{line}\n");
         scratch.write_agentfile(&dir, &agentfile);
@@ -8322,14 +8330,15 @@ fn an_antigravity_plugin_is_one_plugin_and_never_a_marketplace() {
             scratch.write_agentfile(
                 &dir,
                 &format!(
-                    "AGENT {harness}\nOS minimal\nPLUGIN ./folder folder\nPLUGIN ./root root\n"
+                    "AGENT {harness}\nOS minimal\nPLUGIN ./folder folder\nPLUGIN ./root root\n\
+                     PLUGIN ./gemini gemini\n"
                 ),
             );
             let output = scratch.ap(&dir, &["build"]);
             assert_eq!(output.status.code(), Some(1), "{harness}");
             let message = stderr(&output);
             let lines: Vec<&str> = message.lines().collect();
-            assert_eq!(lines.len(), 2, "{harness}: {message}");
+            assert_eq!(lines.len(), 3, "{harness}: {message}");
             for (line, number) in lines.iter().zip(3..) {
                 let start = format!("Agentfile:{number}: ");
                 assert!(line.starts_with(&start), "{harness}: {message}");
@@ -8340,8 +8349,12 @@ fn an_antigravity_plugin_is_one_plugin_and_never_a_marketplace() {
     names_fail();
 
     // A `marketplace.json` beside Antigravity's manifest doesn't make one.
-    for name in ["folder", "root"] {
-        let folder = dir.join(name).join(".antigravity-plugin");
+    for (name, folder) in [
+        ("folder", ".antigravity-plugin"),
+        ("root", ".antigravity-plugin"),
+        ("gemini", ".gemini-plugin"),
+    ] {
+        let folder = dir.join(name).join(folder);
         fs::create_dir_all(&folder).unwrap();
         fs::write(
             folder.join("marketplace.json"),
@@ -8353,6 +8366,53 @@ fn an_antigravity_plugin_is_one_plugin_and_never_a_marketplace() {
         .unwrap();
     }
     names_fail();
+}
+
+// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with `.gemini-plugin/plugin.json` and then a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as fallbacks | none |
+#[test]
+fn a_plugin_with_a_gemini_manifest_keeps_its_components_under_antigravity() {
+    let scratch = Scratch::new("plugin-gemini-manifest");
+    let line = "PLUGIN ./tools";
+    let dir = scratch.project(
+        "notes",
+        &format!("AGENT antigravity:1.5.30\nOS minimal\n{line}\n"),
+    );
+    let tools = dir.join("tools");
+    gemini_plugin(&tools, "tools");
+    let hooks = "{\"lint\": {\"Stop\": [{\"type\": \"command\", \"command\": \"true\"}]}}\n";
+    fs::write(tools.join("hooks.json"), hooks).unwrap();
+    fs::create_dir_all(tools.join("rules")).unwrap();
+    fs::write(tools.join("rules/AGENTS.md"), "Be brief.\n").unwrap();
+    // With a plugin's manifest, the source isn't only a marketplace.
+    fs::create_dir_all(tools.join(".claude-plugin")).unwrap();
+    fs::write(
+        tools.join(".claude-plugin/marketplace.json"),
+        "{\"name\": \"mine\", \"owner\": {\"name\": \"Me\"}, \"plugins\": \
+         [{\"name\": \"tools\", \"source\": \"./\"}]}\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", line, &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/marketplace.json",
+            ".gemini-plugin/plugin.json",
+            "agents/review.md",
+            "hooks.json",
+            "mcp_config.json",
+            "rules/AGENTS.md",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    for path in [".gemini-plugin/plugin.json", "hooks.json", "mcp_config.json"] {
+        let written = fs::read_to_string(tools.join(path)).unwrap();
+        assert_eq!(file_text(&found, path), written);
+    }
 }
 
 // spec(PLUGIN under Antigravity): Under `AGENT antigravity`, a plugin's MCP server may share its name with one from another plugin or from `MCP`, because Antigravity shows it as `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.

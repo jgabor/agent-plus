@@ -52,6 +52,8 @@ pub const ROOT: &str = "plugin.json";
 pub const CODEX: &str = ".codex-plugin/plugin.json";
 /// Antigravity's manifest, which it reads before a root `plugin.json`.
 pub const ANTIGRAVITY: &str = ".antigravity-plugin/plugin.json";
+/// Antigravity's manifest too, which it reads between those two.
+pub const GEMINI: &str = ".gemini-plugin/plugin.json";
 
 /// The value of an Agent Plugins 1.0.0 `plugin.json`'s `$schema`.
 pub const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";

@@ -38,9 +38,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use std::{env, mem, ptr, slice};
 
-use av1::{Config, DEFAULT_BASE_Q_IDX, Encoder, SUPERBLOCK_SIZE, WebmWriter};
+use av1::{
+    Config, DEFAULT_BASE_Q_IDX, Encoder, MotionHint as Av1MotionHint, SETTLE_BASE_Q_IDX,
+    SUPERBLOCK_SIZE, WebmWriter,
+};
 use guest::protocol::MAX_KEYMAP;
-use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH};
+use vmm::gpu::{
+    DAMAGE, HEIGHT, MAX_MOTION_HINTS, MotionHint, Rect, SHARED_BYTES, SHARED_HINTS_BYTES, Settle,
+    Settling, WIDTH, read_shared_hints, validate_motion_hint,
+};
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
     KEYS, Kind, REL_HWHEEL, REL_WHEEL,
@@ -156,7 +162,11 @@ pub struct Sharing {
 impl Screen {
     /// A black screen, and what the VMM gets of it.
     pub fn new() -> io::Result<(Screen, Sharing)> {
-        let file = memory_file(c"ap-screen", libc::MFD_ALLOW_SEALING, SHARED_BYTES)?;
+        let file = memory_file(
+            c"ap-screen",
+            libc::MFD_ALLOW_SEALING,
+            SHARED_BYTES + SHARED_HINTS_BYTES,
+        )?;
         // A file that shrank would fault the window that reads past its end.
         let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
         // SAFETY: the call takes plain integers.
@@ -223,12 +233,19 @@ struct Changes {
 }
 
 /// What changed, as one rectangle that holds it, for a window, and as the
-/// superblocks it touched, for a recording.
+/// superblocks it touched plus any bounded motion hints, for a recording.
 #[derive(Default)]
 struct Waiting {
     rect: Option<Rect>,
     blocks: Blocks,
+    hints: Vec<MotionHint>,
     ended: bool,
+}
+
+enum NextChange {
+    Changed(Rect, Blocks, Vec<MotionHint>),
+    Timeout,
+    Ended,
 }
 
 impl Changes {
@@ -236,12 +253,18 @@ impl Changes {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds `rect`, which touched the superblocks `touched`, to what hasn't
-    /// been heard. False once nothing hears more.
-    fn add(&self, rect: Rect, touched: &Blocks) -> bool {
+    /// Adds `rect`, which touched the superblocks `touched` and carried
+    /// `new_hints`, to what hasn't been heard. False once nothing hears more.
+    fn add(&self, rect: Rect, touched: &Blocks, new_hints: &[MotionHint]) -> bool {
         let mut waiting = self.lock();
         if waiting.ended {
             return false;
+        }
+        if waiting.rect.is_none() {
+            waiting.hints.clear();
+            waiting.hints.extend_from_slice(new_hints);
+        } else {
+            waiting.hints = compose_hints(&waiting.hints, new_hints);
         }
         waiting.rect = Some(waiting.rect.map_or(rect, |waiting| waiting.union(rect)));
         for (word, touched) in waiting.blocks.iter_mut().zip(touched) {
@@ -257,13 +280,17 @@ impl Changes {
     }
 
     /// Waits for a change, and takes what changed since the last: the
-    /// rectangle that holds it, and the superblocks it touched. `None` once
-    /// nothing hears more.
-    fn next(&self) -> Option<(Rect, Blocks)> {
+    /// rectangle that holds it, the superblocks it touched, and any bounded
+    /// motion hints. `None` once nothing hears more.
+    fn next(&self) -> Option<(Rect, Blocks, Vec<MotionHint>)> {
         let mut waiting = self.lock();
         loop {
             if let Some(rect) = waiting.rect.take() {
-                return Some((rect, mem::take(&mut waiting.blocks)));
+                return Some((
+                    rect,
+                    mem::take(&mut waiting.blocks),
+                    mem::take(&mut waiting.hints),
+                ));
             }
             if waiting.ended {
                 return None;
@@ -275,15 +302,82 @@ impl Changes {
         }
     }
 
+    /// Waits until a change arrives, the stream ends, or `deadline` passes.
+    fn next_until(&self, deadline: Instant) -> NextChange {
+        let mut waiting = self.lock();
+        loop {
+            if let Some(rect) = waiting.rect.take() {
+                return NextChange::Changed(
+                    rect,
+                    mem::take(&mut waiting.blocks),
+                    mem::take(&mut waiting.hints),
+                );
+            }
+            if waiting.ended {
+                return NextChange::Ended;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return NextChange::Timeout;
+            };
+            let (guard, result) = self
+                .changed
+                .wait_timeout(waiting, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            waiting = guard;
+            if result.timed_out() && waiting.rect.is_none() && !waiting.ended {
+                return NextChange::Timeout;
+            }
+        }
+    }
+
     /// Tells the window on `stream` what changed, as it changes, until it
     /// hears no more.
     fn tell(&self, stream: &UnixStream) {
-        while let Some((rect, _)) = self.next() {
+        while let Some((rect, _, _)) = self.next() {
             if (&*stream).write_all(&damage_message(rect)).is_err() {
                 return self.end();
             }
         }
     }
+}
+
+/// Composes two consecutive flush hint sets when flushes coalesce before the
+/// recorder drains them: consecutive scrolls on the same rectangle or chained
+/// moves of the same window accumulate `(dx, dy)`; anything else drops hints.
+fn compose_hints(prev: &[MotionHint], next: &[MotionHint]) -> Vec<MotionHint> {
+    if prev.is_empty() || next.is_empty() {
+        return Vec::new();
+    }
+    let mut composed = Vec::new();
+    for &b in next {
+        if composed.len() >= MAX_MOTION_HINTS {
+            break;
+        }
+        let matching = prev.iter().find(|a| {
+            a.width == b.width
+                && a.height == b.height
+                && ((a.x == b.x && a.y == b.y)
+                    || (i64::from(b.x) - i64::from(b.dx) == i64::from(a.x)
+                        && i64::from(b.y) - i64::from(b.dy) == i64::from(a.y)))
+        });
+        let Some(&a) = matching else {
+            continue;
+        };
+        let (Some(dx), Some(dy)) = (a.dx.checked_add(b.dx), a.dy.checked_add(b.dy)) else {
+            continue;
+        };
+        if let Some(valid) = validate_motion_hint(MotionHint {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height,
+            dx,
+            dy,
+        }) {
+            composed.push(valid);
+        }
+    }
+    composed
 }
 
 /// The superblocks that `rect`, which lies on the screen, touches.
@@ -305,12 +399,15 @@ impl Screens {
     /// or until it refuses a change, and tells `refused` why.
     pub fn new(screen: Screen, refused: impl FnOnce(String) + Send + 'static) -> io::Result<Self> {
         let Screen { file, damage } = screen;
+        let hints_map = (file.metadata()?.len() >= (SHARED_BYTES + SHARED_HINTS_BYTES) as u64)
+            .then(|| Pixels::map(&file, SHARED_BYTES + SHARED_HINTS_BYTES, libc::PROT_READ))
+            .transpose()?;
         let windows = Arc::new(Mutex::new(Some(Vec::new())));
         let told = Arc::clone(&windows);
         thread::Builder::new()
             .name("ap-screens".to_owned())
             .spawn(move || {
-                let bad = pass_on(&damage, &told);
+                let bad = pass_on(&damage, hints_map.as_ref(), &told);
                 let windows = told.lock().unwrap_or_else(PoisonError::into_inner).take();
                 for window in windows.into_iter().flatten() {
                     window.end();
@@ -425,6 +522,8 @@ fn record(
         .encode_keyframe_xrgb(pixels.bytes())
         .map_err(cant(path))?;
     let mut at = 0;
+    let mut unsettled = blocks(Rect::SCREEN);
+    let mut settling = Some(Settling::after(started));
     loop {
         if video.bytes_written() + frame.len() as u64 + RECORDING_SLACK > most {
             tell(&format!(
@@ -435,16 +534,78 @@ fn record(
             break;
         }
         video.write_frame(&frame, at).map_err(cant(path))?;
-        let Some((_, blocks)) = changes.next() else {
+
+        let next = loop {
+            if let Some(wait) = settling {
+                match wait.at(Instant::now()) {
+                    Settle::Settled => {
+                        let dirty = mem::take(&mut unsettled);
+                        settling = None;
+                        if let Some(crisp) = encoder
+                            .encode_settle_xrgb(pixels.bytes(), &dirty, SETTLE_BASE_Q_IDX)
+                            .map_err(cant(path))?
+                        {
+                            break Some((crisp, started.elapsed().as_millis() as u64));
+                        }
+                    }
+                    Settle::Unsettled => {
+                        settling = None;
+                    }
+                    Settle::Until(deadline) => match changes.next_until(deadline) {
+                        NextChange::Changed(_, dirty, hints) => {
+                            let now = Instant::now();
+                            let av1_hints = to_av1_hints(&hints);
+                            let encoded = encoder
+                                .encode_inter_xrgb_with_hints(pixels.bytes(), &dirty, &av1_hints)
+                                .map_err(cant(path))?;
+                            for (dst, src) in unsettled.iter_mut().zip(&dirty) {
+                                *dst |= *src;
+                            }
+                            settling = Some(Settling::after(now));
+                            break Some((encoded, now.duration_since(started).as_millis() as u64));
+                        }
+                        NextChange::Timeout => {}
+                        NextChange::Ended => break None,
+                    },
+                }
+            } else {
+                let Some((_, dirty, hints)) = changes.next() else {
+                    break None;
+                };
+                let now = Instant::now();
+                let av1_hints = to_av1_hints(&hints);
+                let encoded = encoder
+                    .encode_inter_xrgb_with_hints(pixels.bytes(), &dirty, &av1_hints)
+                    .map_err(cant(path))?;
+                for (dst, src) in unsettled.iter_mut().zip(&dirty) {
+                    *dst |= *src;
+                }
+                settling = Some(Settling::after(now));
+                break Some((encoded, now.duration_since(started).as_millis() as u64));
+            }
+        };
+        let Some((next_frame, next_at)) = next else {
             break;
         };
-        at = started.elapsed().as_millis() as u64;
-        frame = encoder
-            .encode_inter_xrgb(pixels.bytes(), &blocks)
-            .map_err(cant(path))?;
+        frame = next_frame;
+        at = next_at;
     }
     video.finish().map_err(cant(path))?;
     Ok(())
+}
+
+fn to_av1_hints(hints: &[MotionHint]) -> Vec<Av1MotionHint> {
+    hints
+        .iter()
+        .map(|h| Av1MotionHint {
+            x: h.x,
+            y: h.y,
+            width: h.width,
+            height: h.height,
+            dx: h.dx,
+            dy: h.dy,
+        })
+        .collect()
 }
 
 /// Why the recording to `path` stops, for `error`.
@@ -470,9 +631,14 @@ fn damage_message(rect: Rect) -> [u8; DAMAGE] {
 /// Reads the stream of what changed on the screen, and adds each change to
 /// what each window hasn't heard. Returns once the stream ends, with why a
 /// change was refused, if one was.
-fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> Option<String> {
+fn pass_on(
+    damage: &UnixStream,
+    hints_map: Option<&Pixels>,
+    windows: &Mutex<Option<Vec<Arc<Changes>>>>,
+) -> Option<String> {
     let mut reader = Damage::default();
     let mut read = vec![0; DAMAGE_READ];
+    let mut last_seq = 0u32;
     loop {
         let len = match (&*damage).read(&mut read) {
             Ok(0) => return None,
@@ -483,9 +649,12 @@ fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> O
         match reader.read(&read[..len]) {
             Ok(Some(rect)) => {
                 let touched = blocks(rect);
+                let hints = hints_map
+                    .and_then(|map| read_shared_hints(&map.bytes()[SHARED_BYTES..], &mut last_seq))
+                    .unwrap_or_default();
                 let mut windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(windows) = &mut *windows {
-                    windows.retain(|window| window.add(rect, &touched));
+                    windows.retain(|window| window.add(rect, &touched, &hints));
                 }
             }
             Ok(None) => {}
@@ -1856,10 +2025,196 @@ mod tests {
     #[test]
     fn a_screen_starts_black_and_can_t_shrink_or_grow() {
         let (screen, sharing) = Screen::new().unwrap();
-        assert_eq!(sharing.file.metadata().unwrap().len(), SHARED_BYTES as u64);
-        assert!(sharing.file.set_len(SHARED_BYTES as u64 - 1).is_err());
-        assert!(sharing.file.set_len(SHARED_BYTES as u64 + 1).is_err());
+        let total = (SHARED_BYTES + SHARED_HINTS_BYTES) as u64;
+        assert_eq!(sharing.file.metadata().unwrap().len(), total);
+        assert!(sharing.file.set_len(total - 1).is_err());
+        assert!(sharing.file.set_len(total + 1).is_err());
         let pixels = Pixels::map(&screen.file, SHARED_BYTES, libc::PROT_READ).unwrap();
         assert!(pixels.bytes().iter().all(|byte| *byte == 0));
+    }
+
+    /// Decodes every frame of `path` as raw RGB24 using `ffmpeg`.
+    fn all_frames_rgb(path: &Path) -> Vec<Vec<u8>> {
+        let decoded = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+            .args(["-pix_fmt", "rgb24", "-"])
+            .output()
+            .expect("ffmpeg, which decodes the recording");
+        let stderr = String::from_utf8_lossy(&decoded.stderr);
+        assert!(decoded.status.success() && stderr.is_empty(), "{stderr}");
+        let frame_bytes = (WIDTH * HEIGHT * 3) as usize;
+        assert_eq!(decoded.stdout.len() % frame_bytes, 0);
+        decoded
+            .stdout
+            .chunks_exact(frame_bytes)
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+
+    #[test]
+    fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
+        let path = scratch("settle-quality").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens.record(path.clone(), |_| {}).unwrap();
+
+        // Draw anti-aliased text-like detail in `(128..384, 128..320)`.
+        let mut xrgb = vec![0x20u8; SHARED_BYTES];
+        for y in 128..320u32 {
+            for x in 128..384u32 {
+                let gx = x % 11;
+                let gy = y % 15;
+                let shade = match (gx, gy) {
+                    (2 | 8, 2..=12) | (3..=7, 2 | 7) => 240u8,
+                    (1 | 3 | 7 | 9, 2..=12) => ((x * 19 + y * 29) % 180 + 40) as u8,
+                    _ => (24 + ((x + y) % 16)) as u8,
+                };
+                let off = ((y * WIDTH + x) * 4) as usize;
+                xrgb[off] = shade.saturating_add(((y * 5) % 13) as u8);
+                xrgb[off + 1] = shade.saturating_sub(((x * 3) % 17) as u8);
+                xrgb[off + 2] = shade;
+                xrgb[off + 3] = 0;
+            }
+        }
+        sharing.file.write_all_at(&xrgb, 0).unwrap();
+        (&sharing.damage)
+            .write_all(&damage_message(Rect::SCREEN))
+            .unwrap();
+
+        // Frame 0 (initial at DEFAULT_BASE_Q_IDX) + Frame 1 (crisp settle frame at ~250 ms).
+        recorded(&path, 2);
+        // Stay idle well past another quiet period to verify zero frames emit once settled.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "verifies no extra frames emit while settled"
+        )]
+        thread::sleep(std::time::Duration::from_millis(450));
+        drop(sharing);
+        recording.wait();
+
+        let meta = frames(&path);
+        assert_eq!(meta.len(), 2, "expected initial + 1 settle frame: {meta:?}");
+        assert_eq!(meta[0], (0, true));
+        assert!(!meta[1].1);
+        assert!(meta[1].0 >= 240, "settle frame too early: {meta:?}");
+
+        let decoded = all_frames_rgb(&path);
+        assert_eq!(decoded.len(), 2);
+        let region_sad = |rgb: &[u8]| -> u64 {
+            let mut sad = 0u64;
+            for y in 128..320usize {
+                for x in 128..384usize {
+                    let src_off = (y * WIDTH as usize + x) * 4;
+                    let dst_off = (y * WIDTH as usize + x) * 3;
+                    sad += u64::from(rgb[dst_off].abs_diff(xrgb[src_off + 2]));
+                    sad += u64::from(rgb[dst_off + 1].abs_diff(xrgb[src_off + 1]));
+                    sad += u64::from(rgb[dst_off + 2].abs_diff(xrgb[src_off]));
+                }
+            }
+            sad
+        };
+        let sad_initial = region_sad(&decoded[0]);
+        let sad_settled = region_sad(&decoded[1]);
+        assert!(
+            sad_settled * 2 < sad_initial,
+            "settle frame must sharpen text (initial SAD={sad_initial}, settled SAD={sad_settled})"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints() {
+        let run_scroll = |name: &str, with_hints: bool, corrupt_last: bool| -> (u64, Vec<u8>) {
+            let path = scratch(name).join("screen.webm");
+            let (screen, sharing) = Screen::new().unwrap();
+            let screens = Screens::new(screen, |_| {}).unwrap();
+            let recording = screens.record(path.clone(), |_| {}).unwrap();
+
+            // Paint high-contrast terminal-like text in `(128..1152, 128..640)`.
+            let mut fb = vec![0x18u8; SHARED_BYTES];
+            for y in 128..640usize {
+                for x in 128..1152usize {
+                    let ink = ((x * 7 + y * 13) % 19 < 5) && ((y % 11) < 6);
+                    let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
+                    let off = (y * WIDTH as usize + x) * 4;
+                    fb[off..off + 4].copy_from_slice(&color.to_le_bytes());
+                }
+            }
+            sharing.file.write_all_at(&fb, 0).unwrap();
+            (&sharing.damage)
+                .write_all(&damage_message(Rect::SCREEN))
+                .unwrap();
+            recorded(&path, 1);
+
+            let region = rect(128, 128, 1024, 512);
+            let mut seq = 2u32;
+            for step in 1usize..=5 {
+                let dy: i32 = -16;
+                let mut next = fb.clone();
+                for y in 128..640usize {
+                    for x in 128..1152usize {
+                        let sy = y as i32 - dy;
+                        let dst = (y * WIDTH as usize + x) * 4;
+                        if (128..640).contains(&sy) {
+                            let src = (sy as usize * WIDTH as usize + x) * 4;
+                            next[dst..dst + 4].copy_from_slice(&fb[src..src + 4]);
+                        } else {
+                            let ink = ((x + step * 5) % 9 < 4) && (y % 7 < 4);
+                            let color: u32 = if ink { 0x00d0_e0f0 } else { 0x0018_1c24 };
+                            next[dst..dst + 4].copy_from_slice(&color.to_le_bytes());
+                        }
+                    }
+                }
+                fb = next;
+                sharing.file.write_all_at(&fb, 0).unwrap();
+                if with_hints {
+                    let page = if corrupt_last && step == 5 {
+                        // Inject malformed count and out-of-bounds hint words directly.
+                        let mut junk = [0xFFu8; SHARED_HINTS_BYTES];
+                        junk[..4].copy_from_slice(&seq.to_le_bytes());
+                        junk
+                    } else {
+                        vmm::gpu::shared_hints_page(
+                            seq,
+                            &[MotionHint {
+                                x: region.x,
+                                y: region.y,
+                                width: region.width,
+                                height: region.height,
+                                dx: 0,
+                                dy,
+                            }],
+                        )
+                    };
+                    sharing
+                        .file
+                        .write_all_at(&page, SHARED_BYTES as u64)
+                        .unwrap();
+                    seq += 2;
+                }
+                (&sharing.damage)
+                    .write_all(&damage_message(region))
+                    .unwrap();
+                recorded(&path, step + 1);
+            }
+            drop(sharing);
+            recording.wait();
+            let size = std::fs::metadata(&path).unwrap().len();
+            let last = last_frame(&path);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            (size, last)
+        };
+
+        let (base_bytes, _) = run_scroll("scroll-no-hints", false, false);
+        let (hint_bytes, last_hint) = run_scroll("scroll-with-hints", true, false);
+        let (_, last_corrupt) = run_scroll("scroll-corrupt-hints", true, true);
+        assert!(
+            hint_bytes * 2 < base_bytes,
+            "motion hints must reduce WebM recording size by >2x (hint={hint_bytes} B vs base={base_bytes} B)"
+        );
+        assert_eq!(last_hint.len(), (WIDTH * HEIGHT * 3) as usize);
+        assert_eq!(last_corrupt.len(), (WIDTH * HEIGHT * 3) as usize);
     }
 }

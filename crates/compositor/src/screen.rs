@@ -13,6 +13,9 @@ pub const SIZE: (i32, i32) = (1280, 800);
 /// The most rectangles one flush takes: the kernel's
 /// `DRM_MODE_FB_DIRTY_MAX_CLIPS`.
 pub const MAX_CLIPS: usize = 256;
+/// Width (in 32-bit pixels) of the 1-row off-scanout dumb buffer used to
+/// forward optional motion hints (`100 * 4 = 400` bytes).
+const HINT_BUFFER_WIDTH: u32 = 100;
 
 const CONNECTED: u32 = 1;
 const MODE_TYPE_PREFERRED: u32 = 1 << 3;
@@ -36,6 +39,15 @@ impl Rect {
     };
 }
 
+/// A tiny off-scanout dumb buffer mapped for forwarding optional hint bytes
+/// over `DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST`.
+struct HintBuffer {
+    handle: u32,
+    pixels: *mut u8,
+    len: usize,
+    width: u32,
+}
+
 /// A dumb buffer that the display shows, mapped into this process.
 pub struct Screen {
     card: File,
@@ -43,6 +55,7 @@ pub struct Screen {
     pixels: *mut u8,
     len: usize,
     stride: i32,
+    hints: Option<HintBuffer>,
 }
 
 impl Screen {
@@ -146,12 +159,14 @@ impl Screen {
         if pixels == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
+        let hints = open_hint_buffer(&card);
         let mut screen = Self {
             card,
             framebuffer: framebuffer.id,
             pixels: pixels.cast(),
             len,
             stride,
+            hints,
         };
         let mut set = Crtc {
             connectors: ptr::from_ref(&connector) as u64,
@@ -180,6 +195,40 @@ impl Screen {
         self.stride
     }
 
+    /// Best-effort transfers optional hint bytes to the host GPU before the
+    /// next [`Self::flush`]. Errors are ignored because hints are advisory.
+    pub fn send_hint_bytes(&mut self, bytes: &[u8]) {
+        let Some(hints) = &self.hints else {
+            return;
+        };
+        let copy_len = bytes.len().min(hints.len);
+        if copy_len == 0 {
+            return;
+        }
+        // SAFETY: `hints.pixels` is mapped for `hints.len` readable and
+        // writable bytes for as long as `self` lives, and `&mut self` grants
+        // exclusive access.
+        let dst = unsafe { slice::from_raw_parts_mut(hints.pixels, hints.len) };
+        dst[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        let mut transfer = VirtgpuTransferToHost {
+            bo_handle: hints.handle,
+            box_: VirtgpuBox {
+                x: 0,
+                y: 0,
+                z: 0,
+                w: hints.width,
+                h: 1,
+                d: 1,
+            },
+            level: 0,
+            offset: 0,
+            stride: 0,
+            layer_stride: 0,
+        };
+        // `DRM_COMMAND_BASE (0x40) + DRM_VIRTGPU_TRANSFER_TO_HOST (0x07)`.
+        let _ = request(&self.card, 0x47, "transfer hint buffer", &mut transfer);
+    }
+
     /// Shows what was drawn inside `rects`, and nothing else, or the whole
     /// screen if there are more than [`MAX_CLIPS`] of them.
     pub fn flush(&self, rects: &[Rect]) -> io::Result<()> {
@@ -199,10 +248,57 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        if let Some(hints) = self.hints.take() {
+            // SAFETY: `hints.pixels` is the mapping `open_hint_buffer` made,
+            // `hints.len` bytes long, and nothing borrows it once `self` goes.
+            unsafe { libc::munmap(hints.pixels.cast(), hints.len) };
+        }
         // SAFETY: `pixels` is the mapping `open` made, `len` bytes long, and
         // nothing borrows it once `self` goes.
         unsafe { libc::munmap(self.pixels.cast(), self.len) };
     }
+}
+
+/// Best-effort creates and maps a 1-row off-scanout dumb buffer for motion
+/// hint transfers. Returns `None` if any ioctl fails.
+fn open_hint_buffer(card: &File) -> Option<HintBuffer> {
+    let mut dumb = CreateDumb {
+        width: HINT_BUFFER_WIDTH,
+        height: 1,
+        bpp: 32,
+        ..CreateDumb::default()
+    };
+    request(card, 0xb2, "create hint dumb", &mut dumb).ok()?;
+    let mut map = MapDumb {
+        handle: dumb.handle,
+        ..MapDumb::default()
+    };
+    request(card, 0xb3, "map hint dumb", &mut map).ok()?;
+    let len = usize::try_from(dumb.size).ok()?;
+    if len < (HINT_BUFFER_WIDTH as usize) * 4 {
+        return None;
+    }
+    let offset = libc::off_t::try_from(map.offset).ok()?;
+    // SAFETY: a new shared mapping of the hint buffer, which replaces nothing.
+    let pixels = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            card.as_raw_fd(),
+            offset,
+        )
+    };
+    if pixels == libc::MAP_FAILED {
+        return None;
+    }
+    Some(HintBuffer {
+        handle: dumb.handle,
+        pixels: pixels.cast(),
+        len,
+        width: HINT_BUFFER_WIDTH,
+    })
 }
 
 /// The parts of the screen that `rects` cover, as one flush takes them.
@@ -375,6 +471,30 @@ struct ClipRect {
     y1: u16,
     x2: u16,
     y2: u16,
+}
+
+/// `struct drm_virtgpu_3d_box`
+#[repr(C)]
+#[derive(Default)]
+struct VirtgpuBox {
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+}
+
+/// `struct drm_virtgpu_3d_transfer_to_host`
+#[repr(C)]
+#[derive(Default)]
+struct VirtgpuTransferToHost {
+    bo_handle: u32,
+    box_: VirtgpuBox,
+    level: u32,
+    offset: u32,
+    stride: u32,
+    layer_stride: u32,
 }
 
 #[cfg(test)]

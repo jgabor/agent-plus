@@ -150,7 +150,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, slice};
-use vmm::gpu::{Settle, Settling};
+use vmm::gpu::{
+    MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
+    validate_motion_hint,
+};
 
 /// Where XWayland is in the guest.
 const XWAYLAND_PROGRAM: &str = "/usr/bin/Xwayland";
@@ -1556,8 +1559,10 @@ impl State {
     /// [`State::damage`] holds, and what [`moved`] finds.
     fn draw(&mut self) {
         let places = self.on_screen();
-        self.damage.extend(moved(&self.places, &places));
-        self.places = places;
+        let moved_damage: Vec<Rect> = moved(&self.places, &places).collect();
+        let mut hints = window_move_hints(&self.places, &places);
+        self.damage.extend(moved_damage);
+        let prev_places = mem::replace(&mut self.places, places);
         if self.damage.is_empty() {
             return;
         }
@@ -1567,6 +1572,16 @@ impl State {
         }
         if let Some(screen) = &mut self.screen {
             let stride = screen.stride();
+            if hints.len() < MAX_MOTION_HINTS {
+                collect_scroll_hints(
+                    screen.pixels(),
+                    stride,
+                    &prev_places,
+                    &self.places,
+                    &damage,
+                    &mut hints,
+                );
+            }
             let mut canvas = Canvas {
                 pixels: screen.pixels(),
                 width: SIZE.0,
@@ -1578,6 +1593,11 @@ impl State {
                 for (surface, place) in &self.places {
                     draw_surface(&mut canvas, surface, place.loc, *clip);
                 }
+            }
+            if !hints.is_empty() {
+                let mut buf = [0u8; MOTION_HINT_BUFFER_BYTES];
+                encode_motion_hints(&hints, &mut buf);
+                screen.send_hint_bytes(&buf);
             }
             if let Err(error) = screen.flush(&damage) {
                 eprintln!("compositor: can't flush the screen: {error}");
@@ -1904,6 +1924,361 @@ fn moved<'a, S: PartialEq>(
     (went.chain(came).map(|(_, place)| *place))
         .chain(swapped)
         .map(rect)
+}
+
+/// Bounded window-move motion hints for surfaces that kept their size and
+/// moved to a different position between `before` and `after`.
+fn window_move_hints<S: PartialEq>(
+    before: &[(S, Rectangle<i32, Logical>)],
+    after: &[(S, Rectangle<i32, Logical>)],
+) -> Vec<MotionHint> {
+    let mut hints = Vec::new();
+    for (surface, new_rect) in after {
+        if hints.len() >= MAX_MOTION_HINTS {
+            break;
+        }
+        let Some((_, old_rect)) = before.iter().find(|(s, _)| s == surface) else {
+            continue;
+        };
+        if old_rect.size != new_rect.size || old_rect.loc == new_rect.loc {
+            continue;
+        }
+        let dx = new_rect.loc.x.saturating_sub(old_rect.loc.x);
+        let dy = new_rect.loc.y.saturating_sub(old_rect.loc.y);
+        let x0 = new_rect.loc.x.clamp(0, SIZE.0);
+        let y0 = new_rect.loc.y.clamp(0, SIZE.1);
+        let x1 = new_rect.loc.x.saturating_add(new_rect.size.w).clamp(x0, SIZE.0);
+        let y1 = new_rect.loc.y.saturating_add(new_rect.size.h).clamp(y0, SIZE.1);
+        if x1 - x0 < 16 || y1 - y0 < 16 {
+            continue;
+        }
+        if let Some(hint) = validate_motion_hint(MotionHint {
+            x: x0 as u32,
+            y: y0 as u32,
+            width: (x1 - x0) as u32,
+            height: (y1 - y0) as u32,
+            dx,
+            dy,
+        }) {
+            hints.push(hint);
+        }
+    }
+    hints
+}
+
+/// Minimum width/height in pixels of a damaged stationary surface region to
+/// probe for vertical or horizontal scrolling.
+const MIN_SCROLL_SPAN: i32 = 64;
+/// Maximum scroll displacement (in pixels) probed per frame.
+const MAX_SCROLL_SHIFT: i32 = 256;
+
+/// Probes damaged stationary surfaces against the previous screen framebuffer
+/// `prev_screen` to emit bounded scroll hints before the new frame is blitted.
+fn collect_scroll_hints(
+    prev_screen: &[u8],
+    screen_stride: i32,
+    before: &[(WlSurface, Rectangle<i32, Logical>)],
+    after: &[(WlSurface, Rectangle<i32, Logical>)],
+    damage: &[Rect],
+    hints: &mut Vec<MotionHint>,
+) {
+    let screen_rect = Rectangle::new((0, 0).into(), SIZE.into());
+    for (surface, place) in after {
+        if hints.len() >= MAX_MOTION_HINTS {
+            break;
+        }
+        // Only stationary surfaces (moved surfaces already got window-move hints).
+        if !before.iter().any(|(s, old)| s == surface && old == place) {
+            continue;
+        }
+        let Some(visible) = place.intersection(screen_rect) else {
+            continue;
+        };
+        let mut damaged: Option<Rectangle<i32, Logical>> = None;
+        for d in damage {
+            let dr = Rectangle::new((d.x, d.y).into(), (d.width, d.height).into());
+            if let Some(hit) = visible.intersection(dr) {
+                damaged = Some(match damaged {
+                    Some(cur) => cur.merge(hit),
+                    None => hit,
+                });
+            }
+        }
+        let Some(area) = damaged else {
+            continue;
+        };
+        if area.size.w < MIN_SCROLL_SPAN || area.size.h < MIN_SCROLL_SPAN {
+            continue;
+        }
+        let found = with_renderer_surface_state(surface, |state| {
+            let buffer = state.buffer()?;
+            shm::with_buffer_contents(buffer, |pool, len, data| {
+                if !matches!(
+                    data.format,
+                    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888
+                ) || data.width <= 0
+                    || data.height <= 0
+                    || data.stride < data.width.saturating_mul(4)
+                {
+                    return None;
+                }
+                // SAFETY: Smithay maps the pool for `len` bytes while this callback runs.
+                let pool = unsafe { slice::from_raw_parts(pool, len) };
+                let pixels = usize::try_from(data.offset)
+                    .ok()
+                    .and_then(|offset| pool.get(offset..))?;
+                let new_img = Image {
+                    pixels,
+                    width: data.width,
+                    height: data.height,
+                    stride: data.stride,
+                    format: Format::Xrgb8888,
+                };
+                detect_scroll_hint(
+                    prev_screen,
+                    screen_stride,
+                    &new_img,
+                    (place.loc.x, place.loc.y),
+                    rect(area),
+                )
+            })
+            .ok()
+            .flatten()
+        })
+        .flatten();
+        if let Some(hint) = found {
+            hints.push(hint);
+        }
+    }
+}
+
+/// Fast O(1) probe detecting an integer vertical or horizontal scroll shift
+/// between `prev_screen` (`SIZE` xrgb8888) and a stationary surface's new buffer
+/// `new_img` placed at `origin`, inside on-screen `area`.
+fn detect_scroll_hint(
+    prev_screen: &[u8],
+    screen_stride: i32,
+    new_img: &Image<'_>,
+    origin: (i32, i32),
+    area: Rect,
+) -> Option<MotionHint> {
+    if screen_stride < SIZE.0 * 4 || area.width < MIN_SCROLL_SPAN || area.height < MIN_SCROLL_SPAN {
+        return None;
+    }
+    let rx = area.x.clamp(0, SIZE.0);
+    let ry = area.y.clamp(0, SIZE.1);
+    let rw = area.x.saturating_add(area.width).clamp(rx, SIZE.0) - rx;
+    let rh = area.y.saturating_add(area.height).clamp(ry, SIZE.1) - ry;
+    if rw < MIN_SCROLL_SPAN || rh < MIN_SCROLL_SPAN {
+        return None;
+    }
+    let s_stride = screen_stride as usize;
+    let n_stride = usize::try_from(new_img.stride).ok()?;
+
+    let prev_px = |sx: i32, sy: i32| -> Option<u32> {
+        if sx < 0 || sy < 0 || sx >= SIZE.0 || sy >= SIZE.1 {
+            return None;
+        }
+        let off = sy as usize * s_stride + sx as usize * 4;
+        let bytes: [u8; 4] = prev_screen.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes) & 0x00ff_ffff)
+    };
+    let new_px = |sx: i32, sy: i32| -> Option<u32> {
+        let bx = sx - origin.0;
+        let by = sy - origin.1;
+        if bx < 0 || by < 0 || bx >= new_img.width || by >= new_img.height {
+            return None;
+        }
+        let off = by as usize * n_stride + bx as usize * 4;
+        let bytes: [u8; 4] = new_img.pixels.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes) & 0x00ff_ffff)
+    };
+
+    const PROBES: usize = 16;
+
+    // 1. Probe vertical scroll: pick a non-uniform interior row.
+    let xs: [i32; PROBES] = std::array::from_fn(|i| {
+        rx + rw / 8 + ((rw * 3 / 4) * i as i32) / (PROBES as i32 - 1)
+    });
+    let mid_y = ry + rh / 2;
+    let mut probe_y = None;
+    let mut probe_row = [0u32; PROBES];
+    let mut anchor_idx = 0usize;
+    for step in 0..8i32 {
+        let cand_y = if step % 2 == 0 {
+            mid_y + (step / 2) * 8
+        } else {
+            mid_y - ((step + 1) / 2) * 8
+        };
+        if cand_y < ry + 8 || cand_y >= ry + rh - 8 {
+            continue;
+        }
+        let mut ok = true;
+        for (i, &x) in xs.iter().enumerate() {
+            match new_px(x, cand_y) {
+                Some(p) => probe_row[i] = p,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        // Skip flat solid rows (background) and pick an anchor pixel differing from pixel 0.
+        if let Some(idx) = probe_row.iter().position(|&p| p != probe_row[0]) {
+            probe_y = Some(cand_y);
+            anchor_idx = idx;
+            break;
+        }
+    }
+
+    if let Some(py) = probe_y {
+        let max_dy = (rh / 2).min(MAX_SCROLL_SHIFT);
+        let anchor_x = xs[anchor_idx];
+        let anchor_val = probe_row[anchor_idx];
+        for mag in 1..=max_dy {
+            for dy in [-mag, mag] {
+                let ref_y = py - dy;
+                if ref_y < ry || ref_y >= ry + rh {
+                    continue;
+                }
+                if prev_px(anchor_x, ref_y) != Some(anchor_val) {
+                    continue;
+                }
+                let mut matched = 0usize;
+                for (i, &x) in xs.iter().enumerate() {
+                    if prev_px(x, ref_y) == Some(probe_row[i]) {
+                        matched += 1;
+                    }
+                }
+                if matched < 14 {
+                    continue;
+                }
+                // Verify on two additional interior rows spaced away from `py`.
+                let mut checks = 0usize;
+                let mut hits = 0usize;
+                for delta in [-24i32, 24] {
+                    let cy = py + delta;
+                    let rcy = cy - dy;
+                    if cy < ry || cy >= ry + rh || rcy < ry || rcy >= ry + rh {
+                        continue;
+                    }
+                    for &x in xs.iter().step_by(2) {
+                        if let (Some(np), Some(pp)) = (new_px(x, cy), prev_px(x, rcy)) {
+                            checks += 1;
+                            if np == pp {
+                                hits += 1;
+                            }
+                        }
+                    }
+                }
+                if checks >= 8 && hits * 4 >= checks * 3 {
+                    return validate_motion_hint(MotionHint {
+                        x: rx as u32,
+                        y: ry as u32,
+                        width: rw as u32,
+                        height: rh as u32,
+                        dx: 0,
+                        dy,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Probe horizontal scroll if vertical found no shift.
+    let ys: [i32; PROBES] = std::array::from_fn(|i| {
+        ry + rh / 8 + ((rh * 3 / 4) * i as i32) / (PROBES as i32 - 1)
+    });
+    let mid_x = rx + rw / 2;
+    let mut probe_x = None;
+    let mut probe_col = [0u32; PROBES];
+    let mut anchor_idx = 0usize;
+    for step in 0..8i32 {
+        let cand_x = if step % 2 == 0 {
+            mid_x + (step / 2) * 8
+        } else {
+            mid_x - ((step + 1) / 2) * 8
+        };
+        if cand_x < rx + 8 || cand_x >= rx + rw - 8 {
+            continue;
+        }
+        let mut ok = true;
+        for (i, &y) in ys.iter().enumerate() {
+            match new_px(cand_x, y) {
+                Some(p) => probe_col[i] = p,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        if let Some(idx) = probe_col.iter().position(|&p| p != probe_col[0]) {
+            probe_x = Some(cand_x);
+            anchor_idx = idx;
+            break;
+        }
+    }
+
+    if let Some(px) = probe_x {
+        let max_dx = (rw / 2).min(MAX_SCROLL_SHIFT);
+        let anchor_y = ys[anchor_idx];
+        let anchor_val = probe_col[anchor_idx];
+        for mag in 1..=max_dx {
+            for dx in [-mag, mag] {
+                let ref_x = px - dx;
+                if ref_x < rx || ref_x >= rx + rw {
+                    continue;
+                }
+                if prev_px(ref_x, anchor_y) != Some(anchor_val) {
+                    continue;
+                }
+                let mut matched = 0usize;
+                for (i, &y) in ys.iter().enumerate() {
+                    if prev_px(ref_x, y) == Some(probe_col[i]) {
+                        matched += 1;
+                    }
+                }
+                if matched < 14 {
+                    continue;
+                }
+                let mut checks = 0usize;
+                let mut hits = 0usize;
+                for delta in [-24i32, 24] {
+                    let cx = px + delta;
+                    let rcx = cx - dx;
+                    if cx < rx || cx >= rx + rw || rcx < rx || rcx >= rx + rw {
+                        continue;
+                    }
+                    for &y in ys.iter().step_by(2) {
+                        if let (Some(np), Some(pp)) = (new_px(cx, y), prev_px(rcx, y)) {
+                            checks += 1;
+                            if np == pp {
+                                hits += 1;
+                            }
+                        }
+                    }
+                }
+                if checks >= 8 && hits * 4 >= checks * 3 {
+                    return validate_motion_hint(MotionHint {
+                        x: rx as u32,
+                        y: ry as u32,
+                        width: rw as u32,
+                        height: rh as u32,
+                        dx,
+                        dy: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    None
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top
@@ -2570,5 +2945,135 @@ mod tests {
         let mut spare = None;
         accept_each(&listener, &mut spare, |_| Ok(()));
         assert!(spare.is_some());
+    }
+
+    #[test]
+    fn window_move_hints_track_translations_and_ignore_resizes_or_stationary_windows() {
+        let before = [
+            ('a', place(100, 120, 300, 200)),
+            ('b', place(50, 50, 200, 100)),
+            ('c', place(400, 300, 150, 150)),
+        ];
+        let after = [
+            // Moved by (+44, -20)
+            ('a', place(144, 100, 300, 200)),
+            // Stationary
+            ('b', place(50, 50, 200, 100)),
+            // Resized (ignored)
+            ('c', place(400, 300, 180, 150)),
+        ];
+        assert_eq!(
+            window_move_hints(&before, &after),
+            vec![MotionHint {
+                x: 144,
+                y: 100,
+                width: 300,
+                height: 200,
+                dx: 44,
+                dy: -20,
+            }]
+        );
+    }
+
+    #[test]
+    fn scroll_probe_detects_vertical_and_horizontal_shifts_and_ignores_flat_frames() {
+        let stride = SIZE.0 * 4;
+        let mut prev = vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize];
+        // Draw textured text-like pattern inside `(100..500, 100..400)`.
+        for y in 100..400i32 {
+            for x in 100..500i32 {
+                let ink = ((x * 7 + y * 13) % 19 < 5) && ((y % 11) < 6);
+                let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
+                let off = (y * SIZE.0 + x) as usize * 4;
+                prev[off..off + 4].copy_from_slice(&color.to_le_bytes());
+            }
+        }
+
+        // Scroll up by 19 pixels (`dy = -19`).
+        let (win_w, win_h) = (400i32, 300i32);
+        let mut scrolled_v = vec![0u8; (win_w * win_h * 4) as usize];
+        for y in 0..win_h {
+            for x in 0..win_w {
+                let sy = y + 19;
+                let dst = (y * win_w + x) as usize * 4;
+                if sy < win_h {
+                    let src = ((100 + sy) * SIZE.0 + (100 + x)) as usize * 4;
+                    scrolled_v[dst..dst + 4].copy_from_slice(&prev[src..src + 4]);
+                } else {
+                    scrolled_v[dst..dst + 4].copy_from_slice(&0x0018_1c24_u32.to_le_bytes());
+                }
+            }
+        }
+        let img_v = Image {
+            pixels: &scrolled_v,
+            width: win_w,
+            height: win_h,
+            stride: win_w * 4,
+            format: Format::Xrgb8888,
+        };
+        let area = Rect {
+            x: 100,
+            y: 100,
+            width: win_w,
+            height: win_h,
+        };
+        assert_eq!(
+            detect_scroll_hint(&prev, stride, &img_v, (100, 100), area),
+            Some(MotionHint {
+                x: 100,
+                y: 100,
+                width: 400,
+                height: 300,
+                dx: 0,
+                dy: -19,
+            })
+        );
+
+        // Scroll right by 23 pixels (`dx = +23`).
+        let mut scrolled_h = vec![0u8; (win_w * win_h * 4) as usize];
+        for y in 0..win_h {
+            for x in 0..win_w {
+                let sx = x - 23;
+                let dst = (y * win_w + x) as usize * 4;
+                if sx >= 0 {
+                    let src = ((100 + y) * SIZE.0 + (100 + sx)) as usize * 4;
+                    scrolled_h[dst..dst + 4].copy_from_slice(&prev[src..src + 4]);
+                } else {
+                    scrolled_h[dst..dst + 4].copy_from_slice(&0x0018_1c24_u32.to_le_bytes());
+                }
+            }
+        }
+        let img_h = Image {
+            pixels: &scrolled_h,
+            width: win_w,
+            height: win_h,
+            stride: win_w * 4,
+            format: Format::Xrgb8888,
+        };
+        assert_eq!(
+            detect_scroll_hint(&prev, stride, &img_h, (100, 100), area),
+            Some(MotionHint {
+                x: 100,
+                y: 100,
+                width: 400,
+                height: 300,
+                dx: 23,
+                dy: 0,
+            })
+        );
+
+        // Uniform solid surface produces no scroll hint.
+        let flat = vec![0x40u8; (win_w * win_h * 4) as usize];
+        let img_flat = Image {
+            pixels: &flat,
+            width: win_w,
+            height: win_h,
+            stride: win_w * 4,
+            format: Format::Xrgb8888,
+        };
+        assert_eq!(
+            detect_scroll_hint(&prev, stride, &img_flat, (100, 100), area),
+            None
+        );
     }
 }

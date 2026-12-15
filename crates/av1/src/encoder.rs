@@ -29,12 +29,9 @@ pub const SUPERBLOCK_SIZE: usize = 64;
 /// Default quantization parameter (`base_q_idx`, 0 = lossless, 255 = coarsest).
 pub const DEFAULT_BASE_Q_IDX: u8 = 48;
 /// Crisp quantization parameter used for settle-quality inter frames.
-pub const SETTLE_BASE_Q_IDX: u8 = 12;
+pub const SETTLE_BASE_Q_IDX: u8 = 8;
 /// Maximum number of motion hints considered per inter frame.
 const MAX_HINTS: usize = 16;
-/// Maximum per-sample reconstruction error considered already crisp on settle
-/// when `settle_q_idx > 0`.
-const SETTLE_CRISP_TOLERANCE: u8 = 2;
 /// Number of `u64` words in a 64x64 superblock dirty bitmask for 1280x800 (`20 * 13 = 260` SBs).
 pub const DEFAULT_DIRTY_MASK_WORDS: usize = dirty_mask_words(DEFAULT_WIDTH, DEFAULT_HEIGHT);
 
@@ -910,7 +907,7 @@ impl Encoder {
         let tol = if settle_q_idx == 0 {
             0
         } else {
-            SETTLE_CRISP_TOLERANCE
+            (settle_q_idx / 2).clamp(2, 6)
         };
         let sb_cols = self.superblock_cols();
         let sb_rows = self.superblock_rows();

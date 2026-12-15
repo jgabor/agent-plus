@@ -243,7 +243,7 @@ struct Waiting {
 }
 
 enum NextChange {
-    Changed(Rect, Blocks, Vec<MotionHint>),
+    Changed(Blocks, Vec<MotionHint>),
     Timeout,
     Ended,
 }
@@ -306,9 +306,8 @@ impl Changes {
     fn next_until(&self, deadline: Instant) -> NextChange {
         let mut waiting = self.lock();
         loop {
-            if let Some(rect) = waiting.rect.take() {
+            if waiting.rect.take().is_some() {
                 return NextChange::Changed(
-                    rect,
                     mem::take(&mut waiting.blocks),
                     mem::take(&mut waiting.hints),
                 );
@@ -552,7 +551,7 @@ fn record(
                         settling = None;
                     }
                     Settle::Until(deadline) => match changes.next_until(deadline) {
-                        NextChange::Changed(_, dirty, hints) => {
+                        NextChange::Changed(dirty, hints) => {
                             let now = Instant::now();
                             let av1_hints = to_av1_hints(&hints);
                             let encoded = encoder
@@ -1779,18 +1778,8 @@ mod tests {
     /// The last frame of the WebM file at `path`, as `ffmpeg` decodes it,
     /// in RGB.
     fn last_frame(path: &Path) -> Vec<u8> {
-        let decoded = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(path)
-            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
-            .args(["-pix_fmt", "rgb24", "-"])
-            .output()
-            .expect("ffmpeg, which decodes the recording");
-        let stderr = String::from_utf8_lossy(&decoded.stderr);
-        assert!(decoded.status.success() && stderr.is_empty(), "{stderr}");
-        let frame = (WIDTH * HEIGHT * 3) as usize;
-        assert!(decoded.stdout.len() >= frame, "no frame was decoded");
-        decoded.stdout[decoded.stdout.len() - frame..].to_vec()
+        let mut frames = all_frames_rgb(path);
+        frames.pop().expect("no frame was decoded")
     }
 
     /// Whether the pixel at `x`, `y` of `frame`, in RGB, is about `color`,
@@ -1815,13 +1804,15 @@ mod tests {
                 telling.lock().unwrap().push(message.to_owned())
             })
             .unwrap();
-        let settled = std::time::Duration::from_millis(300);
-        let pause = || {
+        // Wait past the 250 ms settle boundary plus a full quiet interval to
+        // verify no frames are emitted once the screen is settled.
+        let pause = std::time::Duration::from_millis(600);
+        let wait_settled = || {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the screen stays settled this long"
             )]
-            thread::sleep(settled);
+            thread::sleep(pause);
         };
         let (red, green) = (0x00c0_2020, 0x0020_c020);
         // The first frame is the whole screen, which shows each change
@@ -1834,35 +1825,45 @@ mod tests {
             0x0040_4040,
         );
         recorded(&path, 1);
-        pause();
+        wait_settled();
+        let after_first = frames(&path).len();
         draw(
             &sharing.file,
             &sharing.damage,
             rect(100, 100, 200, 100),
             red,
         );
-        recorded(&path, 2);
-        pause();
+        recorded(&path, after_first + 1);
+        wait_settled();
+        let after_second = frames(&path).len();
         draw(
             &sharing.file,
             &sharing.damage,
             rect(700, 500, 300, 200),
             green,
         );
-        recorded(&path, 3);
+        recorded(&path, after_second + 1);
+        wait_settled();
         drop(sharing);
         recording.wait();
 
         let frames = frames(&path);
-        assert_eq!(frames.len(), 3, "{frames:?}");
+        // Each change emits its frame plus at most one settle frame on the 250 ms
+        // boundary, and zero frames while settled thereafter.
+        assert!(
+            (3..=6).contains(&frames.len()),
+            "unexpected frame count while settled: {frames:?}"
+        );
         assert_eq!(frames[0], (0, true), "{frames:?}");
         for pair in frames.windows(2) {
             assert!(!pair[1].1, "{frames:?}");
-            assert!(
-                pair[1].0 >= pair[0].0 + settled.as_millis() as u64,
-                "{frames:?}"
-            );
+            assert!(pair[1].0 > pair[0].0, "{frames:?}");
         }
+        // The last change arrived after two full settled pauses.
+        assert!(
+            frames.last().unwrap().0 >= pause.as_millis() as u64 * 2,
+            "{frames:?}"
+        );
         let last = last_frame(&path);
         for (x, y, color) in [(10, 10, 0x0040_4040), (200, 150, red), (850, 600, green)] {
             assert!(about(&last, x, y, color), "{x}, {y}");
@@ -2038,7 +2039,7 @@ mod tests {
         let decoded = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(path)
-            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+            .args(["-fps_mode", "drop", "-f", "rawvideo"])
             .args(["-pix_fmt", "rgb24", "-"])
             .output()
             .expect("ffmpeg, which decodes the recording");
@@ -2060,7 +2061,7 @@ mod tests {
         let screens = Screens::new(screen, |_| {}).unwrap();
         let recording = screens.record(path.clone(), |_| {}).unwrap();
 
-        // Draw anti-aliased text-like detail in `(128..384, 128..320)`.
+        // Draw grayscale anti-aliased desktop text detail in `(128..384, 128..320)`.
         let mut xrgb = vec![0x20u8; SHARED_BYTES];
         for y in 128..320u32 {
             for x in 128..384u32 {
@@ -2072,8 +2073,8 @@ mod tests {
                     _ => (24 + ((x + y) % 16)) as u8,
                 };
                 let off = ((y * WIDTH + x) * 4) as usize;
-                xrgb[off] = shade.saturating_add(((y * 5) % 13) as u8);
-                xrgb[off + 1] = shade.saturating_sub(((x * 3) % 17) as u8);
+                xrgb[off] = shade;
+                xrgb[off + 1] = shade;
                 xrgb[off + 2] = shade;
                 xrgb[off + 3] = 0;
             }

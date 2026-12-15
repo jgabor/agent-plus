@@ -5,7 +5,7 @@
 //! every line comes from the journey file, the journey's results, the README,
 //! SPEC.md and the checks that prove it, the history of `main`, or GitHub.
 
-use crate::forge::{Gh, OpenPr, RoadmapIssue};
+use crate::forge::{ClosedIssue, Gh, OpenPr, RoadmapIssue};
 use crate::journey::{self, Milestone, Outcome};
 use crate::readme::{self, Line, README_FILE};
 use crate::score::{self, Score, Sentence};
@@ -33,7 +33,13 @@ pub fn run(details: bool) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     // GitHub comes first, so that a run that can't reach it stops early.
     let gh = Gh::new(&root);
-    let (issues, prs) = (gh.roadmap_issues("all")?, gh.open_prs()?);
+    let milestones = journey::milestones(&root)?;
+    let issues = gh.roadmap_issues()?;
+    // Only the details name parents and PRs.
+    let (closed, prs) = match details {
+        true => (closed_parents(&gh, &milestones, &issues)?, gh.open_prs()?),
+        false => (Vec::new(), Vec::new()),
+    };
     let mut hold = match details {
         true => lock::testing(&root)?,
         false => lock::shared(&root)?,
@@ -45,13 +51,13 @@ pub fn run(details: bool) -> Result<Verdict, Problem> {
         false => None,
     };
     drop(hold);
-    let milestones = journey::milestones(&root)?;
     let commands = commands(&root)?;
     let text = match &score {
         Some(score) => {
             let proof = (commands.as_slice(), score);
             let files = rust_files(&root)?;
             let now = work::now_seconds()?;
+            let issues = (issues.as_slice(), closed.as_slice());
             self::details(&milestones, &outcomes, &proof, &issues, &prs, &files, now)
         }
         None => {
@@ -66,6 +72,9 @@ pub fn run(details: bool) -> Result<Verdict, Problem> {
 
 /// The commands in SPEC.md, and which of its promises are proven.
 type Proof<'a> = (&'a [Command], &'a Score);
+
+/// The open issues, and the closed ones that could be a milestone's parent.
+type Issues<'a> = (&'a [RoadmapIssue], &'a [ClosedIssue]);
 
 /// The commands in SPEC.md, and the README's line for each.
 type Words<'a> = (&'a [Command], Vec<Line>);
@@ -89,7 +98,7 @@ fn lines(root: &Path) -> Vec<Line> {
 /// issue, there is nowhere to write.
 pub fn write(root: &Path, outcomes: &[Outcome], score: &Score) -> Result<(), Problem> {
     let gh = Gh::new(root);
-    let issues = gh.roadmap_issues("all")?;
+    let issues = gh.roadmap_issues()?;
     let Some(issue) = titled(&issues, ISSUE_TITLE) else {
         return Ok(());
     };
@@ -97,11 +106,12 @@ pub fn write(root: &Path, outcomes: &[Outcome], score: &Score) -> Result<(), Pro
     let commands = commands(root)?;
     let proof = (commands.as_slice(), score);
     let files = rust_files(root)?;
+    let closed = closed_parents(&gh, &milestones, &issues)?;
     let text = details(
         &milestones,
         outcomes,
         &proof,
-        &issues,
+        &(&issues, &closed),
         &gh.open_prs()?,
         &files,
         work::now_seconds()?,
@@ -128,10 +138,9 @@ fn put(gh: &Gh, issue: &RoadmapIssue, text: &str) -> Result<(), Problem> {
 }
 
 fn titled<'a>(issues: &'a [RoadmapIssue], title: &str) -> Option<&'a RoadmapIssue> {
-    let titled = |issue: &&RoadmapIssue| issue.open && issue.title == title;
     issues
         .iter()
-        .filter(titled)
+        .filter(|issue| issue.title == title)
         .min_by_key(|issue| issue.number)
 }
 
@@ -224,7 +233,7 @@ fn gaps(all: &[RoadmapIssue]) -> Vec<String> {
     let roadmap = titled(all, ISSUE_TITLE).map(|issue| issue.number);
     let mut gaps: Vec<&RoadmapIssue> = all
         .iter()
-        .filter(|issue| issue.open && roadmap.is_some() && issue.parent == roadmap)
+        .filter(|issue| roadmap.is_some() && issue.parent == roadmap)
         .collect();
     gaps.sort_by_key(|issue| issue.number);
     gaps.iter()
@@ -238,7 +247,7 @@ fn details(
     milestones: &[Milestone],
     outcomes: &[Outcome],
     (commands, score): &Proof,
-    all: &[RoadmapIssue],
+    (all, closed): &Issues,
     prs: &[OpenPr],
     files: &[RustFile],
     now: i64,
@@ -255,7 +264,7 @@ fn details(
             "\n### {}. {}\n\nParent: {}\n\n",
             index + 1,
             shown(&milestone.name),
-            parent(&issues, &milestone.name, done)
+            parent(&issues, closed, &milestone.name, done)
         ));
         if milestone.commands.is_empty() {
             text.push_str("Commands: none.\n");
@@ -294,7 +303,7 @@ fn details(
     };
     let waiting: Vec<&RoadmapIssue> = issues
         .iter()
-        .filter(|issue| issue.open && !covered(issue))
+        .filter(|issue| !covered(issue))
         .copied()
         .collect();
     text.push_str("\n## Waiting on the owner\n");
@@ -420,7 +429,6 @@ fn busy(files: &[RustFile], issues: &[&RoadmapIssue]) -> String {
     }
     let touches: Vec<Vec<String>> = issues
         .iter()
-        .filter(|issue| issue.open)
         .map(|issue| work::touches(&issue.body))
         .collect();
     text.push_str(
@@ -452,7 +460,7 @@ fn step_line(id: i64, name: &str, state: &str) -> String {
 /// The body of the details that the nightly job wrote last, or nothing when
 /// there are none.
 pub fn last_details(root: &Path) -> Result<String, Problem> {
-    let issues = Gh::new(root).roadmap_issues("open")?;
+    let issues = Gh::new(root).roadmap_issues()?;
     Ok(titled(&issues, DETAILS_TITLE).map_or_else(String::new, |issue| issue.body.clone()))
 }
 
@@ -521,31 +529,59 @@ fn section(text: &mut String, heading: &str, lines: Vec<String>) {
     }
 }
 
-/// The issue that delivers this milestone, which is the one whose body names
-/// it on a line of its own, and how far its sub-issues are. An open issue
-/// comes before a closed one, and then the lowest number does.
-fn parent(issues: &[&RoadmapIssue], milestone: &str, done: bool) -> String {
-    let named = format!("Milestone: {milestone}.");
-    let names_it = |issue: &&&RoadmapIssue| issue.body.lines().any(|line| line.trim() == named);
-    let found = issues
+/// The line that names this milestone in its parent's body.
+fn milestone_line(milestone: &str) -> String {
+    format!("Milestone: {milestone}.")
+}
+
+/// Whether an issue with this body delivers this milestone, because it names
+/// it on a line of its own.
+fn delivers(body: &str, milestone: &str) -> bool {
+    let named = milestone_line(milestone);
+    body.lines().any(|line| line.trim() == named)
+}
+
+/// The closed issues that could deliver a milestone that no open issue does.
+fn closed_parents(
+    gh: &Gh,
+    milestones: &[Milestone],
+    open: &[RoadmapIssue],
+) -> Result<Vec<ClosedIssue>, Problem> {
+    let lines: Vec<String> = milestones
         .iter()
-        .filter(names_it)
-        .min_by_key(|issue| (!issue.open, issue.number));
-    let Some(found) = found else {
+        .filter(|milestone| {
+            !open
+                .iter()
+                .any(|issue| delivers(&issue.body, &milestone.name))
+        })
+        .map(|milestone| milestone_line(&milestone.name))
+        .collect();
+    gh.closed_issues_with(&lines)
+}
+
+/// The issue that delivers this milestone, and how far its sub-issues are. An
+/// open issue comes before a closed one, and then the lowest number does.
+fn parent(issues: &[&RoadmapIssue], closed: &[ClosedIssue], milestone: &str, done: bool) -> String {
+    let open = issues
+        .iter()
+        .filter(|issue| delivers(&issue.body, milestone))
+        .map(|issue| (issue.number, "open", &issue.sub_issues));
+    let closed = closed
+        .iter()
+        .filter(|issue| delivers(&issue.body, milestone))
+        .map(|issue| (issue.number, "closed", &issue.sub_issues));
+    let lowest = |(number, ..): &(u64, _, _)| *number;
+    let Some((number, state, subs)) = open.min_by_key(lowest).or(closed.min_by_key(lowest)) else {
         return "none.".to_string();
     };
-    let under = |issue: &&&RoadmapIssue| issue.parent == Some(found.number);
-    let total = issues.iter().filter(under).count();
-    let closed = issues.iter().filter(under).filter(|sub| !sub.open).count();
-    let state = if found.open { "open" } else { "closed" };
-    let ready = if found.open && done {
+    let ready = if state == "open" && done {
         " Every step passes, so it is ready to close."
     } else {
         ""
     };
     format!(
-        "#{}, {state}, with {closed} of {total} sub-issues closed.{ready}",
-        found.number
+        "#{number}, {state}, with {} of {} sub-issues closed.{ready}",
+        subs.closed, subs.total
     )
 }
 
@@ -554,7 +590,7 @@ fn parent(issues: &[&RoadmapIssue], milestone: &str, done: bool) -> String {
 fn actions(issues: &[&RoadmapIssue], now: i64) -> Vec<String> {
     let mut actions: Vec<&&RoadmapIssue> = issues
         .iter()
-        .filter(|issue| issue.open && issue.labels.iter().any(|label| label == ACTION_NEEDED))
+        .filter(|issue| issue.labels.iter().any(|label| label == ACTION_NEEDED))
         .collect();
     actions.sort_by_key(|issue| (issue.created, issue.number));
     actions

@@ -111,6 +111,7 @@ case "$1 $2" in
   "issue list")
     case "$*" in
       *"--state all"*) cat "$(dirname "$0")/all-issues.json" 2>/dev/null || echo '[]' ;;
+      *createdAt*) cat "$(dirname "$0")/open-issues.json" 2>/dev/null || echo '[]' ;;
       *) cat "$(dirname "$0")/issues.json" ;;
     esac ;;
   "pr list") echo '[]' ;;
@@ -124,6 +125,8 @@ case "$1 $2" in
     printf '%s' "$6" > "$(dirname "$0")/created-body"
     echo "https://github.com/o/r/issues/77" ;;
   "api repos/"*) echo '{"statuses":[]}' ;;
+  "api -X")
+    case "$4" in search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;; esac ;;
   "issue pin") ;;
   "issue comment")
     n="$(cat "$(dirname "$0")/comments" 2>/dev/null || echo 0)"
@@ -131,7 +134,6 @@ case "$1 $2" in
     cat > "$(dirname "$0")/comment-$((n + 1))"
     if [ -e "$(dirname "$0")/no-comments" ]; then echo "comments are off" >&2; exit 1; fi
     echo "https://github.com/o/r/issues/$3#issuecomment-5" ;;
-  "api -X") ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 "#;
@@ -516,17 +518,26 @@ impl Repo {
     /// The roadmap issue, and the open issue with its details if they have a
     /// body.
     fn set_roadmap_issues(&self, state: &str, body: &str, details: Option<&str>) {
-        let issue = |number: u64, state: &str, title: &str, body: &str| {
-            format!(
-                "{{\"number\":{number},\"state\":\"{state}\",\"title\":\"{title}\",\"body\":{body:?},\"labels\":[],\"url\":\"https://github.com/o/r/issues/{number}\",\"parent\":null,\"createdAt\":\"2026-01-01T00:00:00Z\"}}"
-            )
+        let mut issues = vec![(158, state, "Roadmap", body)];
+        issues.extend(details.map(|body| (159, "OPEN", "Roadmap details", body)));
+        self.set_listed(&issues);
+    }
+
+    /// Every issue on GitHub, as the roadmap lists them: each one's number,
+    /// state, title, and body.
+    fn set_listed(&self, issues: &[(u64, &str, &str, &str)]) {
+        let write = |name: &str, listed: &dyn Fn(&str) -> bool| {
+            let rows: Vec<String> = issues
+                .iter()
+                .filter(|(_, state, _, _)| listed(state))
+                .map(|(number, state, title, body)| format!(
+                    "{{\"number\":{number},\"state\":\"{state}\",\"title\":\"{title}\",\"body\":{body:?},\"labels\":[],\"url\":\"https://github.com/o/r/issues/{number}\",\"parent\":null,\"createdAt\":\"2026-01-01T00:00:00Z\",\"subIssuesSummary\":{{\"total\":0,\"completed\":0}}}}"
+                ))
+                .collect();
+            fs::write(self.bin.join(name), format!("[{}]", rows.join(","))).unwrap();
         };
-        let mut issues = vec![issue(158, state, "Roadmap", body)];
-        if let Some(body) = details {
-            issues.push(issue(159, "OPEN", "Roadmap details", body));
-        }
-        let json = format!("[{}]", issues.join(","));
-        fs::write(self.bin.join("all-issues.json"), json).unwrap();
+        write("all-issues.json", &|_| true);
+        write("open-issues.json", &|state| state == "OPEN");
     }
 
     fn edits(&self) -> Vec<String> {
@@ -1047,6 +1058,36 @@ fn nightly_writes_the_roadmap_and_its_details_to_their_issues() {
         "{details}"
     );
     assert_eq!(stdout(&repo.xtask(&["roadmap", "--details"])), details);
+}
+
+/// The night finds a milestone's closed parent without listing closed issues.
+#[cfg(target_os = "linux")]
+#[test]
+fn nightly_writes_the_roadmap_past_2000_issues() {
+    let repo = Repo::new("roadmap-thousands");
+    let mut issues = vec![
+        (158, "OPEN", "Roadmap", "typed by hand"),
+        (159, "OPEN", "Roadmap details", "written last night"),
+        (160, "CLOSED", "Deliver m", "Milestone: m."),
+    ];
+    issues.extend((200..2_300).map(|number| (number, "CLOSED", "t", "")));
+    repo.set_listed(&issues);
+    let found = "{\"total_count\":1,\"incomplete_results\":false,\"items\":[{\"number\":160,\"state\":\"closed\",\"body\":\"Milestone: m.\",\"sub_issues_summary\":{\"total\":3,\"completed\":2}}]}";
+    fs::write(repo.bin.join("search.json"), found).unwrap();
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        repo.edits(),
+        [
+            "issue edit 159 --body-file -",
+            "issue edit 158 --body-file -"
+        ]
+    );
+    let details = fs::read_to_string(repo.bin.join("edited-159")).unwrap();
+    assert!(
+        details.contains("Parent: #160, closed, with 2 of 3 sub-issues closed.\n"),
+        "{details}"
+    );
 }
 
 /// The first night after the roadmap issue is opened, its details have no

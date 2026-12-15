@@ -25,7 +25,7 @@ fi
 case "$1 $2" in
   "issue list")
     case "$*" in
-      *"--state all"*) echo '[]' ;;
+      *createdAt*) echo '[]' ;;
       *) cat "$d/issues.json" ;;
     esac ;;
   "issue view") cat "$d/issue.json" ;;

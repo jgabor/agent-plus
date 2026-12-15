@@ -10,8 +10,8 @@ use agentfile::Harness;
 use extensions::marketplace;
 use extensions::mcp::{self, MAX_FILE};
 use extensions::plugin::{
-    self, ANTIGRAVITY, ANTIGRAVITY_SCHEMA, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, LeftOut,
-    Origin, Part, Plugin, Problem, ROOT,
+    self, ANTIGRAVITY, ANTIGRAVITY_SCHEMA, Body, CLAUDE_CODE, CODEX, Error, Format, GEMINI, Kind,
+    LeftOut, Origin, Part, Plugin, Problem, ROOT,
 };
 use extensions::skill::{self, MAX_FRONT_MATTER};
 
@@ -360,10 +360,11 @@ fn a_plugin_with_several_manifests_is_read_from_the_targets_first() {
 
 // spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
-// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as a fallback | none |
+// spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with `.gemini-plugin/plugin.json` and then a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as fallbacks | none |
 #[test]
 fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
     assert_eq!(ANTIGRAVITY, ".antigravity-plugin/plugin.json");
+    assert_eq!(GEMINI, ".gemini-plugin/plugin.json");
     assert_eq!(ROOT, "plugin.json");
     assert_eq!(
         ANTIGRAVITY_SCHEMA,
@@ -429,6 +430,35 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
         );
     }
 
+    // `.gemini-plugin/plugin.json` is its manifest too, read between them.
+    let gemini = named("from-gemini");
+    let gemini_only = Source::new(&[(GEMINI, &gemini)]);
+    let gemini_and_root = Source::new(&[(GEMINI, &gemini), (ROOT, &antigravity_root)]);
+    for source in [&gemini_only, &gemini_and_root] {
+        for target in ALL {
+            assert_eq!(
+                read(source, target),
+                ("from-gemini".into(), Format::Antigravity)
+            );
+        }
+    }
+    let gemini_last = Source::new(&[(GEMINI, &gemini), (ANTIGRAVITY, &named("from-antigravity"))]);
+    for target in ALL {
+        assert_eq!(read(&gemini_last, target).0, "from-antigravity");
+    }
+    // Only Antigravity reads it before another format's manifest.
+    for (file, text, name) in [
+        (CLAUDE_CODE, named("from-claude"), "from-claude"),
+        (ROOT, root("from-root"), "from-root"),
+        (CODEX, named("from-codex"), "from-codex"),
+    ] {
+        let source = Source::new(&[(GEMINI, &gemini), (file, &text)]);
+        assert_eq!(read(&source, Harness::Antigravity).0, "from-gemini");
+        for target in BOTH {
+            assert_eq!(read(&source, target).0, name);
+        }
+    }
+
     // Antigravity has no marketplace manifest, so a source with only its
     // manifests holds no marketplace's file, and is one plugin. A format
     // added to `marketplace::Format` must be matched here.
@@ -436,7 +466,7 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
         let file = match format {
             marketplace::Format::ClaudeCode | marketplace::Format::Codex => format.file(),
         };
-        for source in [&only, &root_only, &both] {
+        for source in [&only, &root_only, &both, &gemini_only, &gemini_and_root] {
             assert!(!source.0.contains_key(file), "{file}");
         }
     }

@@ -23,11 +23,11 @@
 //!   `plugin.json`, though its docs show them there. That follows
 //!   `codex-rs/core-plugins/src/loader.rs` in openai/codex, at commit
 //!   9a8b299471fb645d2c2b6d6191d465bdfe4642e3.
-//! - Antigravity's `.antigravity-plugin/plugin.json`, or its root
-//!   `plugin.json`, and its `skills/`, `agents/`, `hooks.json`,
-//!   `mcp_config.json`, and `rules/`, as the `plugin` and hooks guides that
-//!   Antigravity 1.5.30 carries describe them, and as its `agy plugin
-//!   validate` and `agy plugin list` read them.
+//! - Antigravity's `.antigravity-plugin/plugin.json`, its
+//!   `.gemini-plugin/plugin.json`, or its root `plugin.json`, and its
+//!   `skills/`, `agents/`, `hooks.json`, `mcp_config.json`, and `rules/`, as
+//!   the `plugin` and hooks guides that Antigravity 1.5.30 carries describe
+//!   them, and as its `agy plugin validate` and `agy plugin list` read them.
 //!
 //! Every byte comes from a stranger. Each JSON file may have no more than
 //! [`mcp::MAX_FILE`] bytes, a subagent's front matter no more than
@@ -50,8 +50,10 @@ pub const CLAUDE_CODE: &str = ".claude-plugin/plugin.json";
 pub const ROOT: &str = "plugin.json";
 /// Codex's compatibility manifest.
 pub const CODEX: &str = ".codex-plugin/plugin.json";
-/// Antigravity's manifest, which it reads before a root `plugin.json`.
+/// Antigravity's manifest, which it reads before its other two.
 pub const ANTIGRAVITY: &str = ".antigravity-plugin/plugin.json";
+/// Antigravity's manifest too, which it reads before a root `plugin.json`.
+pub const GEMINI: &str = ".gemini-plugin/plugin.json";
 
 /// The value of an Agent Plugins 1.0.0 `plugin.json`'s `$schema`.
 pub const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -115,8 +117,8 @@ pub enum Format {
     AgentPlugins,
     /// `.codex-plugin/plugin.json`, with no root `plugin.json`.
     Codex,
-    /// `.antigravity-plugin/plugin.json`, or a root `plugin.json` with
-    /// Antigravity's `$schema`.
+    /// `.antigravity-plugin/plugin.json`, `.gemini-plugin/plugin.json`, or a
+    /// root `plugin.json` with Antigravity's `$schema`.
     Antigravity,
 }
 
@@ -314,9 +316,9 @@ pub enum Problem {
 /// then from Agent Plugins', then from the others in the order Claude Code,
 /// Agent Plugins, Codex, Antigravity. A root `plugin.json` is Agent Plugins'
 /// only when its `$schema` is 1.0.0's, and Antigravity's only when its
-/// `$schema` is Antigravity's. Antigravity reads its own manifest before a
-/// root `plugin.json`. A source with no manifest is read from Claude Code's
-/// default locations, and is named after `directory`.
+/// `$schema` is Antigravity's. Antigravity reads [`ANTIGRAVITY`], then
+/// [`GEMINI`], before a root `plugin.json`. A source with no manifest is read
+/// from Claude Code's default locations, and is named after `directory`.
 ///
 /// `open` opens a file. No more than [`mcp::MAX_FILE`]` + 1` bytes of a JSON
 /// file are read, and no more than [`skill::MAX_FRONT_MATTER`]` + 1` of a
@@ -344,10 +346,9 @@ pub fn read<'a, R: io::Read>(
         _ => None,
     };
     let agent_plugins = root_schema == Some(SCHEMA);
-    let antigravity = match source.files.contains(ANTIGRAVITY) {
-        true => Some(ANTIGRAVITY),
-        false => (root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT),
-    };
+    let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
+        .find(|file| source.files.contains(file))
+        .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
     use Format::{AgentPlugins, Antigravity, ClaudeCode, Codex};
     let order = match target {
         Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],

@@ -169,7 +169,9 @@ Drafter targets, in order:
    parent's goal and its milestone, and leave out any gap that an open
    sub-issue already covers. If none are left, say so and stop. The
    milestone's failing steps come first, in journey order, then the budgets
-   and promises that the parent's goal names.
+   and promises that the parent's goal names. Never file or adopt an
+   issue for a missed `spec_general`, which `gaps` still lists, because only
+   the owner's raise of its target answers it.
 10. For each gap you chose, up to the limit in step 11, look for an open issue
     that already covers it, among those with no parent and no label that says
     who acts next:

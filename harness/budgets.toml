@@ -1,5 +1,5 @@
-# Targets and bands for the budgets in HARNESS.md. A budget with no band is
-# recorded and can't fail. Times are milliseconds.
+# Targets and bands for the budgets in HARNESS.md. A budget with no target
+# and no band is recorded and can't fail. Times are milliseconds.
 
 [[budget]]
 key = "boot_ms"
@@ -61,6 +61,7 @@ name = "Promises in SPEC.md"
 [[budget]]
 key = "spec_general"
 name = "Promises in SPEC.md outside its `Harnesses` section"
+target = 2000.0
 
 [[budget]]
 key = "spec_unproven"

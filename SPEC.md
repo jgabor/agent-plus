@@ -1373,16 +1373,9 @@ speaks ACP itself. For OpenCode, it is `opencode acp`, which speaks ACP
 itself, and starts a private OpenCode server for the session.
 
 Each harness reports the agent's text, a tool call's start, and its result.
-What else each reports differs:
 
-| What a turn reports | `claude` | `codex` | `antigravity` | `opencode` |
-|---|---|---|---|---|
-| The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
-| A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
-| A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
-| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit`, `write`, and `patch` |
-| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
-| The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 - The adapter turns on no harness's plan tool.
 - Each entry of a plan has the `priority` `medium`, because no harness gives
@@ -1409,9 +1402,6 @@ What else each reports differs:
 - A harness's question that wants an answer other than yes or no is
   declined, because `ap` asks a client for a yes or a no and nothing else,
   unless the harness writes it as text in the turn.
-  Such questions include those of Claude Code's `AskUserQuestion` tool and
-  Codex's `request_user_input` tool, and an MCP server's form with fields to
-  fill in, or a link it asks you to open.
 - Antigravity writes the question of its `ask_question` tool as text in the
   turn, which then ends, and the next prompt answers it.
 
@@ -1692,20 +1682,12 @@ Each harness has an adapter. The adapter defines the following.
 - how what the harness kept of a run is read as a transcript (see
   [`ap trace`](#ap-trace))
 
-A harness reports the model it uses in a session this way:
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
-| Harness | How it reports the model it uses |
-|---|---|
-| `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
-| `codex` | The `model` in the result of `thread/start` |
-| A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, once the adapter has set the session's options, before the first prompt |
-| `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
-| `opencode` | As a harness that speaks ACP itself, through `opencode acp` |
-
-<!-- waived: vendor -->
-**Redistribution.** Claude Code and Antigravity are proprietary. `ap`
-downloads each from its vendor on your machine during the build, verifies it
-against the lockfile, and never redistributes it.
+**Redistribution.** `ap` downloads each proprietary harness from its vendor on
+your machine during the build, verifies it against the lockfile, and never
+redistributes it.
 
 - **Planned.** `ap push` replaces proprietary harness layers with references.
   The receiving machine downloads them from the vendor, pinned by digest.
@@ -1942,12 +1924,8 @@ followed by a fenced block.
 `SYSTEM` sets the harness's global instructions, the equivalent of a global
 `AGENTS.md`. The adapter writes it to the harness's own location.
 
-| Harness | File |
-|---|---|
-| `claude` | `~/.claude/CLAUDE.md` |
-| `codex` | `~/.codex/AGENTS.md` |
-| `antigravity` | `~/.gemini/AGENTS.md` |
-| `opencode` | `~/.config/opencode/AGENTS.md` |
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 `SYSTEM` can repeat. The values concatenate in file order, separated by a
 blank line.
@@ -2114,20 +2092,10 @@ MODE read | ask | edit | auto | full
 `MODE` sets how much the harness does inside the VM without asking. The
 default is `auto`.
 
-| Mode | The harness | `claude` | `codex` | `antigravity` | `opencode` |
-|---|---|---|---|---|---|
-| `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
-| `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
-| `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
-| `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
-| `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
-- Except under OpenCode, the adapter sets the mode on the harness's command
-  line, with flags, Codex's `-c` overrides, or a settings file it writes, or
-  with `session/set_mode` in an Antigravity session, every time it starts the
-  harness, including on `--resume`, so a project's settings or an earlier
-  session can't pick a different one.
-  A project's Claude Code settings can still turn a mode off:
+- A project's Claude Code settings can still turn a mode off:
   `disableAutoMode` makes `auto` start in manual mode, and
   `permissions.disableBypassPermissionsMode` makes Claude Code reject
   `full`. With `full` on Claude Code, the adapter also sets the user-level
@@ -2400,15 +2368,9 @@ from a root `plugin.json`. Antigravity gets `.antigravity-plugin/plugin.json`,
 which it reads before a root `plugin.json` that the plugin keeps among its
 other files. OpenCode has no format for a plugin of these components, so for
 OpenCode, each component is written where OpenCode reads that kind of file.
-Each component goes where this table says:
 
-| Component | `claude` | `codex` | `antigravity` | `opencode` |
-|---|---|---|---|---|
-| Skills | `skills/` | `skills/` | `skills/` | `~/.config/opencode/skills/<plugin>/` |
-| Commands | `commands/` | none | none | `~/.config/opencode/commands/<plugin>/` |
-| Subagents | `agents/` | none | `agents/` | `~/.config/opencode/agents/<plugin>/`, as subagents |
-| Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` | none |
-| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` | The adapter's file (see [MCP](#mcp)) |
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 - In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md`
   inside a skill, no more than 6 folders below `skills/` and in no hidden
@@ -2500,13 +2462,6 @@ Each component goes where this table says:
   `command` is left out with a build warning that names it, because
   Antigravity runs only `command` handlers. A hook left with no handlers is
   left out too.
-- In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and
-  `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for
-  Codex, and the other way around for Claude Code. A stdio server's command
-  that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for
-  Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
-  with no `cwd` starts in the plugin on Claude Code too, as it does on
-  Codex.
 - In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
   MCP servers. In a hook's command, which Antigravity runs in the plugin's
@@ -2637,6 +2592,9 @@ MCP example https://mcp.example.com/mcp
   server that needs a header is declared in a `.mcp.json` instead (the first
   form), where `${VAR}` can name a `SECRET`.
 
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
+
 Rules:
 
 - MCP servers run inside the guest, never on your host. A server that has
@@ -2699,10 +2657,7 @@ Rules:
 - A server from `MCP` named `ap` fails the build in every tier, and the
   error names the server and its line, because `ap`'s own server has that
   name.
-- The harness also loads the servers it finds on its own, as it does on
-  your host: a plugin's servers, a project's `.mcp.json` or Codex project
-  configuration, servers kept in Claude Code's `.claude.json`, and claude.ai
-  connectors under a claude.ai sign-in. `NETWORK` applies to all of them.
+- `NETWORK` applies to every MCP server the harness loads on its own.
 - OpenCode also loads the servers in a project's `opencode.json` and
   `.opencode` directory. Where one has the name of a server in the adapter's
   file, OpenCode takes the adapter's, because it reads that file last.
@@ -3012,15 +2967,12 @@ Every `SEAL` is a [grant](#grants).
 AUTH login | key | token
 ```
 
-`AUTH` chooses how the harness signs in. It can appear once, and for Claude
-Code, Codex, and Antigravity, the adapter maps `AUTH key` to that harness's
-own API key, so an `AUTH key` line still works after you change `AGENT`
-among them. For OpenCode, it maps `AUTH key` to the key of the provider that
-`MODEL` names, so after you change `AGENT` to `opencode`, the line works
-with a `MODEL` of that provider, such as `anthropic/claude-haiku-5-5` for
-the key that Claude Code read. The adapter maps `AUTH login` to that
-harness's own sign-in files, so an `AUTH login` line still works after you
-change `AGENT` too.
+`AUTH` chooses how the harness signs in. The adapter maps `AUTH login` to
+that harness's own sign-in files, so an `AUTH login` line still works after
+you change `AGENT` too.
+
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 ```
 AUTH login
@@ -3054,15 +3006,13 @@ files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`,
 without keeping `settings.json` unless `PERSIST home` is set (see
 [PERSIST](#persist)).
 
-**`AUTH key`** uses the harness's API key. On your host, `ap` reads
-`ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and
-`GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
-For OpenCode, it reads the variable of `MODEL`'s provider, from the table
-below. The agent sees only a placeholder, and the adapter signs the harness
-in with it. The proxy swaps in the real value on the hosts the adapter lists
-for that key, with the same checks as for a hidden secret. With Claude Code,
-the run's `~/.claude.json` approves the placeholder, so an interactive run
-doesn't ask whether to use the key.
+**`AUTH key`** uses the harness's API key. For OpenCode, `ap` reads the
+variable of `MODEL`'s provider on your host, from the table below. The agent
+sees only a placeholder, and the adapter signs the harness in with it. The
+proxy swaps in the real value on the hosts the adapter lists for that key,
+with the same checks as for a hidden secret. With Claude Code, the run's
+`~/.claude.json` approves the placeholder, so an interactive run doesn't ask
+whether to use the key.
 
 Under OpenCode, each provider that `AUTH key` knows has a row in this
 table. The key is bound to the provider's host, and its sign-in hosts are
@@ -3452,36 +3402,18 @@ Runs are ephemeral. `PERSIST` names the state that survives between runs.
 PERSIST sessions
 ```
 
-| Name | Keeps | Claude Code | Codex | Antigravity | OpenCode |
-|---|---|---|---|---|---|
-| `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
-| `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
-<!-- waived: vendor -->
-Each harness keeps its sign-in, its first-launch state, and its conversation
-history in its own files. <!-- waived: vendor -->It replaces some by rename,
-writing a new copy and moving it over the old one, and writes others in place.
-
-| State | Kept by | Claude Code | Codex | Antigravity | OpenCode |
-|---|---|---|---|---|---|
-| Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
-| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
-| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
-
-- For Claude Code and Codex, the adapter maps each name to that harness's
-  own files, so a `PERSIST` line still works after you change `AGENT` from
-  one to the other.
-- The Antigravity adapter maps each name to Antigravity's own files too, and
-  keeps one history per host directory, as Claude Code and Codex do.
 - The OpenCode adapter maps each name to OpenCode's own files too. Under
   OpenCode, `PERSIST sessions` or `PERSIST home` without `AUTH login` is a
   build error, and the error says to add `AUTH login`. One database holds
   OpenCode's sign-in and its history, so only `AUTH login` keeps a sign-in,
   as below.
-- With `AUTH login`, Claude Code writes these files in the directory that
-  the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of
-  `~/.claude` and `~`. `PERSIST home` then keeps the rest of that directory
-  too.
+- With `AUTH login`, Claude Code writes its sign-in, first-launch, and
+  conversation history files in the directory that the adapter names in
+  `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+  `PERSIST home` then keeps the rest of that directory too.
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
   and Claude Code's file snapshots for rewinding.
@@ -3520,11 +3452,9 @@ writing a new copy and moving it over the old one, and writes others in place.
   sign in again after you add `PERSIST home`, and a run after you remove
   `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes
   the sign-in from the home, and the rest of the home stays.
-- Under Claude Code and Codex, both names keep one history per host
-  directory. Two directories with the same name both appear as `~/<name>`
-  in the guest, and `ap` puts the right history in place when the run
-  starts. A run whose working directory isn't a share uses one history for
-  the agent.
+- Two directories with the same name both appear as `~/<name>` in the guest,
+  and `ap` puts the right history in place when the run starts. A run whose
+  working directory isn't a share uses one history for the agent.
 - A working directory inside a directory share, such as a `WORKDIR` in a
   subdirectory of one, uses that share's history.
 - Under OpenCode, one database holds the history of every directory, so two
@@ -3576,9 +3506,6 @@ writing a new copy and moving it over the old one, and writes others in place.
   submitted again. A non-empty `-p` is submitted, and the run is headless
   unless you add `-i`. Without one, the run is interactive. A session
   continues on the agent's current image, even after a rebuild.
-- Under Claude Code and Codex, the latest session is the one whose session
-  file changed last, because each harness appends to that file as the
-  session goes on.
 - Under OpenCode, the latest session is the one that OpenCode's own session
   list shows first for that directory, which is the session that OpenCode
   updated last.
@@ -4089,15 +4016,8 @@ the guest's browser can't use it.
   `message_agent`, and `wait_agent` return before it, with `stop` set to
   `null`, and `wait_agent` waits for the rest.
 
-Each harness's own limits on an MCP tool call, and what the adapter sets
-for this server, are these:
-
-| Harness | Its own limits on an MCP tool call | What the adapter sets |
-|---|---|---|
-| `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
-| `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
-| `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
-| `opencode` | 12 hours | 24 hours, the time limit of a run, as the server's `timeout.execution` |
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 - Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP
   server in any mode, so its tools ask in `read`, `ask`, and `edit` (and
@@ -4169,6 +4089,151 @@ for this server, are these:
   call acts with that agent's own grants, including its network, so
   `NETWORK -` doesn't stop an agent from sending data anywhere an agent it
   may call can reach.
+
+## Harnesses
+
+<!-- waived: intro -->
+This section says what differs between harnesses, and what only one harness
+does.
+
+### ap acp across harnesses
+
+What else a turn in `ap acp` reports differs by harness:
+
+| What a turn reports | `claude` | `codex` | `antigravity` | `opencode` |
+|---|---|---|---|---|
+| The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
+| A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
+| A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
+| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit`, `write`, and `patch` |
+| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
+| The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+
+- Questions that `ap acp` declines because they want an answer other than yes
+  or no include those of Claude Code's `AskUserQuestion` tool and Codex's
+  `request_user_input` tool, and an MCP server's form with fields to fill in,
+  or a link it asks you to open.
+
+### AGENT across harnesses
+
+A harness reports the model it uses in a session this way:
+
+| Harness | How it reports the model it uses |
+|---|---|
+| `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
+| `codex` | The `model` in the result of `thread/start` |
+| A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, once the adapter has set the session's options, before the first prompt |
+| `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
+| `opencode` | As a harness that speaks ACP itself, through `opencode acp` |
+
+<!-- waived: vendor -->
+Claude Code and Antigravity are proprietary.
+
+### SYSTEM across harnesses
+
+| Harness | File |
+|---|---|
+| `claude` | `~/.claude/CLAUDE.md` |
+| `codex` | `~/.codex/AGENTS.md` |
+| `antigravity` | `~/.gemini/AGENTS.md` |
+| `opencode` | `~/.config/opencode/AGENTS.md` |
+
+### MODE across harnesses
+
+| Mode | The harness | `claude` | `codex` | `antigravity` | `opencode` |
+|---|---|---|---|---|---|
+| `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+| `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+| `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+| `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+| `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+
+- Except under OpenCode, the adapter sets the mode on the harness's command
+  line, with flags, Codex's `-c` overrides, or a settings file it writes, or
+  with `session/set_mode` in an Antigravity session, every time it starts the
+  harness, including on `--resume`, so a project's settings or an earlier
+  session can't pick a different one.
+
+### PLUGIN across harnesses
+
+Each component of a `PLUGIN` goes where this table says:
+
+| Component | `claude` | `codex` | `antigravity` | `opencode` |
+|---|---|---|---|---|
+| Skills | `skills/` | `skills/` | `skills/` | `~/.config/opencode/skills/<plugin>/` |
+| Commands | `commands/` | none | none | `~/.config/opencode/commands/<plugin>/` |
+| Subagents | `agents/` | none | `agents/` | `~/.config/opencode/agents/<plugin>/`, as subagents |
+| Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` | none |
+| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` | The adapter's file (see [MCP](#mcp)) |
+
+- In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and
+  `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for
+  Codex, and the other way around for Claude Code. A stdio server's command
+  that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for
+  Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
+  with no `cwd` starts in the plugin on Claude Code too, as it does on
+  Codex.
+
+### MCP across harnesses
+
+- The harness also loads the MCP servers it finds on its own, as it does on
+  your host: a plugin's servers, a project's `.mcp.json` or Codex project
+  configuration, servers kept in Claude Code's `.claude.json`, and claude.ai
+  connectors under a claude.ai sign-in.
+
+### AUTH across harnesses
+
+`AUTH` can appear once, and for Claude Code, Codex, and Antigravity, the
+adapter maps `AUTH key` to that harness's own API key, so an `AUTH key` line
+still works after you change `AGENT` among them. For OpenCode, it maps
+`AUTH key` to the key of the provider that `MODEL` names, so after you change
+`AGENT` to `opencode`, the line works with a `MODEL` of that provider, such as
+`anthropic/claude-haiku-5-5` for the key that Claude Code read.
+
+With `AUTH key`, on your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code,
+`CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it
+reads any [secret](#secret).
+
+### PERSIST across harnesses
+
+| Name | Keeps | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+| `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
+
+<!-- waived: vendor -->
+Each harness keeps its sign-in, its first-launch state, and its conversation
+history in its own files. <!-- waived: vendor -->It replaces some by rename,
+writing a new copy and moving it over the old one, and writes others in place.
+
+| State | Kept by | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|---|
+| Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
+| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
+| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
+
+- For Claude Code and Codex, the adapter maps each name to that harness's
+  own files, so a `PERSIST` line still works after you change `AGENT` from
+  one to the other.
+- The Antigravity adapter maps each name to Antigravity's own files too, and
+  keeps one history per host directory, as Claude Code and Codex do.
+- Under Claude Code and Codex, both `PERSIST` names keep one history per host
+  directory.
+- Under Claude Code and Codex, the latest session for `ap run --resume` is the
+  one whose session file changed last, because each harness appends to that
+  file as the session goes on.
+
+### Agents calling agents across harnesses
+
+Each harness's own limits on an MCP tool call, and what the adapter sets for
+`ap`'s own server, are these:
+
+| Harness | Its own limits on an MCP tool call | What the adapter sets |
+|---|---|---|
+| `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
+| `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
+| `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
+| `opencode` | 12 hours | 24 hours, the time limit of a run, as the server's `timeout.execution` |
 
 ## Example
 

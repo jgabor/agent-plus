@@ -480,7 +480,7 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(text.as_deref(), Some("done"));
 }
 
-// spec(AGENT): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
+// spec(AGENT across harnesses): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_session_records_its_model_in_the_lockfile() {

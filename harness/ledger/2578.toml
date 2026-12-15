@@ -1,0 +1,37 @@
+issue = 2578
+pr = 2580
+commit = "6284a8be5848b0d7381bf7232f4cf449157150ba"
+base = "7f18100480b2df73f169cc773ada8434ff029d3a"
+date = "2026-12-15"
+host = "linux-x86_64"
+spec = { proven = 1534, promises = 1930 }
+journey = { passing = 18, steps = 29, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 11854800
+boot_ms = 121.09
+desktop_idle_mib = 0.21
+idle_mib = 54.85
+kernel_bytes = 15655304
+noop_build_ms = 1.47
+os_bytes = 183574528
+run_ms = 141.5
+spec_general = 1649
+spec_promises = 1930
+spec_unproven = 396
+version_ms = 0.25
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 5.8
+lint = 28.6
+tests = 581.8
+steps = {  }
+programs = [{ package = "t1", name = "tests/acp.rs", seconds = 94.8, tests = 1, longest = { name = "an_editor_takes_turns_in_sessions_of_ap_acp", seconds = 94.8 }, sum = 94.8 }, { package = "xtask", name = "tests/gate.rs", seconds = 93.7, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 58.1 }, sum = 730.1 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 89.6, tests = 83, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 44.7 }, sum = 1245.5 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 87.9, tests = 74, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 48.5 }, sum = 1174.3 }, { package = "av1", name = "tests/keyframe.rs", seconds = 82.5, tests = 6, longest = { name = "xrgb_entrypoint_and_various_dimensions_decode_bit_identically", seconds = 82.5 }, sum = 274.1 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 82.2, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 82.2 }, sum = 788.5 }, { package = "ap", name = "tests/apply.rs", seconds = 79.1, tests = 80, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 79.1 }, sum = 198.8 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 77.9, tests = 3, longest = { name = "ap_boot_boots_a_machine_that_holds_no_agent", seconds = 77.4 }, sum = 228.1 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 77.3, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 63.4 }, sum = 754.8 }, { package = "t1", name = "tests/ap_boot.rs", seconds = 76.7, tests = 3, longest = { name = "a_commands_streams_arrive_whole_and_separate_with_its_status", seconds = 76.6 }, sum = 105.2 }]
+
+[downloads]
+layers = 0
+files = 0

@@ -731,6 +731,8 @@ fn a_source_with_nothing_in_those_locations_is_an_error() {
     assert!(matches!(empty, Err(Error::Empty)), "{empty:?}");
 }
 
+// spec(PLUGIN): A root `plugin.json` with the Agent Plugins 1.0 `$schema` is read as Codex reads it, whatever the target harness.
+// spec(PLUGIN): The plugin's name comes from `plugin.json`, its skills from `skills/`, and its MCP servers from `mcp.json`, as Agent Plugins 1.0 says.
 #[test]
 fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
     let source = Source::new(&[
@@ -739,22 +741,30 @@ fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
         // Only an immediate child of `skills/` is a skill.
         ("skills/group/b/SKILL.md", &skill("b")),
         ("mcp.json", &plugins_mcp("portable")),
-        // These are Claude Code's, which a root `plugin.json` doesn't read.
+        // These are Claude Code's and Antigravity's, which a root
+        // `plugin.json` doesn't read.
         (".mcp.json", CLAUDE_MCP),
+        ("mcp_config.json", CLAUDE_MCP),
+        ("hooks.json", &hooks_file("Stop")),
         ("commands/c.md", ""),
-        ("agents/d.md", ""),
+        ("agents/d.md", "---\nname: d\n---\n"),
         ("SKILL.md", &skill("source")),
     ]);
-    for target in BOTH {
+    for target in ALL {
         let plugin = source.plugin(target);
+        assert_eq!(plugin.name, "p");
+        assert_eq!(plugin.format, Format::AgentPlugins);
         assert_eq!(
             names(&plugin),
             listed(&[("skills", &["a"]), ("servers", &["portable"])])
         );
+        assert_eq!(plugin, source.plugin(Harness::Codex));
     }
     // Codex skips a hidden folder.
     let hidden = source.with("skills/.c/SKILL.md", &skill("c"));
-    assert_eq!(names(&hidden.plugin(Harness::Codex))["skills"], ["a"]);
+    for target in ALL {
+        assert_eq!(names(&hidden.plugin(target))["skills"], ["a"]);
+    }
 }
 
 // spec(PLUGIN): It has no hooks, because Codex loads none from it.
@@ -780,8 +790,10 @@ fn a_root_plugin_json_reads_hooks_as_codex_does() {
     };
     // The hooks the reader left out, as (file, key). It reads none.
     let unread = |source: Source| -> Vec<(String, Option<&str>)> {
-        let plugin = source.plugin(Harness::Claude);
-        assert_eq!(plugin, source.plugin(Harness::Codex));
+        let plugin = source.plugin(Harness::Codex);
+        for target in ALL {
+            assert_eq!(source.plugin(target), plugin, "{target:?}");
+        }
         assert_eq!(plugin.hooks, [], "{:?}", source.0.keys());
         (plugin.left_out.into_iter())
             .filter(|left_out| left_out.part == Part::Hooks)

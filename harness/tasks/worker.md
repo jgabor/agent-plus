@@ -128,9 +128,9 @@ search to load any T3 Code tool below that isn't already available.
        "options": {"effort": "high"}}
       ```
 
-   On Linux, before you ask a target, run `to11y rate_limit_status --harness
-   <harness>`, adding `--profile <profile>` when the target names one. Skip
-   that target and go on to the next when it is confirmed blocked:
+   Before you ask a target, run `to11y rate_limit_status --harness <harness>`,
+   adding `--profile <profile>` when the target names one. Skip that target and
+   go on to the next when it is confirmed blocked:
 
    - `to11y` exits 0, its result has no `stale` entry, and the entry in
      `scopes` whose `scope` is the target's has `"blocked": true`.
@@ -140,17 +140,16 @@ search to load any T3 Code tool below that isn't already available.
      `depleted_until` that is still in the future.
 
    Otherwise, including when `to11y` isn't on `PATH`, exits with any other
-   status, or gives any other stale result, ask the target as you would
-   without it, and go on to the next if it fails. Any other stale result is
-   an old reading whose `blocked` may have ended or changed. On a Mac, don't
-   run it. If no target is left, because each was blocked or failed, update
-   your status comment and stop, as for a usage limit. Say in the PR which
-   targets you skipped as blocked, and which you couldn't check because a
-   stale result didn't confirm a block, and nothing else from `to11y`'s
-   output. When a stale result didn't confirm a block, never say in the PR
-   that the target was blocked, even when it then fails. No usage figure,
-   plan, or reset time goes into an issue, a PR, or a status comment, and
-   that holds for a harness's error too.
+   status, or gives any other stale result, ask the target as you would without
+   it, and go on to the next if it fails. Any other stale result is an old
+   reading whose `blocked` may have ended or changed. If no target is left,
+   because each was blocked or failed, update your status comment and stop, as
+   for a usage limit. Say in the PR which targets you skipped as blocked, and
+   which you couldn't check because a stale result didn't confirm a block, and
+   nothing else from `to11y`'s output. When a stale result didn't confirm a
+   block, never say in the PR that the target was blocked, even when it then
+   fails. No usage figure, plan, or reset time goes into an issue, a PR, or a
+   status comment, and that holds for a harness's error too.
 
    If T3 Code rejects a target's options, call `orchestrator_capabilities` with
    `search` set to that target's model. Try the same target once more, and keep

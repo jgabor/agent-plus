@@ -65,6 +65,16 @@ fn build_antigravity(scratch: &Scratch, port: u16, name: &str, extra: &str) {
     );
 }
 
+/// An `ap run <name>` command wired to the fake Gemini upstream and `FAKE_KEY`.
+fn run_command(scratch: &Scratch, upstream: &Path, name: &str) -> std::process::Command {
+    let mut command = scratch.run(name);
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused")
+        .env("GEMINI_API_KEY", FAKE_KEY);
+    command
+}
+
 /// Builds an Antigravity agent with `AUTH key` pointed at the fake Gemini
 /// upstream on `port`, starts it interactively in a terminal, and returns the
 /// run and its name once `ap ps` lists it.
@@ -76,12 +86,7 @@ fn start_antigravity(
     extra: &str,
 ) -> (Interactive, String) {
     build_antigravity(scratch, port, name, extra);
-    let mut command = scratch.run(name);
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY);
-    let mut run = Interactive::start(command);
+    let mut run = Interactive::start(run_command(scratch, upstream, name));
     let run_name = listed(scratch, &mut run);
     (run, run_name)
 }
@@ -1074,12 +1079,7 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     }
 
     // The agent whose session just ran is refused by an interactive `ap run`.
-    let mut command = scratch.run("agy-conflict");
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY);
-    let mut run = Interactive::start(command);
+    let mut run = Interactive::start(run_command(&scratch, &upstream, "agy-conflict"));
     run.wait_until("the refusal of a conflicting effort", WITHIN, |shown| {
         plain_text(shown).contains("conflicts with --effort=low")
     });
@@ -1623,12 +1623,8 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     write_mcp_fixture(&scratch.root.join("agy-mcp/mcp"), manifest);
     build_antigravity(&scratch, port, "agy-mcp", extra);
 
-    let mut command = scratch.run("agy-mcp");
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY)
-        .env("NOTES_TOKEN", "top-secret-value");
+    let mut command = run_command(&scratch, &upstream, "agy-mcp");
+    command.env("NOTES_TOKEN", "top-secret-value");
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
 

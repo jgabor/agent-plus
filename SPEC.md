@@ -3490,6 +3490,7 @@ name resolves to as one of them.
   fall back to TCP. UDP port 443 is denied to a host the proxy decrypts.
   A UDP flow closes after 60 seconds with no datagram either way, as it
   would behind a NAT, and a reply that comes later is dropped.
+  A reply larger than one frame reaches the guest in IP fragments.
 - **ICMP** isn't carried, so `ping` gets no reply.
 - **Addresses that aren't unicast.** A TCP segment or UDP datagram that the
   guest sends to a broadcast, multicast, or unspecified address is dropped

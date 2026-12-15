@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 simple-dns = { version = "0.13.1", default-features = false, features = ["std"] }
-smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp"] }
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "fragmentation-buffer-size-65536", "medium-ethernet", "proto-ipv4", "proto-ipv4-fragmentation", "proto-ipv6", "socket-raw", "socket-tcp", "socket-udp"] }
 
 [lints]
 workspace = true

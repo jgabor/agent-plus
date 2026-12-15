@@ -2057,7 +2057,7 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Lease length | 12 hours |
 | Merge timeout | 30 minutes |
 | Attempts on one failing check | 3 |
-| Time limit on an issue | Twice its estimate |
+| Time limit on an issue | 8 hours of active time |
 | Review rounds | 3, or 5 for security, data loss, or concurrency |
 | Minimum free disk | 50 GiB |
 | Sandbox size | boat.dev's `default`: 4 vCPUs, 8 GB, and KVM |
@@ -2067,6 +2067,12 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Boat RPC limit | 30 seconds (4 minutes for `fork --wait` and `new`) |
 | Sandbox silence before probe | 3 minutes |
 | Sandbox fallback window | 30 minutes, shared across the repository's worktrees |
+
+The time limit on an issue is the same for every issue, so none carries an
+estimate. Active time runs from the worker's claim, while the issue holds
+`in-progress`, so time parked doesn't count, and a worker that takes the issue
+over starts from zero. The edit history of the status comment shows when its
+thread claimed the issue.
 
 A job's memory limit is a systemd scope, because `ulimit` counts each process
 alone. macOS has no systemd, and nothing there limits a whole process tree, so

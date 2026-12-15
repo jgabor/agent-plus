@@ -4224,6 +4224,7 @@ mod tests {
         assert_eq!(typed, [key(1), key(0)]);
     }
 
+    // spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
     #[test]
     fn computer_use_types_in_the_layout_of_your_keymap() {
         let input = Input::new([-1, -1]);

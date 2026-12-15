@@ -68,11 +68,12 @@ pub fn parts(text: &str) -> Vec<Part> {
 
 /// The keymap, as XKB text, where each key of `given` types the character
 /// beside it, with Shift held or not, and the Return and Tab keys are
-/// themselves. An X11 app that doesn't use XKB takes a letter given once as
-/// its lowercase, and as its capital with Shift, so a key gives it twice. So is the left Shift key, which no text presses. XWayland
+/// themselves. So is the left Shift key, which no text presses. XWayland
 /// takes US English in place of a keymap with no compatibility map, and
 /// libxkbcommon writes only as much of one as the keys use, which is none
-/// without a modifier's key.
+/// without a modifier's key. An X11 app that doesn't use XKB takes a letter
+/// given once as its lowercase, and as its capital with Shift, so each key
+/// gives its keysym twice.
 fn keymap(given: &[(char, u16)]) -> String {
     let (mut codes, mut symbols) = (String::new(), String::new());
     let mut add = |code: u16, keysym: &str| {

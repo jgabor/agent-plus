@@ -9,11 +9,11 @@
 //! decimal, and `menu <id>` for the menu. Then it prints `key <code>
 //! <state> <character>` for each key that reaches the window, with the
 //! evdev code, which is X's keycode less 8, 1 for a press or 0 for a
-//! release, and the Latin-1 character that the key types with no modifier
-//! by the core protocol's rules, or `?`. It asks X for that once it has the key, as X11 apps do. Once a
-//! button is released over the window, it exits. When it can't connect,
-//! it says why, and exits with 2. It speaks X11 through `x11rb`'s own
-//! connection, which is Rust all the way down.
+//! release, and the Latin-1 character that the key types with no modifier by
+//! the core protocol's rules, or `?`. It asks X for that once it has the
+//! key, as X11 apps do. Once a button is released over the window, it exits.
+//! When it can't connect, it says why, and exits with 2. It speaks X11
+//! through `x11rb`'s own connection, which is Rust all the way down.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]

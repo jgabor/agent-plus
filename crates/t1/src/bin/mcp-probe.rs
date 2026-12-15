@@ -68,13 +68,14 @@
 //! `/window-client` asking for 640 by 200, window 2, and once it shows,
 //! calls `type` for `w`, and `focus` for window 1. Once X's input focus is
 //! on window 1 again, it calls `windows`, `type` for `Grüße`, `type` for
-//! `x`, `focus` for window 2, `type` for `Grüße`, `type` for `y`, and `click` at 710 and 310,
-//! on window 1, then at 10 and 10, on window 2. After each call that presses
-//! keys for window 1, it waits until `/x11-client` has printed them. It prints each answer as
-//! above, then `x11`, its length, a newline, and what `/x11-client` printed
-//! after its window's ID, until it exited, then `wayland`, its length, a
-//! newline, and what `/window-client` printed after it showed, until it
-//! closed its stdout.
+//! `x`, `focus` for window 2, `type` for `Grüße`, `type` for `y`, and
+//! `click` at 710 and 310, on window 1, then at 10 and 10, on window 2.
+//! After each call that presses keys for window 1, it waits until
+//! `/x11-client` has printed them. It prints each answer as above, then
+//! `x11`, its length, a newline, and what `/x11-client` printed after its
+//! window's ID, until it exited, then `wayland`, its length, a newline, and
+//! what `/window-client` printed after it showed, until it closed its
+//! stdout.
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts

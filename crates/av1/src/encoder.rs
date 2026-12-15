@@ -1585,7 +1585,6 @@ impl<'a> TileState<'a> {
         let uv_x = x / 2;
         let uv_y = y / 2;
         let uv_stride = self.src.coded_w / 2;
-        let area_y = size * size;
         let area_uv = uv_size * uv_size;
         let tol = self.inter_skip_tolerance();
 

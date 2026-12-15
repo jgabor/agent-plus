@@ -780,13 +780,16 @@ mod tests {
         assert_eq!(grid.find_mv_stack(2, 2, 2, &decoded).new_mv_ctx, 3);
 
         // Make left neighbor (0, 2) inter with NEWMV -> both row and col match with new_mv_count > 0 -> ctx 4.
+        // Top-right (4, 0) and top-left (0, 0) both carry Mv::ZERO (weight 644 + 4 = 648 > left's 644),
+        // so Mv::ZERO sorts first and `mv` is second.
         let mv = Mv::from_pixels(-16, 24).unwrap();
         grid.fill(0, 2, 2, true, true, mv);
         let s = grid.find_mv_stack(2, 2, 2, &decoded);
         assert_eq!(s.new_mv_ctx, 4);
         assert_eq!(s.ref_mv_ctx, 5);
         assert_eq!(s.count, 2);
-        assert_eq!(s.mvs[0], mv);
+        assert_eq!(s.mvs[0], Mv::ZERO);
+        assert_eq!(s.mvs[1], mv);
     }
 
     #[test]

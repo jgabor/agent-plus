@@ -1030,42 +1030,57 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         format!("{before_aliased}MODEL gemini-3.8-flash-medium gemini-3.8-flash\n")
     );
 
-    // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt.
-    build_antigravity(
-        &scratch,
-        port,
-        "agy-effort",
-        "MODE full\nMODEL gemini-3.8-flash\nEFFORT low\n",
-    );
-    let effort_lock = scratch.root.join("agy-effort/Agentfile.lock");
-    let before_effort = fs::read_to_string(&effort_lock).unwrap();
-    assert!(!before_effort.contains("MODEL "), "{before_effort}");
+    // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt, also
+    // when the model's name ends in another level.
+    for (name, named) in [
+        ("agy-effort", "gemini-3.8-flash"),
+        ("agy-conflict", "gemini-3.8-flash-medium"),
+    ] {
+        build_antigravity(
+            &scratch,
+            port,
+            name,
+            &format!("MODE full\nMODEL {named}\nEFFORT low\n"),
+        );
+        let lock = scratch.root.join(name).join("Agentfile.lock");
+        let before = fs::read_to_string(&lock).unwrap();
+        assert!(!before.contains("MODEL "), "{before}");
 
-    let (mut client, session, model, received, reader) =
-        start_recording_session(&scratch, &upstream, "agy-effort", &project);
-    assert_eq!(model, "gemini-3.8-flash", "expected model, got {model}");
+        let (mut client, session, model, received, reader) =
+            start_recording_session(&scratch, &upstream, name, &project);
+        assert_eq!(model, "gemini-3.8-flash", "{name}: got {model}");
 
-    forget_requests(&upstream);
-    let _ = prompt_end_turn(&mut client, &session, "Say hi.");
-    let reqs = requests(&upstream).concat();
-    assert!(
-        reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
-        "expected gemini-3.8-flash request: {reqs}"
-    );
-    assert!(
-        reqs.contains("\"thinkingLevel\":\"LOW\""),
-        "expected LOW thinking level: {reqs}"
-    );
+        forget_requests(&upstream);
+        let _ = prompt_end_turn(&mut client, &session, "Say hi.");
+        let reqs = requests(&upstream).concat();
+        assert!(
+            reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
+            "{name}: expected gemini-3.8-flash request: {reqs}"
+        );
+        assert!(
+            reqs.contains("\"thinkingLevel\":\"LOW\"")
+                && !reqs.contains("\"thinkingLevel\":\"MEDIUM\""),
+            "{name}: expected only LOW thinking level: {reqs}"
+        );
 
-    client.hang_up();
-    drop(received);
-    let _ = reader.join();
+        client.hang_up();
+        drop(received);
+        let _ = reader.join();
 
-    let after_effort = fs::read_to_string(&effort_lock).unwrap();
-    assert_eq!(
-        after_effort,
-        format!("{before_effort}MODEL gemini-3.8-flash gemini-3.8-flash\n")
-    );
+        let after = fs::read_to_string(&lock).unwrap();
+        assert_eq!(after, format!("{before}MODEL {named} gemini-3.8-flash\n"));
+    }
+
+    // The agent whose session just ran is refused by an interactive `ap run`.
+    let mut command = scratch.run("agy-conflict");
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused")
+        .env("GEMINI_API_KEY", FAKE_KEY);
+    let mut run = Interactive::start(command);
+    run.wait_until("the refusal of a conflicting effort", WITHIN, |shown| {
+        plain_text(shown).contains("conflicts with --effort=low")
+    });
 
     // 3. Default model (no MODEL line): Agentfile.lock records `MODEL - <resolved>`.
     build_antigravity(&scratch, port, "agy-default", "MODE full\n");

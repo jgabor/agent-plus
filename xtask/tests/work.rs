@@ -1,5 +1,5 @@
 //! Runs `next` and `claim` against a fake `gh` on `PATH`, so no test reaches
-//! GitHub. Each fixture is what `gh issue list` would print.
+//! GitHub. Each fixture is an issue as `gh issue list` would print it.
 
 use std::env;
 use std::fs;
@@ -13,6 +13,8 @@ const EXPIRED: &str = "2001-01-01T00:00Z";
 const BEFORE_EXPIRY: &str = "2000-06-01T00:00:00Z";
 const AFTER_EXPIRY: &str = "2002-06-01T00:00:00Z";
 const OWNER: &str = "jgabor";
+const NO_SUB_ISSUES: &str =
+    "\"subIssuesSummary\":{\"completed\":0,\"percentCompleted\":0,\"total\":0}";
 
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -51,7 +53,7 @@ fn issue(number: u64, state: &str, labels: &[&str], text: &str, comments: &[Stri
         .map(|label| format!("{{\"id\":\"L\",\"name\":{}}}", quoted(label)))
         .collect();
     format!(
-        "{{\"number\":{number},\"state\":{},\"body\":{},\"labels\":[{}],\"comments\":[{}]}}",
+        "{{\"number\":{number},\"state\":{},\"body\":{},\"labels\":[{}],\"comments\":[{}],{NO_SUB_ISSUES}}}",
         quoted(state),
         quoted(text),
         labels.join(","),
@@ -59,18 +61,12 @@ fn issue(number: u64, state: &str, labels: &[&str], text: &str, comments: &[Stri
     )
 }
 
-/// An issue that GitHub lists as a sub-issue of `parent`.
-fn sub_issue(number: u64, state: &str, touches: &str, parent: u64) -> String {
-    sub_issue_of("o/r", number, state, touches, parent)
-}
-
-/// A sub-issue in `o/r` whose parent is in the repository `home`.
-fn sub_issue_of(home: &str, number: u64, state: &str, touches: &str, parent: u64) -> String {
-    let text = issue(number, state, &["auto:merge"], &body(touches, ""), &[]);
-    let links = format!(
-        ",\"url\":\"https://github.com/o/r/issues/{number}\",\"parent\":{{\"id\":\"I_x\",\"number\":{parent},\"state\":\"OPEN\",\"title\":\"t\",\"url\":\"https://github.com/{home}/issues/{parent}\"}}}}"
+/// The issue with `total` sub-issues under it, `closed` of them closed.
+fn parent_of(issue: &str, total: u64, closed: u64) -> String {
+    let summary = format!(
+        "\"subIssuesSummary\":{{\"completed\":{closed},\"percentCompleted\":0,\"total\":{total}}}"
     );
-    format!("{}{links}", text.strip_suffix('}').unwrap())
+    issue.replace(NO_SUB_ISSUES, &summary)
 }
 
 fn open(number: u64, labels: &[&str], touches: &str) -> String {
@@ -126,10 +122,16 @@ impl Repo {
         );
     }
 
+    /// The fake `gh` lists only the open ones, as GitHub does for `--state open`.
     fn set_issues(&self, issues: &[String]) {
+        let open: Vec<&str> = issues
+            .iter()
+            .filter(|issue| issue.contains("\"state\":\"OPEN\""))
+            .map(String::as_str)
+            .collect();
         fs::write(
             self.bin.join("issues.json"),
-            format!("[{}]\n", issues.join(",")),
+            format!("[{}]\n", open.join(",")),
         )
         .unwrap();
     }
@@ -143,7 +145,11 @@ impl Repo {
 echo "$*" >> '{bin}/calls'
 case "$1 $2" in
   "repo view") echo '{{"owner":{{"login":"{OWNER}"}}}}' ;;
-  "issue list") cat '{bin}/issues.json' ;;
+  "issue list")
+    case "$*" in
+      *"--state open "*) cat '{bin}/issues.json' ;;
+      *) echo "asked for more than the open issues: $*" >&2; exit 3 ;;
+    esac ;;
   "issue view") cat '{bin}/view.json' ;;
   "issue edit") ;;
   "issue comment")
@@ -316,18 +322,13 @@ fn touches_ends_at_the_next_heading() {
     assert!(repo.next().contains("\"touches\":[\"crates/a\"]"));
 }
 
+/// A closed sub-issue isn't in the list, so only the parent says it has one.
 #[test]
 fn a_parent_is_not_claimable() {
-    let parent = open(1, &["auto:merge"], T);
-    let sub = |state: &str| sub_issue(5, state, "`crates/b`", 1);
-    assert_eq!(
-        listed("parent-open", &[parent.clone(), sub("OPEN")]),
-        vec![5]
-    );
-    assert_eq!(
-        listed("parent-closed", &[parent, sub("CLOSED")]),
-        Vec::<u64>::new()
-    );
+    let parent = |closed| parent_of(&open(1, &["auto:merge"], T), 1, closed);
+    let sub = open(5, &["auto:merge"], "`crates/b`");
+    assert_eq!(listed("parent-open", &[parent(0), sub]), vec![5]);
+    assert_eq!(listed("parent-closed", &[parent(1)]), Vec::<u64>::new());
 }
 
 /// A milestone's parent can't be claimed even before GitHub lists a
@@ -352,9 +353,9 @@ fn a_milestone_parent_is_not_claimable() {
         listed("milestone-alone", &[parent.clone(), indented]),
         Vec::<u64>::new()
     );
-    let sub = sub_issue(5, "OPEN", "`crates/b`", 1);
+    let sub = open(5, &["auto:merge"], "`crates/b`");
     assert_eq!(
-        listed("milestone-with-sub", &[parent.clone(), sub]),
+        listed("milestone-with-sub", &[parent_of(&parent, 1, 0), sub]),
         vec![5]
     );
 
@@ -380,34 +381,23 @@ fn a_mention_of_a_milestone_does_not_make_a_parent() {
     assert_eq!(listed("milestone-mention", &[named]), vec![1]);
 }
 
-/// A parent in another repository has a number that means nothing in this one.
+/// Both ways of reading an issue ask GitHub how many sub-issues it has.
 #[test]
-fn a_parent_in_another_repository_is_not_a_parent_here() {
-    let unrelated = open(1, &["auto:merge"], T);
-    for (name, home) in [("parent-elsewhere", "o/other"), ("parent-prefix", "o/r2")] {
-        let sub = sub_issue_of(home, 5, "OPEN", "`crates/b`", 1);
-        assert_eq!(listed(name, &[unrelated.clone(), sub]), vec![1, 5]);
-    }
-}
-
-/// Both ways of reading an issue ask GitHub for its parent, and for the URL
-/// that says which repository the parent is in.
-#[test]
-fn every_read_of_an_issue_asks_for_its_parent() {
+fn every_read_of_an_issue_asks_for_its_sub_issues() {
     let labels = &["auto:merge", "in-progress"][..];
     let full = issue(7, "OPEN", labels, &body(T, ""), &filler(100));
-    let repo = Repo::new("parent-asked", std::slice::from_ref(&full));
+    let repo = Repo::new("sub-issues-asked", std::slice::from_ref(&full));
     fs::write(repo.bin.join("view.json"), full).unwrap();
     repo.next();
     let calls = repo.calls();
     for read in ["issue list", "issue view 7"] {
         let asked = calls.lines().find(|call| call.starts_with(read));
         let asked = asked.unwrap_or_else(|| panic!("no `{read}` in {calls}"));
-        assert!(asked.contains(",parent,url"), "{asked}");
+        assert!(asked.contains(",subIssuesSummary"), "{asked}");
     }
 }
 
-/// GitHub's own link is the only record of a parent. A line in the body isn't.
+/// GitHub's own count is the only record of a parent. A line in the body isn't.
 #[test]
 fn a_part_of_line_does_not_make_a_parent() {
     let named = open(1, &["auto:merge"], T);
@@ -422,22 +412,11 @@ fn a_part_of_line_does_not_make_a_parent() {
 }
 
 #[test]
-fn an_issue_with_no_parent_field_or_a_null_one_has_no_parent() {
-    let null = issue(5, "OPEN", &["auto:merge"], &body("`crates/b`", ""), &[]);
-    let null = format!("{},\"parent\":null}}", null.strip_suffix('}').unwrap());
-    assert_eq!(
-        listed("null-parent", &[open(1, &["auto:merge"], T), null]),
-        vec![1, 5]
-    );
-}
-
-#[test]
-fn a_parent_that_is_not_an_issue_is_a_problem() {
-    let odd = issue(5, "OPEN", &["auto:merge"], &body("`crates/b`", ""), &[]);
-    let odd = format!("{},\"parent\":{{}}}}", odd.strip_suffix('}').unwrap());
-    let repo = Repo::new("odd-parent", &[odd]);
-    let output = repo.xtask(&["next"]);
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+fn an_issue_with_no_count_of_its_sub_issues_is_a_problem() {
+    let odd = open(5, &["auto:merge"], T).replace(NO_SUB_ISSUES, "\"subIssuesSummary\":null");
+    let output = Repo::new("odd-sub-issues", &[odd]).xtask(&["next"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stderr(&output).contains("shape"), "{}", stderr(&output));
 }
 
 #[test]
@@ -889,7 +868,7 @@ fn an_issue_at_the_comment_limit_is_read_in_full() {
 #[test]
 fn a_listing_at_the_issue_limit_is_a_problem() {
     let issues: Vec<String> = (1..=2000)
-        .map(|number| issue(number, "CLOSED", &[], "", &[]))
+        .map(|number| issue(number, "OPEN", &[], "", &[]))
         .collect();
     let output = Repo::new("issue-limit", &issues).xtask(&["next"]);
     assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));

@@ -210,7 +210,7 @@ impl Repo {
         });
         fs::write(
             self.bin.join("issue.json"),
-            format!("{{\"number\":50,\"state\":\"OPEN\",\"body\":\"\",\"labels\":[],\"comments\":[{comments}]}}"),
+            format!("{{\"number\":50,\"state\":\"OPEN\",\"body\":\"\",\"labels\":[],\"comments\":[{comments}],\"subIssuesSummary\":{{\"total\":0}}}}"),
         )
         .unwrap();
     }

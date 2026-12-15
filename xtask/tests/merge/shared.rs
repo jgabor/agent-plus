@@ -458,7 +458,7 @@ impl Repo {
         fs::write(
             self.bin.join(format!("{name}.json")),
             format!(
-                "{{\"number\":{number},\"state\":\"OPEN\",\"body\":\"\",\"labels\":{},\"comments\":[{comments}]}}\n",
+                "{{\"number\":{number},\"state\":\"OPEN\",\"body\":\"\",\"labels\":{},\"comments\":[{comments}],\"subIssuesSummary\":{{\"total\":0}}}}\n",
                 labels_json(labels)
             ),
         )

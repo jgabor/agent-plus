@@ -437,7 +437,7 @@ impl Repo {
         fs::write(
             self.bin.join("issue.json"),
             format!(
-                "{{\"number\":12,\"state\":\"OPEN\",\"body\":\"b\",\"labels\":[],\"comments\":[{}]}}",
+                "{{\"number\":12,\"state\":\"OPEN\",\"body\":\"b\",\"labels\":[],\"comments\":[{}],\"subIssuesSummary\":{{\"total\":0}}}}",
                 comments.join(",")
             ),
         )

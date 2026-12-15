@@ -363,7 +363,6 @@ struct View<'a> {
     host: Host,
     issues: Vec<Issue>,
     open: HashSet<u64>,
-    parents: HashSet<u64>,
 }
 
 fn has(issue: &Issue, label: &str) -> bool {
@@ -389,7 +388,7 @@ impl<'a> View<'a> {
         let owner = forge.owner()?;
         let mut issues = forge.issues()?;
         for issue in &mut issues {
-            if issue.open && issue.comments.len() >= LISTED_COMMENTS {
+            if issue.comments.len() >= LISTED_COMMENTS {
                 *issue = forge.issue(issue.number)?;
             }
         }
@@ -398,7 +397,6 @@ impl<'a> View<'a> {
             .filter(|issue| issue.open)
             .map(|issue| issue.number)
             .collect();
-        let parents = issues.iter().filter_map(|issue| issue.parent).collect();
         Ok(View {
             forge,
             owner,
@@ -406,7 +404,6 @@ impl<'a> View<'a> {
             host,
             issues,
             open,
-            parents,
         })
     }
 
@@ -430,7 +427,7 @@ impl<'a> View<'a> {
         }
         if autonomy(issue).is_none()
             || touches(&issue.body).is_empty()
-            || self.parents.contains(&issue.number)
+            || issue.is_parent
             || names_a_milestone(&issue.body)
         {
             return Ok(State::Unavailable);
@@ -1053,6 +1050,7 @@ mod tests {
         /// As `gh issue list`, which gives only the first comments.
         fn issues(&self) -> Result<Vec<Issue>, Problem> {
             let mut issues = self.issues.borrow().clone();
+            issues.retain(|issue| issue.open);
             for issue in &mut issues {
                 issue.comments.truncate(LISTED_COMMENTS);
             }
@@ -1162,7 +1160,7 @@ mod tests {
             body: TOUCHES.to_string(),
             labels: vec!["auto:merge".to_string()],
             comments,
-            parent: None,
+            is_parent: false,
         }
     }
 

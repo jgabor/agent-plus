@@ -547,7 +547,7 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
 // spec(MODE across harnesses): Except under OpenCode, the adapter sets the mode on the harness's command line, with flags, Codex's `-c` overrides, or a settings file it writes, or with `session/set_mode` in an Antigravity session, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
 // spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.
 // spec(AGENT): which first-run state it prepares, so a new VM doesn't repeat the harness's setup
-// spec(Run): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
+// spec(Run under Claude Code): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
 #[test]
 fn claude_code_starts_with_its_adapters_configuration() {
     let scratch = scratch("adapter");
@@ -3625,10 +3625,10 @@ fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable
     drop(run);
 }
 
-// spec(AUTH): On your host, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN` like any secret and passes it through untouched, so the agent can read it.
+// spec(AUTH under Claude Code): On your host, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN` like any secret and passes it through untouched, so the agent can read it.
 // spec(AUTH): | `token` | With a subscription token from your host. Claude Code only | The token |
-// spec(AUTH): **`AUTH token`** uses a subscription token you created, such as one from `claude setup-token`.
-// spec(AUTH): With Claude Code, `AUTH token` works too.
+// spec(AUTH under Claude Code): **`AUTH token`** uses a subscription token you created, such as one from `claude setup-token`.
+// spec(AUTH under Claude Code): With Claude Code, `AUTH token` works in CI too.
 #[test]
 fn auth_token_hands_the_harness_its_token() {
     let scratch = scratch("auth-token");
@@ -3685,7 +3685,7 @@ fn under_network_plus_code_in_the_agent_can_send_the_token_anywhere() {
     drop(run);
 }
 
-// spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
+// spec(AUTH under Claude Code): With `AUTH key` under Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
 #[test]
 fn auth_key_approves_only_the_runs_placeholder() {
     let scratch = scratch("auth-key-approved");
@@ -3719,7 +3719,7 @@ fn auth_key_approves_only_the_runs_placeholder() {
 
 // Claude Code looks its trust records up by the path the kernel resolves.
 // The link is in the share, so only the guest can resolve it.
-// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+// spec(Run under Claude Code): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
 fn claude_codes_state_trusts_the_directory_a_symlinked_working_directory_resolves_to() {
     let scratch = scratch("trust-resolved");
@@ -4451,12 +4451,12 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
 // spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
-// spec(AUTH): With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
+// spec(AUTH under Claude Code): With `AUTH login` under Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
 // spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status, except under OpenCode with no `MODEL` (see [MODEL](#model)).
 // spec(PERSIST across harnesses): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
 // spec(PERSIST across harnesses): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
-// spec(PERSIST): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
-// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+// spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)), in place of `~/.claude` and `~`.
+// spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     let scratch = scratch("login-claude");
@@ -4563,12 +4563,12 @@ fn trusted_state() -> String {
     trusted
 }
 
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
-// spec(PERSIST): It changes nothing else the file holds.
-// spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
-// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
-// spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
-// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+// spec(PERSIST under Claude Code): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run under Claude Code](#run-under-claude-code) says.
+// spec(PERSIST under Claude Code): It changes nothing else the file holds.
+// spec(PERSIST under Claude Code): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
+// spec(PERSIST under Claude Code): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
+// spec(Run under Claude Code): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
+// spec(Run under Claude Code): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
 fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
     let scratch = scratch("login-trust");
@@ -4640,9 +4640,9 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 // The kept home is the upper layer of an overlay on the image's home, so
 // once the harness keeps its own `.claude.json` there, it hides the one the
 // run writes before the shares are mounted.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
-// spec(PERSIST): It changes nothing else the file holds.
-// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+// spec(PERSIST under Claude Code): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run under Claude Code](#run-under-claude-code) says.
+// spec(PERSIST under Claude Code): It changes nothing else the file holds.
+// spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     let scratch = scratch("persist-home-trust");
@@ -4670,9 +4670,9 @@ fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
 
 // A key's placeholder is new on each run. The run's own `.claude.json`
 // approves it, but the kept home shows the harness's own over that one.
-// spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
-// spec(PERSIST): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
-// spec(PERSIST): It changes nothing else the file holds.
+// spec(AUTH under Claude Code): With `AUTH key` under Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
+// spec(PERSIST under Claude Code): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH under Claude Code](#auth-under-claude-code) says.
+// spec(PERSIST under Claude Code): It changes nothing else the file holds.
 #[test]
 fn persist_home_with_auth_key_approves_the_runs_placeholder_in_a_kept_claude_json() {
     let scratch = scratch("persist-home-key");
@@ -5042,7 +5042,7 @@ fn persist_home_keeps_nothing_where_a_share_was() {
     wait_within(&mut run, Duration::from_secs(60));
 }
 
-// spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
+// spec(PERSIST under Claude Code): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove `PERSIST home` has the sign-in from before.
 // spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.
 #[test]

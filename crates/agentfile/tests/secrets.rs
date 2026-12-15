@@ -679,7 +679,7 @@ fn any_other_auth_method_is_an_error() {
     }
 }
 
-// spec(AUTH): With any harness but Claude Code, it is a build error.
+// spec(AUTH under Claude Code): With any harness but Claude Code, it is a build error.
 #[test]
 fn auth_token_needs_claude_code() {
     for source in [

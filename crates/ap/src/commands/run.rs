@@ -3787,7 +3787,7 @@ mod tests {
         }
     }
 
-    // spec(ap acp): For Claude Code, that is `claude -p` with `stream-json` for its input and its output.
+    // spec(ap acp under Claude Code): For Claude Code, `ap acp` runs `claude -p` with `stream-json` for its input and its output.
     // spec(ap acp): For Codex, it is `codex app-server`.
     #[test]
     fn a_session_starts_the_harness_in_its_structured_mode() {

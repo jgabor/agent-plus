@@ -5290,7 +5290,7 @@ fn a_codex_skill_inside_a_skill_from_a_remote_source_is_checked_as_one() {
 }
 
 // spec(Build): Anything it cannot translate is a build warning.
-// spec(SKILL): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
 #[test]
 fn a_claude_code_skill_named_synced_is_a_warning() {
     let scratch = Scratch::new("skill-synced");
@@ -5321,7 +5321,7 @@ fn a_claude_code_skill_named_synced_is_a_warning() {
 }
 
 // spec(Build): Anything it cannot translate is a build warning.
-// spec(SKILL): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
 #[test]
 fn a_remote_skill_named_synced_is_a_warning_on_the_first_build() {
     let synced = |scratch: &Scratch| {
@@ -6507,7 +6507,7 @@ fn below(dir: &str, at: &str) -> String {
 }
 
 // spec(MCP): A stdio server's relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a directory in the source's directory, and the server starts there on every harness.
-// spec(MCP): Claude Code ignores a `cwd` in its configuration, so the adapter starts such a server through `/bin/sh`, which changes to the directory first.
+// spec(MCP under Claude Code): Claude Code ignores a `cwd` in its configuration, so the adapter starts a stdio server with a `cwd` through `/bin/sh`, which changes to the directory first.
 #[test]
 fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
     for harness in ["claude", "codex:0.171.0", "antigravity:1.5.30"] {
@@ -6931,7 +6931,7 @@ fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> Stri
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
 // spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
-// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
+// spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
@@ -6994,7 +6994,7 @@ fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
 }
 
 // spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
-// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
+// spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
 #[test]
 fn a_claude_code_plugin_without_a_manifest_gets_one_named_after_its_directory() {
     let scratch = Scratch::new("plugin-no-manifest");
@@ -8368,7 +8368,7 @@ fn a_plugin_whose_name_cant_be_a_folder_s_fails_under_antigravity() {
     );
 }
 
-// spec(PLUGIN): A plugin rendered for Claude Code whose name `.claude-plugin/plugin.json` can't have, such as one with a space, is an error that names it.
+// spec(PLUGIN under Claude Code): A plugin rendered for Claude Code whose name `.claude-plugin/plugin.json` can't have, such as one with a space, is an error that names it.
 #[test]
 fn a_plugin_whose_name_claude_code_cant_take_fails_under_claude() {
     let scratch = Scratch::new("plugin-claude-name");
@@ -8505,7 +8505,7 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
 }
 
 // spec(PLUGIN): Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in every tier, and the error names the server, its plugin, and its line, because `ap`'s own server has that name.
-// spec(PLUGIN): Under `AGENT claude`, a plugin's MCP server named `ap` is installed, because Claude Code shows it as `plugin:<plugin>:ap`.
+// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's MCP server named `ap` is installed, because Claude Code shows it as `plugin:<plugin>:ap`.
 #[test]
 fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {
     let error = "Agentfile:3: the MCP server `ap` in the plugin `tools` has the name of \

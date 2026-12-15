@@ -12,9 +12,9 @@ use git::{Error, Id, Kind, Object, Repository, Target};
 
 mod plant;
 
+use plant::reftable::{plant_reftable, reftable};
 use plant::{
-    delta_header, entry_header, plant_pack, plant_reftable, ref_delta, ref_record, reftable,
-    symbolic_record, whole,
+    delta_header, entry_header, plant_pack, ref_delta, ref_record, symbolic_record, whole,
 };
 
 #[global_allocator]
@@ -279,6 +279,7 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
 /// A name shares its start with the one before it, so a table of a few KiB
 /// can hold names far longer in all than the limit. The names count in
 /// full, whichever table holds them.
+// spec(SHARE): They do the same when the tables of the agent's reftable, or the ref names in them, each in full, are larger than 512 MiB in all.
 #[test]
 fn names_in_reftable_larger_than_the_limit_in_all_are_refused() {
     let root = scratch("reftable-names");

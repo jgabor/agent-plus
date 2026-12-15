@@ -21,9 +21,9 @@ use git::{Content, Error, Id, Kind, Object, Refs, Repository, Target, TreeEntry}
 
 mod plant;
 
+use plant::reftable::{plant_reftable, reftable};
 use plant::{
-    delta_header, entry_header, plant_pack, plant_reftable, ref_delta, ref_record, reftable,
-    symbolic_record, whole,
+    delta_header, entry_header, plant_pack, ref_delta, ref_record, symbolic_record, whole,
 };
 
 /// A new, empty directory that only the test that names it uses. Tests run
@@ -1761,6 +1761,7 @@ fn a_planted_reftable_reads_as_git_reads_it() {
             after(ref_record(13, "n", 1, &a)),
             Refused,
         ),
+        ("a block of nothing", one(Vec::new()), Refused),
         ("no name", one(ref_record(0, "", 1, &a)), Refused),
         (
             "shared with no name",

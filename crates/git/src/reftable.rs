@@ -208,7 +208,7 @@ impl<'t> Blocks<'t> {
         // how many of those there are.
         let (block, count) = block.split_last_chunk()?;
         let end = (block.len()).checked_sub(3 * usize::from(u16::from_be_bytes(*count)))?;
-        let records = block.get(start + 4..end)?;
+        let records = (block.get(start + 4..end)).filter(|records| !records.is_empty())?;
         // A block that isn't padded ends where the next one starts.
         let padded = self.padded != 0 && matches!(rest.first(), None | Some(0));
         self.at += if padded { self.padded } else { len };

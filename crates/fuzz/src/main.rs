@@ -43,6 +43,9 @@ use vmm::virtio::Transport;
 #[path = "../../compositor/tests/oracle/mod.rs"]
 mod oracle;
 
+#[path = "../../git/tests/plant/reftable.rs"]
+mod planted;
+
 #[path = "../../acp/tests/theirs/mod.rs"]
 mod theirs;
 
@@ -129,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 44] = [
+const TARGETS: [Target; 45] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2659,6 +2662,43 @@ const TARGETS: [Target; 44] = [
             "\u{ff}",
             "\x00\x00\x00\x00",
             "\u{ff}\u{ff}\u{ff}\u{ff}",
+        ],
+    },
+    Target {
+        name: "reftable",
+        check: |input| {
+            reftable_input(input);
+        },
+        // Each character is a byte, so an id of 20 letters is one. A record
+        // is how much of the last name it shares, the length of the rest
+        // and a type, the rest, an update, and a value.
+        corpus: &[
+            "",
+            "\0#HEAD\0\x0crefs/heads/m",
+            "\0arefs/heads/m\0AAAAAAAAAAAAAAAAAAAA\x0b\nn\0BBBBBBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCCCCC",
+            "\0arefs/heads/m\0AAAAAAAAAAAAAAAAAAAA\u{100}\0arefs/heads/n\0BBBBBBBBBBBBBBBBBBBB",
+            "\0arefs/heads/m\0AAAAAAAAAAAAAAAAAAAA\u{101}\0`refs/heads/m\0",
+            "\0arefs/heads/m\0AAAAAAAAAAAAAAAAAAAA\x0b\x0bs\0\x0crefs/heads/m",
+        ],
+        words: &[
+            "\0arefs/heads/m\0AAAAAAAAAAAAAAAAAAAA",
+            "\0crefs/heads/s\0\x0crefs/heads/m",
+            "\x0b\tz\0BBBBBBBBBBBBBBBBBBBB",
+            "\x0b\x08z\0",
+            "\x0b\x0bz\0\x0crefs/heads/m",
+            "\u{100}",
+            "\u{101}",
+            "\x01",
+            "\x0b",
+            "\x0c",
+            "\x0d",
+            "\t",
+            "\u{80}",
+            "\u{ff}",
+            "/",
+            "..",
+            "~",
+            "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
         ],
     },
 ];
@@ -7292,6 +7332,64 @@ fn git_input(input: &str) -> usize {
     accepted
 }
 
+/// A repository that keeps its refs in reftable, for this process alone,
+/// since each input rewrites them.
+fn reftable_repo() -> &'static Path {
+    static REPO: OnceLock<PathBuf> = OnceLock::new();
+    REPO.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/fuzz-reftable")
+            .join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("the fuzz repository");
+        let init = git(&root)
+            .args(["init", "-q", "--ref-format=reftable"])
+            .status();
+        assert!(init.expect("git").success(), "git init");
+        root
+    })
+}
+
+/// Reads the input as the records of a reftable, as `crates/git` and as
+/// `git` do, and panics where they differ. `\u{100}` starts a block, and
+/// `\u{101}` a table. Git lists the refs before a record it can't read and
+/// says nothing, so only what the crate reads is compared. Returns how many
+/// refs that is, if the crate reads them.
+fn reftable_input(input: &str) -> Option<usize> {
+    let root = reftable_repo();
+    let tables: Vec<Vec<u8>> = (input.split('\u{101}'))
+        .map(|table| {
+            let blocks: Vec<Vec<u8>> = (table.split('\u{100}'))
+                .map(|records| records.chars().map(|c| c as u8).collect())
+                .collect();
+            planted::reftable(0, false, &blocks)
+        })
+        .collect();
+    planted::plant_reftable(root, &tables);
+    let repo = git::Repository::at(root.join(".git"));
+    let refs = match repo.refs() {
+        Ok(refs) => refs,
+        Err(git::Error::Corrupt(_)) => return None,
+        Err(error) => panic!("{input:?}: {error}"),
+    };
+    let theirs = git_says(root, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let theirs = theirs.unwrap_or_else(|| panic!("crates/git reads refs git refuses: {input:?}"));
+    let mut ours = Vec::new();
+    for (name, _) in &refs {
+        let id = repo.resolve(name).expect("a listed ref").expect("its id");
+        ours.extend(format!("{name} {id}\n").into_bytes());
+    }
+    // The crate leaves out a name that isn't UTF-8.
+    let theirs: Vec<u8> = (theirs.split_inclusive(|&b| b == b'\n'))
+        .filter(|line| std::str::from_utf8(line).is_ok())
+        .flatten()
+        .copied()
+        .collect();
+    let show = String::from_utf8_lossy;
+    assert_eq!(show(&ours), show(&theirs), "{input:?}");
+    Some(refs.len())
+}
+
 /// Writes `object` as `crates/git` does, and panics unless it reads back the
 /// same under the name its bytes hash to, from the crate and from `git`.
 fn written_input(repo: &git::Repository, object: &git::Object, input: &str) {
@@ -8408,6 +8506,13 @@ mod tests {
         // Only as an object.
         assert_eq!(git_input(corpus[4]), 1);
         assert_eq!(git_input(corpus[5]), 1);
+    }
+
+    #[test]
+    fn the_reftable_corpus_reads_as_git_reads_it() {
+        let target = TARGETS.iter().find(|t| t.name == "reftable").unwrap();
+        let read: Vec<Option<usize>> = target.corpus.iter().map(|i| reftable_input(i)).collect();
+        assert_eq!(read, [None, Some(0), Some(2), Some(2), Some(0), Some(2)]);
     }
 
     #[test]

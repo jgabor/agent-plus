@@ -25,6 +25,15 @@ const CASEFOLD: &str = "AP_SHARE_PERMISSIONS_CASEFOLD";
 const FS_IOC_SETFLAGS: libc::c_long = 0x4008_6602;
 const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 
+/// Whether this kernel's `tmpfs` takes `casefold`, as Linux 6.13 and newer
+/// do. The release answers, because a mount that fails on a kernel that has
+/// the option must still fail the test.
+fn tmpfs_has_casefold() -> bool {
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    let version = release.split('.').take(2).map(|part| part.parse().unwrap());
+    version.collect::<Vec<u32>>() >= vec![6, 13]
+}
+
 /// Helper process for tests that mount a `tmpfs` with `casefold` in an
 /// unprivileged user and mount namespace. Runs before the test harness so
 /// the process has one thread, which `unshare(CLONE_NEWUSER)` requires.
@@ -597,6 +606,10 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
         assert_eq!(guest.read_file(".ENV"), Ok(b"PUBLIC=2".to_vec()));
     }
 
+    if !tmpfs_has_casefold() {
+        eprintln!("skips the casefold checks: tmpfs has no casefold before Linux 6.13");
+        return;
+    }
     let mount = tree.base.join("casefold");
     fs::create_dir(&mount).unwrap();
     let status = Command::new(env::current_exe().unwrap())

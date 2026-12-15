@@ -1,7 +1,8 @@
 //! `ap run <agent> [-i] [-p <prompt>] [--share <path>] [--network=<rule>]...
-//! [--approve=<file>]`, from SPEC.md's Run section. An agent given as a path
-//! is built first, as [`super::build::rebuild`] says, and then run by the
-//! name the build gives it. With `--approve=<file>`, the file approves that
+//! [--gui] [--record=<path>] [--approve=<file>]`, from SPEC.md's Run
+//! section. An agent given as a path is built first, as
+//! [`super::build::rebuild`] says, and then run by the name the build gives
+//! it. With `--approve=<file>`, the file approves that
 //! build and the run's shares, as [`ap::approval`] says. It names the run,
 //! and starts a run process that boots the agent's layers in a new microVM
 //! and starts the harness there as the user `agent`, as [`ap::runs`] says. It streams the harness's
@@ -96,7 +97,10 @@
 //! the run process, which hands them to the desktop. Each `ap attach --gui`
 //! gets a screen of its own on the run's socket, as [`runs::Execs`] says.
 //! The run's end closes each window, and closing one leaves the run
-//! running.
+//! running. With `--record=<path>`, which needs the `desktop` tier and a
+//! path where nothing is and a file can be made, `ap run` records the
+//! screen to that path, as [`ap::window::Recording`] says, from the start,
+//! and waits for the recording to end once the run process has.
 //!
 //! Each `SECRET`'s value comes from the variable of its name in this
 //! process's environment, or else from the command that `ap secret set`
@@ -182,10 +186,10 @@ const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 #[cfg(target_os = "linux")]
-const FLAGS_NOT_BUILT: &[&str] = &["--record"];
+const FLAGS_NOT_BUILT: &[&str] = &[];
 
 /// The flags SPEC.md gives `ap run` that aren't built yet. No window opens
-/// on macOS yet, and `--record` isn't built yet.
+/// on macOS yet, and nothing records its screen.
 #[cfg(not(target_os = "linux"))]
 const FLAGS_NOT_BUILT: &[&str] = &["--gui", "--record"];
 
@@ -203,6 +207,8 @@ pub struct Args {
     resume: bool,
     /// Whether `--gui` opens the agent's desktop in a window.
     gui: bool,
+    /// The file from `--record=<path>`, as typed.
+    record: Option<PathBuf>,
     /// Each directory from `--share`, as typed.
     shares: Vec<OsString>,
     /// Each rule from `--network=<rule>`, in order.
@@ -218,10 +224,11 @@ pub struct Args {
     chain: Vec<String>,
 }
 
-/// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`, and
-/// `--approve=<file>` each at most once, `-p <prompt>` or `--prompt <prompt>`
-/// at most once, `--share <path>`, and `--network=<rule>`, in any order. A
-/// second `--share` fails the run, not the reading. A flag that isn't built
+/// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`,
+/// `--record=<path>` with a path, and `--approve=<file>` each at most once,
+/// `-p <prompt>` or `--prompt <prompt>` at most once, `--share <path>`, and
+/// `--network=<rule>`, in any order. A second `--share` fails the run, not
+/// the reading. A flag that isn't built
 /// yet stops the reading, because `ap run` fails on it anyway. `-t <name>`
 /// comes at most once, and only with a path. Any other flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
@@ -231,6 +238,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut interactive = false;
     let mut resume = false;
     let mut gui = false;
+    let mut record = None;
     let mut shares = Vec::new();
     let mut network = Vec::new();
     let mut approve = None;
@@ -249,6 +257,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
                 interactive,
                 resume,
                 gui,
+                record,
                 shares,
                 network,
                 approve,
@@ -273,6 +282,11 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             resume = true;
         } else if arg == "--gui" && !gui {
             gui = true;
+        } else if let Some(path) = flag.strip_prefix(b"--record=")
+            && !path.is_empty()
+            && record.is_none()
+        {
+            record = Some(PathBuf::from(OsStr::from_bytes(path)));
         } else if arg == "-t" && tagged.is_none() {
             tagged = Some(args.next()?.to_str()?.to_owned());
         } else if flag.starts_with(b"-") || agent.is_some() {
@@ -292,6 +306,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         interactive,
         resume,
         gui,
+        record,
         shares,
         network,
         approve,
@@ -334,6 +349,7 @@ fn parse_session(args: &[OsString]) -> Option<Args> {
         interactive: false,
         resume: false,
         gui: false,
+        record: None,
         shares,
         network: network.to_vec(),
         approve: None,
@@ -793,6 +809,17 @@ fn run_agent(
         }
         Os::Minimal | Os::Standard => (None, ("-".to_owned(), Vec::new())),
     };
+    // From the start, so that the recording hears the screen's first change.
+    let recording = match (&screens, &args.record) {
+        (Some(screens), Some(path)) => Some(
+            screens
+                .record(path.clone(), |message| {
+                    output::eprintln(format_args!("ap: {message}"));
+                })
+                .map_err(fail("can't record the desktop"))?,
+        ),
+        _ => None,
+    };
     // Never reaped, so its id stays its own until `ap run` exits.
     runs::pauses_with(network_process.id());
     drop(network_process);
@@ -971,6 +998,11 @@ fn run_agent(
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
     let exited = runs::reap(&mut process);
+    // The screen's stream ends with the run process, and the recording
+    // ends with it, once its file is whole.
+    if let Some(recording) = recording {
+        recording.wait();
+    }
     // A VM that `ap stop` powered off ends the run with no report.
     let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
     let ended = match end {
@@ -1082,6 +1114,22 @@ impl Calls {
     }
 }
 
+/// Whether a recording can make its file at `path`: nothing is there, not
+/// even a symlink, and a file can be made there. The file this makes to
+/// find out is removed, because the recording makes its file only once the
+/// desktop starts.
+fn recordable(path: &Path) -> Result<(), String> {
+    let made = File::options().write(true).create_new(true).open(path);
+    match made.and_then(|_| std::fs::remove_file(path)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+            "can't record to {}, which already exists",
+            path.display()
+        )),
+        Err(error) => Err(format!("can't record to {}: {error}", path.display())),
+    }
+}
+
 /// The screen that a window shows.
 #[cfg(target_os = "linux")]
 pub(super) type Gui = ap::window::Screen;
@@ -1108,6 +1156,21 @@ enum Screens {}
 impl Screens {
     fn screen(&self) -> io::Result<Gui> {
         match *self {}
+    }
+
+    fn record(&self, _path: PathBuf, _tell: impl Fn(&str)) -> io::Result<Recording> {
+        match *self {}
+    }
+}
+
+/// Nothing records a screen on macOS yet.
+#[cfg(not(target_os = "linux"))]
+enum Recording {}
+
+#[cfg(not(target_os = "linux"))]
+impl Recording {
+    fn wait(self) {
+        match self {}
     }
 }
 
@@ -2401,6 +2464,16 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {}`",
             tier(settings.os)
         )));
+    }
+    // SPEC.md's Run, under **Recording**.
+    if let Some(path) = &args.record {
+        if settings.os != Os::Desktop {
+            return Err(fail(format!(
+                "`ap run --record` needs `OS desktop`, and agent {name} has `OS {}`",
+                tier(settings.os)
+            )));
+        }
+        recordable(path).map_err(fail)?;
     }
     // SPEC.md's NETWORK: rules from `--network` are for this run only, and
     // need no approval.

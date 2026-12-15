@@ -86,6 +86,7 @@ dependencies = [
  "acp",
  "agent-client-protocol",
  "agentfile",
+ "av1",
  "control",
  "counting-alloc",
  "erofs",

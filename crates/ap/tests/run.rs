@@ -445,18 +445,16 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
     }
 }
 
+/// No window opens on macOS yet, and no recording is made there.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
     let output = scratch.ap(&["run", "runnable", "--record=out.webm", "-p", "hi"], &[]);
     refused(&output, "`ap run --record` is not built yet");
-    // No window opens on macOS yet.
-    #[cfg(not(target_os = "linux"))]
-    {
-        let output = scratch.ap(&["run", "runnable", "--gui", "-p", "hi"], &[]);
-        refused(&output, "`ap run --gui` is not built yet");
-    }
+    let output = scratch.ap(&["run", "runnable", "--gui", "-p", "hi"], &[]);
+    refused(&output, "`ap run --gui` is not built yet");
 }
 
 // spec(Grants): `--approve=<file>`, on `ap build` and `ap run`, approves exactly the grants listed in `<file>`, in the format that `ap inspect --grants` prints, and fails if the Agentfile asks for more.
@@ -606,6 +604,72 @@ fn gui_needs_a_wayland_socket_and_the_desktop_tier() {
     );
     drop(listener);
     fs::remove_file(&short).unwrap();
+}
+
+// spec(Run): With any tier but `desktop`, `--record=<path>` fails with status 125 before the run starts, and names the agent's tier.
+#[cfg(target_os = "linux")]
+#[test]
+fn record_needs_the_desktop_tier() {
+    let scratch = Scratch::new("record-tier");
+    scratch.build("runnable", RUNNABLE);
+    refused(
+        &scratch.ap(&["run", "runnable", "--record=out.webm", "-p", "hi"], &[]),
+        "`ap run --record` needs `OS desktop`, and agent runnable has `OS minimal`",
+    );
+    common::seed_os_layers(&scratch.home.join(".local/share/ap"));
+    scratch.build("standard", &RUNNABLE.replace("OS minimal", "OS standard"));
+    refused(
+        &scratch.ap(&["run", "standard", "--record=out.webm", "-p", "hi"], &[]),
+        "`ap run --record` needs `OS desktop`, and agent standard has `OS standard`",
+    );
+    assert!(!scratch.root.join("out.webm").exists());
+}
+
+// spec(Run): `<path>` resolves against your current directory, with no `~` expansion.
+// spec(Run): An empty `<path>`, or a second `--record=<path>`, is bad usage.
+// spec(Run): If `<path>` already exists, including as a symlink, or can't be created, `--record=<path>` fails with status 125 before the run starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn record_takes_one_new_path_in_the_current_directory() {
+    let scratch = Scratch::new("record-path");
+    common::seed_os_layers(&scratch.home.join(".local/share/ap"));
+    scratch.build("desktop", &RUNNABLE.replace("OS minimal", "OS desktop"));
+    let record = |flags: &[&str]| {
+        let args = [&["run", "desktop"][..], flags, &["-p", "hi"]].concat();
+        scratch.ap(&args, &[])
+    };
+    for flags in [&["--record="][..], &["--record=a.webm", "--record=b.webm"]] {
+        let output = record(flags);
+        assert_eq!(output.status.code(), Some(2), "{flags:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("usage"), "{flags:?}: {stderr}");
+    }
+    // A new path passes the checks, and the run gets as far as the boot.
+    // The desktop never started, so no file is left.
+    past_checks(&record(&["--record=new.webm"]));
+    assert!(!scratch.root.join("new.webm").exists());
+
+    let exists = |typed: &str| format!("can't record to {typed}, which already exists");
+    fs::write(scratch.root.join("taken.webm"), "kept").unwrap();
+    refused(&record(&["--record=taken.webm"]), &exists("taken.webm"));
+    let kept = fs::read_to_string(scratch.root.join("taken.webm")).unwrap();
+    assert_eq!(kept, "kept");
+    // A symlink exists, even one whose target doesn't.
+    let target = scratch.root.join("nowhere.webm");
+    std::os::unix::fs::symlink(&target, scratch.root.join("link.webm")).unwrap();
+    refused(&record(&["--record=link.webm"]), &exists("link.webm"));
+    assert!(!target.exists());
+    // `~` is a directory in the current one, and not your home, where no
+    // such file is.
+    fs::create_dir(scratch.root.join("~")).unwrap();
+    fs::write(scratch.root.join("~/home.webm"), "").unwrap();
+    refused(&record(&["--record=~/home.webm"]), &exists("~/home.webm"));
+    assert!(!scratch.home.join("home.webm").exists());
+    // A file in a missing directory can't be created.
+    refused(
+        &record(&["--record=missing/out.webm"]),
+        "can't record to missing/out.webm: No such file or directory",
+    );
 }
 
 /// An agent of each tier passes the run's checks and gets as far as the boot,

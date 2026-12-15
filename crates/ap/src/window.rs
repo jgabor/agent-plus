@@ -21,7 +21,8 @@
 //! Any number of windows can show one screen at once, in this process or in
 //! another. [`Screens`] reads the VMM's stream as a window does, and passes
 //! what changed on to a stream of each window's own, so a window that reads
-//! slowly holds back no other.
+//! slowly holds back no other. A [`Recording`] reads what changed in the
+//! same way, and writes the screen to a file as AV1 video in WebM.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
@@ -30,12 +31,14 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 use std::{env, mem, ptr, slice};
 
+use av1::{Config, DEFAULT_BASE_Q_IDX, Encoder, SUPERBLOCK_SIZE, WebmWriter};
 use guest::protocol::MAX_KEYMAP;
 use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH};
 use vmm::input::{
@@ -61,6 +64,21 @@ const DAMAGE_READ: usize = 64 * DAMAGE;
 /// How far a scroll that comes without steps, such as a touchpad's, goes
 /// for one step of the wheel, in Wayland's units.
 const WHEEL_STEP: f64 = 15.0;
+
+/// The most bytes a recording holds, as SPEC.md's Run says.
+const RECORDING_BYTES: u64 = 256 << 20;
+/// What a recording's file may hold past the frames it counts: the headers
+/// before the first, a cluster's and a block's before each, and the cues
+/// after the last.
+const RECORDING_SLACK: u64 = 4096;
+/// The screen's superblocks, as the encoder codes them, in rows.
+const BLOCK_COLUMNS: u32 = WIDTH.div_ceil(SUPERBLOCK_SIZE as u32);
+/// The words of a mask with a bit for each superblock, as the encoder takes
+/// one.
+const BLOCK_WORDS: usize = av1::dirty_mask_words(WIDTH, HEIGHT);
+/// Which superblocks of the screen changed: bit `row * BLOCK_COLUMNS +
+/// column`, in words of 64 bits.
+type Blocks = [u64; BLOCK_WORDS];
 
 /// Whether a window has taken the descriptor that `WAYLAND_SOCKET` numbers.
 /// A process has it once, because the window closes it, as libwayland
@@ -184,71 +202,101 @@ impl TryFrom<[OwnedFd; 2]> for Screen {
     }
 }
 
-/// A desktop's screen, which any number of windows show at once. Each gets
-/// a [`Screen`] of its own, whose stream says what changed since it got
-/// it. What a window hasn't read yet waits for it, merged into one
-/// rectangle, so nothing is held back for it, and it misses nothing.
+/// A desktop's screen, which any number of windows show at once, and
+/// recordings record. Each window gets a [`Screen`] of its own, whose
+/// stream says what changed since it got it. What a window or a recording
+/// hasn't read yet waits for it, merged, so nothing is held back for it,
+/// and it misses nothing.
 pub struct Screens {
     file: File,
-    /// What each window hasn't heard yet, until the VMM's end of the stream
-    /// hangs up, and `None` after.
+    /// What each window and recording hasn't heard yet, until the VMM's end
+    /// of the stream hangs up, and `None` after.
     windows: Arc<Mutex<Option<Vec<Arc<Changes>>>>>,
 }
 
-/// What changed on the screen that one window hasn't heard yet, and
-/// whether it hears no more, because its end or the VMM's hung up.
+/// What changed on the screen that one window or recording hasn't heard
+/// yet, and whether it hears no more, because it or the VMM's end hung up.
 #[derive(Default)]
 struct Changes {
-    waiting: Mutex<(Option<Rect>, bool)>,
+    waiting: Mutex<Waiting>,
     changed: Condvar,
 }
 
+/// What changed, as one rectangle that holds it, for a window, and as the
+/// superblocks it touched, for a recording.
+#[derive(Default)]
+struct Waiting {
+    rect: Option<Rect>,
+    blocks: Blocks,
+    ended: bool,
+}
+
 impl Changes {
-    fn lock(&self) -> MutexGuard<'_, (Option<Rect>, bool)> {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds `rect` to what the window hasn't heard. False once it hears no
-    /// more.
-    fn add(&self, rect: Rect) -> bool {
+    /// Adds `rect`, which touched the superblocks `touched`, to what hasn't
+    /// been heard. False once nothing hears more.
+    fn add(&self, rect: Rect, touched: &Blocks) -> bool {
         let mut waiting = self.lock();
-        if waiting.1 {
+        if waiting.ended {
             return false;
         }
-        waiting.0 = Some(waiting.0.map_or(rect, |waiting| waiting.union(rect)));
+        waiting.rect = Some(waiting.rect.map_or(rect, |waiting| waiting.union(rect)));
+        for (word, touched) in waiting.blocks.iter_mut().zip(touched) {
+            *word |= touched;
+        }
         self.changed.notify_all();
         true
     }
 
     fn end(&self) {
-        self.lock().1 = true;
+        self.lock().ended = true;
         self.changed.notify_all();
+    }
+
+    /// Waits for a change, and takes what changed since the last: the
+    /// rectangle that holds it, and the superblocks it touched. `None` once
+    /// nothing hears more.
+    fn next(&self) -> Option<(Rect, Blocks)> {
+        let mut waiting = self.lock();
+        loop {
+            if let Some(rect) = waiting.rect.take() {
+                return Some((rect, mem::take(&mut waiting.blocks)));
+            }
+            if waiting.ended {
+                return None;
+            }
+            waiting = self
+                .changed
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// Tells the window on `stream` what changed, as it changes, until it
     /// hears no more.
     fn tell(&self, stream: &UnixStream) {
-        loop {
-            let rect = {
-                let mut waiting = self.lock();
-                loop {
-                    if let Some(rect) = waiting.0.take() {
-                        break rect;
-                    }
-                    if waiting.1 {
-                        return;
-                    }
-                    waiting = self
-                        .changed
-                        .wait(waiting)
-                        .unwrap_or_else(PoisonError::into_inner);
-                }
-            };
+        while let Some((rect, _)) = self.next() {
             if (&*stream).write_all(&damage_message(rect)).is_err() {
                 return self.end();
             }
         }
     }
+}
+
+/// The superblocks that `rect`, which lies on the screen, touches.
+fn blocks(rect: Rect) -> Blocks {
+    let side = SUPERBLOCK_SIZE as u32;
+    let mut blocks = Blocks::default();
+    for row in rect.y / side..=(rect.y + rect.height - 1) / side {
+        for column in rect.x / side..=(rect.x + rect.width - 1) / side {
+            let bit = (row * BLOCK_COLUMNS + column) as usize;
+            blocks[bit / 64] |= 1 << (bit % 64);
+        }
+    }
+    blocks
 }
 
 impl Screens {
@@ -279,17 +327,129 @@ impl Screens {
     pub fn screen(&self) -> io::Result<Screen> {
         let (damage, theirs) = UnixStream::pair()?;
         let file = self.file.try_clone()?;
-        let changes = Arc::new(Changes::default());
-        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(windows) = &mut *windows {
-            let telling = Arc::clone(&changes);
-            thread::Builder::new()
-                .name("ap-screen".to_owned())
-                .spawn(move || telling.tell(&theirs))?;
-            windows.push(changes);
-        }
+        self.hear("ap-screen", move |changes| changes.tell(&theirs))?;
         Ok(Screen { file, damage })
     }
+
+    /// Records the screen from now on to the new file at `path`, as
+    /// [`Recording`] says, and tells `tell` what goes wrong.
+    pub fn record(
+        &self,
+        path: PathBuf,
+        tell: impl Fn(&str) + Send + 'static,
+    ) -> io::Result<Recording> {
+        self.record_at_most(path, RECORDING_BYTES, tell)
+    }
+
+    /// Records as [`Screens::record`] does, in at most `most` bytes.
+    fn record_at_most(
+        &self,
+        path: PathBuf,
+        most: u64,
+        tell: impl Fn(&str) + Send + 'static,
+    ) -> io::Result<Recording> {
+        let screen = self.file.try_clone()?;
+        let thread = self.hear("ap-recording", move |changes| {
+            if let Err(why) = record(&changes, &screen, &path, most, &tell) {
+                tell(&why);
+            }
+            changes.end();
+        })?;
+        Ok(Recording(thread))
+    }
+
+    /// Hears what changes from now on, with `hearing`, on a thread named
+    /// `name`, which returns once nothing hears more. That is at once if
+    /// the VMM's end has hung up.
+    fn hear(
+        &self,
+        name: &str,
+        hearing: impl FnOnce(Arc<Changes>) + Send + 'static,
+    ) -> io::Result<JoinHandle<()>> {
+        let changes = Arc::new(Changes::default());
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut *windows {
+            Some(windows) => windows.push(Arc::clone(&changes)),
+            None => changes.end(),
+        }
+        thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || hearing(changes))
+    }
+}
+
+/// The screen, recorded to a file as AV1 video in a WebM container, from
+/// the first change on: a frame then, and one for each change after, timed
+/// from the first. A screen that never changes leaves no file. It ends when
+/// the VMM's end hangs up, or once the next frame would take the file past
+/// its bound, and its file is whole then. A file that a recording ending
+/// some other way leaves holds each frame written before that.
+pub struct Recording(JoinHandle<()>);
+
+impl Recording {
+    /// Waits for the recording to end.
+    pub fn wait(self) {
+        let _ = self.0.join();
+    }
+}
+
+/// Records the screen in `screen` as `changes` says it changes, to the new
+/// file at `path`, in at most `most` bytes, and tells `tell` once it
+/// stops because a frame would take it past that. Returns once nothing
+/// hears more, or why it can't record.
+fn record(
+    changes: &Changes,
+    screen: &File,
+    path: &Path,
+    most: u64,
+    tell: &dyn Fn(&str),
+) -> Result<(), String> {
+    if changes.next().is_none() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(cant(path))?;
+    let pixels = Pixels::map(screen, SHARED_BYTES, libc::PROT_READ).map_err(cant(path))?;
+    let mut encoder = Encoder::new(Config {
+        width: WIDTH,
+        height: HEIGHT,
+        base_q_idx: DEFAULT_BASE_Q_IDX,
+    })
+    .map_err(cant(path))?;
+    let mut video = WebmWriter::new(file, &encoder).map_err(cant(path))?;
+    let mut frame = encoder
+        .encode_keyframe_xrgb(pixels.bytes())
+        .map_err(cant(path))?;
+    let mut at = 0;
+    loop {
+        if video.bytes_written() + frame.len() as u64 + RECORDING_SLACK > most {
+            tell(&format!(
+                "the recording at {} holds {} MiB, as much as it can, so it records no more",
+                path.display(),
+                most >> 20
+            ));
+            break;
+        }
+        video.write_frame(&frame, at).map_err(cant(path))?;
+        let Some((_, blocks)) = changes.next() else {
+            break;
+        };
+        at = started.elapsed().as_millis() as u64;
+        frame = encoder
+            .encode_inter_xrgb(pixels.bytes(), &blocks)
+            .map_err(cant(path))?;
+    }
+    video.finish().map_err(cant(path))?;
+    Ok(())
+}
+
+/// Why the recording to `path` stops, for `error`.
+fn cant<E: std::fmt::Display>(path: &Path) -> impl Fn(E) -> String + '_ {
+    move |error| format!("can't record to {}: {error}", path.display())
 }
 
 /// The message that says `rect` of the screen changed, as the VMM writes
@@ -322,9 +482,10 @@ fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> O
         };
         match reader.read(&read[..len]) {
             Ok(Some(rect)) => {
+                let touched = blocks(rect);
                 let mut windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(windows) = &mut *windows {
-                    windows.retain(|window| window.add(rect));
+                    windows.retain(|window| window.add(rect, &touched));
                 }
             }
             Ok(None) => {}
@@ -1382,6 +1543,314 @@ mod tests {
         let (screen, _sharing) = Screen::new().unwrap();
         let error = Window::open("a\0b", &screen, Nothing).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// A scratch directory for the test `test`, empty.
+    fn scratch(test: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("ap-window-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Fills `rect` of the screen in `file` with `color`, an `xrgb8888`
+    /// pixel, and says so on `damage`, as the VMM does.
+    fn draw(file: &File, damage: &UnixStream, rect: Rect, color: u32) {
+        let row = color.to_le_bytes().repeat(rect.width as usize);
+        for y in rect.y..rect.y + rect.height {
+            let at = (y * WIDTH + rect.x) * 4;
+            file.write_all_at(&row, u64::from(at)).unwrap();
+        }
+        (&*damage).write_all(&damage_message(rect)).unwrap();
+    }
+
+    /// Waits until the WebM file at `path`, as it grows, holds `count`
+    /// frames. The recording heard a change before it writes any of its
+    /// frame.
+    fn recorded(path: &Path, count: usize) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        while probed(path).1.len() < count {
+            assert!(Instant::now() < deadline, "not {count} frames");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Each video frame in the whole WebM file at `path`, as `ffprobe`
+    /// reads it: its time in milliseconds, and whether it is a keyframe.
+    fn frames(path: &Path) -> Vec<(u64, bool)> {
+        let (said, frames) = probed(path);
+        assert_eq!(said.as_deref(), Some(""));
+        frames
+    }
+
+    /// What `ffprobe` says of the WebM file at `path`, if it reads it, and
+    /// each video frame it reads, as [`frames`] says.
+    fn probed(path: &Path) -> (Option<String>, Vec<(u64, bool)>) {
+        let probed = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "packet=pts,flags", "-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .expect("ffprobe, which reads the recording");
+        let said = String::from_utf8_lossy(&probed.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&probed.stdout);
+        let frames = (stdout.lines())
+            .filter_map(|line| {
+                let (pts, flags) = line.split_once(',')?;
+                Some((pts.parse().ok()?, flags.starts_with('K')))
+            })
+            .collect();
+        (probed.status.success().then_some(said), frames)
+    }
+
+    /// The last frame of the WebM file at `path`, as `ffmpeg` decodes it,
+    /// in RGB.
+    fn last_frame(path: &Path) -> Vec<u8> {
+        let decoded = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+            .args(["-pix_fmt", "rgb24", "-"])
+            .output()
+            .expect("ffmpeg, which decodes the recording");
+        let stderr = String::from_utf8_lossy(&decoded.stderr);
+        assert!(decoded.status.success() && stderr.is_empty(), "{stderr}");
+        let frame = (WIDTH * HEIGHT * 3) as usize;
+        assert!(decoded.stdout.len() >= frame, "no frame was decoded");
+        decoded.stdout[decoded.stdout.len() - frame..].to_vec()
+    }
+
+    /// Whether the pixel at `x`, `y` of `frame`, in RGB, is about `color`,
+    /// an `xrgb8888` pixel, as a lossy codec keeps it.
+    fn about(frame: &[u8], x: u32, y: u32, color: u32) -> bool {
+        let at = ((y * WIDTH + x) * 3) as usize;
+        let [blue, green, red, _] = color.to_le_bytes();
+        (frame[at..at + 3].iter().zip([red, green, blue]))
+            .all(|(got, want)| got.abs_diff(want) <= 12)
+    }
+
+    // spec(Run): A recording writes a frame when the screen first draws and at variable frame rate as it changes, with each frame's time from the start of the recording, and writes none while the screen is settled (see [OS](#os)).
+    #[test]
+    fn a_recording_writes_a_frame_for_each_change_timed_from_the_first() {
+        let path = scratch("frames").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let telling = Arc::clone(&told);
+        let recording = screens
+            .record(path.clone(), move |message| {
+                telling.lock().unwrap().push(message.to_owned())
+            })
+            .unwrap();
+        let settled = std::time::Duration::from_millis(300);
+        let pause = || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the screen stays settled this long"
+            )]
+            thread::sleep(settled);
+        };
+        let (red, green) = (0x00c0_2020, 0x0020_c020);
+        // The first frame is the whole screen, which shows each change
+        // before it, though it touched one part.
+        sharing.file.write_all_at(&[0x40; SHARED_BYTES], 0).unwrap();
+        draw(
+            &sharing.file,
+            &sharing.damage,
+            rect(0, 0, 1, 1),
+            0x0040_4040,
+        );
+        recorded(&path, 1);
+        pause();
+        draw(
+            &sharing.file,
+            &sharing.damage,
+            rect(100, 100, 200, 100),
+            red,
+        );
+        recorded(&path, 2);
+        pause();
+        draw(
+            &sharing.file,
+            &sharing.damage,
+            rect(700, 500, 300, 200),
+            green,
+        );
+        recorded(&path, 3);
+        drop(sharing);
+        recording.wait();
+
+        let frames = frames(&path);
+        assert_eq!(frames.len(), 3, "{frames:?}");
+        assert_eq!(frames[0], (0, true), "{frames:?}");
+        for pair in frames.windows(2) {
+            assert!(!pair[1].1, "{frames:?}");
+            assert!(
+                pair[1].0 >= pair[0].0 + settled.as_millis() as u64,
+                "{frames:?}"
+            );
+        }
+        let last = last_frame(&path);
+        for (x, y, color) in [(10, 10, 0x0040_4040), (200, 150, red), (850, 600, green)] {
+            assert!(about(&last, x, y, color), "{x}, {y}");
+        }
+        assert_eq!(*told.lock().unwrap(), Vec::<String>::new());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    // spec(Run): If the desktop never starts during the run, no file is left at `<path>`.
+    #[test]
+    fn a_screen_that_never_changes_leaves_no_recording() {
+        let path = scratch("unchanged").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens.record(path.clone(), |_| {}).unwrap();
+        drop(sharing);
+        recording.wait();
+        assert!(!path.exists());
+        // Nor does a recording that starts once the screen's stream ended.
+        screens.record(path.clone(), |_| {}).unwrap().wait();
+        assert!(!path.exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    // spec(Run): If a recording stops before the run ends, because it holds 256 MiB or can't be written, `ap` says why, and the run goes on.
+    #[test]
+    fn a_recording_that_can_t_make_its_file_says_why_and_the_screen_goes_on() {
+        let path = scratch("taken").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let telling = Arc::clone(&told);
+        let recording = screens
+            .record(path.clone(), move |message| {
+                telling.lock().unwrap().push(message.to_owned())
+            })
+            .unwrap();
+        let watched = screens.screen().unwrap();
+        // Something made the file before the screen first changed.
+        std::fs::write(&path, "kept").unwrap();
+        draw(&sharing.file, &sharing.damage, rect(0, 0, 1, 1), 0);
+        recording.wait();
+        // A window hears each change, the ones after the recording stopped
+        // too.
+        draw(&sharing.file, &sharing.damage, rect(9, 9, 1, 1), 0);
+        heard_at(&watched, 9);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [format!(
+                "can't record to {}: File exists (os error 17)",
+                path.display()
+            )]
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Reads `screen`'s stream until it says that the pixel at `at`, `at`
+    /// changed.
+    fn heard_at(screen: &Screen, at: u32) {
+        let mut damage = Damage::default();
+        let mut message = [0; DAMAGE];
+        loop {
+            (&screen.damage).read_exact(&mut message).unwrap();
+            let rect = damage.read(&message).unwrap().unwrap();
+            let holds = |start: u32, len: u32| (start..start + len).contains(&at);
+            if holds(rect.x, rect.width) && holds(rect.y, rect.height) {
+                return;
+            }
+        }
+    }
+
+    // spec(Run): A recording holds at most 256 MiB, and `ap` writes no frame that would take it past that, keeping what it recorded while the run goes on.
+    // spec(Run): If a recording stops before the run ends, because it holds 256 MiB or can't be written, `ap` says why, and the run goes on.
+    #[test]
+    fn a_recording_writes_no_frame_past_its_bound_and_keeps_the_rest() {
+        assert_eq!(RECORDING_BYTES, 256 * 1024 * 1024);
+        let path = scratch("bound").join("screen.webm");
+        let most = 64 * 1024;
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let (telling, told) = std::sync::mpsc::channel();
+        let recording = screens
+            .record_at_most(path.clone(), most, move |message| {
+                let _ = telling.send(message.to_owned());
+            })
+            .unwrap();
+        // A window's screen, which hears each change.
+        let watched = screens.screen().unwrap();
+        // Noise, which takes a frame of its own each time.
+        let mut seed = 1_u32;
+        let mut noise = |rect: Rect| {
+            let len = (rect.width * 4) as usize;
+            for y in rect.y..rect.y + rect.height {
+                let row: Vec<u8> = (0..len)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                        (seed >> 16) as u8
+                    })
+                    .collect();
+                sharing
+                    .file
+                    .write_all_at(&row, u64::from((y * WIDTH + rect.x) * 4))
+                    .unwrap();
+            }
+            (&sharing.damage).write_all(&damage_message(rect)).unwrap();
+        };
+        // Each change takes a frame, or ends the recording, which says so.
+        let mut len = 0;
+        let told = 'recorded: loop {
+            noise(rect(0, 0, 128, 128));
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if let Ok(told) = told.try_recv() {
+                    break 'recorded told;
+                }
+                let now = std::fs::metadata(&path).map_or(0, |file| file.len());
+                if now > len {
+                    len = now;
+                    break;
+                }
+                assert!(Instant::now() < deadline, "no frame and no end");
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "polls for the condition it waits for"
+                )]
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        assert_eq!(
+            told,
+            format!(
+                "the recording at {} holds 0 MiB, as much as it can, so it records no more",
+                path.display()
+            )
+        );
+        recording.wait();
+        let kept = std::fs::metadata(&path).unwrap().len();
+        assert!(kept <= most, "{kept}");
+        assert!(frames(&path).len() > 1);
+        // The screen goes on changing, and windows go on hearing it.
+        noise(rect(500, 500, 1, 1));
+        heard_at(&watched, 500);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_change_touches_the_superblocks_under_it() {
+        let set = |blocks: Blocks| -> Vec<usize> {
+            (0..BLOCK_WORDS * 64)
+                .filter(|bit| blocks[bit / 64] >> (bit % 64) & 1 == 1)
+                .collect()
+        };
+        assert_eq!(set(blocks(rect(0, 0, 1, 1))), [0]);
+        assert_eq!(set(blocks(rect(63, 63, 2, 2))), [0, 1, 20, 21]);
+        assert_eq!(set(blocks(rect(WIDTH - 1, HEIGHT - 1, 1, 1))), [259]);
+        assert_eq!(set(blocks(Rect::SCREEN)), (0..260).collect::<Vec<_>>());
     }
 
     #[test]

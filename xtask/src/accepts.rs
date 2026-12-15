@@ -1382,10 +1382,11 @@ fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Prob
 /// which the bench builds. A test fails while a package is on neither list,
 /// or while this one isn't what they are built from.
 #[cfg(test)]
-const BENCHED: [&str; 15] = [
+const BENCHED: [&str; 16] = [
     "acp",
     "agentfile",
     "ap",
+    "av1",
     "control",
     "erofs",
     "extensions",
@@ -1400,8 +1401,7 @@ const BENCHED: [&str; 15] = [
     "vmm",
 ];
 /// The packages under `crates/` that neither is built from.
-const NOT_BENCHED: [&str; 9] = [
-    "av1",
+const NOT_BENCHED: [&str; 8] = [
     "compositor",
     "counting-alloc",
     "fake-client",

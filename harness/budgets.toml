@@ -1,5 +1,5 @@
-# Targets and bands for the budgets in HARNESS.md. A budget with no band is
-# recorded and can't fail. Times are milliseconds.
+# Targets and bands for the budgets in HARNESS.md. A budget with no target
+# and no band is recorded and can't fail. Times are milliseconds.
 
 [[budget]]
 key = "boot_ms"

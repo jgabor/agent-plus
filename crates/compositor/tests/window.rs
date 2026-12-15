@@ -8,9 +8,11 @@ use common::{Compositor, SOCKET};
 use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
 use guest::mcp::{self, Carried};
 use guest::protocol::{Point, ToCompositor, Window};
+use smithay::input::keyboard::{Keycode, xkb};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
@@ -23,6 +25,7 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_keyboard::{self, KeyState, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -73,6 +76,7 @@ impl Opened {
         let seat: WlSeat = globals.bind(&handle, 1..=5, ()).unwrap();
         let _: WlOutput = globals.bind(&handle, 1..=4, ()).unwrap();
         seat.get_pointer(&handle, ());
+        seat.get_keyboard(&handle, ());
         let surface = wl_compositor.create_surface(&handle, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &handle, ());
         let toplevel = xdg_surface.get_toplevel(&handle, ());
@@ -382,6 +386,58 @@ fn a_click_reaches_the_window_under_a_pointer_that_did_not_move() {
     press(&compositor);
     assert_eq!(under.pointed(&compositor), clicked);
     assert_eq!(moving.pointed(&compositor), ["leave"]);
+
+    compositor.stop();
+}
+
+/// The keys for Caps Lock, `y`, and `1` on a US keyboard, as evdev numbers
+/// them.
+const KEY_CAPSLOCK: u16 = 58;
+const KEY_Y: u16 = 21;
+const KEY_1: u16 = 2;
+
+/// Presses the keys in `codes`, one after another.
+fn press_keys(compositor: &Compositor, codes: &[u16]) {
+    let report = event(EV_SYN, SYN_REPORT, 0);
+    let pressed = (codes.iter()).flat_map(|code| {
+        let (down, up) = (event(EV_KEY, *code, 1), event(EV_KEY, *code, 0));
+        [down, report, up, report]
+    });
+    compositor.input(pressed.collect());
+}
+
+// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
+#[test]
+fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layout_before_it() {
+    let compositor = Compositor::start("compositor-type");
+    compositor.layout("us,de").unwrap();
+    compositor.select_layout(1);
+    let mut window = Opened::new(&compositor, "type", None);
+    window.show(&compositor.directory.link.join("type"), 100, 50, 0);
+    // In the German layout, with Caps Lock on, which capitalizes letters
+    // and not digits.
+    press_keys(&compositor, &[KEY_CAPSLOCK, KEY_Y, KEY_1]);
+
+    // More characters than one keymap has keys for, and more than a window
+    // gets before it must catch up.
+    let many: String = ('\u{100}'..'\u{200}').collect();
+    let text = format!("Grüße 😀\t{many}{}", "äö".repeat(600));
+    let typing = asking(&compositor, ToCompositor::Type(text.clone()));
+    let mut expected = format!("Z1{text}");
+    while !typing.is_finished() {
+        window.queue.roundtrip(&mut window.client).unwrap();
+    }
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(window.client.typed, expected);
+    assert_eq!(typing.join().unwrap().0, Ok(Carried::Settled));
+
+    press_keys(&compositor, &[KEY_Y, KEY_1, KEY_CAPSLOCK, KEY_Y]);
+    expected += "Z1z";
+    // It answers once it has handled the keys.
+    compositor.windows();
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(window.client.typed, expected);
 
     compositor.stop();
 }
@@ -995,6 +1051,11 @@ struct Client {
     /// What the pointer told the window: `enter`, `leave`, `motion`,
     /// `press`, and `release`.
     pointed: Vec<&'static str>,
+    /// The keyboard, under the keymap it last got, with the modifiers and
+    /// the layout it was last told of.
+    keyboard: Option<xkb::State>,
+    /// What the keys pressed in the window type, as libxkbcommon has it.
+    typed: String,
     /// The time the compositor gave when it last said the window may draw
     /// again, until it is read.
     told: Option<u32>,
@@ -1081,6 +1142,49 @@ impl Dispatch<WlPointer, ()> for Client {
             _ => return,
         };
         client.pointed.push(heard);
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap { fd, size, .. } => {
+                let mut text = vec![0; size as usize];
+                File::from(fd).read_exact_at(&mut text, 0).unwrap();
+                let text = String::from_utf8(text).unwrap();
+                let keymap = xkb::Keymap::new_from_string(
+                    &xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES),
+                    text.trim_end_matches('\0').to_owned(),
+                    xkb::KEYMAP_FORMAT_TEXT_V1,
+                    xkb::KEYMAP_COMPILE_NO_FLAGS,
+                );
+                client.keyboard = Some(xkb::State::new(&keymap.unwrap()));
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                let keyboard = client.keyboard.as_mut().unwrap();
+                keyboard.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+            }
+            wl_keyboard::Event::Key { key, state, .. } => {
+                if matches!(state.into_result(), Ok(KeyState::Pressed)) {
+                    let keyboard = client.keyboard.as_ref().unwrap();
+                    client.typed += &keyboard.key_get_utf8(Keycode::new(key + 8));
+                }
+            }
+            _ => {}
+        }
     }
 }
 

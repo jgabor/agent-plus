@@ -67,8 +67,9 @@
 //! on that window, `key` for `a`, and `type` for `b`. Then it starts
 //! `/window-client` asking for 640 by 200, window 2, and once it shows,
 //! calls `type` for `w`, and `focus` for window 1. Once X's input focus is
-//! on window 1 again, it calls `windows`, `type` for `x`, `focus` for window
-//! 2, `type` for `y`, and `click` at 710 and 310, on window 1, then at 10
+//! on window 1 again, it calls `windows`, `type` for `Grüße`, and once
+//! `/x11-client` has printed each of its keys, `type` for `x`, `focus` for
+//! window 2, `type` for `Grüße`, `type` for `y`, and `click` at 710 and 310, on window 1, then at 10
 //! and 10, on window 2. It prints each answer as above, then `x11`, its
 //! length, a newline, and what `/x11-client` printed after its window's ID,
 //! until it exited, then `wayland`, its length, a newline, and what
@@ -371,6 +372,7 @@ fn x11_keys() -> Vec<u8> {
         stdout.extend(framed("answer", &answer));
     }
     let (wayland, mut said) = window_client(&["640", "200"]);
+    let mut printed = String::new();
     for answer in [
         ask(&call("type", r#"{"text":"w"}"#)),
         ask(&call("focus", r#"{"window":1}"#)),
@@ -378,18 +380,25 @@ fn x11_keys() -> Vec<u8> {
             focused();
             ask(&call("windows", "{}"))
         },
-        ask(&call("type", r#"{"text":"x"}"#)),
+        ask(&call("type", r#"{"text":"Grüße"}"#)),
+        {
+            // The next key changes what the last ones type, so it waits
+            // until the client has asked X about each: a press and a
+            // release for `a`, `b`, and each of the 5 letters.
+            (keys.by_ref().lines().take(14)).for_each(|line| printed += &(line.unwrap() + "\n"));
+            ask(&call("type", r#"{"text":"x"}"#))
+        },
         ask(&call("focus", r#"{"window":2}"#)),
+        ask(&call("type", r#"{"text":"Grüße"}"#)),
         ask(&call("type", r#"{"text":"y"}"#)),
         ask(&call("click", r#"{"x":710,"y":310}"#)),
         ask(&call("click", r#"{"x":10,"y":10}"#)),
     ] {
         stdout.extend(framed("answer", &answer));
     }
-    let mut rest = Vec::new();
-    keys.read_to_end(&mut rest).unwrap();
+    keys.read_to_string(&mut printed).unwrap();
     x11.wait().unwrap();
-    stdout.extend(framed("x11", &rest));
+    stdout.extend(framed("x11", printed.as_bytes()));
     let mut rest = Vec::new();
     said.read_to_end(&mut rest).unwrap();
     // The Wayland client stops itself, and keeps its window until the

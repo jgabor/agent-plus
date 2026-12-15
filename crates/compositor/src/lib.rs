@@ -28,8 +28,8 @@
 //! `guest::agent::LAYOUT`. It reads them when it starts, and again when the
 //! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
-//! another. While it types a text for the init, the keyboard uses keymaps of
-//! its own, as [`typing`] says, and then the one before again.
+//! another. It types a text for the init with keymaps of its own, as
+//! [`typing`] says, and takes the next key with the keymap from before.
 //!
 //! A window stays wholly on the screen. One that grows, or that is moved
 //! where it wouldn't fit, goes as far left and up as it must.
@@ -1068,32 +1068,22 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
         }
         ToCompositor::Type(text) => {
-            // How the screen settled after the last part, if it had to, and
-            // how many characters the window may not have read yet.
-            let (mut typed, mut unread) = (Ok(None), 0);
+            // How many characters the window may not have read yet.
+            let mut unread = 0;
             for part in typing::parts(&text) {
-                if unread + part.codes.len() > typing::MOST {
+                let length = part.codes.len();
+                if unread + length > typing::MOST {
                     handle.drawn.settled();
                     unread = 0;
                 }
-                unread += part.codes.len();
                 let (reply, answer) = mpsc::channel();
                 ask(Request::Type(part, reply))?;
-                typed = (answer.recv().ok()?).map(|wait| wait.then(|| handle.drawn.settled()));
-                match &typed {
-                    Ok(None) => {}
-                    Ok(Some(_)) => unread = 0,
-                    Err(_) => break,
+                match answer.recv().ok()? {
+                    Ok(before_next) => unread += if before_next { typing::MOST } else { length },
+                    Err(reason) => return Some(vec![FromCompositor::Refused(reason.into_bytes())]),
                 }
             }
-            let (reply, answer) = mpsc::channel();
-            let restore: Change = Box::new(State::restore_keymap);
-            ask(Request::Change(restore, reply))?;
-            let restored = answer.recv().ok()?;
-            Some(match typed.and_then(|settled| restored.map(|()| settled)) {
-                Ok(settled) => vec![settled.unwrap_or_else(|| handle.drawn.settled())],
-                Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
-            })
+            Some(vec![handle.drawn.settled()])
         }
         ToCompositor::UiAct {
             window,
@@ -1178,7 +1168,8 @@ struct State {
     /// The keymap that the keyboard last took from the init, as XKB text,
     /// or `None` while it has the default layout.
     keymap: Option<String>,
-    /// What the keyboard goes back to once a text is typed, while one is.
+    /// What the keyboard goes back to before the next key that isn't a
+    /// text's, once it has typed one.
     before_typing: Option<BeforeTyping>,
     seat: Seat<Self>,
     pointer: PointerHandle<Self>,
@@ -1475,10 +1466,10 @@ impl State {
 
     /// Types `part` with its own keymap, which the keyboard keeps until
     /// [`State::restore_keymap`], and returns whether the window with the
-    /// keyboard must catch up before that, or before the next part. An X11
-    /// app reads a key by the keymap that X has when the app asks for it,
-    /// and not by the one it was pressed with, as a Wayland client does.
-    /// Caps Lock is off meanwhile, so it changes no character.
+    /// keyboard must catch up before the next part. An X11 app reads a key
+    /// by the keymap that X has when the app asks for it, and not by the one
+    /// it was pressed with, as a Wayland client does. Caps Lock is off
+    /// meanwhile, so it changes no character.
     fn type_part(&mut self, part: &Part) -> Result<bool, String> {
         let keyboard = self.keyboard.clone();
         if self.before_typing.is_none() {
@@ -1496,26 +1487,23 @@ impl State {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let time = now.unwrap_or_default().as_millis() as u32;
         for code in &part.codes {
-            for value in [1, 0] {
-                self.input(input::Event {
-                    kind: EV_KEY,
-                    code: *code,
-                    value,
-                    time,
-                });
-            }
+            self.key(*code, KeyState::Pressed, time);
+            self.key(*code, KeyState::Released, time);
         }
         Ok((keyboard.current_focus()).is_some_and(|Focus(window)| window.is_x11()))
     }
 
     /// Gives the keyboard back the keymap it had before
-    /// [`State::type_part`], with its layout and its locks, if it typed.
+    /// [`State::type_part`], with its layout and its locks, if it typed. The
+    /// next key that isn't a text's does this, and not the end of the text,
+    /// so that an X11 app has until then to read the text's last keys.
     fn restore_keymap(&mut self) -> Result<(), String> {
         let Some(BeforeTyping { keymap, modifiers }) = self.before_typing.take() else {
             return Ok(());
         };
         let keyboard = self.keyboard.clone();
-        (keyboard.set_keymap_from_string(self, keymap)).map_err(|error| error.to_string())?;
+        (keyboard.set_keymap_from_string(self, keymap))
+            .map_err(|error| format!("can't put your keyboard layout back: {error}"))?;
         // A key that was held then may be up now.
         keyboard.set_modifier_state(ModifiersState {
             caps_lock: modifiers.caps_lock,
@@ -1764,6 +1752,17 @@ impl State {
         Some((surface, (offset + location).to_f64()))
     }
 
+    /// Presses or releases the key with the evdev code `code`.
+    fn key(&mut self, code: u16, state: KeyState, time: u32) {
+        let keycode = Keycode::new(u32::from(code) + 8);
+        let serial = SERIAL_COUNTER.next_serial();
+        self.keyboard
+            .clone()
+            .input::<(), _>(self, keycode, state, serial, time, |_, _, _| {
+                FilterResult::Forward
+            });
+    }
+
     /// Takes one event from the keyboard or the pointer.
     fn input(&mut self, event: input::Event) {
         let input::Event {
@@ -1806,16 +1805,10 @@ impl State {
                 } else {
                     KeyState::Pressed
                 };
-                let keycode = Keycode::new(u32::from(key) + 8);
-                let serial = SERIAL_COUNTER.next_serial();
-                self.keyboard.clone().input::<(), _>(
-                    self,
-                    keycode,
-                    state,
-                    serial,
-                    time,
-                    |_, _, _| FilterResult::Forward,
-                );
+                if let Err(reason) = self.restore_keymap() {
+                    eprintln!("compositor: {reason}");
+                }
+                self.key(key, state, time);
             }
             (EV_REL, REL_WHEEL | REL_HWHEEL) => {
                 self.move_pointer(time);

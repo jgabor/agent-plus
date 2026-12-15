@@ -48,6 +48,8 @@ const AGENT: u8 = 39;
 const TEXT: u8 = 40;
 const TURN: u8 = 41;
 const MODEL: u8 = 42;
+const NO_KEY: u8 = 43;
+const TYPE_TEXT: u8 = 44;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -327,6 +329,7 @@ fn every_message_survives_the_wire() {
         ToGuest::Done,
         ToGuest::Unsettled,
         ToGuest::Refused(b"no desktop".to_vec()),
+        ToGuest::NoKey,
         ToGuest::OpenDisplay,
         ToGuest::Keymap(b"xkb_keymap {".to_vec()),
         ToGuest::Keymap(vec![b'x'; MAX_OUTPUT]),
@@ -445,6 +448,7 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[TERMINATE, 0]),
         frame(&[OPEN_DISPLAY, 0]),
         frame(&[UNSETTLED, 0]),
+        frame(&[NO_KEY, 0]),
         frame(&[CONNECT]),
         frame(&[CONNECT, 1]),
         frame(&[CONNECT, 1, 2, 3]),
@@ -861,7 +865,7 @@ fn the_guest_refuses_what_only_the_host_reads() {
 
 #[test]
 fn the_host_refuses_what_only_the_guest_reads() {
-    for tag in [PNG, DONE, UNSETTLED, REFUSED, AGENT, TEXT, TURN] {
+    for tag in [PNG, DONE, UNSETTLED, REFUSED, NO_KEY, AGENT, TEXT, TURN] {
         assert!(matches!(
             to_host(frame(&[tag])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -1142,6 +1146,9 @@ fn what_the_init_and_the_compositor_say_survives_the_wire() {
         ToCompositor::Launched(u32::MAX),
         ToCompositor::UiTree(4),
         ToCompositor::Keymap,
+        ToCompositor::Type("Grüße\n😀".to_owned()),
+        ToCompositor::Type(String::new()),
+        ToCompositor::Type("t".repeat(MAX_TEXT)),
         act("/org/a11y/atspi/accessible/1", "press"),
         act("", ""),
         act(&"e".repeat(MAX_TEXT), &"ä".repeat(MAX_TEXT / 2)),
@@ -1223,6 +1230,25 @@ fn an_act_is_the_window_s_id_then_the_element_a_nul_and_the_action() {
     for request in [act("/a\0b", "press"), act("/a", &"p".repeat(MAX_TEXT + 1))] {
         let mut wire = Vec::new();
         assert!(request.write(&mut wire).is_err());
+        assert!(wire.is_empty());
+    }
+}
+
+#[test]
+fn a_text_to_type_is_its_tag_then_its_bytes() {
+    let mut wire = Vec::new();
+    ToCompositor::Type("ü".to_owned()).write(&mut wire).unwrap();
+    assert_eq!(wire, frame(&[TYPE_TEXT, 0xc3, 0xbc]));
+    let long = [&[TYPE_TEXT][..], &b"t".repeat(MAX_TEXT + 1)].concat();
+    for body in [&[TYPE_TEXT, 0xc3][..], &[TYPE_TEXT, b'a', 0], &long] {
+        assert!(
+            matches!(to_compositor(frame(body)), Err(ProtocolError::Malformed)),
+            "{body:?}"
+        );
+    }
+    for text in ["a\0b".to_owned(), "t".repeat(MAX_TEXT + 1)] {
+        let mut wire = Vec::new();
+        assert!(ToCompositor::Type(text).write(&mut wire).is_err());
         assert!(wire.is_empty());
     }
 }
@@ -1464,6 +1490,7 @@ fn every_unknown_tag_is_refused() {
             DONE,
             UNSETTLED,
             REFUSED,
+            NO_KEY,
             OPEN_DISPLAY,
             KEYMAP,
             LAYOUT,

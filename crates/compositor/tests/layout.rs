@@ -4,10 +4,12 @@
 //! session sends it, with its keysyms as numbers, as libxkbcommon 1.12 and
 //! later write them, and by their names, as earlier versions do. The keys
 //! that the layout presses are pressed in libxkbcommon's own state of that
-//! keymap, with the layout selected that `Layout` was read from.
+//! keymap, with the layout selected that `Layout` was read from. So are the
+//! keys that the compositor types a text with, under its own keymaps.
 
 #![cfg(target_os = "linux")]
 
+use compositor::typing;
 use smithay::input::keyboard::xkb::{self, KeyDirection, Keycode, Keysym};
 use std::collections::BTreeSet;
 use vmm::input::{EV_KEY, Event, KEYS, Layout};
@@ -347,4 +349,49 @@ fn the_default_layout_is_libxkbcommon_s_us_english() {
         assert!(given.contains(&keysym.raw()), "{named}");
     }
     check_layout("the default", &Layout::default(), &us, 0);
+}
+
+/// What `text` types, as libxkbcommon has it, with each part's keys pressed
+/// in a state of the part's keymap. Return types a carriage return.
+fn typed(text: &str) -> String {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
+    let mut typed = String::new();
+    for part in typing::parts(text) {
+        assert!((1..=typing::MOST).contains(&part.codes.len()));
+        let keymap = xkb::Keymap::new_from_string(
+            &context,
+            part.keymap.clone(),
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        );
+        let keymap = keymap.unwrap_or_else(|| panic!("{}", part.keymap));
+        let state = xkb::State::new(&keymap);
+        for code in part.codes {
+            assert!(KEYS.contains(&code), "{code}");
+            typed += &state.key_get_utf8(keycode(code));
+        }
+    }
+    typed
+}
+
+// spec(OS): `type` is the exception, because it types any text.
+// spec(OS): When the desktop's layout has no such keys for a character of the text, the compositor types the whole text in a layout of its own, which gives each character a key.
+#[test]
+fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
+    // Each character of the Latin, Greek, and Cyrillic blocks, and some of
+    // every other, in one text, so most parts use every key they can.
+    let characters = ('\0'..='\u{5ff}')
+        .chain(('\u{600}'..=char::MAX).step_by(97))
+        .filter(|character| !character.is_control());
+    let text: String = characters.collect();
+    assert_eq!(typed(&text), text);
+    // The same few characters again and again need one keymap, until the
+    // window has to catch up.
+    let text = "Grüße 😀\t\n".repeat(200);
+    assert_eq!(typed(&text), text.replace('\n', "\r"));
+    let parts: Vec<usize> = (typing::parts(&text).iter())
+        .map(|part| part.codes.len())
+        .collect();
+    assert_eq!(parts, [typing::MOST, text.chars().count() - typing::MOST]);
+    assert_eq!(typing::parts(""), []);
 }

@@ -2525,6 +2525,33 @@ mod tests {
         }
     }
 
+    // spec(OS): `type` types a line feed, a carriage return, and the two together as one newline each, and refuses a text with any other control character but a tab.
+    #[test]
+    fn type_types_each_line_s_end_as_one_newline_and_refuses_other_control_characters() {
+        let host = FakeHost::default();
+        let calls = [
+            call(1, "type", r#"{"text":"ü\r\n\ra\n\r\n\tb"}"#),
+            call(2, "type", r#"{"text":"a\u001bb"}"#),
+            call(3, "type", r#"{"text":"\u0000"}"#),
+            call(4, "type", r#"{"text":"\u0085"}"#),
+        ];
+        let answers = exchange(&calls.concat(), &host);
+        let typed = Computer::Type("ü\n\na\n\n\tb".to_owned());
+        assert_eq!(*host.0.borrow(), [Tool::Host(typed)]);
+        let refused: Vec<(String, String)> = (answers[1..].iter())
+            .map(|(_, body)| {
+                let result = json::parse(body).unwrap().get("result").unwrap().clone();
+                let reason = text(&result, &["content", "0", "text"]);
+                (text(&result, &["isError"]), reason)
+            })
+            .collect();
+        let reasons = [r"'\u{1b}'", r"'\0'", r"'\u{85}'"].map(|control| {
+            let reason = format!("text has the control character {control}, which no key types");
+            ("true".to_owned(), reason)
+        });
+        assert_eq!(refused, reasons);
+    }
+
     // spec(OS): `windows` returns a JSON array, with an object for each window, whose fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`.
     #[test]
     fn windows_lists_each_window_as_json_and_capture_returns_one_as_a_png() {
@@ -2632,7 +2659,17 @@ mod tests {
             from_compositor(&capture, &[refused]),
             Err("no window has the ID 1".to_owned())
         );
+        let typing = ToCompositor::Type("ü".to_owned());
+        assert_eq!(
+            from_compositor(&typing, &[FromCompositor::Done]),
+            Ok(Carried::Settled)
+        );
+        assert_eq!(
+            from_compositor(&typing, &[FromCompositor::Unsettled]),
+            Ok(Carried::Unsettled)
+        );
         let malformed = Err("the compositor's answer is malformed".to_owned());
+        assert_eq!(from_compositor(&typing, &[window()]), malformed);
         let ended = Err("the compositor ended with no answer".to_owned());
         assert_eq!(
             from_compositor(&ToCompositor::Windows, &[png(b"a")]),

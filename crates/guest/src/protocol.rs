@@ -925,7 +925,11 @@ impl ToCompositor {
             MOVE => read_move(payload)?,
             KEYMAP if payload.is_empty() => ToCompositor::Keymap,
             KEYMAP => return Err(ProtocolError::Malformed),
-            TYPE_TEXT => ToCompositor::Type(read_text(payload)?),
+            TYPE_TEXT => {
+                let text = read_text(payload)?;
+                check_texts([&text])?;
+                ToCompositor::Type(text)
+            }
             tag => return Err(ProtocolError::UnknownTag(tag)),
         }))
     }

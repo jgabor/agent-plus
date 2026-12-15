@@ -1971,8 +1971,10 @@ record and compare the model too.
 EFFORT low | medium | high | xhigh | max
 ```
 
-`EFFORT` sets how much the model reasons before it answers. The adapter
-maps the level to the harness's own setting.
+`EFFORT` sets how much the model reasons before it
+answers. <!-- waived: pointer -->Under Codex, this differs, as
+[EFFORT under Codex](#effort-under-codex) says. The adapter maps the level to
+the harness's own setting.
 
 ```
 EFFORT high
@@ -2000,8 +2002,13 @@ EFFORT high
 MODE read | ask | edit | auto | full
 ```
 
-`MODE` sets how much the harness does inside the VM without asking. The
-default is `auto`.
+`MODE` sets how much the harness does inside the VM without
+asking. <!-- waived: pointer -->Under Claude Code, this differs, as
+[MODE under Claude Code](#mode-under-claude-code)
+says. <!-- waived: pointer -->Under Codex, this differs, as
+[MODE under Codex](#mode-under-codex) says. <!-- waived: pointer -->Under
+OpenCode, this differs, as [MODE under OpenCode](#mode-under-opencode) says.
+The default is `auto`.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -2026,15 +2033,11 @@ In a session (see [ap api](#ap-api)), the adapter sets the mode as the table
 says, and what the harness would ask you in its own interface, it asks the
 client (see [Questions](#questions)), unless `ap` answers it itself.
 
-`MODE` governs the harness's own tools. <!-- waived: pointer -->Under
-Claude Code, this differs, as [MODE under Claude Code](#mode-under-claude-code)
-says. <!-- waived: pointer -->Under Codex, this differs, as
-[MODE under Codex](#mode-under-codex) says. <!-- waived: pointer -->Under
-OpenCode, this differs, as [MODE under OpenCode](#mode-under-opencode) says.
-Hooks, MCP servers, and other code that runs outside those tools aren't bound
-by it. So whatever the mode, the agent can still change what its `rw` shares
-and persisted state hold, use a secret's bound hosts, and reach what `NETWORK`
-allows. Narrow those with `SHARE` modes, `PERMISSIONS`, and `NETWORK` rules.
+`MODE` governs the harness's own tools. Hooks, MCP servers, and other code
+that runs outside those tools aren't bound by it. So whatever the mode, the
+agent can still change what its `rw` shares and persisted state hold, use a
+secret's bound hosts, and reach what `NETWORK` allows. Narrow those with
+`SHARE` modes, `PERMISSIONS`, and `NETWORK` rules.
 
 ### ADD
 
@@ -3051,7 +3054,10 @@ PERSIST sessions
   in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in
   the store while the run lasts. `ap run` removes it when the run ends, and
   the next run of the agent removes what an ended run left, as on a host
-  that crashed.
+  that crashed. <!-- waived: pointer -->Under Claude Code, this differs, as
+  [AUTH under Claude Code](#auth-under-claude-code)
+  says. <!-- waived: pointer -->Under OpenCode, this differs, as
+  [MODE under OpenCode](#mode-under-opencode) says.
 - Persisted state lives in the store, under the agent's name, together with
   the sign-in from `AUTH login`. An image with no local Agentfile keeps it
   under its digest instead (see [Grants](#grants)). It survives rebuilds.

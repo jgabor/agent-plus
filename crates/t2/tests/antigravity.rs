@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -65,9 +66,8 @@ fn build_antigravity(scratch: &Scratch, port: u16, name: &str, extra: &str) {
     );
 }
 
-/// An `ap run <name>` command wired to the fake Gemini upstream and `FAKE_KEY`.
-fn run_command(scratch: &Scratch, upstream: &Path, name: &str) -> std::process::Command {
-    let mut command = scratch.run(name);
+/// `command`, an `ap`, wired to the fake Gemini upstream and `FAKE_KEY`.
+fn wired(mut command: Command, upstream: &Path) -> Command {
     command
         .env("SSL_CERT_FILE", upstream.join("ca.pem"))
         .env("UPSTREAM", "unused")
@@ -86,7 +86,7 @@ fn start_antigravity(
     extra: &str,
 ) -> (Interactive, String) {
     build_antigravity(scratch, port, name, extra);
-    let mut run = Interactive::start(run_command(scratch, upstream, name));
+    let mut run = Interactive::start(wired(scratch.run(name), upstream));
     let run_name = listed(scratch, &mut run);
     (run, run_name)
 }
@@ -759,13 +759,8 @@ fn antigravity_offline_config_probe_shows_mode_settings() {
 }
 
 /// An `ap acp <name>` command wired to the fake Gemini upstream and `FAKE_KEY`.
-fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> std::process::Command {
-    let mut command = scratch.ap_command(&["acp", name]);
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY);
-    command
+fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> Command {
+    wired(scratch.ap_command(&["acp", name]), upstream)
 }
 
 /// Starts an `ap acp` session for `name` in `project`, waits for `ap` to log
@@ -1079,10 +1074,11 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     }
 
     // The agent whose session just ran is refused by an interactive `ap run`.
-    let mut run = Interactive::start(run_command(&scratch, &upstream, "agy-conflict"));
-    run.wait_until("the refusal of a conflicting effort", WITHIN, |shown| {
-        plain_text(shown).contains("conflicts with --effort=low")
-    });
+    let mut run = Interactive::start(wired(scratch.run("agy-conflict"), &upstream));
+    let status = run.wait_until_exit(WITHIN);
+    let shown = plain_text(&run.shown());
+    assert!(!status.success(), "conflicting effort must fail: {shown}");
+    assert!(shown.contains("conflicts with --effort=low"), "{shown}");
 
     // 3. Default model (no MODEL line): Agentfile.lock records `MODEL - <resolved>`.
     build_antigravity(&scratch, port, "agy-default", "MODE full\n");
@@ -1623,7 +1619,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     write_mcp_fixture(&scratch.root.join("agy-mcp/mcp"), manifest);
     build_antigravity(&scratch, port, "agy-mcp", extra);
 
-    let mut command = run_command(&scratch, &upstream, "agy-mcp");
+    let mut command = wired(scratch.run("agy-mcp"), &upstream);
     command.env("NOTES_TOKEN", "top-secret-value");
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
@@ -2132,11 +2128,8 @@ fn antigravity_resumes_a_kept_conversation_with_only_its_history() {
         "MODE full\nPERSIST sessions\n",
     );
     let headless = |args: &[&str]| {
-        let output = (scratch.ap_command(args))
-            .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-            .env("UPSTREAM", "unused")
-            .env("GEMINI_API_KEY", FAKE_KEY)
-            .stdin(std::process::Stdio::null())
+        let output = wired(scratch.ap_command(args), &upstream)
+            .stdin(Stdio::null())
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");

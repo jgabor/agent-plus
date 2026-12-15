@@ -703,6 +703,17 @@ fn a_wait_ends_once_the_terminal_shows_what_it_waits_for() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_wait_for_the_exit_has_everything_the_run_wrote() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", "echo refused; exit 3"]);
+    let mut run = Interactive::start(command);
+    let status = run.wait_until_exit(Duration::from_secs(60));
+    assert_eq!(status.code(), Some(3));
+    assert_eq!(run.shown(), "refused\r\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[should_panic(expected = "while waiting for nothing")]
 fn a_wait_fails_at_once_when_the_run_exits() {
     let mut command = std::process::Command::new("sh");

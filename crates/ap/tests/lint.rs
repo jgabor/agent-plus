@@ -656,8 +656,8 @@ fn outside_the_build_context_lint_reads_only_what_you_approved() {
     );
 }
 
-// spec(ap lint): A `SYSTEM` file past that size gets one finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text.
-// spec(ap lint): A `SKILL.md` past that size gets one finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill.
+// spec(ap lint): | A `SYSTEM` file | One finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text |
+// spec(ap lint): | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
 // spec(ap lint): The size is 1 MiB.
 #[test]
 fn a_file_past_the_size_gets_its_size_finding_and_no_other() {
@@ -778,7 +778,7 @@ fn sparse(path: &Path, prefix: &[u8], len: u64) {
     file.set_len(len).unwrap();
 }
 
-// spec(ap lint): Any other file past that size gets a `not checked` warning.
+// spec(ap lint): | Any other file | A `not checked` warning |
 #[test]
 fn other_files_past_the_size_get_a_not_checked_warning() {
     // An Agentfile past 1 MiB gets a `not checked` warning and no rule runs.

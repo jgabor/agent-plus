@@ -407,8 +407,10 @@ fn request_paths_are_normalized_before_matching() {
     assert_eq!((decision.sign, decision.by), (DENY, By::Default));
 }
 
-// spec(NETWORK): Requests whose paths contain encoded slashes (`%2F`) or dot segments under a host with URL rules are denied.
-// spec(NETWORK): So are paths there that don't start with `/`, and paths with a `%` that two hex digits don't follow.
+// spec(NETWORK): | Encoded slashes (`%2F`) | Denied | Refused |
+// spec(NETWORK): | A `.` or `..` segment, even written with `%2e` | Denied | Refused, because a normalized request path never has one |
+// spec(NETWORK): | A path that doesn't start with `/` | Denied | Not applicable (a URL rule's path starts with `/`) |
+// spec(NETWORK): | A `%` that two hex digits don't follow | Denied | Refused |
 #[test]
 fn bad_paths_under_a_host_with_url_rules_are_denied() {
     let rules = "NETWORK +\nNETWORK -https://github.com/jgabor/secret\n";
@@ -451,7 +453,7 @@ fn bad_paths_under_a_host_with_url_rules_are_denied() {
     );
 }
 
-// spec(NETWORK): So are paths there with an empty segment, as in `/a//b`, though a path may end with one `/`.
+// spec(NETWORK): | An empty segment, as in `/a//b` (a path may end with one `/`) | Denied | Refused, because a request path with one is denied |
 #[test]
 fn empty_segments_under_a_host_with_url_rules_are_denied() {
     let rules = "NETWORK +github.com\nNETWORK -https://github.com/jgabor/secret\n";
@@ -480,7 +482,7 @@ fn empty_segments_under_a_host_with_url_rules_are_denied() {
     }
 }
 
-// spec(NETWORK): So are paths there with a backslash or a `;`, even escaped, because some servers read a backslash as a slash, or drop a `;` and what follows it in its segment.
+// spec(NETWORK): | A backslash or a `;`, even escaped | Denied, because some servers read a backslash as a slash, or drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
 #[test]
 fn backslashes_and_semicolons_under_a_host_with_url_rules_are_denied() {
     let rules = "NETWORK +github.com\nNETWORK -https://github.com/jgabor/secret\n";
@@ -515,7 +517,7 @@ fn backslashes_and_semicolons_under_a_host_with_url_rules_are_denied() {
     );
 }
 
-// spec(NETWORK): So are request targets there with a `#`, because an HTTP request target can't have one, and some servers read what follows it as part of the path.
+// spec(NETWORK): | A `#` in the request target or URL rule | Denied, because an HTTP request target can't have one, and some servers read what follows it as part of the path | Refused, because a URL rule has no fragment |
 #[test]
 fn a_raw_hash_under_a_host_with_url_rules_is_denied() {
     let rules = "NETWORK +github.com\nNETWORK -https://github.com/jgabor/secret\n";

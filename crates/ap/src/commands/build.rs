@@ -1847,9 +1847,6 @@ fn plan(
             let agents = (one.agents.iter()).map(|agent| (Kind::Agent, &agent.name));
             let servers = (one.servers.iter()).map(|server| (Kind::Server, &server.name));
             for (kind, name) in skills.chain(commands).chain(agents).chain(servers) {
-                let Some(name) = shown_name(harness, &one.name, kind, name) else {
-                    continue;
-                };
                 let (space, what) = match kind {
                     Kind::Skill => (Space::Skill, "a skill"),
                     Kind::Command => (Space::Skill, "a command"),
@@ -1858,7 +1855,7 @@ fn plan(
                 };
                 names.push(Named {
                     space,
-                    name,
+                    name: ap::adapter::shown(harness, &one.name, kind, name),
                     line,
                     what,
                     plugin: Some(one.name.clone()),
@@ -2065,24 +2062,6 @@ struct Named {
     what: &'static str,
     /// The plugin that a component comes from, if one.
     plugin: Option<String>,
-}
-
-/// The name `harness` shows for the component `name` of the plugin `plugin`,
-/// or `None` for one it has no equivalent for, which `ap` leaves out.
-fn shown_name(harness: Harness, plugin: &str, kind: Kind, name: &str) -> Option<String> {
-    match (kind, harness) {
-        (Kind::Skill, _) | (Kind::Command | Kind::Agent, Harness::Claude) => {
-            Some(format!("{plugin}:{name}"))
-        }
-        (Kind::Command, Harness::Codex | Harness::Antigravity) | (Kind::Agent, Harness::Codex) => {
-            None
-        }
-        (Kind::Agent, Harness::Antigravity) | (Kind::Server, Harness::Codex) => {
-            Some(name.to_string())
-        }
-        (Kind::Server, Harness::Claude) => Some(format!("plugin:{plugin}:{name}")),
-        (Kind::Server, Harness::Antigravity) => Some(format!("{plugin}_{name}")),
-    }
 }
 
 /// What [`plan`] returns.
@@ -3299,8 +3278,7 @@ mod tests {
 
     /// Under `Reach::Approved(_)`, a `SKILL.md` longer than `lint::MAX_FILE`
     /// whose name matches another skill (in the same local or remote `SKILL`
-    /// directory, across two `SKILL` lines, or across `SKILL` and `PLUGIN`
-    /// lines) emits no duplicate-name error in `Reading::findings`, keeps
+    /// directory, across two `SKILL` lines, or in one Codex plugin) emits no duplicate-name error in `Reading::findings`, keeps
     /// warnings from other lines, and still passes the oversized skill text to
     /// `Reading::texts`, while `Reach::All` still reports the errors.
     #[test]
@@ -3383,8 +3361,8 @@ mod tests {
             all.findings[0]
         );
 
-        // 3. Across two `SKILL` lines (local + local and remote + local) and across
-        //    `SKILL` and `PLUGIN` lines in both directions + warning on another line.
+        // 3. Across two `SKILL` lines (local + local and remote + local), beside
+        //    an oversized skill of a plugin + warning on another line.
         write_agent_files(
             &root,
             &[
@@ -3395,13 +3373,6 @@ mod tests {
                     b"{\"name\":\"p-big\"}\n",
                 ),
                 ("p-big/skills/deploy/SKILL.md", &big("deploy")),
-                ("s-deploy/deploy/SKILL.md", &small("deploy")),
-                ("s-check/check/SKILL.md", &big("check")),
-                (
-                    "p-small/.claude-plugin/plugin.json",
-                    b"{\"name\":\"p-small\"}\n",
-                ),
-                ("p-small/skills/check/SKILL.md", &small("check")),
             ],
         );
         let commit_one = cached_repo(&root, &[("dup/SKILL.md", big("dup"))]);
@@ -3413,17 +3384,14 @@ SKILL ./s-big
 SKILL ./s-small
 SKILL skillful/one@main
 PLUGIN ./p-big
-SKILL ./s-deploy
-SKILL ./s-check
-PLUGIN ./p-small
 SKILL ./warn
 ";
         let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
         let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
         assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
-        assert_eq!(bounded.findings[0].line, 9);
+        assert_eq!(bounded.findings[0].line, 6);
         assert_eq!(bounded.findings[0].level, Level::Warning);
-        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy"), (7, "check")] {
+        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy")] {
             assert!(
                 bounded
                     .texts
@@ -3440,12 +3408,12 @@ SKILL ./warn
             "{:?}",
             all.findings
         );
-        assert_eq!(all.findings.len(), 4, "{:?}", all.findings);
+        assert_eq!(all.findings.len(), 2, "{:?}", all.findings);
 
         // 4. Translated `PLUGIN` with nested skills (`rendering.nested = true`
         //    under `AGENT codex`) and nested `SKILL` (local and remote): an
-        //    oversized skill emits no duplicate error, keeps plugin warnings,
-        //    and stays in `Reading::texts`.
+        //    oversized skill, inside another or not, emits no duplicate error,
+        //    keeps plugin warnings, and stays in `Reading::texts`.
         write_agent_files(
             &root,
             &[
@@ -3459,7 +3427,9 @@ SKILL ./warn
                 ),
                 ("p-codex/skills/outer/SKILL.md", &small("outer")),
                 ("p-codex/skills/outer/sub/inner/SKILL.md", &big("inner")),
-                ("s-inner/inner/SKILL.md", &small("inner")),
+                ("p-codex/skills/inner/SKILL.md", &small("inner")),
+                ("p-codex/skills/outer/sub/other/SKILL.md", &small("other")),
+                ("p-codex/skills/other/SKILL.md", &big("other")),
                 ("codex-local/parent/SKILL.md", &big("parent")),
                 ("codex-local/parent/sub/child/SKILL.md", &small("child")),
             ],
@@ -3476,7 +3446,6 @@ SKILL ./warn
         let agentfile = "\
 AGENT codex:0.171.0
 PLUGIN ./p-codex
-SKILL ./s-inner
 SKILL ./codex-local
 SKILL skillful/codex-nested@main
 ";
@@ -3493,7 +3462,7 @@ SKILL skillful/codex-nested@main
             "{:?}",
             bounded.findings
         );
-        for (line, name) in [(2, "inner"), (4, "parent"), (5, "parent")] {
+        for (line, name) in [(2, "inner"), (2, "other"), (3, "parent"), (4, "parent")] {
             assert!(
                 bounded
                     .texts
@@ -3510,21 +3479,18 @@ SKILL skillful/codex-nested@main
             "{:?}",
             all.findings
         );
-        assert_eq!(all.findings.len(), 2, "{:?}", all.findings);
-        assert!(
-            all.findings.iter().any(|f| f.line == 3
-                && f.message
-                    .contains("a skill named `inner` comes from line 2 too")),
-            "{:?}",
-            all.findings
-        );
-        assert!(
-            all.findings.iter().any(|f| f.line == 5
-                && f.message
-                    .contains("a skill named `parent` comes from line 4 too")),
-            "{:?}",
-            all.findings
-        );
+        assert_eq!(all.findings.len(), 3, "{:?}", all.findings);
+        for (line, message) in [
+            (2, "a skill named `p-codex:inner` comes from line 2 too"),
+            (2, "a skill named `p-codex:other` comes from line 2 too"),
+            (4, "a skill named `parent` comes from line 3 too"),
+        ] {
+            assert!(
+                (all.findings.iter()).any(|f| f.line == line && f.message == message),
+                "{message}: {:?}",
+                all.findings
+            );
+        }
     }
 
     #[test]

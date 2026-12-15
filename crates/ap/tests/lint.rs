@@ -1100,7 +1100,7 @@ fn oversized_skills_emit_no_contract_finding_in_lint_while_build_reports_them() 
 AGENT claude
 SKILL ./both
 SKILL skillful/dup-remote@main
-PLUGIN ./tools
+SKILL ./tools
 SKILL ./deploy
 SKILL ./synced
 ";
@@ -1112,8 +1112,7 @@ SKILL ./synced
         ),
         ("both/a/dup/SKILL.md", &big("dup")),
         ("both/b/dup/SKILL.md", &small("dup")),
-        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
-        ("tools/skills/deploy/SKILL.md", &big("deploy")),
+        ("tools/deploy/SKILL.md", &big("deploy")),
         ("deploy/deploy/SKILL.md", &small("deploy")),
         ("synced/synced/SKILL.md", &big("synced")),
     ]);
@@ -1135,8 +1134,10 @@ SKILL ./synced
     let out = stderr(&build);
     assert!(out.contains("two skills are named `dup`"), "{out}");
     assert!(out.contains("two skills are named `rdup`"), "{out}");
-    // The plugin's `deploy` is `tools:deploy`, so line 5 may have one too.
-    assert_eq!(out.lines().count(), 2, "{out}");
+    assert!(
+        out.contains("Agentfile:5: a skill named `deploy` comes from line 4 too"),
+        "{out}"
+    );
 
     // Alone, an oversized `synced` skill under `AGENT claude` still fails
     // `ap build --strict` with its `unloaded` warning.

@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime};
 use agentfile::{Auth, Harness, Os, Reserved};
 use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
+use extensions::plugin::Kind;
 use guest::agent::BUNDLE_VARIABLES;
 use guest::protocol::Driver;
 
@@ -131,6 +132,20 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
             )
         }),
         Harness::Codex | Harness::Antigravity => None,
+    }
+}
+
+/// The name `harness` shows for the component `name` of the plugin `plugin`,
+/// from SPEC.md's PLUGIN section. One that `harness` has no equivalent for
+/// gets the name that Claude Code shows.
+pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
+    match (kind, harness) {
+        (Kind::Server, Harness::Claude) => format!("plugin:{plugin}:{name}"),
+        (Kind::Server, Harness::Antigravity) => format!("{plugin}_{name}"),
+        (Kind::Server, Harness::Codex) | (Kind::Agent, Harness::Antigravity) => name.to_string(),
+        (Kind::Skill | Kind::Command, _) | (Kind::Agent, Harness::Claude | Harness::Codex) => {
+            format!("{plugin}:{name}")
+        }
     }
 }
 

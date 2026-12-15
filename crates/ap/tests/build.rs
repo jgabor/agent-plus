@@ -7600,14 +7600,11 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
     // With one, Codex lists it as `tools:inner`, so it may share its name
-    // with the `SKILL` line's, and with a command, which Codex has none of.
+    // with the `SKILL` line's.
     plugin_hooks(&tools, &["Stop"]);
-    fs::create_dir_all(tools.join("commands")).unwrap();
-    fs::write(tools.join("commands/inner.md"), "Look inside.\n").unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     // It may not share it with another skill of its plugin.
-    fs::remove_dir_all(tools.join("commands")).unwrap();
     skill(&tools.join("skills/inner"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));

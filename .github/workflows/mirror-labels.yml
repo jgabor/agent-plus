@@ -4,8 +4,8 @@
 #
 # GitHub restricts `pull_request_target` on public repositories, so PR events
 # come from `pull_request`. Its token can write only because every PR here
-# comes from a branch of this repository, not from a fork. It runs this file
-# as the PR would merge it, and not at all when the PR conflicts with `main`.
+# comes from a branch of this repository, not from a fork. An open PR runs this
+# file as it would merge, and a PR that conflicts with `main` runs nothing.
 # Nothing here may check out or run a PR's code.
 name: mirror-labels
 

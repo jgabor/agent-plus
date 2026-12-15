@@ -3843,7 +3843,7 @@ fn pass_through_config(line: &str) -> PassThroughConfig {
             config.reject_permissions = true;
         } else if token == "servers" {
             config.servers = Some(Servers {
-                config: "/servers.json".to_owned(),
+                config: "/config".to_owned(),
                 started: "/started".to_owned(),
             });
         } else if let Some(auth) = token.strip_prefix("auth=")

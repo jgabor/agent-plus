@@ -520,12 +520,17 @@ fn a_file_the_host_gives_isnt_written_through_a_symlink() {
     assert_eq!(fs::read(&target).unwrap(), b"kept");
 }
 
-/// A `mcp_config.json` in `dir` that names `notes` and `ap`, and the
-/// servers to wait for, with their directories in `dir/mcp`.
+/// A harness's configuration in `dir/config`, whose `mcp_config.json` names
+/// `notes` and `ap`, and the servers to wait for, with their directories in
+/// `dir/mcp`.
 fn servers_in(dir: &Path) -> Servers {
-    fs::create_dir_all(dir).unwrap();
-    let config = dir.join("mcp_config.json");
-    fs::write(&config, br#"{"mcpServers": {"notes": {}, "ap": {}}}"#).unwrap();
+    let config = dir.join("config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("mcp_config.json"),
+        br#"{"mcpServers": {"notes": {}, "ap": {}}}"#,
+    )
+    .unwrap();
     Servers {
         config: config.to_str().unwrap().to_owned(),
         started: dir.join("mcp").to_str().unwrap().to_owned(),
@@ -566,14 +571,57 @@ fn the_wait_for_servers_ends_once_each_has_its_directory() {
     assert!(waited < within, "{waited:?}");
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt for the MCP servers that plugins bring too, so the prompt sees each one that starts within those 15 seconds.
+// spec(MCP under Antigravity): A plugin that `agy plugin disable` turned off in a persisted home doesn't hold the prompt, because Antigravity starts none of its servers.
+#[test]
+fn the_wait_for_servers_counts_those_of_each_plugin_that_is_on() {
+    let dir = fresh_root("servers-plugins");
+    let servers = servers_in(&dir);
+    let config = Path::new(&servers.config);
+    for plugin in ["my.tools", "spare"] {
+        let plugin = config.join("plugins").join(plugin);
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(
+            plugin.join("mcp_config.json"),
+            br#"{"mcpServers": {"jot": {}}}"#,
+        )
+        .unwrap();
+    }
+    for started in ["notes", "ap", "my_tools_jot"] {
+        fs::create_dir_all(dir.join("mcp").join(started)).unwrap();
+    }
+    // `spare`'s server never starts, and holds the wait until it is off.
+    let short = Duration::from_millis(300);
+    let start = Instant::now();
+    agent::wait_for_servers(&servers, short);
+    assert!(start.elapsed() >= short, "{:?}", start.elapsed());
+    fs::write(
+        config.join("config.json"),
+        br#"{"plugins": {"my.tools": {"enabled": true}, "spare": {"enabled": false}}}"#,
+    )
+    .unwrap();
+    let long = Duration::from_secs(60);
+    let start = Instant::now();
+    agent::wait_for_servers(&servers, long);
+    assert!(start.elapsed() < long, "{:?}", start.elapsed());
+    // The other plugin's server still counts.
+    fs::remove_dir(dir.join("mcp/my_tools_jot")).unwrap();
+    let start = Instant::now();
+    agent::wait_for_servers(&servers, short);
+    assert!(start.elapsed() >= short, "{:?}", start.elapsed());
+}
+
 #[test]
 fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
     let within = Duration::from_secs(60);
     let dir = fresh_root("servers-unread");
     let servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
     // A symlink to the file isn't followed, and a FIFO isn't waited on.
+    let kept = dir.join("kept.json");
+    fs::rename(&file, &kept).unwrap();
     let link = dir.join("link.json");
-    std::os::unix::fs::symlink(&servers.config, &link).unwrap();
+    std::os::unix::fs::symlink(&kept, &link).unwrap();
     let fifo = dir.join("fifo.json");
     let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let made = std::process::Command::new("mkfifo")
@@ -582,13 +630,13 @@ fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
         .unwrap();
     drop(turn);
     assert!(made.success());
-    for config in [dir.join("missing.json"), link, fifo] {
-        let unread = Servers {
-            config: config.to_str().unwrap().to_owned(),
-            ..servers.clone()
-        };
+    // First the file is missing, and then it is each of them.
+    for unread in [None, Some(link), Some(fifo)] {
+        if let Some(unread) = &unread {
+            fs::rename(unread, &file).unwrap();
+        }
         let start = Instant::now();
-        agent::wait_for_servers(&unread, within);
-        assert!(start.elapsed() < within, "{config:?}");
+        agent::wait_for_servers(&servers, within);
+        assert!(start.elapsed() < within, "{unread:?}");
     }
 }

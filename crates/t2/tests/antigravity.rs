@@ -2044,6 +2044,7 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     client.hang_up();
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt for the MCP servers that plugins bring too, so the prompt sees each one that starts within those 15 seconds.
 #[test]
 fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() {
     let scratch = Scratch::new("antigravity-plugin-mcp-ready");

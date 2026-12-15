@@ -380,14 +380,19 @@ fn x11_keys() -> Vec<u8> {
             focused();
             ask(&call("windows", "{}"))
         },
-        ask(&call("type", r#"{"text":"Grüße"}"#)),
         {
+            let typed = ask(&call("type", r#"{"text":"Grüße"}"#));
             // The next key changes what the last ones type, so it waits
             // until the client has asked X about each: a press and a
             // release for `a`, `b`, and each of the 5 letters.
-            (keys.by_ref().lines().take(14)).for_each(|line| printed += &(line.unwrap() + "\n"));
-            ask(&call("type", r#"{"text":"x"}"#))
+            if !String::from_utf8_lossy(&typed).contains("isError") {
+                for line in keys.by_ref().lines().take(14) {
+                    printed += &(line.unwrap() + "\n");
+                }
+            }
+            typed
         },
+        ask(&call("type", r#"{"text":"x"}"#)),
         ask(&call("focus", r#"{"window":2}"#)),
         ask(&call("type", r#"{"text":"Grüße"}"#)),
         ask(&call("type", r#"{"text":"y"}"#)),

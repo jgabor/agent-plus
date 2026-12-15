@@ -237,7 +237,7 @@ each step as the last journey ran it.
 | The pinned `OS minimal` layer | none | none |
 | The pinned guest kernel | none | none |
 | Promises in SPEC.md | none | none |
-| Promises in SPEC.md outside its `Harnesses` section | none | none |
+| Promises in SPEC.md outside its `Harnesses` section | under 2,000 | none |
 | Promises in SPEC.md that no passing check quotes | none | 20 promises |
 
 `harness/budgets.toml` holds the targets and bands. A budget with no band is
@@ -262,9 +262,17 @@ with the value in its base record. A value more than the band above it fails
 `merge` and `prepare`, unless the PR body has a `Budget reason:` line. The
 failure names the budget, both values, and the band, and the reason goes into
 the record's `reason`. A base record without the value compares nothing.
-`spec_promises` and `spec_general` have no target and no band yet.
-`spec_unproven` has a band of 20 promises and no target, so it is never
-missed.
+`spec_promises` has no target and no band yet. `spec_unproven` has a band of 20
+promises and no target, so it is never missed.
+
+`spec_general` has a target and no band, so no PR owes a reason for it. Its
+target moves in steps of 500, so the owner accepts each 500 promises it grows
+by with one merge. The PR that takes it to its target or past it lowers the
+count of budgets met, so that PR
+[waits for the owner](#what-waits-for-the-owner). The owner then raises the
+target by 500, which waits for the owner too, as any raised target does. The
+owner can raise it early, when the nightly report shows little room, so that no
+PR waits.
 
 The bench runs 15 interleaved pairs of base and candidate runs. The candidate's
 value is its median, and the base's is that less the median difference within a

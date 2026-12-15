@@ -955,6 +955,8 @@ the candidate's from its new record.
 The issue body and status comment follow [AGENTS.md](AGENTS.md#issues). `xtask`
 reads the `Touches` and `Blocked by` lines, how many sub-issues GitHub lists
 under an issue, and the `State`, `Thread`, `Branch`, and `Lease until` fields.
+The [roadmap](#roadmap) also reads the parent that GitHub records for a
+sub-issue.
 
 - The paths in `Touches` are its backticked words. Two issues overlap when one
   path is a prefix of the other, in whole parts, unless they name different

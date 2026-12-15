@@ -392,6 +392,7 @@ impl<'a> View<'a> {
                 *issue = forge.issue(issue.number)?;
             }
         }
+        // An issue can close between the list and its full read.
         let open = issues
             .iter()
             .filter(|issue| issue.open)
@@ -1785,6 +1786,25 @@ mod tests {
 
     /// A claim that lost a race retires its comment with a lease in the same
     /// minute as the winner's, and a higher id.
+    /// A blocker at the comment limit is read again, and may have closed since.
+    #[test]
+    fn a_blocker_that_closes_before_its_full_read_blocks_nothing() {
+        let mut blocker = issue(vec![comment(1, "someone", "x"); LISTED_COMMENTS]);
+        blocker.number = 3;
+        blocker.labels.clear();
+        let mut blocked = issue(vec![]);
+        blocked.body.push_str("\nBlocked by #3.\n");
+        let forge = Fake::new(vec![blocker, blocked]);
+        let listed = || {
+            next(&forge, NOW, Host::Linux, &HashMap::new())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(listed(), 0);
+        *forge.interfere.borrow_mut() = Some(Box::new(|issues| issues[0].open = false));
+        assert_eq!(listed(), 1);
+    }
+
     #[test]
     fn a_retired_loser_is_not_the_last_claim() {
         let winner = status_of("parked", NOW + 3600, "won");

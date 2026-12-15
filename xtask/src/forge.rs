@@ -63,10 +63,9 @@ pub struct PullRequest {
     pub changes_requested: bool,
 }
 
-/// An issue, as far as the roadmap needs one.
+/// An open issue, as far as the roadmap needs one.
 pub struct RoadmapIssue {
     pub number: u64,
-    pub open: bool,
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
@@ -74,6 +73,20 @@ pub struct RoadmapIssue {
     pub parent: Option<u64>,
     /// When the issue was opened, in seconds since 1970.
     pub created: i64,
+    pub sub_issues: SubIssues,
+}
+
+/// A closed issue that a search found, as far as the roadmap needs one.
+pub struct ClosedIssue {
+    pub number: u64,
+    pub body: String,
+    pub sub_issues: SubIssues,
+}
+
+/// What GitHub counts under an issue, so that nothing has to list them.
+pub struct SubIssues {
+    pub closed: u64,
+    pub total: u64,
 }
 
 /// An open PR, as far as `refresh` and the roadmap need one.
@@ -403,18 +416,57 @@ impl Gh {
     }
 
     pub fn open_issues(&self) -> Result<Vec<OpenIssue>, Problem> {
-        self.listed("open", "number,title,labels,isPinned")?
+        self.listed("number,title,labels,isPinned")?
             .iter()
             .map(|item| read_open_issue(item).ok_or_else(|| unexpected("gh issue list")))
             .collect()
     }
 
-    /// The issues in `state`, which is `open`, `closed`, or `all`.
-    pub fn roadmap_issues(&self, state: &str) -> Result<Vec<RoadmapIssue>, Problem> {
-        self.listed(state, "number,state,title,body,labels,parent,url,createdAt")?
+    /// The open issues.
+    pub fn roadmap_issues(&self) -> Result<Vec<RoadmapIssue>, Problem> {
+        self.listed("number,title,body,labels,parent,url,createdAt,subIssuesSummary")?
             .iter()
             .map(|item| read_roadmap_issue(item).ok_or_else(|| unexpected("gh issue list")))
             .collect()
+    }
+
+    /// The closed issues whose bodies hold one of these phrases, in any case
+    /// and with any punctuation. GitHub searches for them, because listing
+    /// every closed issue takes longer with each one that closes.
+    pub fn closed_issues_with(&self, phrases: &[String]) -> Result<Vec<ClosedIssue>, Problem> {
+        if phrases.is_empty() {
+            return Ok(Vec::new());
+        }
+        let quoted: Vec<String> = phrases
+            .iter()
+            .map(|phrase| format!("\"{}\"", phrase.replace('"', " ")))
+            .collect();
+        let query = format!(
+            "q=repo:{{owner}}/{{repo}} is:issue is:closed in:body ({})",
+            quoted.join(" OR ")
+        );
+        // Only the advanced search takes more than 256 characters.
+        let value = self.json(&[
+            "api",
+            "-X",
+            "GET",
+            "search/issues",
+            "-f",
+            "advanced_search=true",
+            "-f",
+            "per_page=100",
+            "-F",
+            &query,
+        ])?;
+        let (total, incomplete, found) =
+            read_search(&value).ok_or_else(|| unexpected("gh api search/issues"))?;
+        if incomplete || found.len() as u64 != total {
+            return Err(Problem(format!(
+                "GitHub's search left out closed issues: it gave {} of {total}, so a milestone's parent could be missing. Run this again, and if it still fails, read more than one page",
+                found.len()
+            )));
+        }
+        Ok(found)
     }
 
     /// Replaces an issue's body.
@@ -491,16 +543,17 @@ impl Gh {
         Ok(())
     }
 
-    fn listed(&self, state: &str, fields: &str) -> Result<Vec<Json>, Problem> {
+    /// These fields of every open issue.
+    fn listed(&self, fields: &str) -> Result<Vec<Json>, Problem> {
         let limit = ISSUE_LIMIT.to_string();
         let args = [
-            "issue", "list", "--state", state, "--limit", &limit, "--json", fields,
+            "issue", "list", "--state", "open", "--limit", &limit, "--json", fields,
         ];
         let value = self.json(&args)?;
         let items = value.as_arr().ok_or_else(|| unexpected("gh issue list"))?;
         if items.len() >= ISSUE_LIMIT {
             return Err(Problem(format!(
-                "this repository has {ISSUE_LIMIT} issues or more, so an open blocker could be missing. Raise `ISSUE_LIMIT`"
+                "this repository has {ISSUE_LIMIT} open issues or more, so one could be missing. Raise `ISSUE_LIMIT`"
             )));
         }
         Ok(items.to_vec())
@@ -563,7 +616,7 @@ impl Forge for Gh {
     }
 
     fn issues(&self) -> Result<Vec<Issue>, Problem> {
-        self.listed("open", FIELDS)?
+        self.listed(FIELDS)?
             .iter()
             .map(|item| read_issue(item).ok_or_else(|| unexpected("gh issue list")))
             .collect()
@@ -654,12 +707,38 @@ fn read_open_issue(value: &Json) -> Option<OpenIssue> {
 fn read_roadmap_issue(value: &Json) -> Option<RoadmapIssue> {
     Some(RoadmapIssue {
         number: value.get("number")?.as_u64()?,
-        open: value.get("state")?.as_str()? == "OPEN",
         title: value.get("title")?.as_str()?.to_string(),
         body: value.get("body")?.as_str()?.to_string(),
         labels: read_labels(value)?,
         parent: parent_here(value)?,
         created: work::seconds(value.get("createdAt")?.as_str()?)?,
+        sub_issues: read_sub_issues(value.get("subIssuesSummary")?)?,
+    })
+}
+
+fn read_sub_issues(value: &Json) -> Option<SubIssues> {
+    Some(SubIssues {
+        closed: value.get("completed")?.as_u64()?,
+        total: value.get("total")?.as_u64()?,
+    })
+}
+
+/// How many issues GitHub says match, whether it gave up before it looked at
+/// them all, and the ones it gave.
+fn read_search(value: &Json) -> Option<(u64, bool, Vec<ClosedIssue>)> {
+    let items = value.get("items")?.as_arr()?.iter();
+    Some((
+        value.get("total_count")?.as_u64()?,
+        value.get("incomplete_results")?.as_bool()?,
+        items.map(read_closed_issue).collect::<Option<_>>()?,
+    ))
+}
+
+fn read_closed_issue(value: &Json) -> Option<ClosedIssue> {
+    Some(ClosedIssue {
+        number: value.get("number")?.as_u64()?,
+        body: value.get("body")?.as_str()?.to_string(),
+        sub_issues: read_sub_issues(value.get("sub_issues_summary")?)?,
     })
 }
 
@@ -671,7 +750,7 @@ fn read_issue(value: &Json) -> Option<Issue> {
         body: value.get("body")?.as_str()?.to_string(),
         labels: read_labels(value)?,
         comments: comments.iter().map(read_comment).collect::<Option<_>>()?,
-        is_parent: value.get("subIssuesSummary")?.get("total")?.as_u64()? > 0,
+        is_parent: read_sub_issues(value.get("subIssuesSummary")?)?.total > 0,
     })
 }
 

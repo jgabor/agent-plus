@@ -688,17 +688,16 @@ fn the_roadmap_reads_github_and_writes_nothing() {
         body,
         ..PLAIN
     };
-    let (boot, author, run) = (
-        parent(7, "Milestone: Boot."),
-        parent(8, "Milestone: Author."),
-        parent(9, "Milestone: Run."),
-    );
+    let boot = || parent(7, "Milestone: Boot.");
+    let author = || parent(8, "Milestone: Author.");
+    let run = || parent(9, "Milestone: Run.");
     for (issues, names) in [
         (
             vec![],
-            Some("\"Milestone: Boot\" OR \"Milestone: Author\" OR \"Milestone: Run\""),
+            Some("\"Milestone: Boot.\" OR \"Milestone: Author.\" OR \"Milestone: Run.\""),
         ),
-        (vec![boot, run], Some("\"Milestone: Author\"")),
+        (vec![boot(), run()], Some("\"Milestone: Author.\"")),
+        (vec![boot(), author(), run()], None),
     ] {
         repo.set(&issues, &[]);
         fs::remove_file(repo.bin.join("calls")).unwrap();

@@ -4860,9 +4860,9 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
 // spec(PERSIST): For other files that both the agent and a rebuild changed, the agent's version wins.
 // spec(PERSIST): A persisted home keeps whatever a run leaves in it, and later runs execute with the same grants.
-// spec(PERSIST): That includes shell startup files such as `.bashrc`, programs in `~/.local/bin`, harness settings the adapter doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
+// spec(PERSIST): What a persisted home keeps includes shell startup files such as `.bashrc`, programs in `~/.local/bin`, harness settings the adapter doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
 // spec(PERSIST): Code that ran once can leave something behind for every later run.
-// spec(PERSIST): It needs `PERSIST sessions` or `PERSIST home`.
+// spec(PERSIST): `ap run --resume` needs `PERSIST sessions` or `PERSIST home`.
 // spec(PERSIST): Without `AUTH login`, the login files are in the store while a run with `PERSIST home` lasts.
 // spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
 #[test]

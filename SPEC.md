@@ -3094,19 +3094,19 @@ PERSIST sessions
 - A persisted home keeps whatever a run leaves in it, and later runs execute
   with the same grants. <!-- waived: pointer -->Under Antigravity, this
   differs, as [PERSIST under Antigravity](#persist-under-antigravity)
-  says. That includes shell startup files such as
+  says. What a persisted home keeps includes shell startup files such as
   `.bashrc`, programs in `~/.local/bin`, harness settings the adapter
   doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
   Code that ran once can leave something behind for every later run.
 - `ap run --resume <agent>` resumes the harness's latest session for that
   directory, by session ID, so a headless session counts
   too. <!-- waived: pointer -->Under Antigravity, this differs, as
-  [PERSIST under Antigravity](#persist-under-antigravity) says. It needs
-  `PERSIST sessions` or `PERSIST home`. It fails if that directory has no
-  session, or if another run of the agent is active in it. `PROMPT` isn't
-  submitted again. A non-empty `-p` is submitted, and the run is headless
-  unless you add `-i`. Without one, the run is interactive. A session
-  continues on the agent's current image, even after a rebuild.
+  [PERSIST under Antigravity](#persist-under-antigravity) says.
+  `ap run --resume` needs `PERSIST sessions` or `PERSIST home`. It fails if
+  that directory has no session, or if another run of the agent is active in
+  it. `PROMPT` isn't submitted again. A non-empty `-p` is submitted, and the
+  run is headless unless you add `-i`. Without one, the run is interactive. A
+  session continues on the agent's current image, even after a rebuild.
 
 ### PERMISSIONS
 

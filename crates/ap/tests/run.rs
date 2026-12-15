@@ -958,7 +958,7 @@ fn claude_session(dir: &Path, cwd: &str) {
     fs::write(dir.join(format!("{SESSION}.jsonl")), line).unwrap();
 }
 
-// spec(PERSIST): It needs `PERSIST sessions` or `PERSIST home`.
+// spec(PERSIST): `ap run --resume` needs `PERSIST sessions` or `PERSIST home`.
 // spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
 #[cfg(target_os = "linux")]
 #[test]

@@ -604,7 +604,7 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         );
     }
 
-    // A model name ending in a level refuses a conflicting EFFORT at run time.
+    // A headless run refuses a model name ending in a level that isn't EFFORT's.
     let (code, _stdout, stderr, _) = exec_agy(
         &scratch,
         &name,
@@ -1104,12 +1104,13 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     });
     forget_requests(&upstream);
     run.send(b"Say hi.\r");
-    // The API's name for the model can go on, as with `-preview`.
-    let default_path = format!("/v1beta/models/{default_model}");
-    run.wait_until("a request to the default model", WITHIN, |_| {
-        requests(&upstream).concat().contains(&default_path)
+    run.wait_until("the end of the turn", WITHIN, |shown| {
+        plain_text(shown).contains("done")
     });
     let reqs = requests(&upstream).concat();
+    // The API's name for the model can go on, as with `-preview`.
+    let default_path = format!("/v1beta/models/{default_model}");
+    assert!(reqs.contains(&default_path), "{default_path}: {reqs}");
     assert!(!reqs.contains("/models/gemini-3.8-flash"), "{reqs}");
 }
 

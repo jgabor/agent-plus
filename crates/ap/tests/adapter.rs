@@ -2987,15 +2987,12 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
 
 // spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and a headless run with such a name and a different `EFFORT` fails with Antigravity's error.
 // spec(EFFORT under Antigravity): In an interactive Antigravity run, the same pair shows a warning, and the run uses Antigravity's default model instead.
-// spec(EFFORT under Antigravity): In an Antigravity session, `EFFORT` replaces the level in such a name.
 // spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
 // spec(MODE under Antigravity): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbox_and_project_hooks_to_agy()
  {
-    use guest::protocol::ConfigKey;
-
     // Real Antigravity proves each runtime behavior in T2. This checks the
     // adapter's part: model and effort pass through unchanged, non-full modes
     // keep approvals and sandbox settings instead of skipping permissions, and
@@ -3015,28 +3012,6 @@ fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbo
             .any(|pair| pair == ["--model", "gemini-3.8-flash-medium"])
             && conflict.windows(2).any(|pair| pair == ["--effort", "low"]),
         "{conflict:?}"
-    );
-    // A session's driver sets the model first, so the level that `agy` is
-    // given last is the one of `EFFORT`.
-    let session = antigravity::session_driver(
-        "1.5.30",
-        Some("gemini-3.8-flash-medium"),
-        Some(Effort::Low),
-        Mode::Full,
-        Some(Auth::Key),
-    );
-    let settings: Vec<_> = (session.config_options.iter())
-        .map(|setting| (&setting.key, setting.value.as_str()))
-        .collect();
-    assert_eq!(
-        settings,
-        [
-            (
-                &ConfigKey::Category("model".to_owned()),
-                "gemini-3.8-flash-medium"
-            ),
-            (&ConfigKey::Category("thought_level".to_owned()), "low"),
-        ]
     );
 
     let dirs = ["/home/agent/work"];
@@ -3126,6 +3101,7 @@ fn antigravity_session_start_and_driver_match_golden() {
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
+// spec(EFFORT under Antigravity): In an Antigravity session, `EFFORT` replaces the level in such a name.
 #[test]
 fn antigravity_session_model_report_and_read_refusal_match_golden() {
     use agentfile::{Agent, Harness, Os, Settings};
@@ -3156,7 +3132,8 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
 
     let mut transcript = String::new();
 
-    // 1. AUTH key with level-suffixed MODEL + matching EFFORT + MODE auto (falls back to edit).
+    // 1. AUTH key with level-suffixed MODEL + another EFFORT, which is set last, + MODE auto
+    // (falls back to edit).
     let settings = Settings {
         agent: Agent {
             harness: Harness::Antigravity,
@@ -3164,7 +3141,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         },
         os: Os::Minimal,
         model: Some("gemini-3.8-flash-medium".to_owned()),
-        effort: Some(Effort::Medium),
+        effort: Some(Effort::Low),
         mode: Mode::Auto,
         compression: agentfile::Compression::default(),
     };
@@ -3180,7 +3157,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         br#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"accept-edits","name":"Accept edits"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.1-pro","options":[{"value":"gemini-3.1-pro","name":"Gemini 3.1 Pro"},{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}"#,
         br#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
         br#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
-        br#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
+        br#"{"jsonrpc":"2.0","id":5,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.8-flash","options":[{"value":"gemini-3.8-flash","name":"Gemini 3.8 Flash"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}"#,
     ];
     let mut reported = None;
     for reply in steps {

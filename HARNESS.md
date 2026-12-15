@@ -2172,8 +2172,10 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 - Answer `answer-needed` issues. The owner can set or clear `land-needed` and
   `answer-needed` on the issue or on the open PR that closes it. A workflow
   runs `cargo xtask mirror` to copy the change to the other side, and only the
-  issue's label decides whether it can be claimed. When the PR merges, the
-  same workflow removes `land-needed` from both.
+  issue's label decides whether it can be claimed. A change on a PR that
+  conflicts with `main` doesn't start the workflow, so change the label on the
+  issue instead. When the PR merges, the same workflow removes `land-needed`
+  from both.
 - Publish releases.
 
 ## Build stages

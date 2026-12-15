@@ -222,7 +222,8 @@ use the harness's question tool. Otherwise, park:
 
 The owner removes `answer-needed` after answering, and the issue can be claimed
 again. `land-needed` and `answer-needed` mirror between an issue and the open
-PR that closes it, so the owner can set or clear either one on either side.
+PR that closes it, so the owner can set or clear either one on either side, or
+only on the issue while the PR conflicts with `main`.
 Under `auto:pr`, park the same way when the merge gate passes, but add
 `land-needed` instead, and say that the PR is ready to merge.
 

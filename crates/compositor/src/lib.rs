@@ -2193,6 +2193,7 @@ fn probe_scroll_axis(
     let anchor_val = row0[anchor0];
     let max_shift = (main_len / 2).min(MAX_SCROLL_SHIFT);
 
+    let mut best: Option<(usize, i32)> = None;
     for mag in 1..=max_shift {
         for delta in [-mag, mag] {
             let ref_m0 = m0 - delta;
@@ -2202,18 +2203,22 @@ fn probe_scroll_axis(
             if prev_at(ref_m0, anchor_cross) != Some(anchor_val) {
                 continue;
             }
-            if !line_matches(ref_m0, &cross_coords, row0, bg0, &prev_at) {
+            let Some(mut score) = line_match_score(ref_m0, &cross_coords, row0, bg0, &prev_at)
+            else {
                 continue;
-            }
+            };
             // Verify every additional contrasting scanline that stays in bounds.
             let mut verified = 0usize;
+            let mut total_probes = PROBES;
             let mut ok = true;
             for &(mi, ref row_i, bg_i, _) in &lines[1..line_count] {
                 let ref_mi = mi - delta;
                 if ref_mi < main_start || ref_mi >= main_start + main_len {
                     continue;
                 }
-                if line_matches(ref_mi, &cross_coords, row_i, bg_i, &prev_at) {
+                if let Some(s) = line_match_score(ref_mi, &cross_coords, row_i, bg_i, &prev_at) {
+                    score += s;
+                    total_probes += PROBES;
                     verified += 1;
                 } else {
                     ok = false;
@@ -2221,11 +2226,16 @@ fn probe_scroll_axis(
                 }
             }
             if ok && (verified > 0 || line_count == 1) {
-                return Some(delta);
+                if score == total_probes {
+                    return Some(delta);
+                }
+                if best.is_none_or(|(best_score, _)| score > best_score) {
+                    best = Some((score, delta));
+                }
             }
         }
     }
-    None
+    best.map(|(_, delta)| delta)
 }
 
 /// Returns the most frequent color in `samples` (Boyer-Moore majority vote),
@@ -2246,15 +2256,15 @@ fn dominant_color(samples: &[u32]) -> u32 {
     cand
 }
 
-/// Checks that `samples` match `prev_at(ref_main, c)` on at least 90% of all
-/// probes AND at least 75% of foreground (non-`bg`) probes.
-fn line_matches(
+/// Returns total matched samples if `samples` match `prev_at(ref_main, c)` on
+/// at least 90% of all probes AND at least 75% of foreground (non-`bg`) probes.
+fn line_match_score(
     ref_main: i32,
     cross_coords: &[i32],
     samples: &[u32],
     bg: u32,
     prev_at: &impl Fn(i32, i32) -> Option<u32>,
-) -> bool {
+) -> Option<usize> {
     let mut matched = 0usize;
     let mut fg_total = 0usize;
     let mut fg_matched = 0usize;
@@ -2270,7 +2280,8 @@ fn line_matches(
             }
         }
     }
-    matched * 10 >= samples.len() * 9 && fg_total > 0 && fg_matched * 4 >= fg_total * 3
+    (matched * 10 >= samples.len() * 9 && fg_total > 0 && fg_matched * 4 >= fg_total * 3)
+        .then_some(matched)
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top
@@ -2974,9 +2985,12 @@ mod tests {
         // Draw non-periodic text-like glyph pattern inside `(100..500, 100..400)`.
         for y in 100..400i32 {
             for x in 100..500i32 {
-                let hash = (x as u32)
+                let mut hash = (x as u32)
                     .wrapping_mul(0x9e37_79b1)
-                    .wrapping_add((y as u32).wrapping_mul(0x85eb_ca77));
+                    ^ (y as u32).wrapping_mul(0x85eb_ca77);
+                hash ^= hash >> 16;
+                hash = hash.wrapping_mul(0x7feb_352d);
+                hash ^= hash >> 15;
                 let ink = ((hash >> 24) < 64) && ((y % 11) < 6);
                 let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
                 let off = (y * SIZE.0 + x) as usize * 4;

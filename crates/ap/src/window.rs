@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{env, mem, ptr, slice};
 
 use av1::{
@@ -77,9 +77,9 @@ const RECORDING_BYTES: u64 = 256 << 20;
 /// headers before the first, and a cluster's, a block's, and a cue's for
 /// each.
 const RECORDING_SLACK: u64 = 4096;
-/// How long after a recording's last keyframe its next frame is one too, in
-/// milliseconds, as SPEC.md's Run says.
-const RECORDING_KEYFRAMES: u64 = 10_000;
+/// How long after a recording's last keyframe its next frame is one too, as
+/// SPEC.md's Run says.
+const RECORDING_KEYFRAMES: Duration = Duration::from_secs(10);
 /// The screen's superblocks, as the encoder codes them, in rows.
 const BLOCK_COLUMNS: u32 = WIDTH.div_ceil(SUPERBLOCK_SIZE as u32);
 /// The words of a mask with a bit for each superblock, as the encoder takes
@@ -441,12 +441,12 @@ impl Screens {
     }
 
     /// Records as [`Screens::record`] does, in at most `most` bytes, with a
-    /// keyframe each `every` milliseconds.
+    /// keyframe each `every`.
     fn record_within(
         &self,
         path: PathBuf,
         most: u64,
-        every: u64,
+        every: Duration,
         tell: impl Fn(&str) + Send + 'static,
     ) -> io::Result<Recording> {
         let screen = self.file.try_clone()?;
@@ -506,7 +506,7 @@ fn record(
     screen: &File,
     path: &Path,
     most: u64,
-    every: u64,
+    every: Duration,
     tell: &dyn Fn(&str),
 ) -> Result<(), String> {
     if changes.next().is_none() {
@@ -593,7 +593,7 @@ fn record(
         };
         frame = next_frame;
         at = next_at;
-        if at - keyed >= every {
+        if Duration::from_millis(at - keyed) >= every {
             // A keyframe takes the frame's place. At the settle frame's
             // quality, it leaves nothing on the screen to sharpen.
             frame = encoder
@@ -1730,7 +1730,7 @@ mod tests {
 
     /// For a test that counts frames: no keyframe but the first, however
     /// long a busy machine takes.
-    const NEVER: u64 = u64::MAX;
+    const NEVER: Duration = Duration::MAX;
 
     /// A scratch directory for the test `test`, empty.
     fn scratch(test: &str) -> PathBuf {
@@ -1755,14 +1755,14 @@ mod tests {
     /// frames. The recording heard a change before it writes any of its
     /// frame.
     fn recorded(path: &Path, count: usize) {
-        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while probed(path).1.len() < count {
             assert!(Instant::now() < deadline, "not {count} frames");
             #[expect(
                 clippy::disallowed_methods,
                 reason = "polls for the condition it waits for"
             )]
-            thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -1831,7 +1831,7 @@ mod tests {
             .unwrap();
         // A quiet period past the 250 ms settle boundary proves no frames are
         // emitted once the screen is settled.
-        let settled = std::time::Duration::from_millis(350);
+        let settled = Duration::from_millis(350);
         let pause = || {
             #[expect(
                 clippy::disallowed_methods,
@@ -1998,7 +1998,7 @@ mod tests {
         let mut len = 0;
         let told = 'recorded: loop {
             noise(rect(0, 0, 128, 128));
-            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            let deadline = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Ok(told) = told.try_recv() {
                     break 'recorded told;
@@ -2013,7 +2013,7 @@ mod tests {
                     clippy::disallowed_methods,
                     reason = "polls for the condition it waits for"
                 )]
-                thread::sleep(std::time::Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(5));
             }
         };
         assert_eq!(
@@ -2133,12 +2133,32 @@ mod tests {
         frames[0]
     }
 
-    // spec(Run): A recording's first frame is a keyframe, and so is the next frame it writes once 10 seconds have passed since its last keyframe.
-    // spec(Run): It holds a cue for each keyframe, so a player can seek in a long recording without decoding it from the start.
+    /// The time of each cue in the whole WebM file at `path`, in
+    /// milliseconds. They are read from the file's own bytes, because
+    /// `ffprobe` finds keyframes without them too.
+    fn cues(path: &Path) -> Vec<u64> {
+        const CUES: [u8; 4] = [0x1C, 0x53, 0xBB, 0x6B];
+        let file = std::fs::read(path).unwrap();
+        // The Cues end the file, after a size of their own. Each cue point
+        // starts with its time, and is too short for a size of two bytes.
+        let start = file.windows(4).rposition(|id| id == CUES).unwrap() + 4;
+        let mut rest = &file[start + file[start].leading_zeros() as usize + 1..];
+        let mut times = Vec::new();
+        while let [0xBB, size, 0xB3, len, point @ ..] = rest {
+            let len = usize::from(len & 0x7F);
+            times.push(point[..len].iter().fold(0, |at, b| at << 8 | u64::from(*b)));
+            rest = &rest[2 + usize::from(size & 0x7F)..];
+        }
+        assert!(rest.is_empty(), "{rest:?}");
+        times
+    }
+
+    // spec(Run): A recording's first frame is a keyframe, and so is the next frame it writes once 10 seconds have passed since its last keyframe, at that higher quality.
+    // spec(Run): A recording that nothing cuts short, such as a signal or a full disk, holds a cue for each keyframe, so a player can seek in it without decoding it from the start.
     #[test]
     fn a_recording_holds_a_keyframe_each_interval_that_a_player_seeks_to() {
-        assert_eq!(RECORDING_KEYFRAMES, 10_000);
-        let every = 300;
+        assert_eq!(RECORDING_KEYFRAMES, Duration::from_secs(10));
+        let every = Duration::from_millis(300);
         let path = scratch("keyframes").join("screen.webm");
         let (screen, sharing) = Screen::new().unwrap();
         let screens = Screens::new(screen, |_| {}).unwrap();
@@ -2170,10 +2190,15 @@ mod tests {
         let sizes = packet_sizes(&path);
         let decoded = all_frames_rgb(&path);
         assert_eq!((sizes.len(), decoded.len()), (frames.len(), frames.len()));
+        let keyframes = frames.iter().filter(|(_, key)| *key);
+        assert_eq!(
+            cues(&path),
+            keyframes.map(|(at, _)| *at).collect::<Vec<_>>()
+        );
         let blurred = text_sad(&decoded[0], &xrgb);
         let mut last = 0;
         for (index, &(at, key)) in frames.iter().enumerate() {
-            let due = index == 0 || at - frames[last].0 >= every;
+            let due = index == 0 || Duration::from_millis(at - frames[last].0) >= every;
             assert_eq!(key, due, "{at}: {frames:?}");
             if key {
                 last = index;
@@ -2215,7 +2240,7 @@ mod tests {
             clippy::disallowed_methods,
             reason = "verifies no extra frames emit while settled"
         )]
-        thread::sleep(std::time::Duration::from_millis(450));
+        thread::sleep(Duration::from_millis(450));
         drop(sharing);
         recording.wait();
 

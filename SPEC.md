@@ -663,8 +663,9 @@ directory) and writes an image into the local store.
   recording writes at most one higher-quality frame for what changed, and
   writes no more until the screen changes again. A recording's first frame is
   a keyframe, and so is the next frame it writes once 10 seconds have passed
-  since its last keyframe. It holds a cue for each keyframe, so a player can
-  seek in a long recording without decoding it from the start.
+  since its last keyframe, at that higher quality. A recording that nothing
+  cuts short, such as a signal or a full disk, holds a cue for each keyframe,
+  so a player can seek in it without decoding it from the start.
   `--record=<path>` works on headless and interactive runs, with or without
   `--gui`, and needs no Wayland session on your host. A recording holds at most
   256 MiB, and `ap` writes no frame that would take it past that, keeping what

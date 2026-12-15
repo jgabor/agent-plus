@@ -4,7 +4,7 @@ harness: {"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"g
 harness: {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/home/agent/work","mcpServers":[]}}
 harness: {"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"conv-1","modeId":"accept-edits"}}
 harness: {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"conv-1","configId":"model","value":"gemini-3.8-flash-medium"}}
-harness: {"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"conv-1","configId":"thought_level","value":"medium"}}
+harness: {"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"conv-1","configId":"thought_level","value":"low"}}
 await: /home/agent/.gemini/config/mcp_config.json /home/agent/.gemini/antigravity-cli/mcp
 model: gemini-3.8-flash
 === read mode refusal ===

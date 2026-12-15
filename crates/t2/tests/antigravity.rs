@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -65,6 +66,15 @@ fn build_antigravity(scratch: &Scratch, port: u16, name: &str, extra: &str) {
     );
 }
 
+/// `command`, an `ap`, wired to the fake Gemini upstream and `FAKE_KEY`.
+fn wired(mut command: Command, upstream: &Path) -> Command {
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused")
+        .env("GEMINI_API_KEY", FAKE_KEY);
+    command
+}
+
 /// Builds an Antigravity agent with `AUTH key` pointed at the fake Gemini
 /// upstream on `port`, starts it interactively in a terminal, and returns the
 /// run and its name once `ap ps` lists it.
@@ -76,12 +86,7 @@ fn start_antigravity(
     extra: &str,
 ) -> (Interactive, String) {
     build_antigravity(scratch, port, name, extra);
-    let mut command = scratch.run(name);
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY);
-    let mut run = Interactive::start(command);
+    let mut run = Interactive::start(wired(scratch.run(name), upstream));
     let run_name = listed(scratch, &mut run);
     (run, run_name)
 }
@@ -492,7 +497,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 }
 
 // spec(EFFORT): `EFFORT` works with or without `MODEL`.
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and a headless run with such a name and a different `EFFORT` fails with Antigravity's error.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
@@ -599,7 +604,7 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         );
     }
 
-    // A model name ending in a level refuses a conflicting EFFORT at run time.
+    // A headless run refuses a model name ending in a level that isn't EFFORT's.
     let (code, _stdout, stderr, _) = exec_agy(
         &scratch,
         &name,
@@ -754,13 +759,8 @@ fn antigravity_offline_config_probe_shows_mode_settings() {
 }
 
 /// An `ap acp <name>` command wired to the fake Gemini upstream and `FAKE_KEY`.
-fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> std::process::Command {
-    let mut command = scratch.ap_command(&["acp", name]);
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY);
-    command
+fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> Command {
+    wired(scratch.ap_command(&["acp", name]), upstream)
 }
 
 /// Starts an `ap acp` session for `name` in `project`, waits for `ap` to log
@@ -983,6 +983,8 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
 }
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
+// spec(EFFORT under Antigravity): In an interactive Antigravity run, the same pair shows a warning, and the run uses Antigravity's default model instead.
+// spec(EFFORT under Antigravity): In an Antigravity session, `EFFORT` replaces the level in such a name.
 #[test]
 fn antigravity_session_records_reported_model_in_lockfile() {
     let scratch = Scratch::new("antigravity-model-lock");
@@ -1030,42 +1032,46 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         format!("{before_aliased}MODEL gemini-3.8-flash-medium gemini-3.8-flash\n")
     );
 
-    // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt.
-    build_antigravity(
-        &scratch,
-        port,
-        "agy-effort",
-        "MODE full\nMODEL gemini-3.8-flash\nEFFORT low\n",
-    );
-    let effort_lock = scratch.root.join("agy-effort/Agentfile.lock");
-    let before_effort = fs::read_to_string(&effort_lock).unwrap();
-    assert!(!before_effort.contains("MODEL "), "{before_effort}");
+    // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt, also
+    // when the model's name ends in another level.
+    for (name, named) in [
+        ("agy-effort", "gemini-3.8-flash"),
+        ("agy-conflict", "gemini-3.8-flash-medium"),
+    ] {
+        build_antigravity(
+            &scratch,
+            port,
+            name,
+            &format!("MODE full\nMODEL {named}\nEFFORT low\n"),
+        );
+        let lock = scratch.root.join(name).join("Agentfile.lock");
+        let before = fs::read_to_string(&lock).unwrap();
+        assert!(!before.contains("MODEL "), "{before}");
 
-    let (mut client, session, model, received, reader) =
-        start_recording_session(&scratch, &upstream, "agy-effort", &project);
-    assert_eq!(model, "gemini-3.8-flash", "expected model, got {model}");
+        let (mut client, session, model, received, reader) =
+            start_recording_session(&scratch, &upstream, name, &project);
+        assert_eq!(model, "gemini-3.8-flash", "{name}: got {model}");
 
-    forget_requests(&upstream);
-    let _ = prompt_end_turn(&mut client, &session, "Say hi.");
-    let reqs = requests(&upstream).concat();
-    assert!(
-        reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
-        "expected gemini-3.8-flash request: {reqs}"
-    );
-    assert!(
-        reqs.contains("\"thinkingLevel\":\"LOW\""),
-        "expected LOW thinking level: {reqs}"
-    );
+        forget_requests(&upstream);
+        let _ = prompt_end_turn(&mut client, &session, "Say hi.");
+        let reqs = requests(&upstream).concat();
+        assert!(
+            reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
+            "{name}: expected gemini-3.8-flash request: {reqs}"
+        );
+        assert!(
+            reqs.contains("\"thinkingLevel\":\"LOW\"")
+                && !reqs.contains("\"thinkingLevel\":\"MEDIUM\""),
+            "{name}: expected only LOW thinking level: {reqs}"
+        );
 
-    client.hang_up();
-    drop(received);
-    let _ = reader.join();
+        client.hang_up();
+        drop(received);
+        let _ = reader.join();
 
-    let after_effort = fs::read_to_string(&effort_lock).unwrap();
-    assert_eq!(
-        after_effort,
-        format!("{before_effort}MODEL gemini-3.8-flash gemini-3.8-flash\n")
-    );
+        let after = fs::read_to_string(&lock).unwrap();
+        assert_eq!(after, format!("{before}MODEL {named} gemini-3.8-flash\n"));
+    }
 
     // 3. Default model (no MODEL line): Agentfile.lock records `MODEL - <resolved>`.
     build_antigravity(&scratch, port, "agy-default", "MODE full\n");
@@ -1088,6 +1094,24 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         after_default,
         format!("{before_default}MODEL - {default_model}\n")
     );
+
+    // 4. An interactive run of the agent whose level conflicts warns, and
+    // asks the default model.
+    let mut run = Interactive::start(wired(scratch.run("agy-conflict"), &upstream));
+    run.wait_until("the warning and the prompt", WITHIN, |shown| {
+        let text = plain_text(shown);
+        text.contains("conflicts with --effort=low") && text.contains("for shortcuts")
+    });
+    forget_requests(&upstream);
+    run.send(b"Say hi.\r");
+    run.wait_until("the end of the turn", WITHIN, |shown| {
+        plain_text(shown).contains("done")
+    });
+    let reqs = requests(&upstream).concat();
+    // The API's name for the model can go on, as with `-preview`.
+    let default_path = format!("/v1beta/models/{default_model}");
+    assert!(reqs.contains(&default_path), "{default_path}: {reqs}");
+    assert!(!reqs.contains("/models/gemini-3.8-flash"), "{reqs}");
 }
 
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
@@ -1606,12 +1630,8 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     write_mcp_fixture(&scratch.root.join("agy-mcp/mcp"), manifest);
     build_antigravity(&scratch, port, "agy-mcp", extra);
 
-    let mut command = scratch.run("agy-mcp");
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused")
-        .env("GEMINI_API_KEY", FAKE_KEY)
-        .env("NOTES_TOKEN", "top-secret-value");
+    let mut command = wired(scratch.run("agy-mcp"), &upstream);
+    command.env("NOTES_TOKEN", "top-secret-value");
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
 
@@ -2119,11 +2139,8 @@ fn antigravity_resumes_a_kept_conversation_with_only_its_history() {
         "MODE full\nPERSIST sessions\n",
     );
     let headless = |args: &[&str]| {
-        let output = (scratch.ap_command(args))
-            .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-            .env("UPSTREAM", "unused")
-            .env("GEMINI_API_KEY", FAKE_KEY)
-            .stdin(std::process::Stdio::null())
+        let output = wired(scratch.ap_command(args), &upstream)
+            .stdin(Stdio::null())
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");

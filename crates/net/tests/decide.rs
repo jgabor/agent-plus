@@ -482,7 +482,8 @@ fn empty_segments_under_a_host_with_url_rules_are_denied() {
     }
 }
 
-// spec(NETWORK): | A backslash or a `;`, even escaped | Denied, because some servers read a backslash as a slash, or drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
+// spec(NETWORK): | A backslash, even escaped | Denied, because some servers read a backslash as a slash | Refused, because a request path with one is denied |
+// spec(NETWORK): | A `;`, even escaped | Denied, because some servers drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
 #[test]
 fn backslashes_and_semicolons_under_a_host_with_url_rules_are_denied() {
     let rules = "NETWORK +github.com\nNETWORK -https://github.com/jgabor/secret\n";

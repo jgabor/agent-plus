@@ -306,6 +306,7 @@ fn a_host_name_is_at_most_253_characters() {
     error_of(&format!("NETWORK +{name}a\n"));
 }
 
+// spec(NETWORK): | A path that doesn't start with `/` | Denied | Not applicable (a URL rule's path starts with `/`) |
 #[test]
 fn a_url_rule_reads_its_scheme_host_and_path() {
     assert_eq!(
@@ -400,7 +401,8 @@ fn a_url_rule_path_has_no_empty_segment() {
     }
 }
 
-// spec(NETWORK): | A backslash or a `;`, even escaped | Denied, because some servers read a backslash as a slash, or drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
+// spec(NETWORK): | A backslash, even escaped | Denied, because some servers read a backslash as a slash | Refused, because a request path with one is denied |
+// spec(NETWORK): | A `;`, even escaped | Denied, because some servers drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
 #[test]
 fn a_url_rule_path_has_no_backslash_or_semicolon() {
     for path in [

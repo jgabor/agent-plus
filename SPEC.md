@@ -780,16 +780,6 @@ What it reads:
 - It reads a host path outside the build context only when the Agentfile's
   stored approval covers it, and a source that needs your git credentials
   only when that approval covers them.
-- It reads each file only up to a fixed size. The size is 1 MiB.
-
-When a file is past that size:
-
-| File past 1 MiB | Result |
-|---|---|
-| A `SYSTEM` file | One finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text |
-| A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
-| Any other file | A `not checked` warning |
-
 - A rule that depends on the harness's version uses the version that
   `Agentfile.lock` records, or with no lockfile, the version that `AGENT`
   names when that is exact.
@@ -799,6 +789,15 @@ When a file is past that size:
   variable that an `ENV` value reads.
 - It writes nothing, so the directory, `Agentfile.lock`, the store, and the
   download cache stay as they were.
+- It reads each file only up to a fixed size. The size is 1 MiB.
+
+When a file is past that size:
+
+| File | Result |
+|---|---|
+| A `SYSTEM` file | One finding of `system-size`, which says that the file is past the size, and no other rule reads the `SYSTEM` text |
+| A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
+| Any other file | A `not checked` warning |
 
 What it can't read:
 
@@ -3589,7 +3588,7 @@ Matching follows boundaries:
   that host too.
 - Request paths are normalized (RFC 3986) before matching.
 
-Paths with these shapes, under a host with URL rules and in a URL rule's path:
+What happens to a path with each of these shapes:
 
 | Shape | Request under a host with URL rules | URL rule path |
 |---|---|---|
@@ -3598,7 +3597,8 @@ Paths with these shapes, under a host with URL rules and in a URL rule's path:
 | A path that doesn't start with `/` | Denied | Not applicable (a URL rule's path starts with `/`) |
 | A `%` that two hex digits don't follow | Denied | Refused |
 | An empty segment, as in `/a//b` (a path may end with one `/`) | Denied | Refused, because a request path with one is denied |
-| A backslash or a `;`, even escaped | Denied, because some servers read a backslash as a slash, or drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
+| A backslash, even escaped | Denied, because some servers read a backslash as a slash | Refused, because a request path with one is denied |
+| A `;`, even escaped | Denied, because some servers drop a `;` and what follows it in its segment | Refused, because a request path with one is denied |
 | A `#` in the request target or URL rule | Denied, because an HTTP request target can't have one, and some servers read what follows it as part of the path | Refused, because a URL rule has no fragment |
 
 - A port suffix limits a host or IP rule to that port. IPv6 addresses go in

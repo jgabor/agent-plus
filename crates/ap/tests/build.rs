@@ -8165,7 +8165,11 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
             "skills/lint/SKILL.md"
         ]
     );
-    assert_eq!(file_text(&found, "agents/helper.md"), agent("helper"));
+    assert_eq!(
+        file_text(&found, "agents/helper.md"),
+        "---\nname: \"helper\"\ndescription: \"Does helper.\"\ntools: [read_file, edit_file, \
+         write_file, run_command, manage_task, search_web]\n---\n\nGo.\n"
+    );
     assert_eq!(
         file_text(&found, ".antigravity-plugin/plugin.json"),
         "{\n  \"name\": \"tools\",\n  \"version\": \"2.0.0\"\n}\n"
@@ -8221,6 +8225,88 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         "{\n  \"mcpServers\": {\n    \"cache\": {\n      \"command\": \"cache\",\n      \
          \"cwd\": \"${PLUGIN_ROOT}/work\"\n    }\n  }\n}\n"
     );
+}
+
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's front matter holds its name, its description, and its tools, and nothing else, because Antigravity loads none with a Claude Code `model` or with `tools` as text.
+// spec(PLUGIN under Antigravity): A subagent with no name of its own is named after its file, and one with no description gets `Agent from <plugin> plugin`, as in Claude Code.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's `Read`, `Glob`, and `Grep` become `read_file`, its `Edit` and `MultiEdit` `edit_file`, its `Write` `write_file`, its `Bash` `run_command` and `manage_task`, and its `WebSearch` and `WebFetch` `search_web`, as Antigravity's own guide maps them.
+// spec(PLUGIN under Antigravity): A subagent that sets no `tools` gets all of those, and none keeps one that its `disallowedTools` maps to.
+// spec(PLUGIN under Antigravity): Any other tool is left out with a build warning that names it, because Antigravity doesn't start a subagent that names a tool it doesn't have.
+// spec(PLUGIN under Antigravity): A tool of an MCP server gets no such warning, because Antigravity gives each subagent the tools of every server.
+#[test]
+fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
+    let scratch = Scratch::new("plugin-subagents-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let agents = dir.join("tools/agents");
+    fs::create_dir_all(&agents).unwrap();
+    let all = "read_file, edit_file, write_file, run_command, manage_task, search_web";
+    // Each subagent's file, and the name, description, and tools it gets.
+    let cases = [
+        (
+            "text",
+            "---\nname: reviewer\ndescription: Reviews.\ntools: Read, Grep, Glob, Bash(git:*)\n\
+             model: sonnet\ncolor: red\nskills: lint\nhooks:\n  Stop: []\n---\n",
+            (
+                "reviewer",
+                "Reviews.",
+                "read_file, run_command, manage_task",
+            ),
+        ),
+        (
+            "list",
+            "---\nname: list\ndescription: Lists.\ntools:\n  - Edit\n  - MultiEdit\n  - Write\n  \
+             - WebSearch\n  - WebFetch\n  - mcp__notes__add\n---\n",
+            ("list", "Lists.", "edit_file, write_file, search_web"),
+        ),
+        // Claude Code takes a description that YAML doesn't.
+        (
+            "unnamed",
+            "---\ndescription: Use this when: \"it\" fails.\nmodel: opus\n---\n",
+            ("unnamed", "Use this when: \\\"it\\\" fails.", all),
+        ),
+        ("bare", "", ("bare", "Agent from tools plugin", all)),
+        (
+            "denied",
+            "---\ndescription: Reads.\ndisallowedTools: Write, Edit, Bash(rm:*)\n---\n",
+            ("denied", "Reads.", "read_file, search_web"),
+        ),
+        (
+            "unknown",
+            "---\ndescription: Plans.\ntools: TodoWrite, Agent(a, b)\n---\n",
+            ("unknown", "Plans.", ""),
+        ),
+    ];
+    let prompt = "\n# Prompt\n\n---\n\nUse `Read`.\n";
+    for (file, front, _) in &cases {
+        fs::write(
+            agents.join(format!("{file}.md")),
+            format!("{front}{prompt}"),
+        )
+        .unwrap();
+    }
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Antigravity has no `TodoWrite` tool, so `ap` leaves it out of \
+         the plugin `tools`'s subagent `unknown`\n\
+         Agentfile:3: warning: Antigravity has no `Agent(a, b)` tool, so `ap` leaves it out of \
+         the plugin `tools`'s subagent `unknown`\n"
+    );
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    for (file, _, (name, description, tools)) in &cases {
+        assert_eq!(
+            file_text(&found, &format!("agents/{file}.md")),
+            format!(
+                "---\nname: \"{name}\"\ndescription: \"{description}\"\ntools: [{tools}]\n---\n{prompt}"
+            )
+        );
+    }
 }
 
 // spec(PLUGIN): An Antigravity plugin's skills come from `skills/` and the folders that its manifest's `skills` names, its subagents from the Markdown files directly in `agents/`, its hooks from `hooks.json`, and its MCP servers from `mcp_config.json`.

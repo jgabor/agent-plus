@@ -42,7 +42,7 @@ use agentfile::Harness;
 
 use crate::json::{self, Value};
 use crate::mcp::{self, Server};
-use crate::skill::{self, Skill};
+use crate::skill::{self, Field, Skill};
 
 /// Claude Code's manifest.
 pub const CLAUDE_CODE: &str = ".claude-plugin/plugin.json";
@@ -215,6 +215,72 @@ pub struct Agent {
     pub name: String,
     /// Its Markdown file, relative to the plugin's root.
     pub file: String,
+    /// Its name in its front matter, or its file's: `name`, without the
+    /// folders it is in.
+    pub own_name: String,
+    pub description: Option<String>,
+    /// The tools it may use, as Claude Code names them, such as `Bash` and
+    /// `Bash(git:*)`, or `None` for every tool.
+    pub tools: Option<Vec<String>>,
+    /// The tools it may not use.
+    pub disallowed_tools: Vec<String>,
+    /// Where its prompt starts in its file, after its front matter.
+    pub body: usize,
+}
+
+impl Agent {
+    /// The subagent in `file`, which starts with `bytes`, in `folders`, named
+    /// `name`, or else as Claude Code 2.1.323 names it, which is also how the
+    /// rest is read: `when_to_use` is another name for `description`.
+    fn read(file: &str, folders: &str, name: Option<String>, bytes: &[u8]) -> Agent {
+        let (fields, body) = skill::fields(bytes);
+        let text = |key: &str| match fields.get(key) {
+            Some(Field::Text(text)) if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        };
+        let own_name = name.unwrap_or_else(|| {
+            let name = text("name").filter(|name| name.chars().count() <= MAX_AGENT_NAME);
+            name.unwrap_or(stem(file)).to_string()
+        });
+        Agent {
+            name: match folders {
+                "" => own_name.clone(),
+                folders => format!("{folders}:{own_name}"),
+            },
+            file: file.to_string(),
+            own_name,
+            description: ["description", "when_to_use", "when-to-use"]
+                .into_iter()
+                .find_map(text)
+                .map(|text| text.trim().to_string()),
+            tools: fields.get("tools").and_then(tools),
+            disallowed_tools: (fields.get("disallowedTools"))
+                .and_then(tools)
+                .unwrap_or_default(),
+            body,
+        }
+    }
+}
+
+/// The tools that a subagent's `tools` or `disallowedTools` lists, as text
+/// or as a list, or `None` when one is `*`. Claude Code splits each text at
+/// a comma or a space outside parentheses.
+fn tools(field: &Field) -> Option<Vec<String>> {
+    let texts = match field {
+        Field::Text(text) => std::slice::from_ref(text),
+        Field::List(texts) => texts.as_slice(),
+        Field::Other => &[],
+    };
+    let mut tools = Vec::new();
+    for text in texts {
+        let mut inside = false;
+        let parts = text.split(|c| {
+            inside = (inside || c == '(') && c != ')';
+            !inside && matches!(c, ',' | ' ')
+        });
+        tools.extend(parts.filter(|part| !part.is_empty()).map(str::to_string));
+    }
+    (!tools.iter().any(|tool| tool == "*")).then_some(tools)
 }
 
 /// One group of hooks on an event, such as one matcher and its handlers,
@@ -744,8 +810,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             let bytes = self.bytes(&file, skill::MAX_FRONT_MATTER)?;
             let name = skill::front_matter_name(&bytes).filter(|name| !name.is_empty());
             let name = name.ok_or_else(|| invalid(&file, Problem::Missing("name")))?;
-            self.taken.insert(file.clone());
-            self.parts.agents.push(Agent { name, file });
+            (self.parts.agents).push(Agent::read(&file, "", Some(name), &bytes));
+            self.taken.insert(file);
         }
         if self.files.contains(ANTIGRAVITY_HOOKS) {
             let value = self.json(ANTIGRAVITY_HOOKS)?;
@@ -947,17 +1013,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             return Ok(());
         }
         let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
-        let own = skill::front_matter_name(&bytes)
-            .filter(|name| !name.is_empty() && name.chars().count() <= MAX_AGENT_NAME)
-            .unwrap_or_else(|| stem(file).to_string());
-        let name = match folders {
-            "" => own,
-            folders => format!("{folders}:{own}"),
-        };
-        self.parts.agents.push(Agent {
-            name,
-            file: file.to_string(),
-        });
+        (self.parts.agents).push(Agent::read(file, folders, None, &bytes));
         Ok(())
     }
 

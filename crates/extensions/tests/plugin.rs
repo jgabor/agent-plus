@@ -1530,7 +1530,11 @@ fn a_subagent_is_named_by_its_front_matter_or_else_its_file() {
     let cases = [
         ("---\nname: given\n---\n", "given"),
         ("---\nname: [not, text]\n---\n", "file"),
-        ("---\nname: : :\n---\n", "file"),
+        ("---\nname: a: b\n---\n", "a: b"),
+        ("---\nname: ~\n---\n", "file"),
+        ("---\nname: first\nname: last\n---\n", "last"),
+        ("\u{feff}---\nname: given\n---\n", "given"),
+        ("---\nname: given\n\"\n---\n", "file"),
         (&*format!("---\nname: {long}\n---\n"), "file"),
         (&*format!("---\nname: {}\n---\n", &long[1..]), &long[1..]),
         ("No front matter.\n", "file"),
@@ -1539,6 +1543,75 @@ fn a_subagent_is_named_by_its_front_matter_or_else_its_file() {
         let plugin = Source::new(&[("agents/file.md", text)]).plugin(Harness::Claude);
         assert_eq!(plugin.agents[0].name, name, "{text:?}");
     }
+}
+
+// Claude Code reads front matter that isn't YAML again, with each value that
+// YAML trips on in quotes, and takes `tools` as text or a list, split at each
+// comma and space outside parentheses.
+#[test]
+fn a_subagent_has_the_description_and_tools_of_its_front_matter() {
+    let read = |yaml: &str| {
+        let text = format!("---\n{yaml}---\nGo.\n");
+        let mut plugin = Source::new(&[("agents/a.md", &*text)]).plugin(Harness::Claude);
+        let agent = plugin.agents.remove(0);
+        assert_eq!(&text[agent.body..], "Go.\n", "{text:?}");
+        agent
+    };
+    let some = |tools: &[&str]| Some(tools.iter().map(|it| it.to_string()).collect::<Vec<_>>());
+    for (yaml, tools) in [
+        ("", None),
+        ("tools: Read, Bash\n", some(&["Read", "Bash"])),
+        (
+            "tools: Read Bash(git add, git rm:*),Edit\n",
+            some(&["Read", "Bash(git add, git rm:*)", "Edit"]),
+        ),
+        (
+            "tools: [Read, \"Edit, Write\"]\n",
+            some(&["Read", "Edit", "Write"]),
+        ),
+        (
+            "tools:\n  - Read\n  - {a: b}\n  - Bash\n",
+            some(&["Read", "Bash"]),
+        ),
+        ("tools: []\n", some(&[])),
+        ("tools:\n", some(&[])),
+        ("tools: {Read: true}\n", some(&[])),
+        ("tools: \"*\"\n", None),
+        ("tools: [Read, \"*\"]\n", None),
+        // YAML takes neither value as it is written.
+        ("description: Use this: now\ntools: *\n", None),
+        (
+            "description: Use this: now\ntools: [Read, Bash]\n",
+            some(&["Read", "Bash"]),
+        ),
+    ] {
+        assert_eq!(read(yaml).tools, tools, "{yaml:?}");
+    }
+    let agent = read("disallowedTools: Write, Bash(rm:*)\n");
+    assert_eq!(agent.disallowed_tools, ["Write", "Bash(rm:*)"]);
+    assert!(read("tools: Read\n").disallowed_tools.is_empty());
+    for (yaml, description) in [
+        ("description: \" Helps. \"\n", Some("Helps.")),
+        (
+            "description: Use this: it \"helps\" \\o/.\n",
+            Some("Use this: it \"helps\" \\o/."),
+        ),
+        ("description: |\n  One.\n  Two.\n", Some("One.\nTwo.")),
+        ("description: \"\"\nwhen_to_use: Now.\n", Some("Now.")),
+        ("when-to-use: Now.\n", Some("Now.")),
+        ("description: [a]\n", None),
+        ("", None),
+    ] {
+        assert_eq!(read(yaml).description.as_deref(), description, "{yaml:?}");
+    }
+
+    // With no front matter, the whole file is the prompt.
+    let plugin = Source::new(&[("agents/a.md", "Go.\n")]).plugin(Harness::Claude);
+    let agent = &plugin.agents[0];
+    assert_eq!(
+        (agent.body, &agent.description, &agent.tools),
+        (0, &None, &None)
+    );
 }
 
 /// What the reader left out of `plugin`, as (part, file, key).

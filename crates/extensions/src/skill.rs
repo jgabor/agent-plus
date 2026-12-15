@@ -308,11 +308,97 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
 }
 
 /// The `name` in the front matter at the start of `bytes`, if it has front
-/// matter that this reader takes, and a `name` in it. A Claude Code
+/// matter that this reader takes, and a `name` in it. An Antigravity
 /// subagent's file starts with front matter of the same form.
 pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
     let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
     Keys::read(yaml).ok()?.name
+}
+
+/// What a key in a Claude Code subagent's front matter holds.
+pub(crate) enum Field {
+    Text(String),
+    /// The texts in a list.
+    List(Vec<String>),
+    /// Nothing, a mapping, or an alias.
+    Other,
+}
+
+/// Each key in the front matter at the start of `bytes`, a Claude Code
+/// subagent's file, and where the file's body starts. It reads what Claude
+/// Code 2.1.323 does: a byte order mark before the front matter is skipped,
+/// the last of two values of one key counts, and front matter that isn't YAML
+/// is read again as [`quoted`] writes it, and has no keys if that isn't YAML
+/// either.
+pub(crate) fn fields(bytes: &[u8]) -> (BTreeMap<String, Field>, usize) {
+    let mark = "\u{feff}".as_bytes();
+    let start = match bytes.starts_with(mark) {
+        true => mark.len(),
+        false => 0,
+    };
+    let Ok((yaml, body)) = front_matter(&bytes[start..]) else {
+        return (BTreeMap::new(), start);
+    };
+    let yaml = String::from_utf8_lossy(yaml);
+    let fields = read_fields(&yaml).or_else(|_| read_fields(&quoted(&yaml)));
+    (fields.unwrap_or_default(), start + body)
+}
+
+fn read_fields(yaml: &str) -> Result<BTreeMap<String, Field>, Problem> {
+    let mut events = Events::mapping(yaml)?;
+    let mut fields = BTreeMap::new();
+    loop {
+        let key = match events.next()? {
+            Event::MappingEnd => break,
+            Event::Scalar(key, ..) => key,
+            other => {
+                events.skip(other)?;
+                events.value()?;
+                continue;
+            }
+        };
+        let field = match events.next()? {
+            Event::Scalar(text, TScalarStyle::Plain, ..)
+                if matches!(&*text, "" | "~" | "null" | "Null" | "NULL") =>
+            {
+                Field::Other
+            }
+            Event::Scalar(text, ..) => Field::Text(text),
+            Event::SequenceStart(..) => Field::List(events.texts()?),
+            other => {
+                events.skip(other)?;
+                Field::Other
+            }
+        };
+        fields.insert(key, field);
+    }
+    events.end()?;
+    Ok(fields)
+}
+
+/// `yaml`, with quotes around each value on a key's own line that YAML may
+/// read as something other than text, such as `Use this: now`, as Claude Code
+/// adds them. A value in quotes and a list stay as they are.
+fn quoted(yaml: &str) -> String {
+    let odd = |line: &str| {
+        let (key, value) = line.split_once(':')?;
+        let word = |byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-');
+        if key.is_empty() || !key.bytes().all(word) || !value.starts_with([' ', '\t']) {
+            return None;
+        }
+        let value = value.trim();
+        let within = |open, close| value.starts_with(open) && value.ends_with(close);
+        let list = || {
+            within('[', ']')
+                && read_fields(line).is_ok_and(|read| matches!(read.get(key), Some(Field::List(_))))
+        };
+        let odd = value.contains(|c| "{}[]*&#!|>%@`".contains(c)) || value.contains(": ");
+        (odd && !within('"', '"') && !within('\'', '\'') && !list())
+            .then(|| format!("{key}: {}", crate::json::string(value)))
+    };
+    (yaml.lines())
+        .map(|line| odd(line).unwrap_or_else(|| line.to_string()) + "\n")
+        .collect()
 }
 
 /// Where the body of the `SKILL.md` whose first bytes are `bytes` starts:
@@ -393,14 +479,7 @@ impl Keys {
     /// it, so `version: 1.0` is the text `1.0`. The parser hands over events,
     /// so an alias is never expanded.
     fn read(yaml: &str) -> Result<Keys, Problem> {
-        let mut events = Events(Parser::new_from_str(yaml));
-        events.expect(|event| matches!(event, Event::StreamStart))?;
-        if !matches!(events.next()?, Event::DocumentStart) {
-            return Err(Problem::NotMapping);
-        }
-        if !matches!(events.next()?, Event::MappingStart(..)) {
-            return Err(Problem::NotMapping);
-        }
+        let mut events = Events::mapping(yaml)?;
         let mut keys = Keys::default();
         // YAML allows a key once in a mapping. A key that is a collection
         // is skipped with its value, and so are the mappings inside a value
@@ -454,17 +533,29 @@ impl Keys {
                 }
             }
         }
-        events.expect(|event| matches!(event, Event::DocumentEnd))?;
-        match events.next()? {
-            Event::StreamEnd => Ok(keys),
-            _ => Err(Problem::NotMapping),
-        }
+        events.end()?;
+        Ok(keys)
     }
 }
 
 struct Events<'a>(Parser<std::str::Chars<'a>>);
 
-impl Events<'_> {
+impl<'a> Events<'a> {
+    /// The events in `yaml` after the start of the mapping that it is.
+    fn mapping(yaml: &'a str) -> Result<Events<'a>, Problem> {
+        let mut events = Events(Parser::new_from_str(yaml));
+        events.expect(|event| matches!(event, Event::StreamStart))?;
+        events.expect(|event| matches!(event, Event::DocumentStart))?;
+        events.expect(|event| matches!(event, Event::MappingStart(..)))?;
+        Ok(events)
+    }
+
+    /// Checks that nothing follows the mapping.
+    fn end(&mut self) -> Result<(), Problem> {
+        self.expect(|event| matches!(event, Event::DocumentEnd))?;
+        self.expect(|event| matches!(event, Event::StreamEnd))
+    }
+
     fn next(&mut self) -> Result<Event, Problem> {
         match self.0.next_token() {
             Ok((event, _)) => Ok(event),
@@ -502,6 +593,18 @@ impl Events<'_> {
                 return Ok(());
             }
             event = self.next()?;
+        }
+    }
+
+    /// The texts in a list whose start was read. Any other item is skipped.
+    fn texts(&mut self) -> Result<Vec<String>, Problem> {
+        let mut texts = Vec::new();
+        loop {
+            match self.next()? {
+                Event::SequenceEnd => return Ok(texts),
+                Event::Scalar(text, ..) => texts.push(text),
+                other => self.skip(other)?,
+            }
         }
     }
 

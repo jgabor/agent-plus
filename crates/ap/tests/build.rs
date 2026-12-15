@@ -7599,14 +7599,23 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
+    // With one, Codex lists it as `tools:inner`, so it may share its name
+    // with the `SKILL` line's, and with a command, which Codex has none of.
     plugin_hooks(&tools, &["Stop"]);
+    fs::create_dir_all(tools.join("commands")).unwrap();
+    fs::write(tools.join("commands/inner.md"), "Look inside.\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // It may not share it with another skill of its plugin.
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    skill(&tools.join("skills/inner"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    assert_eq!(message.lines().count(), 1, "{message}");
-    assert!(message.starts_with("Agentfile:4: "), "{message}");
-    assert!(message.contains("`inner`"), "{message}");
-    assert!(message.contains("line 3"), "{message}");
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: a skill named `tools:inner` comes from line 3 too\n"
+    );
+    fs::remove_dir_all(tools.join("skills/inner")).unwrap();
 
     // An invalid one fails, and the error names its file, down to the sixth
     // folder below `skills/`. Below that, in a hidden folder, or behind a
@@ -8700,31 +8709,98 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
     );
 }
 
-// spec(PLUGIN): Two plugins with the same name, from one `PLUGIN` instruction or several, are an error.
+// spec(PLUGIN): A plugin's skill may share its name with one from another plugin or from `SKILL`, because the harness shows it as `<plugin>:<name>`.
 #[test]
-fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
-    let scratch = Scratch::new("plugin-twice");
+fn a_plugin_s_skill_may_share_its_name_with_another_line_s() {
+    for harness in ["claude", "codex:0.171.0", "antigravity:1.5.30"] {
+        let scratch = Scratch::new(&format!("plugin-skill-shared-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nSKILL ./lint\nPLUGIN ./tools\nPLUGIN ./more\n"),
+        );
+        skill(&dir.join("lint"));
+        for name in ["tools", "more"] {
+            let plugin = dir.join(name);
+            claude_plugin(&plugin, Some(name));
+            fs::remove_dir_all(plugin.join("commands")).unwrap();
+            fs::remove_file(plugin.join(".mcp.json")).unwrap();
+        }
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{harness}: {message}");
+    }
+}
+
+// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's command or subagent may share its name with one from another plugin or from `SKILL`, because Claude Code shows each as `<plugin>:<name>`.
+// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's MCP server may share its name with one from another plugin or from `MCP`, because Claude Code shows it as `plugin:<plugin>:<name>`.
+#[test]
+fn claude_code_shows_a_plugin_s_components_after_its_plugin() {
+    let scratch = Scratch::new("plugin-claude-shared");
     let dir = scratch.project(
         "notes",
         "AGENT claude\nOS minimal\n\
+         SKILL ./hello\n\
+         SKILL ./helper\n\
+         PLUGIN ./tools\n\
+         PLUGIN ./more\n\
+         MCP ./servers\n",
+    );
+    skill(&dir.join("hello"));
+    skill(&dir.join("helper"));
+    for name in ["tools", "more"] {
+        let plugin = dir.join(name);
+        claude_plugin(&plugin, Some(name));
+        fs::create_dir_all(plugin.join("agents")).unwrap();
+        fs::write(
+            plugin.join("agents/helper.md"),
+            "---\nname: helper\ndescription: Helps.\n---\n\nHelp.\n",
+        )
+        .unwrap();
+    }
+    mcp_source(&dir.join("servers"), ".mcp.json", NOTES_MCP);
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    // A server from `MCP` that Claude Code shows by the name of a plugin's
+    // is an error.
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        &NOTES_MCP.replace("\"notes\"", "\"plugin:tools:notes\""),
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:7: an MCP server named `plugin:tools:notes` comes from line 5 too\n"
+    );
+}
+
+// spec(PLUGIN): Two plugins with the same name, from one `PLUGIN` instruction or several, are an error.
+// spec(PLUGIN under Codex): Under `AGENT codex`, a plugin's MCP server sharing its name with one from another plugin or from `MCP` is an error, because Codex shows it by its name alone.
+#[test]
+fn two_components_shown_by_one_name_fail_and_so_do_two_plugins() {
+    let scratch = Scratch::new("plugin-twice");
+    // The skill `lint` comes from three lines, each by a name of its own.
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\n\
          SKILL ./lint\n\
          PLUGIN ./tools\n\
+         PLUGIN ./more\n\
          MCP ./servers\n",
     );
     skill(&dir.join("lint"));
-    claude_plugin(&dir.join("tools"), Some("tools"));
-    mcp_source(&dir.join("servers"), ".mcp.json", NOTES_MCP);
+    agent_plugin(&dir.join("tools"), "tools");
+    agent_plugin(&dir.join("more"), "more");
+    mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 2, "{message}");
-    assert!(lines[0].starts_with("Agentfile:4: "), "{message}");
-    assert!(lines[0].contains("`lint`"), "{message}");
-    assert!(lines[0].contains("line 3"), "{message}");
-    assert!(lines[1].starts_with("Agentfile:5: "), "{message}");
-    assert!(lines[1].contains("`notes`"), "{message}");
-    assert!(lines[1].contains("line 4"), "{message}");
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:5: an MCP server named `notes` comes from line 4 too\n\
+         Agentfile:6: an MCP server named `notes` comes from line 4 too\n"
+    );
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // Two plugins with one name, whatever their components, fail too.

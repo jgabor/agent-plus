@@ -1135,10 +1135,8 @@ SKILL ./synced
     let out = stderr(&build);
     assert!(out.contains("two skills are named `dup`"), "{out}");
     assert!(out.contains("two skills are named `rdup`"), "{out}");
-    assert!(
-        out.contains("Agentfile:5: a skill named `deploy` comes from line 4 too"),
-        "{out}"
-    );
+    // The plugin's `deploy` is `tools:deploy`, so line 5 may have one too.
+    assert_eq!(out.lines().count(), 2, "{out}");
 
     // Alone, an oversized `synced` skill under `AGENT claude` still fails
     // `ap build --strict` with its `unloaded` warning.

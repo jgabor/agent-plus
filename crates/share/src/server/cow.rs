@@ -937,9 +937,9 @@ fn capture(root: BorrowedFd, pending: BorrowedFd) -> io::Result<Option<OwnedFd>>
 fn write_head(pending: BorrowedFd, copy: BorrowedFd, linked: bool) -> io::Result<()> {
     // `HEAD` and the refs are read from the copy, so they are what the
     // guest sees. A ref that is a symlink is read as a symbolic ref, but a
-    // symlink at `packed-refs`, or on the way to a ref, would be followed,
-    // and a special file there could block the read, so then no ref is
-    // read. A `HEAD` that names no commit git could read
+    // symlink at `packed-refs`, in a reftable, or on the way to a ref,
+    // would be followed, and a special file there could block the read, so
+    // then no ref is read. A `HEAD` that names no commit git could read
     // counts as none, so a branch import starts from the agent's history
     // alone.
     let path = format!("/proc/self/fd/{}", copy.as_raw_fd());
@@ -1036,10 +1036,17 @@ fn prune(
     Ok(())
 }
 
+/// Whether `path` in a git directory is where git keeps refs, or beneath
+/// it.
+fn keeps_refs(path: &[u8]) -> bool {
+    let top = path.split(|&byte| byte == b'/').next();
+    matches!(top, Some(b"packed-refs" | b"refs" | b"reftable"))
+}
+
 /// Copies the directory `from`, at `path` in a git directory, into the
-/// directory `to`, but for what `objects` holds. `linked` is set if
-/// `packed-refs`, `refs`, or anything beneath it is a symlink, or if one of
-/// them or `HEAD` is a special file. What it copied goes in `copied`.
+/// directory `to`, but for what `objects` holds. `linked` is set if what
+/// [`keeps_refs`] is a symlink, or if that or `HEAD` is a special file.
+/// What it copied goes in `copied`.
 fn copy_tree(
     from: BorrowedFd,
     to: BorrowedFd,
@@ -1099,13 +1106,11 @@ fn copy_tree(
                 let target =
                     CString::new(target).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
                 sys::symlinkat(&target, to, &name)?;
-                *linked |=
-                    matches!(&inner[..], b"packed-refs" | b"refs") || inner.starts_with(b"refs/");
+                *linked |= keeps_refs(&inner);
                 copied.insert(inner, seen(&stat));
             }
             _ => {
-                *linked |= matches!(&inner[..], b"HEAD" | b"packed-refs" | b"refs")
-                    || inner.starts_with(b"refs/");
+                *linked |= inner == b"HEAD" || keeps_refs(&inner);
                 sys::mknodat(
                     to,
                     &name,

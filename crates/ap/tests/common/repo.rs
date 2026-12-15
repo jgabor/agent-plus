@@ -353,10 +353,13 @@ fn copy_tree(from: &Path, to: &Path, top: bool) {
 }
 
 /// The agent's own repository at `at`, cloned from yours at `share`, as
-/// the agent's git sees it when the run starts.
+/// the agent's git sees it when the run starts, with its refs in the same
+/// format.
 pub fn guest(share: &Path, at: &Path) {
+    let format = run(share, &["rev-parse", "--show-ref-format"]);
     let output = git(share)
         .args(["clone", "-q", "--no-local", "."])
+        .arg(format!("--ref-format={format}"))
         .arg(at)
         .output()
         .unwrap();

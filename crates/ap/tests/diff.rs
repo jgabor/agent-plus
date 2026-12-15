@@ -688,9 +688,22 @@ fn first_line(
     deleted: &str,
     written: Option<&str>,
 ) -> String {
+    first_line_in(name, &[], commit, landed, deleted, written)
+}
+
+/// The same, in a repository made with the arguments `init`.
+#[cfg(target_os = "linux")]
+fn first_line_in(
+    name: &str,
+    init: &[&str],
+    commit: impl Fn(&Path),
+    landed: impl Fn(&Path),
+    deleted: &str,
+    written: Option<&str>,
+) -> String {
     let scratch = Scratch::new(name);
     let share = &scratch.share;
-    repo::run(share, &["init", "-q"]);
+    repo::run(share, &[&["init", "-q"], init].concat());
     repo::commit(share, "README", "hello\n", "start");
     let (run, pending) = scratch.run("notes", 1);
     repo::capture(share, &pending);
@@ -890,6 +903,40 @@ fn a_ref_file_larger_than_the_limit_is_said_first() {
             )
         );
     }
+}
+
+/// From #1898: your repository and the agent's keep their refs in reftable,
+/// and `ap diff` counts the commits the branch would carry, or says why it
+/// can't when a table is larger than 512 MiB.
+// spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
+// spec(SHARE): They do the same when the tables of the agent's reftable, or the ref names in them, each in full, are larger than 512 MiB in all.
+#[cfg(target_os = "linux")]
+#[test]
+fn commits_in_a_repository_with_its_refs_in_reftable_are_counted() {
+    let commit = |guest: &Path| {
+        repo::commit(guest, "a", "a\n", "write a");
+        repo::run(guest, &["checkout", "-q", "-b", "work"]);
+        repo::commit(guest, "b", "b\n", "write b");
+    };
+    let init = &["--ref-format=reftable"];
+    let first = first_line_in("reftable", init, commit, |_| (), "gone", None);
+    assert_eq!(first, "branch ap/notes/<run> would carry 2 commits");
+
+    let grown = |pending: &Path| {
+        let dir = pending.join("tree/.git/reftable");
+        let list = fs::read_to_string(dir.join("tables.list")).unwrap();
+        for table in list.lines() {
+            // Not every table is the agent's.
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(dir.join(table)) {
+                file.set_len((512 << 20) + 1).unwrap();
+            }
+        }
+    };
+    let first = first_line_in("reftable-too-large", init, commit, grown, "gone", None);
+    let expected =
+        "branch ap/notes/<run>: its commits can't be counted: the agent's .git/reftable/";
+    assert!(first.starts_with(expected), "{first}");
+    assert!(first.ends_with(".ref is larger than the limit"), "{first}");
 }
 
 /// From #834: the agent wrote `big`, a byte more than 512 MiB long, and

@@ -125,6 +125,40 @@ fn a_repository_with_no_commits_records_that_it_had_none() {
     assert_eq!(fs::read_to_string(pending.join("head")).unwrap(), "none\n");
 }
 
+/// From #1898: the refs are in reftable, and then the tables are behind a
+/// symlink, which is never followed.
+#[test]
+fn a_repository_with_its_refs_in_reftable_records_head() {
+    let tree = Tree::new("cow-git-reftable");
+    let first = repository(&tree.root);
+    git(&tree.root, &["refs", "migrate", "--ref-format=reftable"]);
+    let pending = pending(&tree);
+    let mut guest = Guest::cow(&tree.root, &pending);
+    git(
+        &tree.root,
+        &["commit", "-q", "--allow-empty", "-m", "second"],
+    );
+    // The list, and each table in it, stay as they were.
+    let list = guest.read_file(".git/reftable/tables.list").unwrap();
+    for table in String::from_utf8(list).unwrap().lines() {
+        let table = guest.read_file(&format!(".git/reftable/{table}")).unwrap();
+        assert!(table.starts_with(b"REFT"));
+    }
+    drop(guest);
+    let head = || fs::read_to_string(pending.join("head")).unwrap();
+    assert_eq!(head(), format!("{first}\n"));
+
+    fs::remove_dir_all(&pending).unwrap();
+    let (held, outside) = (
+        tree.root.join(".git/reftable"),
+        tree.base.join("outside/linked"),
+    );
+    fs::rename(&held, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &held).unwrap();
+    drop(Guest::cow(&tree.root, &pending));
+    assert_eq!(head(), "none\n");
+}
+
 // spec(SHARE): A nested repository's `.git` stays live.
 #[test]
 fn a_nested_repository_s_git_stays_live() {

@@ -1139,7 +1139,7 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
     }
 }
 
-// spec(PERSIST): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` also leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
+// spec(PERSIST under Antigravity): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
 #[test]
 fn antigravity_s_kept_home_leaves_out_the_tools_of_earlier_servers() {
     assert_eq!(
@@ -1221,7 +1221,7 @@ fn auth_appears_once_and_auth_key_works_under_either_harness() {
 }
 
 // spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
-// spec(AUTH): Under Antigravity, `AUTH login` keeps Antigravity's three credential files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`, without keeping `settings.json` unless `PERSIST home` is set (see [PERSIST](#persist)).
+// spec(AUTH under Antigravity): Under Antigravity, `AUTH login` keeps Antigravity's three credential files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`, without keeping `settings.json` unless `PERSIST home` is set (see [PERSIST](#persist)).
 #[test]
 fn auth_login_keeps_the_sign_in_under_either_harness() {
     // Each harness's directories and credential files, from SPEC.md's
@@ -1670,7 +1670,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
 
 // spec(NETWORK): | `https://api.anthropic.com/v1/messages` | allow | harness host |
 // spec(NETWORK): | `https://api.openai.com/v1/responses` | deny | default `-` (a harness host for `codex`) |
-// spec(NETWORK): Under Antigravity, the harness hosts are `aicode.googleapis.com`, `businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and `www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace manifests (`www.gstatic.com`), and profile avatars (`lh3.googleusercontent.com`) get no harness host.
+// spec(NETWORK under Antigravity): Under Antigravity, the harness hosts are `aicode.googleapis.com`, `businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and `www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace manifests (`www.gstatic.com`), and profile avatars (`lh3.googleusercontent.com`) get no harness host.
 #[test]
 fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
     use agentfile::Harness::{Antigravity, Claude, Codex};
@@ -1769,8 +1769,8 @@ fn listed(image: &[u8]) -> String {
 }
 
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
-// spec(SKILL): Under `AGENT antigravity`, that is `~/.gemini/config/skills`.
-// spec(SKILL): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
+// spec(SKILL under Antigravity): Under `AGENT antigravity`, the harness's skills directory is `~/.gemini/config/skills`.
+// spec(SKILL under Antigravity): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
 #[test]
 fn each_adapter_puts_a_skill_in_its_skills_directory() {
     golden("skill.txt", &skill_layer(agentfile::Harness::Claude));
@@ -1941,7 +1941,7 @@ fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
     );
 }
 
-// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
 #[test]
 fn the_antigravity_adapter_translates_a_plugin_written_for_claude_code() {
     use agentfile::Harness::{Antigravity, Claude};
@@ -2012,8 +2012,8 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
 }
 
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
-// spec(MCP): Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
-// spec(MCP): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, such a server gets the same warning, and isn't registered.
+// spec(MCP under Antigravity): Under `AGENT antigravity`, the file that the adapter writes the servers into is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
+// spec(MCP under Antigravity): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
 #[test]
 fn each_adapter_writes_mcp_servers_to_its_file() {
     let servers = mcp_servers();
@@ -2505,8 +2505,8 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
 }
 
 // spec(PERSIST across harnesses): Under Claude Code and Codex, the latest session for `ap run --resume` is the one whose session file changed last, because each harness appends to that file as the session goes on.
-// spec(PERSIST): Under Antigravity, the latest session is the `<id>.db` SQLite database in that history that changed last, counting its `-wal` file when it holds a change.
-// spec(PERSIST): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
+// spec(PERSIST under Antigravity): Under Antigravity, the latest session for `ap run --resume` is the `<id>.db` SQLite database in the run's history that changed last, counting its `-wal` file when it holds a change.
+// spec(PERSIST under Antigravity): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
@@ -2725,7 +2725,7 @@ fn system_goes_to_antigravity_agents_md() {
 }
 
 // spec(Run): **Updates.** Harness self-updates are disabled.
-// spec(Guest environment): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
+// spec(Guest environment under Antigravity): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 #[test]
 fn antigravity_disables_auto_updates_and_reserves_its_variable() {
     assert_eq!(
@@ -2985,10 +2985,10 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
     golden_in("antigravity", "workspace.txt", text.as_bytes());
 }
 
-// spec(EFFORT): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
-// spec(MODE): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
-// spec(MODE): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
-// spec(Run): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
+// spec(MODE under Antigravity): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
+// spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbox_and_project_hooks_to_agy()
  {
@@ -3068,7 +3068,7 @@ fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbo
     );
 }
 
-// spec(ap acp): For Antigravity, it is `agy acp`, which speaks ACP itself.
+// spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
 // spec(MODE across harnesses): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
 // spec(MODE across harnesses): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
 // spec(MODE across harnesses): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
@@ -3099,7 +3099,7 @@ fn antigravity_session_start_and_driver_match_golden() {
 }
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
-// spec(Questions): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
+// spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
 #[test]
 fn antigravity_session_model_report_and_read_refusal_match_golden() {
     use agentfile::{Agent, Harness, Os, Settings};
@@ -3221,9 +3221,9 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
 }
 
 // spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
-// spec(MCP): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
-// spec(MCP): Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to nothing, `${VAR:-default}` expands to the default when the variable isn't set or is empty, any other `${` stays as written, and what a variable expands to isn't expanded again.
-// spec(Agents calling agents): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
+// spec(MCP under Antigravity): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
+// spec(MCP under Antigravity): Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to nothing, `${VAR:-default}` expands to the default when the variable isn't set or is empty, any other `${` stays as written, and what a variable expands to isn't expanded again.
+// spec(Agents calling agents under Antigravity): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
 #[test]
 fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_config() {
     use extensions::mcp::{Server, Transport};

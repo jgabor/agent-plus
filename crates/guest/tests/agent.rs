@@ -532,7 +532,7 @@ fn servers_in(dir: &Path) -> Servers {
     }
 }
 
-// spec(MCP): A server that doesn't start holds the first prompt until those 15 seconds have passed.
+// spec(MCP under Antigravity): A server that doesn't start holds the first prompt until those 15 seconds have passed.
 #[test]
 fn the_wait_for_servers_lasts_the_limit_when_one_never_starts() {
     assert_eq!(session::SERVERS_WITHIN, Duration::from_secs(15));
@@ -545,7 +545,7 @@ fn the_wait_for_servers_lasts_the_limit_when_one_never_starts() {
     assert!(start.elapsed() >= within, "{:?}", start.elapsed());
 }
 
-// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
 #[test]
 fn the_wait_for_servers_ends_once_each_has_its_directory() {
     let dir = fresh_root("servers-started");

@@ -4919,7 +4919,7 @@ mod tests {
         );
     }
 
-    // spec(ap acp): For Antigravity, it is `agy acp`, which speaks ACP itself.
+    // spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
     #[test]
     fn antigravity_session_argv_passes_full_flag_and_workspace_without_cli_model_or_mode() {
         let shares = [

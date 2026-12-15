@@ -2670,7 +2670,7 @@ fn google_antigravity(archive: Vec<u8>, sha256: &str) -> common::Server {
 }
 
 // spec(AGENT): | `antigravity` | Google Antigravity CLI |
-// spec(AGENT): The only channel for `antigravity` is `latest`.
+// spec(AGENT under Antigravity): The only channel for `antigravity` is `latest`.
 #[test]
 fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     let archive = oracle_targz("ok", &[("antigravity", common::HARNESS)], &[]);
@@ -6276,7 +6276,7 @@ fn leaves_out_sse_and_ws(scratch: &Scratch, dir: &Path, path: &str) {
     );
 }
 
-// spec(MCP): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, such a server gets the same warning, and isn't registered.
+// spec(MCP under Antigravity): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
 // spec(MCP): `ap build --strict` makes that an error.
 #[test]
 fn a_transport_antigravity_doesnt_have_is_a_warning() {
@@ -8015,21 +8015,21 @@ fn antigravity_plugin(dir: &Path, name: &str) {
     plugin_script(dir);
 }
 
-// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
-// spec(PLUGIN): In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json` gets the `version` that the plugin's manifest sets, when it is text.
-// spec(PLUGIN): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.
-// spec(PLUGIN): Of two subagents whose files have one name, the second is left out with a build warning that names it.
-// spec(PLUGIN): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
-// spec(PLUGIN): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each group it keeps.
-// spec(PLUGIN): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher isn't empty, `*`, or one that names `startup` among its `|`-separated names is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
-// spec(PLUGIN): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
-// spec(PLUGIN): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity runs only `command` handlers.
-// spec(PLUGIN): A hook left with no handlers is left out too.
-// spec(PLUGIN): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers.
-// spec(PLUGIN): In a hook's command, which Antigravity runs in the plugin's folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as Antigravity's own import of a Claude Code plugin writes them, and `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
-// spec(PLUGIN): A stdio server's command that names a file in the plugin becomes the file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no variable in a command.
-// spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too, and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts with `./` becomes a path below `${PLUGIN_ROOT}`.
-// spec(PLUGIN): A plugin's MCP server rendered for Antigravity with a `${VAR}` that Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in a stdio server's `args`, `env`, and `cwd`, produces a build warning that names it, and gets the text as it is.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json` gets the `version` that the plugin's manifest sets, when it is text.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.
+// spec(PLUGIN under Antigravity): Of two subagents whose files have one name, the second is left out with a build warning that names it.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
+// spec(PLUGIN under Antigravity): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each group it keeps.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher isn't empty, `*`, or one that names `startup` among its `|`-separated names is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
+// spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity runs only `command` handlers.
+// spec(PLUGIN under Antigravity): A hook left with no handlers is left out too.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers.
+// spec(PLUGIN under Antigravity): In a hook's command, which Antigravity runs in the plugin's folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as Antigravity's own import of a Claude Code plugin writes them, and `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
+// spec(PLUGIN under Antigravity): A stdio server's command that names a file in the plugin becomes the file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no variable in a command.
+// spec(PLUGIN under Antigravity): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too, and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts with `./` becomes a path below `${PLUGIN_ROOT}`.
+// spec(PLUGIN under Antigravity): A plugin's MCP server rendered for Antigravity with a `${VAR}` that Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in a stdio server's `args`, `env`, and `cwd`, produces a build warning that names it, and gets the text as it is.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): `ap build --strict` makes that an error.
 #[test]
@@ -8290,7 +8290,7 @@ fn an_antigravity_plugin_is_installed_as_it_is_under_antigravity() {
     assert!(found.contains_key(".mcp.json"), "{found:?}");
 }
 
-// spec(PLUGIN): Under `AGENT antigravity`, a plugin's MCP server may share its name with one from another plugin or from `MCP`, because Antigravity shows it as `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
+// spec(PLUGIN under Antigravity): Under `AGENT antigravity`, a plugin's MCP server may share its name with one from another plugin or from `MCP`, because Antigravity shows it as `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
 // spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 #[test]
 fn antigravity_shows_a_plugin_s_server_after_its_plugin() {

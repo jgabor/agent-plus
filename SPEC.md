@@ -528,8 +528,7 @@ directory) and writes an image into the local store.
 
   <!-- waived: vendor -->
   Harnesses read project instructions and settings from their working
-  directory. Under Antigravity, a project's `.agents/hooks.json` hooks and its
-  `.agents/mcp_config.json` MCP servers run without a trust question.
+  directory.
 - **Ephemeral.** Every run starts from the image with an empty writable
   overlay, and the overlay is discarded when the run ends. Four things
   outlast it: the state that `AUTH login` and `PERSIST` keep (see
@@ -1332,8 +1331,7 @@ ACP agent.
 
 In a session (see [Sessions](#sessions)), the adapter drives its harness
 through the harness's own structured mode, and translates what the harness
-writes into ACP's messages, unless the harness speaks ACP itself. For
-Antigravity, it is `agy acp`, which speaks ACP itself.
+writes into ACP's messages, unless the harness speaks ACP itself.
 
 Each harness reports the agent's text, a tool call's start, and its result.
 
@@ -1355,8 +1353,6 @@ Each harness reports the agent's text, a tool call's start, and its result.
 - A harness's question that wants an answer other than yes or no is
   declined, because `ap` asks a client for a yes or a no and nothing else,
   unless the harness writes it as text in the turn.
-- Antigravity writes the question of its `ask_question` tool as text in the
-  turn, which then ends, and the next prompt answers it.
 
 ### ap api
 
@@ -1512,13 +1508,18 @@ it, and stay commands.
 
 #### Questions
 
-Three questions reach the client as ACP's `session/request_permission`.
+Three questions reach the client as ACP's
+`session/request_permission`. <!-- waived: pointer -->Under Antigravity, this
+differs, as [Questions under Antigravity](#questions-under-antigravity) says.
 
 | Question | When it is asked |
 |---|---|
 | A grant that needs approval at a run's start, such as a share that now resolves somewhere new (see [Grants](#grants)) | In the session's first turn, before the VM starts |
 | A request by the harness under [`MODE`](#mode) | When the harness asks |
 | The guest's request to open a URL (see [Run](#run)) | When the guest asks |
+
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 - A harness's request names the harness's own tool call. For a grant or a
   URL, `ap` names a tool call of its own, whose title shows what is asked,
@@ -1527,9 +1528,6 @@ Three questions reach the client as ACP's `session/request_permission`.
   approved at a run's start is added to the Agentfile's approval. A URL's
   question offers `allow_once` and `reject_once`. A harness's offers what the
   harness does.
-- In a session of an `antigravity` agent under `MODE read`, `ap` answers
-  each request by the harness with `reject_once` itself, and none reaches
-  the client (see [MODE](#mode)).
 - When nothing needs approval, the VM starts with `session/new`.
 - A no to a grant's question ends the session's run, and `session/prompt`
   answers with an error that names the grant.
@@ -1611,7 +1609,6 @@ AGENT opencode:2.5.1
 `<version>` is an exact version or a channel the harness publishes, such as
 `latest` or `stable`. Without a version, `ap` uses `latest`. Channels
 resolve to an exact version at build time and are recorded in the lockfile.
-The only channel for `antigravity` is `latest`.
 
 **Planned.** After v0.1.0, `claude-desktop` will run Claude Desktop's Linux
 build inside the agent's VM. It will need `OS desktop`, and since it has no
@@ -1987,7 +1984,8 @@ EFFORT high
 - Without `EFFORT`, the harness uses its default effort.
 - `EFFORT` works with or without `MODEL`. <!-- waived: pointer -->Under
   OpenCode, this differs, as [EFFORT under OpenCode](#effort-under-opencode)
-  says.
+  says. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [EFFORT under Antigravity](#effort-under-antigravity) says.
 - The adapter knows which levels each harness version accepts. A level the
   harness doesn't accept is a build warning, and the adapter uses the
   nearest lower level, or the harness's lowest level if none is lower.
@@ -1995,9 +1993,6 @@ EFFORT high
 - `ap` doesn't know which levels each model supports, because `MODEL` is
   passed through unchecked. A level the model doesn't support is left to
   the harness, at run time.
-- Under Antigravity, some model names end in a level, such as
-  `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with
-  such a name at run time.
 
 ### MODE
 
@@ -2020,10 +2015,6 @@ default is `auto`.
   the parent directory, unless that is the home directory.
   <!-- waived: intro -->
 - `auto` depends on the harness.
-- In a headless Antigravity run, a tool call that needs approval is denied,
-  and the run exits 0 with no answer.
-- Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own
-  sandbox, so the guest kernel has to support that sandbox.
 
 When the harness needs an approval, the request goes to whoever started the
 run: your terminal for `ap run`, or the control API client. A run that
@@ -2208,9 +2199,7 @@ The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. That model is then rendered for
 the harness version in the lockfile, as a plugin in the harness's own
 format. <!-- waived: pointer -->Under OpenCode, this differs, as
-[PLUGIN under OpenCode](#plugin-under-opencode) says. Antigravity gets
-`.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json`
-that the plugin keeps among its other files.
+[PLUGIN under OpenCode](#plugin-under-opencode) says.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -2225,9 +2214,6 @@ that the plugin keeps among its other files.
   `SKILL`, because the harness shows it as
   `<plugin>:<name>`. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PLUGIN under OpenCode](#plugin-under-opencode) says.
-- Under `AGENT antigravity`, a plugin's MCP server may share its name with
-  one from another plugin or from `MCP`, because Antigravity shows it as
-  `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
 - A skill and a command with one name have the same name, because Claude
   Code runs both as `/<plugin>:<name>`. A subagent and an MCP server each
   have names of their own, so a skill and a subagent may share one. An MCP
@@ -2249,51 +2235,19 @@ that the plugin keeps among its other files.
   whose name can't be the name of a folder, such as `..`, is an error that
   names it, because Antigravity keeps each plugin in a folder named after
   it.
-- In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json`
-  gets the `version` that the plugin's manifest sets, when it is text.
-- In a plugin rendered for Antigravity, each subagent's file goes directly
-  in `agents/`, because Antigravity reads no folder below it. Of two
-  subagents whose files have one name, the second is left out with a build
-  warning that names it.
-- In a plugin rendered for Antigravity, the hooks go under one hook named
-  after the plugin, in `hooks.json`. A hook on an event that takes no
-  matcher, such as `SessionStart` or `Stop`, gets the handlers of each
-  group it keeps. A hook on `PreToolUse` or `PostToolUse` keeps its matcher
-  as written.
-- In a plugin rendered for Antigravity, a `SessionStart` group whose
-  matcher isn't empty, `*`, or one that names `startup` among its
-  `|`-separated names is left out with a build warning that names it,
-  because Antigravity runs a `SessionStart` hook only when a conversation
-  starts.
-- In a plugin rendered for Antigravity, a hook handler whose `type` isn't
-  `command` is left out with a build warning that names it, because
-  Antigravity runs only `command` handlers. A hook left with no handlers is
-  left out too.
-- In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
-  `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
-  MCP servers. In a hook's command, which Antigravity runs in the plugin's
-  folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as
-  Antigravity's own import of a Claude Code plugin writes them, and
-  `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
-  A stdio server's command that names a file in the plugin becomes the
-  file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`,
-  because Antigravity expands no variable in a command. An Agent Plugins
-  1.0 stdio server with no `cwd` starts in the plugin on Antigravity too,
-  and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts
-  with `./` becomes a path below `${PLUGIN_ROOT}`.
-- A plugin's MCP server rendered for Antigravity with a `${VAR}` that
-  Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
-  in a stdio server's `args`, `env`, and `cwd`, produces a build warning
-  that names it, and gets the text as it is.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and an
   MCP server's `env`. <!-- waived: pointer -->Under Codex, this differs, as
   [PLUGIN under Codex](#plugin-under-codex)
   says. <!-- waived: pointer -->Under OpenCode, this differs, as
-  [PLUGIN under OpenCode](#plugin-under-opencode) says. `MODEL`, `EFFORT`,
-  `MODE`, `ENV`, and `SECRET` don't change them, and a `${VAR}` in a server
-  still resolves as [MCP](#mcp) says. <!-- waived: pointer -->Under Codex,
-  this differs, as [PLUGIN under Codex](#plugin-under-codex) says.
+  [PLUGIN under OpenCode](#plugin-under-opencode)
+  says. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [PLUGIN under Antigravity](#plugin-under-antigravity) says. `MODEL`,
+  `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them, and a `${VAR}` in a
+  server still resolves as [MCP](#mcp) says. <!-- waived: pointer -->Under
+  Codex, this differs, as [PLUGIN under Codex](#plugin-under-codex)
+  says. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [PLUGIN under Antigravity](#plugin-under-antigravity) says.
 - A tool that a skill, a command, or a subagent allows, written in the
   harness's form for a tool of an MCP server, gets a build warning when it
   names a server that no `MCP` line and no plugin registers, and that isn't
@@ -2347,9 +2301,6 @@ that names the source.
 | 4 GiB of tree read while finding skills | Fails when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one |
 
 - The adapter writes skills to the harness's skills directory.
-- Under `AGENT antigravity`, that is `~/.gemini/config/skills`. Antigravity
-  loads no nested `SKILL.md` inside a skill and skips no skill named
-  `synced`.
 - A tool that a skill allows gets the build warnings that [PLUGIN](#plugin)
   gives for a tool that a plugin's skill allows.
 
@@ -2414,22 +2365,6 @@ Rules:
   [Agents calling agents](#agents-calling-agents)), into a file it manages,
   and points the harness at it (`--mcp-config` for Claude Code) or writes it
   where the harness reads it, so a rebuild's changes reach a persisted home.
-- Under `AGENT antigravity`, that file is `~/.gemini/config/mcp_config.json`,
-  with `command` for a stdio server and `serverUrl` for an HTTP server.
-  Because Antigravity reads no other file and expands no `${VAR}` there,
-  the adapter expands `${VAR}` and `${VAR:-default}` against the guest
-  environment and places the file at every run's start, over any persisted
-  home, for interactive, headless, and session runs, and passes no servers
-  in `session/new`.
-- Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to
-  nothing, `${VAR:-default}` expands to the default when the variable isn't
-  set or is empty, any other `${` stays as written, and what a variable
-  expands to isn't expanded again.
-- In an Antigravity session, the first prompt sees every server in that file
-  that starts within 15 seconds of Antigravity opening its session, because `ap`
-  holds the prompt until Antigravity lists each server's tools in
-  `~/.gemini/antigravity-cli/mcp`. A server that doesn't start holds the first
-  prompt until those 15 seconds have passed.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the
@@ -2474,8 +2409,6 @@ Rules:
 - A server whose transport the harness doesn't have, `sse` or `ws` on Codex,
   produces a build warning that names it, and isn't registered. `ap build
   --strict` makes that an error.
-- Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`,
-  such a server gets the same warning, and isn't registered.
 
 ### COMPRESSION
 
@@ -2738,11 +2671,6 @@ harness's own credential file stays in the agent's persisted state (see
 [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
 `ap init` writes `AUTH login` into new Agentfiles.
 
-Under Antigravity, `AUTH login` keeps Antigravity's three credential
-files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`,
-without keeping `settings.json` unless `PERSIST home` is set (see
-[PERSIST](#persist)).
-
 **`AUTH key`** uses the harness's API key. <!-- waived: pointer -->Under
 OpenCode, this differs, as [AUTH under OpenCode](#auth-under-opencode) says.
 The agent sees only a placeholder, and the adapter signs the harness in with
@@ -2763,12 +2691,6 @@ key, with the same checks as for a hidden secret.
   other sites those servers also serve (see the limits under
   [NETWORK](#network)), and anywhere an agent it may call can reach (see
   [POLICY](#policy)). Under `NETWORK +`, it is anywhere.
-  <!-- waived: vendor -->
-- Google's [terms for Antigravity](https://antigravity.google/terms), read
-  on 2026-12-12, permit running the unmodified harness through its supported
-  interfaces, such as ACP and its headless mode, and forbid using its
-  sign-in in other software, changing or bypassing the harness, using it as
-  a raw model proxy, or sharing a sign-in with other people.
 
 ### SHARE
 
@@ -3112,7 +3034,9 @@ PERSIST sessions
 
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
-  and Claude Code's file snapshots for rewinding.
+  and Claude Code's file snapshots for
+  rewinding. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [PERSIST under Antigravity](#persist-under-antigravity) says.
 - With `AUTH login` and no `PERSIST home`, the rest of what a harness writes
   in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in
   the store while the run lasts. `ap run` removes it when the run ends, and
@@ -3128,10 +3052,6 @@ PERSIST sessions
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.
-- Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` also
-  leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there
-  the tools of each MCP server it starts, and a list from an earlier run would
-  pass for a server that has started.
 - With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you
   sign in again after you add `PERSIST home`, and a run after you remove
   `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes
@@ -3150,18 +3070,16 @@ PERSIST sessions
   run finds the rename either made or not made.
 - Concurrent runs of the same agent share the sign-in and its
   sessions. <!-- waived: pointer -->Under OpenCode, this differs, as
-  [PERSIST under OpenCode](#persist-under-opencode) says. When another run
-  renames a file or directory, a run sees it removed and made again at the new
-  name, with a new inode number. File locks pass through to the host, so a
+  [PERSIST under OpenCode](#persist-under-opencode)
+  says. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [PERSIST under Antigravity](#persist-under-antigravity) says. When another
+  run renames a file or directory, a run sees it removed and made again at the
+  new name, with a new inode number. File locks pass through to the host, so a
   harness's own locks work across runs. <!-- waived: vendor -->Those locks
   protect the file, not the token exchange, so two runs can still race a
   refresh.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
-- Under Antigravity, only one run of the agent can be active in a session
-  history at a time, because Antigravity opens the SQLite databases in
-  `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which
-  can't be shared between VMs; a second run in the same history fails.
 - With `PERSIST home`, only one run of the agent can be active at a time. A
   second run fails, and the error names the active one. Files the adapter
   manages (the harness binary and its generated configuration) are
@@ -3174,22 +3092,21 @@ PERSIST sessions
   symlink on the way to a share's destination or to a file the adapter
   manages, or a file above one.
 - A persisted home keeps whatever a run leaves in it, and later runs execute
-  with the same grants. That includes shell startup files such as
+  with the same grants. <!-- waived: pointer -->Under Antigravity, this
+  differs, as [PERSIST under Antigravity](#persist-under-antigravity)
+  says. That includes shell startup files such as
   `.bashrc`, programs in `~/.local/bin`, harness settings the adapter
   doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
   Code that ran once can leave something behind for every later run.
 - `ap run --resume <agent>` resumes the harness's latest session for that
-  directory, by session ID, so a headless session counts too. It needs
+  directory, by session ID, so a headless session counts
+  too. <!-- waived: pointer -->Under Antigravity, this differs, as
+  [PERSIST under Antigravity](#persist-under-antigravity) says. It needs
   `PERSIST sessions` or `PERSIST home`. It fails if that directory has no
   session, or if another run of the agent is active in it. `PROMPT` isn't
   submitted again. A non-empty `-p` is submitted, and the run is headless
   unless you add `-i`. Without one, the run is interactive. A session
   continues on the agent's current image, even after a rebuild.
-- Under Antigravity, the latest session is the `<id>.db` SQLite database in
-  that history that changed last, counting its `-wal` file when it holds a
-  change. `ap` reads no conversation's directory, so `ap run --resume`
-  resumes the latest conversation in that history, whatever directory in it
-  the conversation ran in, and passes `--resume <id>` to `agy`.
 
 ### PERMISSIONS
 
@@ -3405,13 +3322,6 @@ other harness hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
-
-Under Antigravity, the harness hosts are `aicode.googleapis.com`,
-`businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`,
-`generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and
-`www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace
-manifests (`www.gstatic.com`), and profile avatars
-(`lh3.googleusercontent.com`) get no harness host.
 
 **Your host.** Services on your host's loopback interface are reachable
 only as `host.ap.internal`, and only when a `+` rule names it. The proxy
@@ -3639,8 +3549,6 @@ variables are set for the harness:
 | `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
 | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
-| `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
-| `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -3678,11 +3586,6 @@ the guest's browser can't use it.
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-- Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP
-  server in any mode, so its tools ask in `read`, `ask`, and `edit` (and
-  are refused in headless runs and `read` sessions), stay under
-  Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and
-  run without asking in `full`.
 - `message_agent` to a run whose turn goes on is an error.
 - A `prompt` longer than 32 KiB is an error, and starts or messages
   nothing.
@@ -4467,6 +4370,170 @@ provider, not their hosts.
 |---|---|
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
 | The variable of `MODEL`'s provider (see [AUTH under OpenCode](#auth-under-opencode)) | A run of `opencode` with `AUTH key` |
+
+### Antigravity
+
+#### Run under Antigravity
+
+Under Antigravity, a project's `.agents/hooks.json` hooks and its
+`.agents/mcp_config.json` MCP servers run without a trust question.
+
+#### ap acp under Antigravity
+
+- For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
+- Antigravity writes the question of its `ask_question` tool as text in the
+  turn, which then ends, and the next prompt answers it.
+
+#### Questions under Antigravity
+
+- In a session of an `antigravity` agent under `MODE read`, `ap` answers
+  each request by the harness with `reject_once` itself, and none reaches
+  the client (see [MODE](#mode)).
+
+#### AGENT under Antigravity
+
+The only channel for `antigravity` is `latest`.
+
+#### EFFORT under Antigravity
+
+- Under Antigravity, some model names end in a level, such as
+  `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with
+  such a name at run time.
+
+#### MODE under Antigravity
+
+- In a headless Antigravity run, a tool call that needs approval is denied,
+  and the run exits 0 with no answer.
+- Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own
+  sandbox, so the guest kernel has to support that sandbox.
+
+#### PLUGIN under Antigravity
+
+- A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`,
+  which Antigravity reads before a root `plugin.json` that the plugin keeps
+  among its other files.
+- Under `AGENT antigravity`, a plugin's MCP server may share its name with
+  one from another plugin or from `MCP`, because Antigravity shows it as
+  `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
+- In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json`
+  gets the `version` that the plugin's manifest sets, when it is text.
+- In a plugin rendered for Antigravity, each subagent's file goes directly
+  in `agents/`, because Antigravity reads no folder below it. Of two
+  subagents whose files have one name, the second is left out with a build
+  warning that names it.
+- In a plugin rendered for Antigravity, the hooks go under one hook named
+  after the plugin, in `hooks.json`. A hook on an event that takes no
+  matcher, such as `SessionStart` or `Stop`, gets the handlers of each
+  group it keeps. A hook on `PreToolUse` or `PostToolUse` keeps its matcher
+  as written.
+- In a plugin rendered for Antigravity, a `SessionStart` group whose
+  matcher isn't empty, `*`, or one that names `startup` among its
+  `|`-separated names is left out with a build warning that names it,
+  because Antigravity runs a `SessionStart` hook only when a conversation
+  starts.
+- In a plugin rendered for Antigravity, a hook handler whose `type` isn't
+  `command` is left out with a build warning that names it, because
+  Antigravity runs only `command` handlers. A hook left with no handlers is
+  left out too.
+- In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
+  `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
+  MCP servers. In a hook's command, which Antigravity runs in the plugin's
+  folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as
+  Antigravity's own import of a Claude Code plugin writes them, and
+  `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
+  A stdio server's command that names a file in the plugin becomes the
+  file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`,
+  because Antigravity expands no variable in a command. An Agent Plugins
+  1.0 stdio server with no `cwd` starts in the plugin on Antigravity too,
+  and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts
+  with `./` becomes a path below `${PLUGIN_ROOT}`.
+- A plugin's MCP server rendered for Antigravity with a `${VAR}` that
+  Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
+  in a stdio server's `args`, `env`, and `cwd`, produces a build warning
+  that names it, and gets the text as it is.
+
+#### SKILL under Antigravity
+
+- Under `AGENT antigravity`, the harness's skills directory is
+  `~/.gemini/config/skills`. Antigravity loads no nested `SKILL.md` inside a
+  skill and skips no skill named `synced`.
+
+#### MCP under Antigravity
+
+- Under `AGENT antigravity`, the file that the adapter writes the servers into
+  is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and
+  `serverUrl` for an HTTP server. Because Antigravity reads no other file and
+  expands no `${VAR}` there, the adapter expands `${VAR}` and
+  `${VAR:-default}` against the guest environment and places the file at every
+  run's start, over any persisted home, for interactive, headless, and session
+  runs, and passes no servers in `session/new`.
+- Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to
+  nothing, `${VAR:-default}` expands to the default when the variable isn't
+  set or is empty, any other `${` stays as written, and what a variable
+  expands to isn't expanded again.
+- In an Antigravity session, the first prompt sees every server in that file
+  that starts within 15 seconds of Antigravity opening its session, because `ap`
+  holds the prompt until Antigravity lists each server's tools in
+  `~/.gemini/antigravity-cli/mcp`. A server that doesn't start holds the first
+  prompt until those 15 seconds have passed.
+- Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a
+  server with either transport gets the build warning that [MCP](#mcp) gives
+  for a transport the harness doesn't have, and isn't registered.
+
+#### AUTH under Antigravity
+
+Under Antigravity, `AUTH login` keeps Antigravity's three credential
+files under `~/.gemini/antigravity-cli` and `~/.config/antigravity`,
+without keeping `settings.json` unless `PERSIST home` is set (see
+[PERSIST](#persist)).
+
+<!-- waived: vendor -->
+- Google's [terms for Antigravity](https://antigravity.google/terms), read
+  on 2026-12-12, permit running the unmodified harness through its supported
+  interfaces, such as ACP and its headless mode, and forbid using its
+  sign-in in other software, changing or bypassing the harness, using it as
+  a raw model proxy, or sharing a sign-in with other people.
+
+#### PERSIST under Antigravity
+
+- Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home`
+  leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there
+  the tools of each MCP server it starts, and a list from an earlier run would
+  pass for a server that has started.
+- Under Antigravity, only one run of the agent can be active in a session
+  history at a time, because Antigravity opens the SQLite databases in
+  `~/.gemini/antigravity-cli/conversations/` with write-ahead logs, which
+  can't be shared between VMs; a second run in the same history fails.
+- Under Antigravity, the latest session for `ap run --resume` is the `<id>.db`
+  SQLite database in the run's history that changed last, counting its `-wal`
+  file when it holds a change. `ap` reads no conversation's directory, so
+  `ap run --resume` resumes the latest conversation in that history, whatever
+  directory in it the conversation ran in, and passes `--resume <id>` to
+  `agy`.
+
+#### NETWORK under Antigravity
+
+Under Antigravity, the harness hosts are `aicode.googleapis.com`,
+`businessaicode.googleapis.com`, `daily-cloudcode-pa.googleapis.com`,
+`generativelanguage.googleapis.com`, `oauth2.googleapis.com`, and
+`www.googleapis.com`; telemetry (`play.googleapis.com`), plugin marketplace
+manifests (`www.gstatic.com`), and profile avatars
+(`lh3.googleusercontent.com`) get no harness host.
+
+#### Guest environment under Antigravity
+
+| Variable | Set in |
+|---|---|
+| `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
+| `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
+
+#### Agents calling agents under Antigravity
+
+- Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP
+  server in any mode, so its tools ask in `read`, `ask`, and `edit` (and
+  are refused in headless runs and `read` sessions), stay under
+  Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and
+  run without asking in `full`.
 
 ## Example
 

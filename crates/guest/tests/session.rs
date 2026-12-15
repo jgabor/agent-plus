@@ -542,7 +542,7 @@ fn pass_through_rejects_permissions_internally_when_configured() {
     );
 }
 
-// spec(MCP): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
+// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees every server in that file that starts within 15 seconds of Antigravity opening its session, because `ap` holds the prompt until Antigravity lists each server's tools in `~/.gemini/antigravity-cli/mcp`.
 #[test]
 fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
     let servers = Servers {
@@ -601,7 +601,7 @@ fn server_names_are_the_keys_of_mcp_servers_that_name_a_file() {
     }
 }
 
-// spec(ap acp): Antigravity writes the question of its `ask_question` tool as text in the turn, which then ends, and the next prompt answers it.
+// spec(ap acp under Antigravity): Antigravity writes the question of its `ask_question` tool as text in the turn, which then ends, and the next prompt answers it.
 #[test]
 fn pass_through_offers_no_forms_forwards_question_text_and_next_prompt() {
     // Real Antigravity proves `ask_question`'s behavior in T2. This checks the

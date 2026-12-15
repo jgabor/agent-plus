@@ -6230,12 +6230,11 @@ fn two_mcp_servers_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
-// spec(MCP): A server whose transport the harness doesn't have, `sse` or `ws` on Codex, produces a build warning that names it, and isn't registered.
-// spec(MCP): `ap build --strict` makes that an error.
-#[test]
-fn a_transport_codex_doesnt_have_is_a_warning() {
-    let scratch = Scratch::new("mcp-sse-codex");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
+/// Writes an agent whose source declares an `sse`, a `ws`, and a stdio
+/// server, and returns its directory.
+fn transports(scratch: &Scratch, harness: &str) -> PathBuf {
+    let agentfile = format!("AGENT {harness}\nOS minimal\nMCP ./servers\n");
+    let dir = scratch.project("notes", &agentfile);
     mcp_source(
         &dir.join("servers"),
         ".mcp.json",
@@ -6245,7 +6244,14 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
           "notes": {"command": "./server.sh"}
         }}"#,
     );
-    let output = scratch.ap(&dir, &["build"]);
+    dir
+}
+
+/// Checks that the agent of `transports` at `dir` builds with a warning for
+/// its `sse` and its `ws` server, and without them in the file at `path`, and
+/// that it doesn't build with `--strict`.
+fn leaves_out_sse_and_ws(scratch: &Scratch, dir: &Path, path: &str) {
+    let output = scratch.ap(dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
@@ -6254,48 +6260,38 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
         assert!(line.starts_with("Agentfile:3: warning: "), "{message}");
         assert!(line.contains(&format!("`{server}`")), "{message}");
     }
-    let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+    let file = configured(scratch, "notes", path).expect("no MCP file");
     assert!(file.contains("\"notes\""), "{file}");
     assert!(
         !file.contains("events") && !file.contains("socket"),
         "{file}"
     );
 
-    let output = scratch.ap(&dir, &["build", "--strict"]);
+    let output = scratch.ap(dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr(&output).starts_with("Agentfile:3: "),
         "{}",
         stderr(&output)
     );
+}
 
-    // Antigravity also has neither `sse` nor `ws`.
-    scratch.write_agentfile(
-        &dir,
-        "AGENT antigravity:1.5.30\nOS minimal\nMCP ./servers\n",
-    );
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let message = stderr(&output);
-    let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 2, "{message}");
-    for (line, server) in lines.iter().zip(["events", "socket"]) {
-        assert!(line.starts_with("Agentfile:3: warning: "), "{message}");
-        assert!(line.contains(&format!("`{server}`")), "{message}");
-    }
-    let file = configured(&scratch, "notes", ANTIGRAVITY_MCP).expect("no MCP file");
-    assert!(file.contains("\"notes\""), "{file}");
-    assert!(
-        !file.contains("events") && !file.contains("socket"),
-        "{file}"
-    );
-    let output = scratch.ap(&dir, &["build", "--strict"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        stderr(&output).starts_with("Agentfile:3: "),
-        "{}",
-        stderr(&output)
-    );
+// spec(MCP): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, such a server gets the same warning, and isn't registered.
+// spec(MCP): `ap build --strict` makes that an error.
+#[test]
+fn a_transport_antigravity_doesnt_have_is_a_warning() {
+    let scratch = Scratch::new("mcp-sse-antigravity");
+    let dir = transports(&scratch, "antigravity:1.5.30");
+    leaves_out_sse_and_ws(&scratch, &dir, ANTIGRAVITY_MCP);
+}
+
+// spec(MCP): A server whose transport the harness doesn't have, `sse` or `ws` on Codex, produces a build warning that names it, and isn't registered.
+// spec(MCP): `ap build --strict` makes that an error.
+#[test]
+fn a_transport_codex_doesnt_have_is_a_warning() {
+    let scratch = Scratch::new("mcp-sse-codex");
+    let dir = transports(&scratch, "codex:0.171.0");
+    leaves_out_sse_and_ws(&scratch, &dir, CODEX_MCP);
 
     // Claude Code has both.
     scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");

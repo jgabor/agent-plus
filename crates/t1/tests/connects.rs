@@ -959,7 +959,9 @@ const OWN: Ipv4Addr = Ipv4Addr::new(93, 184, 215, 14);
 const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 
 // spec(NETWORK): For an address from the pool, the proxy resolves the name itself and connects only to the addresses it gets.
-// spec(NETWORK): It resolves through your host's resolver configuration as it is at each connection, so a run follows your host to another network.
+// spec(NETWORK): It resolves through your host's resolver configuration as it is at each connection, which on Linux is `/etc/hosts` and the servers in `/etc/resolv.conf`, so a run follows your host to another network.
+// spec(NETWORK): On Linux, a name that your host resolves only through another source, such as a `.local` name through mDNS, gets no address.
+// spec(ap logs): A connection to a name that gets no address is denied, and its rule is no address from your host's resolver.
 // spec(NETWORK): **IP rules** are checked against the real destination address.
 // spec(NETWORK): `NETWORK` covers only the agent's own connections.
 // spec(NETWORK): So under `NETWORK -`, a name you allow reaches only public addresses that aren't your host's, unless an IP rule allows the address.
@@ -976,7 +978,8 @@ fn a_run_keeps_resolving_after_the_host_s_resolver_configuration_changes() {
         "resolving",
         &agentfile(&format!(
             "NETWORK -\nNETWORK +svc.test\nNETWORK +loop.test\nNETWORK +deny.test\n\
-             NETWORK +own.test\nNETWORK +pub.test\nNETWORK -{DENIED}\nNETWORK +{FIRST}\n\
+             NETWORK +own.test\nNETWORK +pub.test\nNETWORK +hosts.test\n\
+             NETWORK +nas.local\nNETWORK -{DENIED}\nNETWORK +{FIRST}\n\
              NETWORK +{SECOND}\n"
         )),
     );
@@ -1023,13 +1026,19 @@ fn inside(scratch: &Scratch) {
             "lo",
         ],
     );
-    // The host's resolver configuration is a file of this check's own.
-    let resolv = scratch.root.join("resolv.conf");
-    fs::write(&resolv, format!("nameserver {FIRST_DNS}\n")).unwrap();
-    run_ok(
-        "mount",
-        &["--bind", resolv.to_str().unwrap(), "/etc/resolv.conf"],
-    );
+    // The host's resolver configuration is files of this check's own. Its
+    // name service switch leaves out `/etc/hosts`, and a run reads that file
+    // all the same, because a run never reads the switch.
+    let configure = |name: &str, text: &str| {
+        let file = scratch.root.join(name);
+        fs::write(&file, text).unwrap();
+        let over = format!("/etc/{name}");
+        run_ok("mount", &["--bind", file.to_str().unwrap(), &over]);
+        file
+    };
+    configure("nsswitch.conf", "hosts: dns\n");
+    configure("hosts", &format!("{PUBLIC} hosts.test\n"));
+    let resolv = configure("resolv.conf", &format!("nameserver {FIRST_DNS}\n"));
     dns(FIRST_DNS, FIRST);
     dns(SECOND_DNS, SECOND);
     let first = tcp_echo(TcpListener::bind((FIRST, PORT)).unwrap(), "first");
@@ -1054,11 +1063,14 @@ fn inside(scratch: &Scratch) {
             format!("tcp resolver {FIRST_DNS} 53\n"),
             format!("tcp own own.test {PORT}\n"),
             format!("tcp pub pub.test {PORT}\n"),
+            format!("tcp hosts hosts.test {PORT}\n"),
+            format!("tcp local nas.local {PORT}\n"),
         ]),
     );
     // A name reaches a public address that isn't the namespace's own. It
     // reaches the namespace's own addresses, and the documentation network,
-    // only where an IP rule allows the address.
+    // only where an IP rule allows the address. A name that neither
+    // `/etc/hosts` nor the DNS server has reaches nothing.
     assert_eq!(
         lines,
         [
@@ -1068,7 +1080,9 @@ fn inside(scratch: &Scratch) {
             "deny failed",
             "resolver failed",
             "own failed",
-            "pub public:ping"
+            "pub public:ping",
+            "hosts public:ping",
+            "local failed"
         ]
     );
     // The host moves to another network, with another resolver.
@@ -1079,7 +1093,9 @@ fn inside(scratch: &Scratch) {
     assert_eq!(settled(&first, 2), ["tcp ping", "closed"]);
     assert_eq!(settled(&second, 2), ["tcp ping", "closed"]);
     assert_eq!(settled(&first_udp, 1), ["udp ping"]);
-    assert_eq!(settled(&public, 2), ["tcp ping", "closed"]);
+    let mut public = settled(&public, 4);
+    public.sort();
+    assert_eq!(public, ["closed", "closed", "tcp ping", "tcp ping"]);
     for seen in [&denied, &looped, &resolver, &own] {
         let seen = seen.lock().unwrap();
         assert!(seen.is_empty(), "a refused destination saw {seen:?}");
@@ -1087,11 +1103,15 @@ fn inside(scratch: &Scratch) {
     scratch.stop(&name, run);
     let logs = scratch.ap(&["logs", &name]);
     let stderr = String::from_utf8_lossy(&logs.stderr);
-    let refused = format!("deny   own.test:{PORT}  a local address, which only an IP rule reaches");
-    assert!(
-        stderr.lines().any(|line| line.ends_with(&refused)),
-        "{stderr}"
-    );
+    for refused in [
+        format!("deny   own.test:{PORT}  a local address, which only an IP rule reaches"),
+        format!("deny   nas.local:{PORT}  no address from your host's resolver"),
+    ] {
+        assert!(
+            stderr.lines().any(|line| line.ends_with(&refused)),
+            "{stderr}"
+        );
+    }
 }
 
 /// A DNS server at `at`, which answers `svc.test` with `svc`, `loop.test`

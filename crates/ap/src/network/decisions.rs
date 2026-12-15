@@ -7,7 +7,7 @@
 //! decided, as [`super::blocked`] writes a host it blocked. The rule is the
 //! number of a `NETWORK` rule, from 0 in the order of the run's rules, or
 //! `default`, `harness`, `loopback`, `metadata`, `local`, `path`, `http`,
-//! or `decryption`.
+//! `decryption`, or `unresolved`.
 //! `ap run` reads each report as data, and keeps it in the run's log, with
 //! the time it came and the rule as the Agentfile wrote it.
 //!
@@ -49,6 +49,8 @@ pub(super) enum Rule {
     /// The proxy's decryption of a host with no URL rules, which only TCP
     /// passes.
     Decryption,
+    /// Your host's resolver, which gave the name no address to connect to.
+    Unresolved,
 }
 
 impl Rule {
@@ -130,6 +132,7 @@ impl Rule {
             Rule::Path => "the request path".to_owned(),
             Rule::NotHttp => "the host's URL rules, which only HTTP meets".to_owned(),
             Rule::Decryption => "the host's decryption, which only TCP passes".to_owned(),
+            Rule::Unresolved => "no address from your host's resolver".to_owned(),
         })
     }
 }
@@ -318,6 +321,7 @@ pub(super) fn write(allow: bool, rule: &Rule, about: &Blocked) -> Vec<u8> {
         Rule::Path => "path".to_owned(),
         Rule::NotHttp => "http".to_owned(),
         Rule::Decryption => "decryption".to_owned(),
+        Rule::Unresolved => "unresolved".to_owned(),
     };
     let text = format!("{verdict} {rule} {}", blocked::text(about));
     [&[TAG][..], text.as_bytes()].concat()
@@ -341,6 +345,7 @@ pub(super) fn read(message: &[u8]) -> Option<(bool, Rule, Blocked)> {
         "path" => Rule::Path,
         "http" => Rule::NotHttp,
         "decryption" => Rule::Decryption,
+        "unresolved" => Rule::Unresolved,
         number if number.bytes().all(|byte| byte.is_ascii_digit()) => {
             Rule::Numbered(number.parse().ok()?)
         }

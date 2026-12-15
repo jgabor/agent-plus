@@ -1,7 +1,10 @@
 //! The lookups that `ap run` makes for the network process, which can't
 //! read your host's resolver configuration once it is confined. `ap run`
 //! looks each name up through the host's own resolver at the time it is
-//! asked, so a run follows the host when it changes networks.
+//! asked, so a run follows the host when it changes networks. On Linux,
+//! `ap run` is linked with musl, whose resolver reads `/etc/hosts` and asks
+//! the servers in `/etc/resolv.conf`. It can't load the modules that
+//! `/etc/nsswitch.conf` names, such as mDNS's.
 //!
 //! Each question is one message: `?`, an id of four bytes, then the name.
 //! Each answer is one message: the question's id, then each address, as a

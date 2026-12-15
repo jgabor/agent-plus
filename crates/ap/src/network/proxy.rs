@@ -465,9 +465,15 @@ impl Proxy {
                 );
                 // Each request is a decision of its own.
                 if check != Check::Requests || allowed.is_empty() {
-                    let port = destination.port();
                     let found = (&addresses[..], &self.yours[..]);
-                    answered(reporter, name.as_deref(), port, found, &allowed, check);
+                    answered(
+                        reporter,
+                        name.as_deref(),
+                        destination,
+                        found,
+                        &allowed,
+                        check,
+                    );
                 }
                 if allowed.is_empty() {
                     return Verdict::Refuse;
@@ -533,7 +539,8 @@ impl Proxy {
                 .position(|opening| matches!(opening.step, Step::Asking(asked) if asked == id))
             {
                 let opening = &mut self.opening[at];
-                let port = flow_destination(&opening.flow).port();
+                let destination = flow_destination(&opening.flow);
+                let port = destination.port();
                 let name = opening.name.as_deref();
                 let (allowed, check) = allowed(
                     network,
@@ -548,7 +555,7 @@ impl Proxy {
                     answered(
                         self.reporter.as_deref(),
                         name,
-                        port,
+                        destination,
                         (&addresses, &self.yours),
                         &allowed,
                         check,
@@ -586,8 +593,8 @@ impl Proxy {
                 );
                 answered(
                     self.reporter.as_deref(),
-                    flow.name.as_deref(),
-                    port,
+                    name,
+                    flow.destination,
                     (&addresses, &self.yours),
                     &allowed,
                     check,
@@ -609,6 +616,14 @@ impl Proxy {
             let late = matches!(opening.step, Step::Asking(_))
                 && now.duration_since(opening.since) > LOOKUP_WAIT;
             if late {
+                answered(
+                    self.reporter.as_deref(),
+                    opening.name.as_deref(),
+                    flow_destination(&opening.flow),
+                    (&[], &[]),
+                    &[],
+                    Check::Unread,
+                );
                 stack.release(opening.flow, false, now);
             }
             !late
@@ -847,18 +862,19 @@ impl Proxy {
 }
 
 /// Reports to `reporter`, if there is one, how the rules decided a
-/// connection to `name` on `port` once its lookup found `addresses`, of
-/// which `yours` are your host's own, and of which it may connect to
-/// `allowed`, and `check` reads. A name with no addresses is no decision.
+/// connection that the guest made to `name` at `destination` once its lookup
+/// found `addresses`, of which `yours` are your host's own, and of which it
+/// may connect to `allowed`, and `check` reads.
 fn answered(
     reporter: Option<&Reporter>,
     name: Option<&str>,
-    port: u16,
+    destination: SocketAddr,
     (addresses, yours): (&[IpAddr], &[IpAddr]),
     allowed: &[IpAddr],
     check: Check,
 ) {
     let Some(reporter) = reporter else { return };
+    let port = destination.port();
     let connection = |address: IpAddr| Connection {
         name,
         address,
@@ -870,7 +886,7 @@ fn answered(
         (Some(&address), ..) => reporter.decided(true, &connection(address)),
         (None, Some(&address), Some(rule)) => reporter.refused(&rule, name, address, port),
         (None, Some(&address), None) => reporter.blocked(&connection(address)),
-        _ => {}
+        (None, None, _) => reporter.refused(&Rule::Unresolved, name, destination.ip(), port),
     }
 }
 
@@ -1242,7 +1258,8 @@ mod tests {
         let addresses: [IpAddr; 1] = [Ipv4Addr::new(93, 184, 215, 14).into()];
         let found = (&addresses[..], &[][..]);
         let (passed, check) = allowed(&network, &[], (name, &injection), port, found, false);
-        answered(Some(&reporter), name, port, found, &passed, check);
+        let destination = SocketAddr::new(addresses[0], port);
+        answered(Some(&reporter), name, destination, found, &passed, check);
         let mine = UnixDatagram::from(mine);
         mine.set_nonblocking(true).unwrap();
         let mut message = [0; 512];
@@ -1289,6 +1306,72 @@ mod tests {
             udp_line(&url, secret(false), 443),
             "deny   example.com:443  the host's URL rules, which only HTTP meets"
         );
+    }
+
+    // spec(ap logs): A connection to a name that gets no address is denied, and its rule is no address from your host's resolver.
+    // spec(Run): It leaves out a connection to a name that gets no address.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_gets_no_address_is_logged_and_is_no_blocked_host() {
+        let rules = ["-", "+example.com"];
+        let args: Vec<std::ffi::OsString> = (std::iter::once("--").chain(rules))
+            .map(Into::into)
+            .collect();
+        let (network, harness) = super::super::rules(&args).unwrap();
+        let (reports, theirs) = super::super::link().unwrap();
+        let reporter = Reporter::new(theirs.as_raw_fd(), network.clone(), harness.clone());
+        let (ap_run, lookups) = super::super::link().unwrap();
+        let ap_run = UnixDatagram::from(ap_run);
+        let mut resolver = super::super::resolver_for(&network, &harness, None).unwrap();
+        let mut proxy =
+            Proxy::new(network, harness, UnixDatagram::from(lookups)).reporting(Rc::new(reporter));
+        let mut stack = super::super::stack();
+
+        let query = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
+        let answer = resolver.answer(query).unwrap();
+        let pooled: [u8; 4] = *answer.last_chunk().unwrap();
+        let destination = SocketAddr::from((pooled, 443));
+        let source = |port| SocketAddr::from((guest::net::IPV4, port));
+        let tcp = |port| Flow::Tcp {
+            source: source(port),
+            destination,
+        };
+        let udp = Flow::Udp {
+            source: source(49152),
+            destination,
+        };
+        let now = Instant::now();
+        for flow in [tcp(49152), udp] {
+            proxy.decide(&flow, &resolver, now);
+            let mut question = [0; 512];
+            ap_run.recv(&mut question).unwrap();
+            // An answer with no address is the question's id alone.
+            ap_run.send(&question[1..5]).unwrap();
+            proxy.answers(&mut stack, now).unwrap();
+        }
+        // The lookup of this one never comes back.
+        proxy.decide(&tcp(49153), &resolver, now);
+        proxy.answers(&mut stack, now + LOOKUP_WAIT).unwrap();
+        let late = now + LOOKUP_WAIT + Duration::from_millis(1);
+        proxy.answers(&mut stack, late).unwrap();
+        drop((proxy, theirs));
+
+        let (mut keeper, mut log) = super::super::decisions::tests::keeper(&rules);
+        let reports = UnixDatagram::from(reports);
+        let mut message = [0; 512];
+        while let Ok(len @ 1..) = reports.recv(&mut message) {
+            // Each report is a decision, and none is a blocked host.
+            assert!(keeper.take(&message[..len]));
+        }
+        std::io::Seek::rewind(&mut log).unwrap();
+        let mut lines = Vec::new();
+        while let Some(crate::runs::Logged::Decision(_, line)) =
+            crate::runs::read_log(&mut log).unwrap()
+        {
+            lines.push(line);
+        }
+        let line = "deny   example.com:443  no address from your host's resolver";
+        assert_eq!(lines, [line; 3]);
     }
 
     /// `ap run` holds the other end of the socket the proxy asks for

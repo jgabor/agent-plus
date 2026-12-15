@@ -185,8 +185,9 @@ impl Reporter {
     /// Reports a flow to `name` at `address` on `port` that the proxy
     /// refused by `rule`, which no rule for the host could change: what
     /// came wasn't HTTP that the name's URL rules could decide, UDP or TCP
-    /// that the request check refused, or it was UDP to a host the proxy
-    /// decrypts, which it can't.
+    /// that the request check refused, it was UDP to a host the proxy
+    /// decrypts, which it can't, or the name got no address, and `address`
+    /// is the one the guest connected to.
     pub(super) fn refused(&self, rule: &Rule, name: Option<&str>, address: IpAddr, port: u16) {
         self.send_decision(false, rule, name, address, port);
     }

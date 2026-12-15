@@ -1104,10 +1104,13 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     });
     forget_requests(&upstream);
     run.send(b"Say hi.\r");
-    let asked = format!("/v1beta/models/{default_model}:streamGenerateContent");
+    // The API's name for the model can go on, as with `-preview`.
+    let default_path = format!("/v1beta/models/{default_model}");
     run.wait_until("a request to the default model", WITHIN, |_| {
-        requests(&upstream).concat().contains(&asked)
+        requests(&upstream).concat().contains(&default_path)
     });
+    let reqs = requests(&upstream).concat();
+    assert!(!reqs.contains("/models/gemini-3.8-flash"), "{reqs}");
 }
 
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).

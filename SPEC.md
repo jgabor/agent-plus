@@ -2363,7 +2363,8 @@ OpenCode, each component is written where OpenCode reads that kind of file.
   server's `env`. <!-- waived: pointer -->Under Codex, this differs, as
   [PLUGIN under Codex](#plugin-under-codex) says. `MODEL`, `EFFORT`, `MODE`,
   `ENV`, and `SECRET` don't change them, and a `${VAR}` in a server still
-  resolves as [MCP](#mcp) says.
+  resolves as [MCP](#mcp) says. <!-- waived: pointer -->Under Codex, this
+  differs, as [PLUGIN under Codex](#plugin-under-codex) says.
 - A tool that a skill, a command, or a subagent allows, written in the
   harness's form for a tool of an MCP server, gets a build warning when it
   names a server that no `MCP` line and no plugin registers, and that isn't

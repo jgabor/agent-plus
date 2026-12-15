@@ -19,12 +19,16 @@ use crate::obu::{
 /// makes. The `V_AV1` mapping leaves it out of blocks.
 const TEMPORAL_DELIMITER: [u8; 2] = [(OBU_TEMPORAL_DELIMITER << 3) | 0b10, 0];
 const NS_PER_MS: u64 = 1_000_000;
+/// The most bytes a keyframe's cue takes: the headers of a cue point and its
+/// fields, a time in milliseconds, and a place in a file of up to 4 GiB.
+const CUE: u64 = 32;
 
 /// A WebM file holding one [`Encoder`]'s frames, at variable frame rate.
 pub struct WebmWriter<W: Write + Seek> {
     muxer: Muxer<W>,
     track: TrackId,
     last_ms: Option<u64>,
+    keyframes: u64,
 }
 
 impl<W: Write + Seek> WebmWriter<W> {
@@ -40,6 +44,7 @@ impl<W: Write + Seek> WebmWriter<W> {
             muxer,
             track,
             last_ms: None,
+            keyframes: 0,
         })
     }
 
@@ -68,12 +73,19 @@ impl<W: Write + Seek> WebmWriter<W> {
             .is_some_and(|header| (header >> 3) & 0x0F == OBU_SEQUENCE_HEADER);
         self.muxer.write_frame(self.track, obus, ns, keyframe)?;
         self.last_ms = Some(ms);
+        self.keyframes += u64::from(keyframe);
         Ok(())
     }
 
     /// The bytes written so far. [`Self::finish`] adds the Cues after them.
     pub fn bytes_written(&self) -> u64 {
         self.muxer.bytes_written()
+    }
+
+    /// The most bytes the file holds once [`Self::finish`] adds the Cues to
+    /// the frames so far. The Cues' own header takes up to 12 bytes.
+    pub fn finished_bytes(&self) -> u64 {
+        self.bytes_written() + 12 + self.keyframes * CUE
     }
 
     /// Writes the Cues, fills in the Duration, the SeekHead, and every
@@ -202,6 +214,23 @@ mod tests {
             points += 1;
         }
         assert_eq!(points, 2);
+    }
+
+    #[test]
+    fn a_finished_file_holds_no_more_than_the_bytes_it_was_to() {
+        let mut enc = encoder(64, 64);
+        let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
+        let key = enc.encode_keyframe_xrgb(&[0x40; 64 * 64 * 4]).unwrap();
+        // A keyframe each 10 s for 100 days, whose times take as many bytes
+        // as any recording's.
+        for frame in 0..864_000 {
+            webm.write_frame(&key, frame * 10_000).unwrap();
+        }
+        let (written, most) = (webm.bytes_written(), webm.finished_bytes());
+        let file = webm.finish().unwrap().into_inner();
+        assert!(file.len() as u64 <= most, "{} > {most}", file.len());
+        // The cues take far more than a few headers would.
+        assert!(file.len() as u64 - written > 864_000 * CUE / 2);
     }
 
     #[test]

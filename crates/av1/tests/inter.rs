@@ -823,11 +823,38 @@ fn settle_quality_frame_snaps_antialiased_text_and_skips_once_settled() {
     let b3 = enc.encode_inter_xrgb(&xrgb, &clean).unwrap();
     let r3 = enc.reconstructed().clone();
 
+    // A keyframe at the settle quality is as crisp as a settle frame, and the
+    // frames after it, at `DEFAULT_BASE_Q_IDX`, build on it.
+    let b4 = enc
+        .encode_keyframe_xrgb_at(&xrgb, SETTLE_BASE_Q_IDX)
+        .unwrap();
+    let r4 = enc.reconstructed().clone();
+    let (sad_key, max_key) = err_metric(&r4);
+    assert!(
+        sad_key * 4 < sad_before && max_key <= 4,
+        "keyframe at the settle quality isn't crisp (before: sad={sad_before}; keyframe: sad={sad_key}, max={max_key})"
+    );
+    assert!(
+        enc.encode_settle_xrgb(&xrgb, &all_dirty, SETTLE_BASE_Q_IDX)
+            .unwrap()
+            .is_none(),
+        "a crisp keyframe should need no settle frame"
+    );
+    for y in 0..hu {
+        for x in 0..64 {
+            set_xrgb(&mut xrgb, wu, x, y, 200, (x * 3) as u8, (y * 2) as u8);
+        }
+    }
+    let mut left = vec![0u64; dirty_mask_words(w, h)];
+    mark_dirty_rect(&mut left, wu, hu, 0, 0, 64, hu);
+    let b5 = enc.encode_inter_xrgb(&xrgb, &left).unwrap();
+    let r5 = enc.reconstructed().clone();
+
     check_sequence(
         w,
         h,
-        &[b0, b1, b2, b3],
-        &[r0, r1, r2, r3],
+        &[b0, b1, b2, b3, b4, b5],
+        &[r0, r1, r2, r3, r4, r5],
         "settle-quality-sequence",
     );
 }

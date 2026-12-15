@@ -4534,8 +4534,26 @@ The only channel for `antigravity` is `latest`.
 - In a plugin rendered for Antigravity, the hooks go under one hook named
   after the plugin, in `hooks.json`. A hook on an event that takes no
   matcher, such as `SessionStart` or `Stop`, gets the handlers of each
-  group it keeps. A hook on `PreToolUse` or `PostToolUse` keeps its matcher
-  as written.
+  group it keeps. A hook on `PreToolUse` or `PostToolUse` gets Antigravity's
+  names for the tools that its matcher names in Claude Code: `run_command` for
+  `Bash`, `view_file|read_file` for `Read`, `write_to_file|write_file` for
+  `Write`, `replace_file_content|edit_file` for `Edit`,
+  `multi_replace_file_content|edit_file` for `MultiEdit`, `notebook_edit` for
+  `NotebookEdit`, `find_by_name` for `Glob`, `grep_search` for `Grep`,
+  `list_dir` for `LS`, `read_url_content` for `WebFetch`, `search_web` for
+  `WebSearch`, and `invoke_subagent` for `Agent` and `Task`. A matcher that is
+  empty, `*`, or `.*` stays as written, and so does each name of a tool of
+  Antigravity's own.
+- In a plugin rendered for Antigravity, `ap` reads a matcher as Claude Code
+  does. One with nothing but letters, digits, `_`, `-`, spaces, `|`, and `,` is
+  a list of whole names. Any other is a regular expression, which also matches a
+  part of a name, so `Edit|mcp__.*` covers `NotebookEdit` too. In one, `ap`
+  reads names, `|`, groups, `^`, `$`, and a `.*` before or after a name or a
+  group, and nothing else. `mcp__.*` becomes `call_mcp_tool`, which is
+  Antigravity's one name for the tools of every MCP server. Each part of a
+  matcher that `ap` knows no tool for, such as `Skill` or `mcp__github__.*`, is
+  left out with a build warning that names it, and a group whose matcher has no
+  other part is left out too.
 - In a plugin rendered for Antigravity, a `SessionStart` group whose
   matcher isn't empty, `*`, or one that names `startup` among its
   `|`-separated names is left out with a build warning that names it,
@@ -4545,6 +4563,11 @@ The only channel for `antigravity` is `latest`.
   `command` is left out with a build warning that names it, because
   Antigravity runs only `command` handlers. A hook left with no handlers is
   left out too.
+- In a plugin rendered for Antigravity, a hook handler whose `timeout` is
+  missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import
+  of a Claude Code plugin writes, and not the 30 that Antigravity gives one
+  without. A fraction of a second is rounded up, because Antigravity loads no
+  hooks from a file that has one.
 - In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its
   MCP servers. In a hook's command, which Antigravity runs in the plugin's

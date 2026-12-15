@@ -8258,7 +8258,6 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
 // spec(PLUGIN under Antigravity): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each group it keeps.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher isn't empty, `*`, or one that names `startup` among its `|`-separated names is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
-// spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` keeps its matcher as written.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity runs only `command` handlers.
 // spec(PLUGIN under Antigravity): A hook left with no handlers is left out too.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers.
@@ -8406,10 +8405,12 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     assert_eq!(
         file_text(&found, "hooks.json"),
         "{\n  \"tools\": {\n    \"SessionStart\": [{\"type\": \"command\", \"command\": \
-         \"./start.sh\"}, {\"type\": \"command\", \"command\": \
-         \"echo ${PLUGIN_DATA} \\\".\\\"/x $CLAUDE_PLUGIN_ROOTS\"}, {\"type\": \"command\", \
-         \"command\": \"echo all\"}, {\"type\": \"command\", \"command\": \"echo any\"}],\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \
-         \"hooks\": [{\"type\": \"command\", \"command\": \"./check.sh\"}]}]\n  }\n}\n"
+         \"./start.sh\", \"timeout\": 60}, {\"type\": \"command\", \"command\": \
+         \"echo ${PLUGIN_DATA} \\\".\\\"/x $CLAUDE_PLUGIN_ROOTS\", \"timeout\": 60}, \
+         {\"type\": \"command\", \"command\": \"echo all\", \"timeout\": 60}, \
+         {\"type\": \"command\", \"command\": \"echo any\", \"timeout\": 60}],\n    \
+         \"PreToolUse\": [{\"matcher\": \"run_command\", \"hooks\": [{\"type\": \"command\", \
+         \"command\": \"./check.sh\", \"timeout\": 60}]}]\n  }\n}\n"
     );
     let mcp = file_text(&found, "mcp_config.json");
     let server = extensions::json::parse(&mcp).unwrap();
@@ -8454,6 +8455,187 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         "{\n  \"mcpServers\": {\n    \"cache\": {\n      \"command\": \"cache\",\n      \
          \"cwd\": \"${PLUGIN_ROOT}/work\"\n    }\n  }\n}\n"
     );
+}
+
+// spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` gets Antigravity's names for the tools that its matcher names in Claude Code: `run_command` for `Bash`, `view_file|read_file` for `Read`, `write_to_file|write_file` for `Write`, `replace_file_content|edit_file` for `Edit`, `multi_replace_file_content|edit_file` for `MultiEdit`, `notebook_edit` for `NotebookEdit`, `find_by_name` for `Glob`, `grep_search` for `Grep`, `list_dir` for `LS`, `read_url_content` for `WebFetch`, `search_web` for `WebSearch`, and `invoke_subagent` for `Agent` and `Task`.
+// spec(PLUGIN under Antigravity): A matcher that is empty, `*`, or `.*` stays as written, and so does each name of a tool of Antigravity's own.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `ap` reads a matcher as Claude Code does.
+// spec(PLUGIN under Antigravity): One with nothing but letters, digits, `_`, `-`, spaces, `|`, and `,` is a list of whole names.
+// spec(PLUGIN under Antigravity): Any other is a regular expression, which also matches a part of a name, so `Edit|mcp__.*` covers `NotebookEdit` too.
+// spec(PLUGIN under Antigravity): In one, `ap` reads names, `|`, groups, `^`, `$`, and a `.*` before or after a name or a group, and nothing else.
+// spec(PLUGIN under Antigravity): `mcp__.*` becomes `call_mcp_tool`, which is Antigravity's one name for the tools of every MCP server.
+// spec(PLUGIN under Antigravity): Each part of a matcher that `ap` knows no tool for, such as `Skill` or `mcp__github__.*`, is left out with a build warning that names it, and a group whose matcher has no other part is left out too.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
+// spec(PLUGIN under Antigravity): A fraction of a second is rounded up, because Antigravity loads no hooks from a file that has one.
+#[test]
+fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
+    let scratch = Scratch::new("plugin-hooks-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let edits = "replace_file_content|edit_file|multi_replace_file_content|notebook_edit";
+    // Each matcher, the one it becomes, and the parts of it that are left out.
+    let cases: [(&str, Option<&str>, &[&str]); 43] = [
+        ("Bash", Some("run_command"), &[]),
+        ("Read", Some("view_file|read_file"), &[]),
+        ("Write", Some("write_to_file|write_file"), &[]),
+        ("Edit", Some("replace_file_content|edit_file"), &[]),
+        (
+            "MultiEdit",
+            Some("multi_replace_file_content|edit_file"),
+            &[],
+        ),
+        ("NotebookEdit", Some("notebook_edit"), &[]),
+        ("Glob", Some("find_by_name"), &[]),
+        ("Grep", Some("grep_search"), &[]),
+        ("LS", Some("list_dir"), &[]),
+        ("WebFetch", Some("read_url_content"), &[]),
+        ("WebSearch", Some("search_web"), &[]),
+        ("Agent", Some("invoke_subagent"), &[]),
+        ("Task|Agent", Some("invoke_subagent"), &[]),
+        ("", Some(""), &[]),
+        ("*", Some("*"), &[]),
+        (".*", Some(".*"), &[]),
+        ("ask_question", Some("ask_question"), &[]),
+        // A list of whole names.
+        (
+            "Edit|MultiEdit",
+            Some("replace_file_content|edit_file|multi_replace_file_content"),
+            &[],
+        ),
+        ("Bash, Grep ,|Bash", Some("run_command|grep_search"), &[]),
+        ("Bash|Skill", Some("run_command"), &["Skill"]),
+        ("Skill|bash", None, &["Skill", "bash"]),
+        ("mcp__", None, &["mcp__"]),
+        ("mcp__github", None, &["mcp__github"]),
+        ("|", None, &["|"]),
+        // A regular expression.
+        ("^Bash$", Some("run_command"), &[]),
+        (
+            "^(Bash|WebFetch)$",
+            Some("run_command|read_url_content"),
+            &[],
+        ),
+        ("(?:^Glob|Grep$)", Some("find_by_name|grep_search"), &[]),
+        ("^(Edit)$", Some("replace_file_content|edit_file"), &[]),
+        ("(Edit)", Some(edits), &[]),
+        (".*Edit$", Some(edits), &[]),
+        ("^Edit.*", Some("replace_file_content|edit_file"), &[]),
+        ("Web.*", Some("read_url_content|search_web"), &[]),
+        (
+            "^(Web.*|LS)$",
+            Some("read_url_content|search_web|list_dir"),
+            &[],
+        ),
+        ("^(view_file|Bash)$", Some("view_file|run_command"), &[]),
+        ("mcp__.*", Some("call_mcp_tool"), &[]),
+        ("^mcp__", Some("call_mcp_tool"), &[]),
+        ("Bash|mcp__.*", Some("run_command|call_mcp_tool"), &[]),
+        (
+            "Bash|mcp__github__(get|put).*",
+            Some("run_command"),
+            &["mcp__github__(get|put).*"],
+        ),
+        ("^mcp__$", None, &["^mcp__$"]),
+        ("Bash|(LS|.*)", Some("*"), &[]),
+        ("(?!Bash).*", None, &["(?!Bash).*"]),
+        (
+            r"LS|[|Bash|]|a\|Bash|(Bash",
+            None,
+            &[r"LS|[|Bash|]|a\|Bash|(Bash"],
+        ),
+        (
+            r"LS|[|Bash|]|a\|Bash",
+            Some("list_dir"),
+            &["[|Bash|]", r"a\|Bash"],
+        ),
+    ];
+    // Each timeout, and the one it becomes.
+    let timeouts = [
+        ("", "60"),
+        (", \"timeout\": null", "60"),
+        (", \"timeout\": 0", "60"),
+        (", \"timeout\": -1", "60"),
+        (", \"timeout\": \"5\"", "60"),
+        (", \"timeout\": 5", "5"),
+        (", \"timeout\": 600", "600"),
+        (", \"timeout\": 1.5", "2"),
+        (", \"timeout\": 1e2", "100"),
+        (", \"timeout\": 1e99", "2147483647"),
+    ];
+    let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\"));
+    let groups: Vec<String> = (cases.iter().enumerate())
+        .map(|(at, (matcher, ..))| {
+            let matcher = quoted(matcher);
+            format!(
+                "{{\"matcher\": {matcher}, \"hooks\": [{{\"type\": \"command\", \"command\": \
+                 \"echo {at}\", \"timeout\": 9}}]}}"
+            )
+        })
+        .collect();
+    let handlers: Vec<String> = (timeouts.iter())
+        .map(|(written, _)| format!("{{\"type\": \"command\", \"command\": \"true\"{written}}}"))
+        .collect();
+    let handlers = handlers.join(", ");
+    let hooks = dir.join("tools/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(
+        hooks.join("hooks.json"),
+        format!(
+            "{{\"hooks\": {{\"PreToolUse\": [{}], \"PostToolUse\": [{{\"hooks\": [{handlers}]}}], \
+             \"Stop\": [{{\"hooks\": [{handlers}]}}]}}}}",
+            groups.join(", ")
+        ),
+    )
+    .unwrap();
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // One warning for each part, though two matchers have it.
+    let mut parts: Vec<&str> = Vec::new();
+    for part in cases.iter().flat_map(|(_, _, parts)| *parts) {
+        if !parts.contains(part) {
+            parts.push(part);
+        }
+    }
+    let expected: String = (parts.iter())
+        .map(|part| {
+            format!(
+                "Agentfile:3: warning: `ap` knows no Antigravity tool for `{part}`, so it leaves \
+                 out the plugin `tools`'s `PreToolUse` hooks for it\n"
+            )
+        })
+        .collect();
+    assert_eq!(stderr(&output), expected);
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let written = extensions::json::parse(&file_text(&found, "hooks.json")).unwrap();
+    let text = |event: &str| {
+        let event = written.get("tools").and_then(|hook| hook.get(event));
+        extensions::json::text(event.unwrap(), extensions::json::Layout::Spaced)
+    };
+    let groups: Vec<String> = (cases.iter().enumerate())
+        .filter_map(|(at, (_, matcher, _))| {
+            let matcher = quoted((*matcher)?);
+            Some(format!(
+                "{{\"matcher\": {matcher}, \"hooks\": [{{\"type\": \"command\", \"command\": \
+                 \"echo {at}\", \"timeout\": 9}}]}}"
+            ))
+        })
+        .collect();
+    assert_eq!(text("PreToolUse"), format!("[{}]", groups.join(", ")));
+    let handlers: Vec<String> = (timeouts.iter())
+        .map(|(_, timeout)| {
+            format!("{{\"type\": \"command\", \"command\": \"true\", \"timeout\": {timeout}}}")
+        })
+        .collect();
+    let handlers = handlers.join(", ");
+    assert_eq!(
+        text("PostToolUse"),
+        format!("[{{\"hooks\": [{handlers}]}}]")
+    );
+    assert_eq!(text("Stop"), format!("[{handlers}]"));
 }
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's front matter holds its name, its description, and its tools, and nothing else, because Antigravity loads none with a Claude Code `model` or with `tools` as text.

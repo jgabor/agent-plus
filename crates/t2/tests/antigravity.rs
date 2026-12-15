@@ -2044,6 +2044,45 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     client.hang_up();
 }
 
+#[test]
+fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() {
+    let scratch = Scratch::new("antigravity-plugin-mcp-ready");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    set_tool(&upstream, None);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    // No server but the plugin's is slow, so nothing else holds the prompt.
+    // Antigravity lists a plugin's server with `_` for the plugin's `.`.
+    let plugin = scratch.root.join("agy-plugged/plugin");
+    fs::create_dir_all(plugin.join(".antigravity-plugin")).unwrap();
+    fs::write(
+        plugin.join(".antigravity-plugin/plugin.json"),
+        r#"{"name": "my.tools", "version": "1.0.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("mcp_config.json"),
+        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"], "env": {"HOLD": "5"}}}}"#,
+    )
+    .unwrap();
+    fs::write(plugin.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-plugged",
+        "MODE full\nPLUGIN ./plugin\n",
+    );
+    forget_requests(&upstream);
+    let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-plugged"));
+    let session = client.new_session("agy-plugged", &project);
+    prompt_end_turn(&mut client, &session, "Say done.");
+    let first = requests(&upstream).concat();
+    assert!(lists_server(&first, "my_tools_jot"), "{first}");
+    client.hang_up();
+}
+
 /// Concatenates the text of every `agent_message_chunk` update in `messages`.
 fn agent_text(messages: &[Value]) -> String {
     messages

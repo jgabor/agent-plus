@@ -124,7 +124,7 @@ fn the_settings_turn_self_updates_off() {
     }
 }
 
-// spec(MODE): With `full` on Claude Code, the adapter also sets the user-level key that skips the first-run warning (`skipDangerousModePermissionPrompt`).
+// spec(MODE under Claude Code): With `full` on Claude Code, the adapter also sets the user-level key that skips the first-run warning (`skipDangerousModePermissionPrompt`).
 #[test]
 fn full_mode_skips_its_first_run_warning() {
     assert_eq!(claude::SETTINGS, "/home/agent/.claude/settings.json");
@@ -152,7 +152,7 @@ fn the_state_marks_onboarding_done() {
     }
 }
 
-// spec(Run): The Claude Code adapter marks `/` as trusted (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an interactive run whose working directory isn't in a git repository doesn't ask whether to trust it.
+// spec(Run under Claude Code): The Claude Code adapter marks `/` as trusted (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an interactive run whose working directory isn't in a git repository doesn't ask whether to trust it.
 #[test]
 fn the_state_trusts_the_root_directory() {
     for mode in MODES {
@@ -1087,8 +1087,8 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
     lines
 }
 
-// spec(PERSIST): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
-// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+// spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+// spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     for (dir, harness) in [
@@ -1116,7 +1116,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
 }
 
 // spec(PERSIST across harnesses): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
-// spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
+// spec(PERSIST under Claude Code): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
 #[test]
@@ -1339,7 +1339,7 @@ fn no_adapter_output_limits_how_the_harness_signs_in() {
 }
 
 // spec(ENV): A name the harness reads only to reach a model through another provider, such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it reads for sign-in, because `AUTH key` and `AUTH token` hold a credential only for the harness's own provider.
-// spec(ENV): Claude Code's `ANTHROPIC_CUSTOM_HEADERS` is one, because an `Authorization` or `x-api-key` header in it signs Claude Code in.
+// spec(ENV under Claude Code): Claude Code's `ANTHROPIC_CUSTOM_HEADERS` is a name the harness reads for sign-in, because an `Authorization` or `x-api-key` header in it signs Claude Code in.
 // spec(SECRET): A name the harness reads only to reach a model through another provider can be a `SECRET`, as it can be an [`ENV`](#env) key, and Claude Code's `ANTHROPIC_CUSTOM_HEADERS` can't.
 #[test]
 fn another_providers_names_are_not_claude_codes_sign_in() {
@@ -1397,7 +1397,7 @@ fn a_keyed_runs_state_approves_its_placeholder_alone() {
     assert_eq!(codex, ap::adapter::RunFiles::default());
 }
 
-// spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
+// spec(Run under Claude Code): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
 #[test]
 fn a_runs_state_trusts_its_working_directory_and_every_directory_above_it() {
     let files = ap::adapter::run_files(
@@ -1423,7 +1423,7 @@ fn a_runs_state_trusts_its_working_directory_and_every_directory_above_it() {
 
 // Claude Code looks its trust records up by the path the kernel resolves, so
 // the state trusts the path the guest resolves the working directory to.
-// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+// spec(Run under Claude Code): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
 fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     let placeholder = b"0123456789abcdef0123456789abcdef";
@@ -1485,10 +1485,10 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
 // Claude Code keeps a record for each directory it ran in, which trusts it
 // only once you accept the trust dialog, and writes its state as
 // `JSON.stringify(state, null, 2)` does.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
-// spec(PERSIST): It changes nothing else the file holds.
-// spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
-// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
+// spec(PERSIST under Claude Code): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
+// spec(PERSIST under Claude Code): It changes nothing else the file holds.
+// spec(PERSIST under Claude Code): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
+// spec(PERSIST under Claude Code): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
 #[test]
 fn a_kept_state_gains_only_the_trust_it_lacks() {
     let path = claude::LOGIN_STATE.as_bytes();
@@ -1558,9 +1558,9 @@ fn a_kept_state_gains_only_the_trust_it_lacks() {
 
 // A key's placeholder is new on each run. Claude Code keeps each key you
 // approve after the ones before, and each key you refuse in `rejected`.
-// spec(PERSIST): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
-// spec(PERSIST): It changes nothing else the file holds.
-// spec(PERSIST): With `AUTH key`, it also leaves alone one whose `customApiKeyResponses`, if it has one, isn't an object, or whose `approved` there, if it has one, isn't an array.
+// spec(PERSIST under Claude Code): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
+// spec(PERSIST under Claude Code): It changes nothing else the file holds.
+// spec(PERSIST under Claude Code): With `AUTH key`, it also leaves alone one whose `customApiKeyResponses`, if it has one, isn't an object, or whose `approved` there, if it has one, isn't an array.
 #[test]
 fn a_kept_state_gains_the_runs_approval_beside_its_own() {
     let placeholder = b"0123456789abcdef0123456789abcdef";
@@ -1927,7 +1927,7 @@ fn plugin_layer(
 }
 
 // spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
-// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
+// spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
 // spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {

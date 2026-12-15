@@ -483,6 +483,9 @@ directory) and writes an image into the local store.
 
 `ap run <agent> [-p <prompt>]` starts an agent in a new Linux microVM.
 
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
+
 - **Name or path.** An argument that starts with `./`, `../`, `/`, or `~/`
   is a path to a directory with an Agentfile; `ap` rebuilds it if anything
   changed, then runs it. With a path, `ap run` takes `-t <name>`, like
@@ -547,19 +550,7 @@ directory) and writes an image into the local store.
   warns that the flag is on. In a session, where `codex app-server` takes no
   such flag, the session's driver turns on the same setting
   (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook
-  without asking you to review it there too. The Claude Code adapter marks
-  `/` as trusted
-  (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an
-  interactive run whose working directory isn't in a git repository doesn't
-  ask whether to trust it. Each run also marks its working directory and
-  every directory above it as trusted, so an interactive run whose working
-  directory is in a git repository doesn't ask whether to trust it. The
-  adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose
-  working directory goes through a symlink doesn't ask whether to trust it.
-  Each run also marks the directory its working directory resolves to, and
-  every directory above it, as trusted, so Claude Code loads the MCP servers
-  and hooks that a project's agent definitions in `.claude/agents` declare
-  even when the working directory goes through a symlink. OpenCode asks to
+  without asking you to review it there too. OpenCode asks to
   trust no directory, so the OpenCode adapter marks none. OpenCode loads a
   project's configuration, agents, commands, and skills from its working
   directory and every directory above it. Under Antigravity, a project's
@@ -1366,11 +1357,10 @@ ACP agent.
 
 In a session (see [Sessions](#sessions)), the adapter drives its harness
 through the harness's own structured mode, and translates what the harness
-writes into ACP's messages, unless the harness speaks ACP itself. For Claude
-Code, that is `claude -p` with `stream-json` for its input and its output.
-For Codex, it is `codex app-server`. For Antigravity, it is `agy acp`, which
-speaks ACP itself. For OpenCode, it is `opencode acp`, which speaks ACP
-itself, and starts a private OpenCode server for the session.
+writes into ACP's messages, unless the harness speaks ACP itself. For Codex,
+it is `codex app-server`. For Antigravity, it is `agy acp`, which speaks ACP
+itself. For OpenCode, it is `opencode acp`, which speaks ACP itself, and
+starts a private OpenCode server for the session.
 
 Each harness reports the agent's text, a tool call's start, and its result.
 
@@ -1382,15 +1372,11 @@ Each harness reports the agent's text, a tool call's start, and its result.
   one.
 - A file that a shell command changes, such as with `sed -i`, is in no
   `diff`.
-- Claude Code reports a subagent's tool calls, and not its text or its
-  reasoning.
 - Codex reports a call that starts a subagent as a tool call, and none of
   the subagent's own text, reasoning, or tool calls. A question that the
   subagent asks still goes to the client.
 - While a Codex command runs, its tool call shows at most the last 4 KiB of
   what the command has written so far, cut where a character starts.
-- A prompt that Claude Code gets during a turn waits for that turn to end,
-  so each `session/prompt` answers for its own turn.
 - A prompt that Codex gets during a turn waits for that turn to end too,
   because Codex would add it to that turn.
 - When the harness ends a turn with an error and goes on running,
@@ -1907,10 +1893,8 @@ too, which names the compositor's accessibility bus, and
 `ACCESSIBILITY_ENABLED` set to `1`. Chromium that `launch` starts puts its
 pages' elements in its tree.
 
-**Planned.** After v0.1.0, the Claude Code adapter will connect Claude in
-Chrome to the guest's Chromium. The extension is Anthropic's, so it is
-downloaded on your machine like the harness. It works only with a
-subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 ### SYSTEM
 
@@ -2095,12 +2079,6 @@ default is `auto`.
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-- A project's Claude Code settings can still turn a mode off:
-  `disableAutoMode` makes `auto` start in manual mode, and
-  `permissions.disableBypassPermissionsMode` makes Claude Code reject
-  `full`. With `full` on Claude Code, the adapter also sets the user-level
-  key that skips the first-run warning
-  (`skipDangerousModePermissionPrompt`).
 - The harness's workspace is the working directory plus every `SHARE` and
   `REPO`. Except under OpenCode, the adapter adds those on the harness's
   command line, with `--add-dir` or a configuration override. For a single
@@ -2134,11 +2112,7 @@ default is `auto`.
   and turns guardian v2's classifier on with its own threshold and
   instructions.
   <!-- waived: intro -->
-- `auto` depends on the harness. <!-- waived: vendor -->With Claude Code, it
-  needs a recent model, an administrator can turn it off, and its classifier
-  calls count toward token use on the API and Enterprise plans. When `auto`
-  isn't available, Claude Code starts in its manual mode instead, so the run
-  behaves like `ask`.
+- `auto` depends on the harness.
 - Every Codex mode except `full` relies on Codex's own sandbox, so the
   guest kernel has to support that sandbox.
 - In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`,
@@ -2187,12 +2161,10 @@ says, and what the harness would ask you in its own interface, it asks the
 client (see [Questions](#questions)), unless `ap` answers it itself.
 
 `MODE` governs the harness's own tools. Hooks, MCP servers, and other code
-that runs outside those tools aren't bound by it. With Claude Code, the tools
-that a command or skill allows (`allowed-tools`) also run without asking
-while it is active. So whatever the mode, the agent can still change what
-its `rw` shares and persisted state hold, use a secret's bound hosts, and
-reach what `NETWORK` allows. Narrow those with `SHARE` modes, `PERMISSIONS`,
-and `NETWORK` rules.
+that runs outside those tools aren't bound by it. So whatever the mode, the
+agent can still change what its `rw` shares and persisted state hold, use a
+secret's bound hosts, and reach what `NETWORK` allows. Narrow those with
+`SHARE` modes, `PERMISSIONS`, and `NETWORK` rules.
 
 ### ADD
 
@@ -2360,7 +2332,7 @@ skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. Except for OpenCode, that model
 is then rendered for the harness version in the lockfile, as a plugin in the
-harness's own format. Claude Code gets `.claude-plugin/plugin.json`. Codex
+harness's own format. Codex
 gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin
 has a hook on an event Codex fires. A plugin with such a hook gets
 `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks
@@ -2394,8 +2366,7 @@ OpenCode, each component is written where OpenCode reads that kind of file.
   combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 - Except under `AGENT opencode`, a plugin's skill may share its name with
   one from another plugin or from `SKILL`, because the harness shows it as
-  `<plugin>:<name>`. Under `AGENT claude`, so may a plugin's command or
-  subagent, because Claude Code shows each the same way.
+  `<plugin>:<name>`.
 - Under `AGENT opencode`, a plugin's skill can't share its name with another
   skill, because OpenCode shows a skill by its name alone. A command shows
   as `/<plugin>/<name>`, and a subagent as `<plugin>/<name>`, so each may
@@ -2403,20 +2374,17 @@ OpenCode, each component is written where OpenCode reads that kind of file.
 - Under `AGENT opencode`, a `SKILL` with the name of a plugin that has
   skills is an error, because its folder would hide that plugin's skills
   from OpenCode.
-- Under `AGENT claude`, a plugin's MCP server may share its name with one
-  from another plugin or from `MCP`, because Claude Code shows it as
-  `plugin:<plugin>:<name>`. Under `AGENT codex`, that is an error, because
-  Codex shows it by its name alone. Under `AGENT opencode`, it is an error
-  too, for the same reason.
+- Under `AGENT codex`, a plugin's MCP server sharing its name with one from
+  another plugin or from `MCP` is an error, because Codex shows it by its
+  name alone. Under `AGENT opencode`, it is an error too, for the same
+  reason.
 - Under `AGENT antigravity`, a plugin's MCP server may share its name with
   one from another plugin or from `MCP`, because Antigravity shows it as
   `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
 - Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in
   every tier, and the error names the server, its plugin, and its line,
-  because `ap`'s own server has that name. Under `AGENT claude`, a plugin's
-  MCP server named `ap` is installed, because Claude Code shows it as
-  `plugin:<plugin>:ap`. Under `AGENT opencode`, it fails the build as under
-  `AGENT codex`.
+  because `ap`'s own server has that name. Under `AGENT opencode`, it fails
+  the build as under `AGENT codex`.
 - A skill and a command with one name have the same name, because Claude
   Code runs both as `/<plugin>:<name>`. A subagent and an MCP server each
   have names of their own, so a skill and a subagent may share one. An MCP
@@ -2436,8 +2404,6 @@ OpenCode, each component is written where OpenCode reads that kind of file.
   is a file of the skill, and stays.
 - A plugin rendered for Codex whose name a root `plugin.json` can't have is
   an error that names it.
-- A plugin rendered for Claude Code whose name `.claude-plugin/plugin.json`
-  can't have, such as one with a space, is an error that names it.
 - A plugin rendered for Antigravity, or read from Antigravity's manifest,
   whose name can't be the name of a folder, such as `..`, is an error that
   names it, because Antigravity keeps each plugin in a folder named after
@@ -2536,6 +2502,9 @@ SKILL anthropics/skills pdf docx
 SKILL ./skills/my-skill
 ```
 
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
+
 - When `<source>` is a directory with a `SKILL.md`, `ap` installs that
   skill.
 - Otherwise, `ap` installs every skill found under `<source>`, and `<name>`
@@ -2561,8 +2530,6 @@ SKILL ./skills/my-skill
 - Under `AGENT antigravity`, that is `~/.gemini/config/skills`. Antigravity
   loads no nested `SKILL.md` inside a skill and skips no skill named
   `synced`.
-- Under `AGENT claude`, a skill named `synced` produces a build warning
-  that names it, because Claude Code skips it, and is still installed.
 - Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
   folders below the skills directory and in no hidden folder, is checked as
   a skill of its own, because Codex lists it as one: an invalid one fails
@@ -2674,9 +2641,7 @@ Rules:
   written as it is, so `.` in `args` names the harness's working directory.
 - A stdio server's relative `cwd`, or one that starts with
   `${PLUGIN_ROOT}`, names a directory in the source's directory, and the
-  server starts there on every harness. Claude Code ignores a `cwd` in its
-  configuration, so the adapter starts such a server through `/bin/sh`,
-  which changes to the directory first.
+  server starts there on every harness.
 - Each `MCP` line with a local source has a plugin data directory, as
   Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where
   `<id>` is the first 16 hex digits of the SHA-256 of the source as
@@ -2764,6 +2729,9 @@ ENV AWS_REGION $AWS_REGION
 ENV EDITOR ${EDITOR:-vi}
 ```
 
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
+
 - The value is either literal or uses [variables](#variables) read from
   the host at run time. A host value is never baked into the image. Reading
   a host variable is a [grant](#grants).
@@ -2792,9 +2760,7 @@ ENV EDITOR ${EDITOR:-vi}
   such as Claude Code's `ANTHROPIC_FOUNDRY_API_KEY`,
   `AWS_BEARER_TOKEN_BEDROCK`, or `CLAUDE_CODE_USE_VERTEX`, isn't one it
   reads for sign-in, because `AUTH key` and `AUTH token` hold a credential
-  only for the harness's own provider. Claude Code's
-  `ANTHROPIC_CUSTOM_HEADERS` is one, because an `Authorization` or
-  `x-api-key` header in it signs Claude Code in.
+  only for the harness's own provider.
 - Under OpenCode, the name it reads for sign-in is the variable of the
   provider that `MODEL` names, from the table under [AUTH](#auth). The key
   of any other provider is a name it reads only to reach a model through
@@ -2991,10 +2957,7 @@ parses, or sends the credentials that flow creates. The one exception is
 the sign-in callback, which it relays without parsing (see [Run](#run)). The
 harness's own credential file stays in the agent's persisted state (see
 [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
-With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`,
-the record that you finished first-launch setup, is kept too. It can list
-MCP servers, so code that ran once can add one that starts on later runs
-(see [MCP](#mcp)). `ap init` writes `AUTH login` into new Agentfiles.
+`ap init` writes `AUTH login` into new Agentfiles.
 Under OpenCode, the sign-in lives in OpenCode's database,
 `~/.local/share/opencode/opencode.db`, which holds the conversation history
 too, so `AUTH login` keeps that history (see [PERSIST](#persist)). You
@@ -3010,9 +2973,7 @@ without keeping `settings.json` unless `PERSIST home` is set (see
 variable of `MODEL`'s provider on your host, from the table below. The agent
 sees only a placeholder, and the adapter signs the harness in with it. The
 proxy swaps in the real value on the hosts the adapter lists for that key,
-with the same checks as for a hidden secret. With Claude Code, the run's
-`~/.claude.json` approves the placeholder, so an interactive run doesn't ask
-whether to use the key.
+with the same checks as for a hidden secret.
 
 Under OpenCode, each provider that `AUTH key` knows has a row in this
 table. The key is bound to the provider's host, and its sign-in hosts are
@@ -3037,17 +2998,12 @@ the other hosts that OpenCode's own sign-in to that provider needs.
   `AUTH key`, the proxy refuses such a model's requests, because they carry
   the placeholder in no header on that list (see [NETWORK](#network)).
 
-**`AUTH token`** uses a subscription token you created, such as one from
-`claude setup-token`. On your host, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN`
-like any secret and passes it through untouched, so the agent can read it.
-With any harness but Claude Code, it is a build error.
-
 - `AUTH key` and `AUTH token` are [grants](#grants).
 - A headless run can't complete a login flow, so one that isn't signed in,
   including a called run, ends with the harness's error and status, except
   under OpenCode with no `MODEL` (see [MODEL](#model)). Sign an agent with a
   `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->In CI, use
-  `AUTH key`. With Claude Code, `AUTH token` works too.
+  `AUTH key`.
 - The adapter never turns off a sign-in method the harness offers.
 - With `AUTH login` or `AUTH token`, any code in the agent, including plugin
   code, can read the credential and send it anywhere the agent can reach.
@@ -3055,9 +3011,6 @@ With any harness but Claude Code, it is a build error.
   other sites those servers also serve (see the limits under
   [NETWORK](#network)), and anywhere an agent it may call can reach (see
   [POLICY](#policy)). Under `NETWORK +`, it is anywhere.
-  <!-- waived: vendor -->
-- Whether `AUTH login` and `AUTH token` fit Anthropic's terms is an open
-  question.
   <!-- waived: vendor -->
 - Google's [terms for Antigravity](https://antigravity.google/terms), read
   on 2026-12-12, permit running the unmodified harness through its supported
@@ -3410,10 +3363,6 @@ PERSIST sessions
   build error, and the error says to add `AUTH login`. One database holds
   OpenCode's sign-in and its history, so only `AUTH login` keeps a sign-in,
   as below.
-- With `AUTH login`, Claude Code writes its sign-in, first-launch, and
-  conversation history files in the directory that the adapter names in
-  `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
-  `PERSIST home` then keeps the rest of that directory too.
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
   and Claude Code's file snapshots for rewinding.
@@ -3427,20 +3376,7 @@ PERSIST sessions
   under its digest instead (see [Grants](#grants)). It survives rebuilds.
   `ap reset <agent>` deletes it.
 - Only `AUTH login` persists a sign-in. Without it, `PERSIST home` leaves
-  out the harness's login files. Claude Code's `.claude.json` isn't a
-  credential file, and the adapter prepares it only when it is absent.
-  When the agent keeps a `.claude.json` already, a run marks its working
-  directory, the directory it resolves to, and every directory above each,
-  as trusted there, as [Run](#run) says. With `AUTH key`, it also approves
-  the run's placeholder there, beside the keys the file approves already, as
-  [AUTH](#auth) says. It changes nothing else the file holds. It writes the
-  file in the layout Claude Code writes, and can escape a character in a
-  string another way, such as a newline as `\u000a`. It leaves alone a kept
-  `.claude.json` that isn't a regular file holding a JSON object that `ap`
-  can read, or whose `projects`, if it has one, or a record there, isn't an
-  object. With `AUTH key`, it also leaves alone one whose
-  `customApiKeyResponses`, if it has one, isn't an object, or whose
-  `approved` there, if it has one, isn't an array.
+  out the harness's login files.
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.
@@ -3957,10 +3893,6 @@ POLICY +tester
 | `~/git/<repo>` | Repositories from `REPO` |
 | `~/<path>` | `ADD` and `SHARE` content, by the mirror rule |
 | `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `/etc/opencode`, `~/.agents/skills` | Harness configuration generated by the adapter |
-| `~/.claude.json` | Claude Code's first-launch state, generated by the adapter |
-
-`~/.claude.json` is reserved, like the harness configuration directories
-(see [Paths](#paths)).
 
 The agent runs as `agent`, a non-root user.
 
@@ -3973,18 +3905,16 @@ variables are set for the harness:
 | `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
 | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
-| `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
-| `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH](#auth)) |
-| `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
 | `CODEX_HOME` | Every run of `codex` |
 | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST](#persist)) |
-| `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
-| `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
 | `CODEX_API_KEY` | A run of `codex` with `AUTH key` |
 | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
 | The variable of `MODEL`'s provider (see [AUTH](#auth)) | A run of `opencode` with `AUTH key` |
+
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
 
 ### Agents calling agents
 
@@ -4234,6 +4164,139 @@ Each harness's own limits on an MCP tool call, and what the adapter sets for
 | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
 | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
 | `opencode` | 12 hours | 24 hours, the time limit of a run, as the server's `timeout.execution` |
+
+### Claude Code
+
+#### Run under Claude Code
+
+The Claude Code adapter marks `/` as trusted
+(`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an
+interactive run whose working directory isn't in a git repository doesn't ask
+whether to trust it. Each run also marks its working directory and every
+directory above it as trusted, so an interactive run whose working directory
+is in a git repository doesn't ask whether to trust it. The adapter also sets
+`CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes
+through a symlink doesn't ask whether to trust it. Each run also marks the
+directory its working directory resolves to, and every directory above it, as
+trusted, so Claude Code loads the MCP servers and hooks that a project's
+agent definitions in `.claude/agents` declare even when the working directory
+goes through a symlink.
+
+#### ap acp under Claude Code
+
+- For Claude Code, `ap acp` runs `claude -p` with `stream-json` for its input
+  and its output.
+- Claude Code reports a subagent's tool calls, and not its text or its
+  reasoning.
+- A prompt that Claude Code gets during a turn waits for that turn to end, so
+  each `session/prompt` answers for its own turn.
+
+#### OS under Claude Code
+
+**Planned.** After v0.1.0, the Claude Code adapter will connect Claude in
+Chrome to the guest's Chromium. The extension is Anthropic's, so it is
+downloaded on your machine like the harness. It works only with a
+subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
+
+#### MODE under Claude Code
+
+- A project's Claude Code settings can still turn a mode off:
+  `disableAutoMode` makes `auto` start in manual mode, and
+  `permissions.disableBypassPermissionsMode` makes Claude Code reject `full`.
+  With `full` on Claude Code, the adapter also sets the user-level key that
+  skips the first-run warning (`skipDangerousModePermissionPrompt`).
+  <!-- waived: vendor -->
+- With Claude Code, `MODE auto` needs a recent model, an administrator can
+  turn it off, and its classifier calls count toward token use on the API and
+  Enterprise plans. When `auto` isn't available, Claude Code starts in its
+  manual mode instead, so the run behaves like `ask`.
+- With Claude Code, the tools that a command or skill allows
+  (`allowed-tools`) run without asking while it is active.
+
+#### PLUGIN under Claude Code
+
+- A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
+- Under `AGENT claude`, a plugin's command or subagent may share its name
+  with one from another plugin, because Claude Code shows each as
+  `<plugin>:<name>`.
+- Under `AGENT claude`, a plugin's MCP server may share its name with one
+  from another plugin or from `MCP`, because Claude Code shows it as
+  `plugin:<plugin>:<name>`.
+- Under `AGENT claude`, a plugin's MCP server named `ap` is installed,
+  because Claude Code shows it as `plugin:<plugin>:ap`.
+- A plugin rendered for Claude Code whose name `.claude-plugin/plugin.json`
+  can't have, such as one with a space, is an error that names it.
+
+#### SKILL under Claude Code
+
+- Under `AGENT claude`, a skill named `synced` produces a build warning that
+  names it, because Claude Code skips it, and is still installed.
+
+#### MCP under Claude Code
+
+- Claude Code ignores a `cwd` in its configuration, so the adapter starts a
+  stdio server with a `cwd` through `/bin/sh`, which changes to the directory
+  first.
+
+#### ENV under Claude Code
+
+- Claude Code's `ANTHROPIC_CUSTOM_HEADERS` is a name the harness reads for
+  sign-in, because an `Authorization` or `x-api-key` header in it signs
+  Claude Code in.
+
+#### AUTH under Claude Code
+
+- With `AUTH login` under Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`,
+  so `.claude.json`, the record that you finished first-launch setup, is kept
+  too. It can list MCP servers, so code that ran once can add one that starts
+  on later runs (see [MCP](#mcp)).
+- With `AUTH key` under Claude Code, the run's `~/.claude.json` approves the
+  placeholder, so an interactive run doesn't ask whether to use the key.
+- **`AUTH token`** uses a subscription token you created, such as one from
+  `claude setup-token`. On your host, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN`
+  like any secret and passes it through untouched, so the agent can read it.
+  With any harness but Claude Code, it is a build error.
+- With Claude Code, `AUTH token` works for a headless run too.
+  <!-- waived: vendor -->
+- Whether `AUTH login` and `AUTH token` fit Anthropic's terms is an open
+  question.
+
+#### PERSIST under Claude Code
+
+- With `AUTH login`, Claude Code writes its sign-in, first-launch, and
+  conversation history files in the directory that the adapter names in
+  `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+  `PERSIST home` then keeps the rest of that directory too.
+- Claude Code's `.claude.json` isn't a credential file, and the adapter
+  prepares it only when it is absent. When the agent keeps a `.claude.json`
+  already, a run marks its working directory, the directory it resolves to,
+  and every directory above each, as trusted there, as [Run](#run) says. With
+  `AUTH key`, it also approves the run's placeholder there, beside the keys
+  the file approves already, as [AUTH](#auth) says. It changes nothing else
+  the file holds. It writes the file in the layout Claude Code writes, and
+  can escape a character in a string another way, such as a newline as
+  `\u000a`. It leaves alone a kept `.claude.json` that isn't a regular file
+  holding a JSON object that `ap` can read, or whose `projects`, if it has
+  one, or a record there, isn't an object. With `AUTH key`, it also leaves
+  alone one whose `customApiKeyResponses`, if it has one, isn't an object, or
+  whose `approved` there, if it has one, isn't an array.
+
+#### Guest environment under Claude Code
+
+| Path | Content |
+|---|---|
+| `~/.claude.json` | Claude Code's first-launch state, generated by the adapter |
+
+`~/.claude.json` is reserved, like the harness configuration directories
+(see [Paths](#paths)).
+
+| Variable | Set in |
+|---|---|
+| `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
+| `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH](#auth)) |
+| `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
+| `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
 
 ## Example
 

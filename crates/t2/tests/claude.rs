@@ -88,7 +88,7 @@ fn visible(screen: &str) -> String {
     text
 }
 
-// spec(Run): The Claude Code adapter marks `/` as trusted (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an interactive run whose working directory isn't in a git repository doesn't ask whether to trust it.
+// spec(Run under Claude Code): The Claude Code adapter marks `/` as trusted (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an interactive run whose working directory isn't in a git repository doesn't ask whether to trust it.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_reaches_its_prompt_with_no_dialog() {
@@ -107,7 +107,7 @@ fn an_interactive_claude_code_run_reaches_its_prompt_with_no_dialog() {
 
 // Claude Code 2.1.323 counts no trust record above a repository's root, so
 // the record for `/` doesn't cover this one.
-// spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
+// spec(Run under Claude Code): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
@@ -132,7 +132,7 @@ fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
 
 // Claude Code 2.1.323 looks up its trust records by the path the kernel
 // resolves, so the variable covers a link before the guest resolves it.
-// spec(Run): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
+// spec(Run under Claude Code): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_its_prompt() {
@@ -147,7 +147,7 @@ fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_i
 // The link is in the share, so only the guest can resolve it. HARNESS.md's
 // harness probe: Claude Code connects its servers and starts its session,
 // which runs the `SessionStart` hook, before it needs a sign-in.
-// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+// spec(Run under Claude Code): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_loads_a_project_agents_mcp_server_and_hook_through_a_symlink() {
@@ -248,7 +248,7 @@ const FAKE_KEY: &str = "sk-ant-api03-not-a-real-key-5c0e";
 // Claude Code asks whether to use a key from its environment that its state
 // doesn't approve. The key isn't a real one, and nothing sends it anywhere
 // it could be used.
-// spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
+// spec(AUTH under Claude Code): With `AUTH key` under Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_run_with_auth_key_doesnt_ask_whether_to_use_it() {

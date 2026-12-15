@@ -348,7 +348,7 @@ fn harness_configuration_directories_are_reserved() {
     }
 }
 
-// spec(Guest environment): `~/.claude.json` is reserved, like the harness configuration directories (see [Paths](#paths)).
+// spec(Guest environment under Claude Code): `~/.claude.json` is reserved, like the harness configuration directories (see [Paths](#paths)).
 #[test]
 fn the_claude_code_state_file_is_reserved() {
     for line in [

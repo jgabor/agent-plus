@@ -4549,13 +4549,14 @@ The only channel for `antigravity` is `latest`.
   a list of whole names. Any other is a regular expression, which also matches a
   part of one of Claude Code's names, so `Edit|mcp__.*` covers `NotebookEdit`
   too. In one, each part between two `|` is a name or a group of such parts,
-  with a `^`, `$`, or `.*` at its ends, and groups go up to 8 deep. `mcp__.*`
-  becomes `call_mcp_tool`, which is Antigravity's one name for the tools of
-  every MCP server. A matcher with a part that matches every name, such as
-  `Bash|.*`, becomes `*`. Each other part that `ap` knows no tool for, such as
-  `Skill`, `mcp__github__.*`, or `Web(Fetch|Search)`, is left out with a build
-  warning that names it, and a group whose matcher has no other part is left out
-  too.
+  with a `^`, `$`, or `.*` at its ends, and groups go up to 8 deep. A part that
+  matches every MCP tool, such as `mcp__.*`, becomes `call_mcp_tool`, which is
+  Antigravity's one name for the tools of every MCP server. One that matches
+  only some of them, such as `.*Search.*`, covers none of them. A matcher with a
+  part that is nothing but `.*`, such as `Bash|.*`, becomes `*`. Each other part
+  that `ap` knows no tool for, such as `Skill`, `mcp__github__.*`, or
+  `Web(Fetch|Search)`, is left out with a build warning that names it, and a
+  group whose matcher has no other part is left out too.
 - In a plugin rendered for Antigravity, a `SessionStart` group whose
   matcher isn't empty, `*`, or one that names `startup` among its
   `|`-separated names is left out with a build warning that names it,

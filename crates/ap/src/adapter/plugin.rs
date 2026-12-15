@@ -713,7 +713,11 @@ fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
             }
             return (Some("*".to_string()), Vec::new());
         }
-        let every_mcp_tool = !part.end && "mcp__".starts_with(part.name);
+        let every_mcp_tool = !part.end
+            && match part.start {
+                true => "mcp__".starts_with(part.name),
+                false => "mcp__".contains(part.name),
+            };
         let found: Vec<&str> = (ANTIGRAVITY_MATCHES.iter())
             .filter(|(tool, _)| part.covers(tool))
             .flat_map(|(_, tools)| tools.iter().copied())

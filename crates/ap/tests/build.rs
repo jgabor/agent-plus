@@ -8311,12 +8311,12 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         stderr(&output),
-        "Agentfile:3: warning: Antigravity gives each subagent every MCP server's tools, so the \
-         plugin `tools`'s subagent `denied` keeps `mcp__notes__drop`, which its \
-         `disallowedTools` names\n\
-         Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
+        "Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
          and the plugin `tools` has one named `deepagent`, so `ap` leaves out its subagent \
          `deepagent`\n\
+         Agentfile:3: warning: Antigravity gives each subagent every MCP server's tools, so the \
+         plugin `tools`'s subagent `denied` keeps `mcp__notes__drop`, which its \
+         `disallowedTools` names\n\
          Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
          and the plugin `tools` has one named `teamwork`, so `ap` leaves out its subagent \
          `teamwork`\n\

@@ -4538,10 +4538,11 @@ The only channel for `antigravity` is `latest`.
   holds the prompt until Antigravity lists each server's tools in
   `~/.gemini/antigravity-cli/mcp`. A server that doesn't start holds the first
   prompt until those 15 seconds have passed.
-- In an Antigravity session, `ap` holds the first prompt for the MCP servers
-  that plugins bring too, so the prompt sees each one that starts within those
-  15 seconds. A plugin that `agy plugin disable` turned off in a persisted home
-  doesn't hold the prompt, because Antigravity starts none of its servers.
+- In an Antigravity session, `ap` holds the first prompt too for each server in
+  the `mcp_config.json` of a plugin in `~/.gemini/config/plugins`, so the
+  prompt sees each one that starts within those 15 seconds. A plugin that is
+  turned off, as `agy plugin disable` does, doesn't hold the prompt, because
+  Antigravity starts none of its servers.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a
   server with either transport gets the build warning that [MCP](#mcp) gives
   for a transport the harness doesn't have, and isn't registered.

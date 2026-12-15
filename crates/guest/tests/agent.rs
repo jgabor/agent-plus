@@ -571,8 +571,8 @@ fn the_wait_for_servers_ends_once_each_has_its_directory() {
     assert!(waited < within, "{waited:?}");
 }
 
-// spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt for the MCP servers that plugins bring too, so the prompt sees each one that starts within those 15 seconds.
-// spec(MCP under Antigravity): A plugin that `agy plugin disable` turned off in a persisted home doesn't hold the prompt, because Antigravity starts none of its servers.
+// spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt too for each server in the `mcp_config.json` of a plugin in `~/.gemini/config/plugins`, so the prompt sees each one that starts within those 15 seconds.
+// spec(MCP under Antigravity): A plugin that is turned off, as `agy plugin disable` does, doesn't hold the prompt, because Antigravity starts none of its servers.
 #[test]
 fn the_wait_for_servers_counts_those_of_each_plugin_that_is_on() {
     let dir = fresh_root("servers-plugins");

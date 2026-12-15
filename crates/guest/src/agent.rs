@@ -1723,14 +1723,15 @@ fn configured_servers(config: &Path) -> Vec<String> {
         }
         contents
     };
-    let mut names = session::server_names(&read(config.join(session::SERVERS_FILE)), None);
-    let off = session::plugins_off(&read(config.join(session::PLUGINS_FILE)));
-    let plugins = fs::read_dir(config.join(session::PLUGINS));
+    let file = extensions::mcp::Format::Antigravity.file();
+    let mut names = session::server_names(&read(config.join(file)), None);
+    let off = session::plugins_off(&read(config.join("config.json")));
+    let plugins = fs::read_dir(config.join("plugins"));
     for plugin in plugins.into_iter().flatten().flatten() {
         if let Ok(name) = plugin.file_name().into_string()
             && !off.contains(&name)
         {
-            let servers = read(plugin.path().join(session::SERVERS_FILE));
+            let servers = read(plugin.path().join(file));
             names.extend(session::server_names(&servers, Some(&name)));
         }
     }

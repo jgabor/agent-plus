@@ -2044,7 +2044,7 @@ fn antigravity_session_first_prompt_waits_for_mcp_servers_to_start() {
     client.hang_up();
 }
 
-// spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt for the MCP servers that plugins bring too, so the prompt sees each one that starts within those 15 seconds.
+// spec(MCP under Antigravity): In an Antigravity session, `ap` holds the first prompt too for each server in the `mcp_config.json` of a plugin in `~/.gemini/config/plugins`, so the prompt sees each one that starts within those 15 seconds.
 #[test]
 fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() {
     let scratch = Scratch::new("antigravity-plugin-mcp-ready");
@@ -2055,7 +2055,8 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
     fs::create_dir(&project).unwrap();
 
     // No server but the plugin's is slow, so nothing else holds the prompt.
-    // Antigravity lists a plugin's server with `_` for the plugin's `.`.
+    // As with the user's servers, in the check above, the order can't be
+    // forced.
     let plugin = scratch.root.join("agy-plugged/plugin");
     fs::create_dir_all(plugin.join(".antigravity-plugin")).unwrap();
     fs::write(
@@ -2081,6 +2082,11 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
     prompt_end_turn(&mut client, &session, "Say done.");
     let first = requests(&upstream).concat();
     assert!(lists_server(&first, "my_tools_jot"), "{first}");
+    // The directory that ended the wait has the plugin's name with a `_` for
+    // its `.`. Under another name, the prompt would wait the whole limit.
+    let started = format!("{}/my_tools_jot", ap::adapter::antigravity::MCP_STARTED);
+    let listed = scratch.ap(&["exec", &session, "test", "-d", &started]);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
     client.hang_up();
 }
 

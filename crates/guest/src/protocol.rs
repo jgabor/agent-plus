@@ -270,8 +270,9 @@ pub struct Servers {
     /// of the user and of each plugin, as [`crate::session::server_names`]
     /// and [`crate::session::plugins_off`] read it.
     pub config: String,
-    /// The directory where the harness makes a directory with a server's
-    /// name once it has started that server.
+    /// The directory where the harness makes the directory that
+    /// [`crate::session::server_names`] gives for a server, once it has
+    /// started that server.
     pub started: String,
 }
 

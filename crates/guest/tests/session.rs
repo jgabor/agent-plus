@@ -588,11 +588,11 @@ fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
 }
 
 #[test]
-fn server_names_are_the_keys_of_mcp_servers_that_name_a_file() {
-    let config = br#"{"mcpServers": {"notes": {}, "a.b:c-d_e": {}, "": {}, ".": {}, "..": {}, "x/y": {}, "ap": {"serverUrl": "u"}}}"#;
+fn server_names_are_the_keys_of_mcp_servers_that_name_a_directory() {
+    let config = br#"{"mcpServers": {"notes": {}, "a.b:c-d_e": {}, "": {}, ".": {}, "..": {}, "x/y": {}, "/x": {}, "x/../y": {}, "ap": {"serverUrl": "u"}}}"#;
     assert_eq!(
         session::server_names(config, None),
-        ["notes", "a.b:c-d_e", "ap"]
+        ["notes", "a.b:c-d_e", "x/y", "ap"]
     );
     for config in [
         &b"not json"[..],
@@ -606,20 +606,21 @@ fn server_names_are_the_keys_of_mcp_servers_that_name_a_file() {
 
 #[test]
 fn a_plugin_s_server_names_start_with_the_plugin_s_as_antigravity_writes_it() {
-    let config = br#"{"mcpServers": {"S.t \u00e9": {}, "x/y": {}, "..": {}}}"#;
-    // Each directory is one that Antigravity 1.5.30 made for the plugin.
-    for (plugin, shown) in [
-        ("UP-lo_w9", "UP-lo_w9"),
-        ("to ols", "to_ols"),
-        ("a..b", "a__b"),
-        ("@x:y", "_x_y"),
-        ("\u{e9}-\u{fc}", "_-_"),
-        ("\u{65e5}\u{672c}", "__"),
-        ("\u{1f600}e", "_e"),
+    // Each is a directory that Antigravity 1.5.30 made for that plugin's
+    // server.
+    for (plugin, server, made) in [
+        ("UP-lo_w9", "S.t \u{e9}@+", "UP-lo_w9_S.t \u{e9}@+"),
+        ("a..b", "s", "a__b_s"),
+        ("@x:y", "s", "_x_y_s"),
+        ("\u{e9}-\u{fc}", "s", "_-__s"),
+        ("\u{65e5}\u{672c}", "s", "___s"),
+        ("\u{1f600}e", "s", "_e_s"),
+        ("on", "io.github.acme/notes", "on_io.github.acme/notes"),
     ] {
+        let config = format!(r#"{{"mcpServers": {{"{server}": {{}}}}}}"#);
         assert_eq!(
-            session::server_names(config, Some(plugin)),
-            [format!("{shown}_S.t \u{e9}"), format!("{shown}_..")]
+            session::server_names(config.as_bytes(), Some(plugin)),
+            [made]
         );
     }
 }

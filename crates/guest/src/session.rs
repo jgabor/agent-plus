@@ -57,18 +57,10 @@ use std::time::Duration;
 /// server that never starts.
 pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 
-/// The file that names servers in its `mcpServers` object: the user's in
-/// [`Servers::config`], and a plugin's in the plugin's directory.
-pub const SERVERS_FILE: &str = "mcp_config.json";
-/// The directory in [`Servers::config`] that holds each plugin's.
-pub const PLUGINS: &str = "plugins";
-/// The file in [`Servers::config`] that [`plugins_off`] reads.
-pub const PLUGINS_FILE: &str = "config.json";
-
-/// The name of each server in `config`, the contents of a [`SERVERS_FILE`],
-/// that can have a directory of its own: every key of its `mcpServers`
-/// object that is a file name, so not empty, `.`, or `..`, and with no `/`.
-/// None, if `config` isn't JSON with such an object.
+/// The directory of each server in `config`, the contents of an
+/// `mcp_config.json`, below [`Servers::started`]: every key of its
+/// `mcpServers` object whose parts between `/` are each a file name, so not
+/// empty, `.`, or `..`. None, if `config` isn't JSON with such an object.
 ///
 /// A server of the plugin in the directory `plugin` is `<plugin>_<name>`, as
 /// Antigravity 1.5.30 names it, with a `_` for each character of `plugin`
@@ -81,13 +73,18 @@ pub fn server_names(config: &[u8], plugin: Option<&str>) -> Vec<String> {
     });
     (members(config, "mcpServers").into_iter())
         .map(|(name, _)| format!("{prefix}{name}"))
-        .filter(|name| !matches!(name.as_str(), "" | "." | "..") && !name.contains(['/', '\0']))
+        .filter(|name| {
+            let mut parts = name.split('/');
+            !name.contains('\0') && parts.all(|part| !matches!(part, "" | "." | ".."))
+        })
         .collect()
 }
 
-/// The directory of each plugin that `config`, the contents of a
-/// [`PLUGINS_FILE`], turns off, as `agy plugin disable` does. Antigravity
-/// 1.5.30 starts no server of those, and only a `false` turns one off.
+/// The directory of each plugin that `config`, the contents of Antigravity's
+/// `config.json`, turns off. Antigravity 1.5.30 starts no server of those, and
+/// only a `false` turns one off. `agy plugin disable` writes it, and so does
+/// Antigravity itself, before it starts any server, for a plugin whose
+/// manifest says it is disabled.
 pub fn plugins_off(config: &[u8]) -> Vec<String> {
     (members(config, "plugins").into_iter())
         .filter(|(_, plugin)| plugin.get("enabled") == Some(&Value::Bool(false)))

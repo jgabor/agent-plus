@@ -7,6 +7,9 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "../../git/tests/plant/mod.rs"]
+#[allow(dead_code, reason = "the tests here plant only reftables")]
+mod plant;
 
 use common::repo;
 
@@ -1618,6 +1621,25 @@ fn a_repository_with_its_refs_in_reftable_gets_the_agent_s_commits() {
     }
 }
 
+/// The agent's git packed the branch it made, so no loose file holds it.
+// spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
+#[test]
+fn a_branch_the_agent_s_git_packed_is_imported() {
+    let repository = Repository::new("packed-branch", true, &[]);
+    repo::run(&repository.guest, &["checkout", "-q", "-b", "work"]);
+    repository.commit("README", "hello, world\n");
+    repo::run(&repository.guest, &["pack-refs", "--all"]);
+    assert!(!repository.guest.join(".git/refs/heads/work").exists());
+    repository.land();
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let history = repo::history(repository.share(), &repository.branch());
+    assert_eq!(history, repo::history(&repository.guest, "HEAD"));
+    assert_eq!(history.len(), 2);
+}
+
 /// From #1898: in a repository that keeps its refs in reftable, a branch
 /// that exists is found, and an `ap apply` that has nothing to import makes
 /// none.
@@ -1649,10 +1671,11 @@ fn a_branch_in_reftable_is_found() {
 
 /// From #1898: a table the agent's git wrote, or the list of them, is a
 /// byte more than 512 MiB long, or 10 GiB, as a sparse file, or 20 tables
-/// are 30 MiB each, so `ap apply` refuses the import within a fixed time.
+/// are 30 MiB each, or a table of less than 200 KB holds names that are
+/// longer in all, so `ap apply` refuses the import within a fixed time.
 /// With no list, the agent's refs are somewhere `ap` doesn't look, and the
 /// import is refused too.
-// spec(SHARE): They do the same when the tables of the agent's reftable, or the ref names in them, each in full, are larger than 512 MiB in all.
+// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB, or the tables are in all, or the ref names in them are in all, each in full.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_reftable_larger_than_the_limit_stays_pending() {
@@ -1661,6 +1684,7 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
         ("table", 10 << 30),
         ("list", 10 << 30),
         ("many", 30 << 20),
+        ("names", 0),
         ("gone", 0),
     ];
     for (case, len) in cases {
@@ -1672,10 +1696,7 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
         let list = fs::read_to_string(dir.join("tables.list")).unwrap();
         let table = list.lines().last().unwrap();
         let grow = |name: &str| {
-            let path = dir.join(name);
-            let mut options = fs::OpenOptions::new();
-            let opened = options.write(true).create(true).truncate(false).open(path);
-            opened.unwrap().set_len(len).unwrap();
+            repo::sparse(&repository.pending, &format!(".git/reftable/{name}"), len);
         };
         let why = match case {
             "table" => {
@@ -1688,18 +1709,29 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
             }
             "many" => {
                 let names: Vec<String> = (0..20).map(|n| format!("{n}.ref")).collect();
-                for name in &names {
-                    grow(name);
-                    record(
-                        &repository.pending,
-                        &format!("FILE \".git/reftable/{name}\" 644"),
-                    );
-                }
+                names.iter().for_each(|name| grow(name));
                 fs::write(dir.join("tables.list"), names.join("\n")).unwrap();
                 "the tables in reftable are larger than the limit in all".to_owned()
             }
+            "names" => {
+                // Each record holds only the end of its name: how much of
+                // the name before it is the same, 3 more bytes, which say
+                // that the ref is deleted, and when it last changed.
+                let start = format!("refs/heads/{}", "a".repeat(60_000));
+                let mut records = plant::ref_record(0, &start, 0, &[]);
+                for n in 0..9_000 {
+                    let end = format!("{n:04}");
+                    records.extend(plant::ref_record(start.len(), &end, 0, &[]));
+                }
+                let planted = plant::reftable::reftable(0, false, &[records]);
+                assert!(planted.len() < 200_000);
+                let path = format!(".git/reftable/{table}");
+                write(&repository.pending, &path, 0o644, &planted);
+                "the names in reftable are larger than the limit in all".to_owned()
+            }
             _ => {
                 record(&repository.pending, "DELETE \".git/reftable/tables.list\"");
+                fs::remove_file(dir.join("tables.list")).unwrap();
                 "HEAD says the refs aren't in files, and there is no reftable/tables.list"
                     .to_owned()
             }

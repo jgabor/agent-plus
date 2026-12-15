@@ -127,7 +127,7 @@ impl Reftable {
         // before it, so a small table can hold far more than its length.
         let mut left = self.limit;
         for table in &self.tables {
-            let bad = || corrupt("reftable holds a table that git wouldn't write");
+            let bad = || corrupt("reftable holds a table that `ap` can't read");
             let mut blocks = Blocks::of(table).ok_or_else(bad)?;
             let mut name = Vec::new();
             while let Some(mut records) = blocks.next().ok_or_else(bad)? {
@@ -154,7 +154,7 @@ fn tables(list: &[u8], files: &Files, limit: usize) -> Result<Option<Vec<Vec<u8>
     for name in list.split(|&b| b == b'\n').filter(|name| !name.is_empty()) {
         let name = (std::str::from_utf8(name).ok())
             .filter(|name| !name.contains(['/', '\0']) && names.insert(*name))
-            .ok_or_else(|| corrupt("reftable/tables.list is one that git wouldn't write"))?;
+            .ok_or_else(|| corrupt("reftable/tables.list is one that `ap` can't read"))?;
         let Some(Content::File(table)) = files(&format!("reftable/{name}"))? else {
             return Ok(None);
         };

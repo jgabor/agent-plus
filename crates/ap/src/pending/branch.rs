@@ -104,11 +104,19 @@ impl<'a> Agent<'a> {
     /// a file longer than `MAX_OBJECT` is refused.
     fn file(&self, path: &str) -> Result<Option<Content>, git::Error> {
         let inner = format!(".git/{path}");
+        let written = || read_beneath(&self.dir.join("tree"), &inner);
         let read = match self.records.view(inner.as_bytes()) {
-            View::Agent(Entry::File { .. }) => read_beneath(&self.dir.join("tree"), &inner),
+            View::Agent(Entry::File { .. }) => written(),
             View::Agent(Entry::Symlink { target }) => Ok(Some(Content::Link(target.clone()))),
             View::Agent(_) | View::Absent => Ok(None),
             View::Yours => read_beneath(&self.dir.join(GIT), path),
+        };
+        // The agent's git lists a table once it has written it, so the list
+        // can name one that it wrote since the records were read. Git gives
+        // no two tables one name, and changes none, so the tree holds it.
+        let read = match read {
+            Ok(None) if path.starts_with("reftable/") => written(),
+            read => read,
         };
         read.map_err(|error| match error.kind() {
             io::ErrorKind::FileTooLarge => {

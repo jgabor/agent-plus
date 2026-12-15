@@ -906,9 +906,11 @@ fn a_ref_file_larger_than_the_limit_is_said_first() {
 
 /// From #1898: your repository and the agent's keep their refs in reftable,
 /// and `ap diff` counts the commits the branch would carry, or says why it
-/// can't when a table is larger than 512 MiB.
+/// can't when a table is larger than 512 MiB. It counts them too when the
+/// agent commits once `ap diff` has read the records, so that they don't
+/// have the tables that the list names.
 // spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
-// spec(SHARE): They do the same when the tables of the agent's reftable, or the ref names in them, each in full, are larger than 512 MiB in all.
+// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB, or the tables are in all, or the ref names in them are in all, each in full.
 #[cfg(target_os = "linux")]
 #[test]
 fn commits_in_a_repository_with_its_refs_in_reftable_are_counted() {
@@ -918,8 +920,17 @@ fn commits_in_a_repository_with_its_refs_in_reftable_are_counted() {
         repo::commit(guest, "b", "b\n", "write b");
     };
     let init = &["--ref-format=reftable"];
-    let first = first_line_in("reftable", init, commit, |_| (), "gone", None);
-    assert_eq!(first, "branch ap/notes/<run> would carry 2 commits");
+    let older = |pending: &Path| {
+        let records = fs::read_to_string(pending.join("records")).unwrap();
+        let (tables, rest): (Vec<_>, Vec<_>) = (records.split_inclusive('\n'))
+            .partition(|line| line.contains("/reftable/") && !line.contains("tables.list"));
+        assert!(!tables.is_empty());
+        fs::write(pending.join("records"), rest.concat()).unwrap();
+    };
+    let whole = first_line_in("reftable", init, commit, |_| (), "gone", None);
+    let older = first_line_in("reftable-older", init, commit, older, "gone", None);
+    let expected = "branch ap/notes/<run> would carry 2 commits";
+    assert_eq!((&*whole, &*older), (expected, expected));
 
     let grown = |pending: &Path| {
         let dir = pending.join("tree/.git/reftable");

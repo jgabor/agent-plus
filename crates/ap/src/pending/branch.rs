@@ -108,7 +108,8 @@ impl<'a> Agent<'a> {
         let read = match self.records.view(inner.as_bytes()) {
             View::Agent(Entry::File { .. }) => written(),
             View::Agent(Entry::Symlink { target }) => Ok(Some(Content::Link(target.clone()))),
-            View::Agent(_) | View::Absent => Ok(None),
+            View::Agent(_) => return Ok(None),
+            View::Absent => Ok(None),
             View::Yours => read_beneath(&self.dir.join(GIT), path),
         };
         // The agent's git lists a table once it has written it, so the list

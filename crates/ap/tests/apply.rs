@@ -1673,9 +1673,11 @@ fn a_branch_in_reftable_is_found() {
 /// byte more than 512 MiB long, or 10 GiB, as a sparse file, or 20 tables
 /// are 30 MiB each, or a table of less than 200 KB holds names that are
 /// longer in all, so `ap apply` refuses the import within a fixed time.
-/// With no list, the agent's refs are somewhere `ap` doesn't look, and the
+/// With no list, or a fifo in its place, for which the share server keeps an
+/// empty file, the agent's refs are somewhere `ap` doesn't look, and the
 /// import is refused too.
-// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB, or the tables are in all, or the ref names in them are in all, each in full.
+// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB.
+// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[test]
 fn a_reftable_larger_than_the_limit_stays_pending() {
@@ -1685,6 +1687,7 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
         ("list", 10 << 30),
         ("many", 30 << 20),
         ("names", 0),
+        ("fifo", 0),
         ("gone", 0),
     ];
     for (case, len) in cases {
@@ -1732,6 +1735,13 @@ fn a_reftable_larger_than_the_limit_stays_pending() {
             _ => {
                 record(&repository.pending, "DELETE \".git/reftable/tables.list\"");
                 fs::remove_file(dir.join("tables.list")).unwrap();
+                if case == "fifo" {
+                    write(&repository.pending, ".git/reftable/tables.list", 0o644, b"");
+                    record(
+                        &repository.pending,
+                        "FIFO \".git/reftable/tables.list\" 644",
+                    );
+                }
                 "HEAD says the refs aren't in files, and there is no reftable/tables.list"
                     .to_owned()
             }

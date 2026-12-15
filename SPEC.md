@@ -2931,8 +2931,9 @@ those can run commands.
     the branch import, says why, and everything stays pending. They do the
     same when the agent's pack indexes are larger than 512 MiB in all,
     before they read one. They do the same when the list of the tables in
-    the agent's reftable is larger than 512 MiB, or the tables are in all,
-    or the ref names in them are in all, each in full.
+    the agent's reftable is larger than 512 MiB. They do the same when
+    those tables are larger than that in all, or when the ref names in them
+    are, each counted in full.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
     than 512 MiB, say why, and read none of it. The last commit holds that
     path as the agent's `HEAD` holds it.

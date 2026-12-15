@@ -279,7 +279,7 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
 /// A name shares its start with the one before it, so a table of a few KiB
 /// can hold names far longer in all than the limit. The names count in
 /// full, whichever table holds them.
-// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB, or the tables are in all, or the ref names in them are in all, each in full.
+// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
 #[test]
 fn names_in_reftable_larger_than_the_limit_in_all_are_refused() {
     let root = scratch("reftable-names");

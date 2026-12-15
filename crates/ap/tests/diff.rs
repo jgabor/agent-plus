@@ -910,7 +910,7 @@ fn a_ref_file_larger_than_the_limit_is_said_first() {
 /// agent commits once `ap diff` has read the records, so that they don't
 /// have the tables that the list names.
 // spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
-// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB, or the tables are in all, or the ref names in them are in all, each in full.
+// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
 #[cfg(target_os = "linux")]
 #[test]
 fn commits_in_a_repository_with_its_refs_in_reftable_are_counted() {

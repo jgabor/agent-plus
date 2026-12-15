@@ -436,6 +436,7 @@ pub(super) mod tests {
     }
 
     /// The lines of the decisions in `log`, which holds nothing else.
+    #[cfg(target_os = "linux")]
     pub(in super::super) fn lines(mut log: File) -> Vec<String> {
         std::io::Seek::rewind(&mut log).unwrap();
         let mut lines = Vec::new();

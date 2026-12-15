@@ -1488,8 +1488,9 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     write(
         &tools.join("hooks/hooks.json"),
         r#"{"hooks": {
-            "PostToolUse": [{"matcher": "^(Bash|Read)$", "hooks": [
-                {"type": "command", "command": "true", "timeout": 5}]}],
+            "PostToolUse": [{"matcher":
+                "^(Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS|WebFetch|WebSearch|Task)$",
+                "hooks": [{"type": "command", "command": "echo '{}'", "timeout": 5}]}],
             "PreToolUse": [
                 {"matcher": "Task", "hooks": [
                     {"type": "command", "command": "touch /tmp/hook-task; echo '{}'"}]},

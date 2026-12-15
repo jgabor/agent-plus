@@ -594,8 +594,9 @@ directory) and writes an image into the local store.
   host once, and at most 100 hosts, and then says that it left others out.
   It leaves out UDP that a host's URL rules deny, which no rule can allow.
   It also leaves out TCP that a host's URL rules refuse because it isn't
-  HTTP. Where no rule for a host alone would allow what it blocked, such as
-  a request that a `-` URL rule denies, it says so.
+  HTTP. It leaves out a connection to a name that gets no address. Where no
+  rule for a host alone would allow what it blocked, such as a request that a
+  `-` URL rule denies, it says so.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
   desktop in a native window. On Linux, the window needs a Wayland session, and
   `ap` draws it through Wayland alone. On a session with no Wayland socket,
@@ -1064,6 +1065,9 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
   traffic that isn't HTTP, the host's URL rules.
 - On a host the proxy decrypts that has no URL rules, the rule for UDP that
   decryption denies, such as QUIC, is the host's decryption.
+- A connection to a name that gets no address is denied, and its rule says
+  that your host's resolver gave none. A TCP connection whose lookup takes
+  longer than 15 seconds counts as one.
 
 ### ap trace
 
@@ -3411,7 +3415,10 @@ name resolves to as one of them.
   hard-coded addresses) keep working. For an address from the pool, the
   proxy resolves the name itself and connects only to the addresses it
   gets. It resolves through your host's resolver configuration as it is at
-  each connection, so a run follows your host to another network.
+  each connection, which on Linux is `/etc/hosts` and the servers in
+  `/etc/resolv.conf`, so a run follows your host to another network. On
+  Linux, a name that your host resolves only through another source, such as
+  a `.local` name through mDNS, gets no address.
 - **What the name check reads.** A harness host that no rule decides is
   checked too. The proxy refuses plain HTTP that it can't check request by
   request: a request with no `Host` header or more than one, a `CONNECT`

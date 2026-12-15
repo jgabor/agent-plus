@@ -1,7 +1,10 @@
 //! The lookups that `ap run` makes for the network process, which can't
 //! read your host's resolver configuration once it is confined. `ap run`
 //! looks each name up through the host's own resolver at the time it is
-//! asked, so a run follows the host when it changes networks.
+//! asked, so a run follows the host when it changes networks. On Linux,
+//! `ap run` is linked with musl, whose resolver reads `/etc/hosts` and asks
+//! the servers in `/etc/resolv.conf`. It can't load the modules that
+//! `/etc/nsswitch.conf` names, such as mDNS's.
 //!
 //! Each question is one message: `?`, an id of four bytes, then the name.
 //! Each answer is one message: the question's id, then each address, as a
@@ -407,18 +410,8 @@ mod tests {
         let reports = lookups.reports(Duration::from_secs(5));
         // The host it blocked is still reported.
         assert_eq!(reports.blocked.len(), 1, "{reports:?}");
-        let mut log = log;
-        std::io::Seek::rewind(&mut log).unwrap();
-        let mut log = std::io::BufReader::new(log);
-        let mut lines = Vec::new();
-        while let Some(part) = crate::runs::read_log(&mut log).unwrap() {
-            match part {
-                crate::runs::Logged::Decision(_, line) => lines.push(line),
-                other => panic!("{other:?}"),
-            }
-        }
         assert_eq!(
-            lines,
+            super::super::decisions::tests::lines(log),
             [
                 "allow  host.ap.internal:8080  NETWORK +host.ap.internal",
                 "deny   denied.example  the default",

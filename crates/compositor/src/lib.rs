@@ -28,7 +28,8 @@
 //! `guest::agent::LAYOUT`. It reads them when it starts, and again when the
 //! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
-//! another.
+//! another. While it types a text for the init, the keyboard uses keymaps of
+//! its own, as [`typing`] says, and then the one before again.
 //!
 //! A window stays wholly on the screen. One that grows, or that is moved
 //! where it wouldn't fit, goes as far left and up as it must.
@@ -74,6 +75,7 @@ pub mod atspi;
 pub mod blit;
 pub mod input;
 pub mod screen;
+pub mod typing;
 
 use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
@@ -99,7 +101,7 @@ use smithay::desktop::{
 };
 use smithay::input::keyboard::{
     FilterResult, KeyboardHandle, KeyboardTarget, Keycode, KeysymHandle, Layout, ModifiersState,
-    XkbConfig,
+    XkbConfig, xkb,
 };
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
@@ -148,8 +150,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{mem, slice};
+use typing::Part;
 use vmm::gpu::{
     MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
     validate_motion_hint,
@@ -220,6 +223,9 @@ enum Request {
     Input(Vec<input::Event>),
     /// Makes the change, and answers with what became of it.
     Change(Change, mpsc::Sender<Result<(), String>>),
+    /// Types the part of a text, as [`State::type_part`] says, and answers
+    /// with what that gives.
+    Type(Part, mpsc::Sender<Result<bool, String>>),
     /// Answers with the ID of the first window that a process in the
     /// process group with this ID opens, as soon as one has, within
     /// [`LAUNCH_WAIT`].
@@ -631,6 +637,9 @@ impl Socket {
                 }
                 channel::Event::Msg(Request::Change(change, reply)) => {
                     let _ = reply.send(change(state));
+                }
+                channel::Event::Msg(Request::Type(part, reply)) => {
+                    let _ = reply.send(state.type_part(&part));
                 }
                 channel::Event::Msg(Request::Launched(group, reply)) => {
                     state.launched(group, reply);
@@ -1058,6 +1067,34 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             };
             changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
         }
+        ToCompositor::Type(text) => {
+            // How the screen settled after the last part, if it had to, and
+            // how many characters the window may not have read yet.
+            let (mut typed, mut unread) = (Ok(None), 0);
+            for part in typing::parts(&text) {
+                if unread + part.codes.len() > typing::MOST {
+                    handle.drawn.settled();
+                    unread = 0;
+                }
+                unread += part.codes.len();
+                let (reply, answer) = mpsc::channel();
+                ask(Request::Type(part, reply))?;
+                typed = (answer.recv().ok()?).map(|wait| wait.then(|| handle.drawn.settled()));
+                match &typed {
+                    Ok(None) => {}
+                    Ok(Some(_)) => unread = 0,
+                    Err(_) => break,
+                }
+            }
+            let (reply, answer) = mpsc::channel();
+            let restore: Change = Box::new(State::restore_keymap);
+            ask(Request::Change(restore, reply))?;
+            let restored = answer.recv().ok()?;
+            Some(match typed.and_then(|settled| restored.map(|()| settled)) {
+                Ok(settled) => vec![settled.unwrap_or_else(|| handle.drawn.settled())],
+                Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
+            })
+        }
         ToCompositor::UiAct {
             window,
             element,
@@ -1114,6 +1151,13 @@ fn missing(id: u32) -> String {
     format!("no window has the ID {id}")
 }
 
+/// The keyboard's keymap before the compositor typed a text, as XKB text,
+/// and its modifiers then, with the layout selected.
+struct BeforeTyping {
+    keymap: String,
+    modifiers: ModifiersState,
+}
+
 /// What the event loop's callbacks reach.
 struct State {
     compositor: CompositorState,
@@ -1134,6 +1178,9 @@ struct State {
     /// The keymap that the keyboard last took from the init, as XKB text,
     /// or `None` while it has the default layout.
     keymap: Option<String>,
+    /// What the keyboard goes back to once a text is typed, while one is.
+    before_typing: Option<BeforeTyping>,
+    seat: Seat<Self>,
     pointer: PointerHandle<Self>,
     output: Output,
     space: Space<Window>,
@@ -1225,6 +1272,8 @@ impl State {
             seat_state,
             keyboard,
             keymap: None,
+            before_typing: None,
+            seat,
             pointer,
             output,
             space,
@@ -1377,6 +1426,7 @@ impl State {
     /// the keymap can't be read or doesn't compile, and selects the first
     /// layout, and says why, when the index can't be read.
     fn take_keymap(&mut self, keymap: &Path, layout: &Path) -> Result<(), String> {
+        self.restore_keymap()?;
         let read = match fs::read_to_string(keymap) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("can't read your keyboard layout's keymap: {error}")),
@@ -1421,6 +1471,64 @@ impl State {
     fn select_layout(&mut self, index: u32) {
         let keyboard = self.keyboard.clone();
         keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(index)));
+    }
+
+    /// Types `part` with its own keymap, which the keyboard keeps until
+    /// [`State::restore_keymap`], and returns whether the window with the
+    /// keyboard must catch up before that, or before the next part. An X11
+    /// app reads a key by the keymap that X has when the app asks for it,
+    /// and not by the one it was pressed with, as a Wayland client does.
+    /// Caps Lock is off meanwhile, so it changes no character.
+    fn type_part(&mut self, part: &Part) -> Result<bool, String> {
+        let keyboard = self.keyboard.clone();
+        if self.before_typing.is_none() {
+            let keymap = keyboard.with_xkb_state(self, |xkb| {
+                let xkb = xkb.xkb().lock().unwrap_or_else(PoisonError::into_inner);
+                // SAFETY: the keymap doesn't outlive `xkb`.
+                unsafe { xkb.keymap() }.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+            });
+            let modifiers = keyboard.modifier_state();
+            self.before_typing = Some(BeforeTyping { keymap, modifiers });
+        }
+        (keyboard.set_keymap_from_string(self, part.keymap.clone()))
+            .map_err(|error| format!("can't type the text: {error}"))?;
+        // As evdev has it, whose clock is the system's.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let time = now.unwrap_or_default().as_millis() as u32;
+        for code in &part.codes {
+            for value in [1, 0] {
+                self.input(input::Event {
+                    kind: EV_KEY,
+                    code: *code,
+                    value,
+                    time,
+                });
+            }
+        }
+        Ok((keyboard.current_focus()).is_some_and(|Focus(window)| window.is_x11()))
+    }
+
+    /// Gives the keyboard back the keymap it had before
+    /// [`State::type_part`], with its layout and its locks, if it typed.
+    fn restore_keymap(&mut self) -> Result<(), String> {
+        let Some(BeforeTyping { keymap, modifiers }) = self.before_typing.take() else {
+            return Ok(());
+        };
+        let keyboard = self.keyboard.clone();
+        (keyboard.set_keymap_from_string(self, keymap)).map_err(|error| error.to_string())?;
+        // A key that was held then may be up now.
+        keyboard.set_modifier_state(ModifiersState {
+            caps_lock: modifiers.caps_lock,
+            num_lock: modifiers.num_lock,
+            ..keyboard.modifier_state()
+        });
+        self.select_layout(modifiers.serialized.layout_effective);
+        // Smithay tells the client of a layout that changed, and of no lock.
+        if let Some(focus) = keyboard.current_focus() {
+            let (seat, serial) = (self.seat.clone(), SERIAL_COUNTER.next_serial());
+            focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
+        }
+        Ok(())
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.

@@ -11,8 +11,8 @@
 //! carries on a connection of its own to [`CALL_PORT`]. The host answers a
 //! computer-use tool on the same connection, with [`ToGuest::Png`] for each
 //! part of a screenshot, then [`ToGuest::Done`], with
-//! [`ToGuest::Unsettled`], or with [`ToGuest::Refused`]. It answers a call
-//! on the same connection too: with a [`ToGuest::Agent`] for each agent the
+//! [`ToGuest::Unsettled`], with [`ToGuest::NoKey`], or with
+//! [`ToGuest::Refused`]. It answers a call on the same connection too: with a [`ToGuest::Agent`] for each agent the
 //! guest may call, then [`ToGuest::Done`], with a [`ToGuest::Text`] for each
 //! part of what the called agent wrote in its turn, then [`ToGuest::Turn`],
 //! with [`ToGuest::Done`] once a run stopped, or with [`ToGuest::Refused`].
@@ -24,9 +24,8 @@
 //! [`FromCompositor::Png`] for each part of a window's PNG, or a
 //! [`FromCompositor::Tree`] for each part of a window's UI tree, then
 //! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. A request
-//! that changes a window, acts on one of its elements, or waits for one to
-//! open, ends with
-//! [`FromCompositor::Done`] once the screen settles, or with
+//! that changes a window, acts on one of its elements, types text, or waits
+//! for a window to open, ends with [`FromCompositor::Done`] once the screen settles, or with
 //! [`FromCompositor::Unsettled`] at the time limit, after a
 //! [`FromCompositor::Opened`] for the window that opened. Its frames are
 //! framed as the host's are.
@@ -117,6 +116,8 @@ const AGENT: u8 = 39;
 const TEXT: u8 = 40;
 const TURN: u8 = 41;
 const MODEL: u8 = 42;
+const NO_KEY: u8 = 43;
+const TYPE_TEXT: u8 = 44;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -182,6 +183,11 @@ pub enum ToGuest {
     /// The computer-use request on this connection was carried out, and the
     /// screen was still changing when the time limit passed.
     Unsettled,
+    /// The [`Computer::Type`] on this connection typed nothing, because no
+    /// key in the desktop's keyboard layout types one of its characters.
+    /// The guest's compositor types the text instead, as
+    /// [`ToCompositor::Type`] asks it to.
+    NoKey,
     /// The computer-use request on this connection wasn't carried out, for
     /// this reason.
     Refused(Vec<u8>),
@@ -798,6 +804,10 @@ pub enum ToCompositor {
     /// the layout of it that the init keeps at [`crate::agent::LAYOUT`], or
     /// its first when there is none there.
     Keymap,
+    /// Types this text, of at most [`MAX_TEXT`] bytes, with no NUL, whatever
+    /// keys the keyboard layout has. A line feed is the Return key, and a tab
+    /// the Tab key.
+    Type(String),
 }
 
 /// What the desktop's compositor answers the init. It runs as `agent`, so
@@ -915,6 +925,7 @@ impl ToCompositor {
             MOVE => read_move(payload)?,
             KEYMAP if payload.is_empty() => ToCompositor::Keymap,
             KEYMAP => return Err(ProtocolError::Malformed),
+            TYPE_TEXT => ToCompositor::Type(read_text(payload)?),
             tag => return Err(ProtocolError::UnknownTag(tag)),
         }))
     }
@@ -928,6 +939,10 @@ impl ToCompositor {
             ToCompositor::Launched(group) => write_frame(writer, LAUNCHED, &group.to_le_bytes()),
             ToCompositor::UiTree(id) => write_frame(writer, UI_TREE, &id.to_le_bytes()),
             ToCompositor::Keymap => write_frame(writer, KEYMAP, &[]),
+            ToCompositor::Type(text) => {
+                check_texts([text])?;
+                write_frame(writer, TYPE_TEXT, text.as_bytes())
+            }
             ToCompositor::UiAct {
                 window,
                 element,
@@ -1135,6 +1150,8 @@ impl ToGuest {
             DONE => Err(ProtocolError::Malformed),
             UNSETTLED if payload.is_empty() => Ok(Some(ToGuest::Unsettled)),
             UNSETTLED => Err(ProtocolError::Malformed),
+            NO_KEY if payload.is_empty() => Ok(Some(ToGuest::NoKey)),
+            NO_KEY => Err(ProtocolError::Malformed),
             REFUSED => Ok(Some(ToGuest::Refused(payload.to_vec()))),
             AGENT => Ok(Some(ToGuest::Agent(read_name(payload)?))),
             TEXT => Ok(Some(ToGuest::Text(payload.to_vec()))),
@@ -1192,6 +1209,7 @@ impl ToGuest {
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),
             ToGuest::Unsettled => write_frame(writer, UNSETTLED, &[]),
+            ToGuest::NoKey => write_frame(writer, NO_KEY, &[]),
             ToGuest::Refused(reason) => write_frame(writer, REFUSED, reason),
             ToGuest::Agent(name) if is_name(name.as_bytes()) => {
                 write_frame(writer, AGENT, name.as_bytes())

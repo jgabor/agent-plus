@@ -334,6 +334,7 @@ pub fn serve(
             | ToGuest::Png(_)
             | ToGuest::Done
             | ToGuest::Unsettled
+            | ToGuest::NoKey
             | ToGuest::Refused(_)
             | ToGuest::Agent(_)
             | ToGuest::Text(_)

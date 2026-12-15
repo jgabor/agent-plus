@@ -26,6 +26,8 @@ pub const REL_HWHEEL: u16 = 6;
 pub const REL_WHEEL: u16 = 8;
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
+pub const KEY_TAB: u16 = 15;
+pub const KEY_ENTER: u16 = 28;
 pub const KEY_LEFTCTRL: u16 = 29;
 pub const KEY_LEFTSHIFT: u16 = 42;
 pub const KEY_LEFTALT: u16 = 56;
@@ -348,8 +350,8 @@ const CHARACTER_NAMES: [(&str, char); 33] = [
 /// their codes.
 const KEY_NAMES: [(&str, u32, u16); 45] = [
     ("space", 0x20, 57),
-    ("Return", 0xff0d, 28),
-    ("Tab", 0xff09, 15),
+    ("Return", 0xff0d, KEY_ENTER),
+    ("Tab", 0xff09, KEY_TAB),
     ("Escape", 0xff1b, 1),
     ("BackSpace", 0xff08, 14),
     ("Delete", 0xffff, 111),
@@ -698,21 +700,18 @@ impl Layout {
 
     /// The events that type `text` in this layout, each a report of its
     /// own: for each character, the key that gives its keysym pressed and
-    /// released, inside the keys it is held with. Fails with the reason, and
-    /// no events, for a character with no key.
-    pub fn type_events(&self, text: &str) -> Result<Vec<Event>, String> {
+    /// released, inside the keys it is held with. `None` if a character has
+    /// no key.
+    pub fn type_events(&self, text: &str) -> Option<Vec<Event>> {
         let mut events = Vec::new();
         for character in text.chars() {
-            let codes = character_keysym(character).and_then(|keysym| self.keys(keysym));
-            let Some((code, held)) = codes.and_then(<[u16]>::split_last) else {
-                let reason = format!("the guest's keyboard has no key that types {character:?}");
-                return Err(reason);
-            };
+            let codes = self.keys(character_keysym(character)?)?;
+            let (code, held) = codes.split_last()?;
             events.extend(held.iter().map(|code| key(*code, 1)));
             events.extend([key(*code, 1), key(*code, 0)]);
             events.extend(held.iter().rev().map(|code| key(*code, 0)));
         }
-        Ok(events)
+        Some(events)
     }
 }
 
@@ -1217,13 +1216,10 @@ mod tests {
     }
 
     #[test]
-    fn text_with_a_character_no_key_types_is_refused_whole() {
+    fn text_with_a_character_no_key_types_has_no_events() {
         let layout = Layout::default();
-        assert_eq!(
-            layout.type_events("café"),
-            Err("the guest's keyboard has no key that types 'é'".to_owned())
-        );
-        assert!(layout.type_events("a\rb").is_err());
+        assert_eq!(layout.type_events("café"), None);
+        assert_eq!(layout.type_events("a\rb"), None);
     }
 
     /// A keymap as XKB text, in the forms that libxkbcommon writes, which
@@ -1407,10 +1403,7 @@ xkb_symbols "test" {
                 released(KEY_LEFTSHIFT),
             ]
         );
-        assert_eq!(
-            layout.type_events("b"),
-            Err("the guest's keyboard has no key that types 'b'".to_owned())
-        );
+        assert_eq!(layout.type_events("b"), None);
         assert_eq!(
             layout.key_events("Escape"),
             Err("no key is named \"Escape\"".to_owned())

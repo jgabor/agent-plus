@@ -238,17 +238,11 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32
         let typed = layout.type_events(&character.to_string());
         match given.contains(&keysym.raw()) {
             true => {
-                let events = typed.unwrap_or_else(|error| panic!("{name}: {error}"));
+                let events = typed.unwrap_or_else(|| panic!("{name}: {character:?}"));
                 let pressed = last_pressed(keymap, selected, &events);
                 assert_eq!(pressed, keysym, "{character:?} in {name}: {events:?}");
             }
-            false => assert_eq!(
-                typed,
-                Err(format!(
-                    "the guest's keyboard has no key that types {character:?}"
-                )),
-                "{name}"
-            ),
+            false => assert_eq!(typed, None, "{character:?} in {name}"),
         }
     }
     // A newline is the key that gives `Return`, and a tab `Tab`.

@@ -329,7 +329,8 @@ pub(crate) enum Field {
 /// Code 2.1.323 does: a byte order mark before the front matter is skipped,
 /// the last of two values of one key counts, and front matter that isn't YAML
 /// is read again as [`quoted`] writes it, and has no keys if that isn't YAML
-/// either.
+/// either. YAML takes a tab between a key and its value, and the parser here
+/// doesn't, so a space replaces it.
 pub(crate) fn fields(bytes: &[u8]) -> (BTreeMap<String, Field>, usize) {
     let mark = "\u{feff}".as_bytes();
     let start = match bytes.starts_with(mark) {
@@ -339,7 +340,7 @@ pub(crate) fn fields(bytes: &[u8]) -> (BTreeMap<String, Field>, usize) {
     let Ok((yaml, body)) = front_matter(&bytes[start..]) else {
         return (BTreeMap::new(), start);
     };
-    let yaml = String::from_utf8_lossy(yaml);
+    let yaml = String::from_utf8_lossy(yaml).replace(":\t", ": ");
     let fields = read_fields(&yaml).or_else(|_| read_fields(&quoted(&yaml)));
     (fields.unwrap_or_default(), start + body)
 }
@@ -379,14 +380,12 @@ fn read_fields(yaml: &str) -> Result<BTreeMap<String, Field>, Problem> {
 /// `yaml`, with quotes around each value on a key's own line that YAML may
 /// read as something other than text, such as `Use this: now`, and two spaces
 /// for each tab at the start of a line, as Claude Code writes them. A value in
-/// quotes and a list stay as they are. Claude Code's reader also takes a tab
-/// between a key and its value, which this one doesn't, so a space replaces
-/// it.
+/// quotes and a list stay as they are.
 fn quoted(yaml: &str) -> String {
-    let text = |line: &str| {
+    let odd = |line: &str| {
         let (key, value) = line.split_once(':')?;
         let word = |byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-');
-        if key.is_empty() || !key.bytes().all(word) || !value.starts_with([' ', '\t']) {
+        if key.is_empty() || !key.bytes().all(word) || !value.starts_with(' ') {
             return None;
         }
         let value = value.trim();
@@ -396,18 +395,14 @@ fn quoted(yaml: &str) -> String {
                 && read_fields(line).is_ok_and(|read| matches!(read.get(key), Some(Field::List(_))))
         };
         let odd = value.contains(|c| "{}[]*&#!|>%@`".contains(c)) || value.contains(": ");
-        Some(
-            match odd && !within('"', '"') && !within('\'', '\'') && !list() {
-                true => format!("{key}: {}", crate::json::string(value)),
-                false => format!("{key}: {value}"),
-            },
-        )
+        (odd && !within('"', '"') && !within('\'', '\'') && !list())
+            .then(|| format!("{key}: {}", crate::json::string(value)))
     };
     (yaml.lines())
         .map(|line| {
             let rest = line.trim_start_matches('\t');
             let indent = "  ".repeat(line.len() - rest.len());
-            indent + &text(line).unwrap_or_else(|| rest.to_string()) + "\n"
+            indent + &odd(line).unwrap_or_else(|| rest.to_string()) + "\n"
         })
         .collect()
 }

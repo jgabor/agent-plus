@@ -2698,6 +2698,56 @@ pub(crate) const ZEROMV_CDF: [[u16; 2]; 2] = [
     [31714, 0],
 ];
 
+/// `ref_mv` CDFs indexed by `RefMvContext` (`0..6`).
+#[rustfmt::skip]
+pub(crate) const REFMV_CDF: [[u16; 2]; 6] = [
+    [8794, 0],
+    [8580, 0],
+    [14920, 0],
+    [4146, 0],
+    [8456, 0],
+    [12845, 0],
+];
+
+/// `drl_mode` CDFs indexed by `DrlCtxStack` (`0..3`).
+#[rustfmt::skip]
+pub(crate) const DRL_CDF: [[u16; 2]; 3] = [
+    [19664, 0],
+    [8208, 0],
+    [13823, 0],
+];
+
+/// `mv_joint` CDF (AV1 §10 `default_mv_joint_cdf`, 4 symbols).
+#[rustfmt::skip]
+pub(crate) const MV_JOINT_CDF: [u16; 4] = [28672, 21504, 13440, 0];
+
+/// `mv_sign` CDF (AV1 §10 `default_mv_sign_cdf`).
+#[rustfmt::skip]
+pub(crate) const MV_SIGN_CDF: [u16; 2] = [16384, 0];
+
+/// `mv_class` CDF (AV1 §10 `default_mv_class_cdf`, 11 classes).
+#[rustfmt::skip]
+pub(crate) const MV_CLASS_CDF: [u16; 11] = [4096, 1792, 910, 448, 217, 112, 28, 11, 6, 1, 0];
+
+/// `mv_class0_bit` CDF (AV1 §10 `default_mv_class0_bit_cdf`).
+#[rustfmt::skip]
+pub(crate) const MV_CLASS0_BIT_CDF: [u16; 2] = [5120, 0];
+
+/// `mv_bit[i]` CDFs (AV1 §10 `default_mv_bits_cdf`, 10 bits).
+#[rustfmt::skip]
+pub(crate) const MV_BITS_CDF: [[u16; 2]; 10] = [
+    [15360, 0],
+    [14848, 0],
+    [13824, 0],
+    [12288, 0],
+    [10240, 0],
+    [8192, 0],
+    [4096, 0],
+    [2816, 0],
+    [2816, 0],
+    [2048, 0],
+];
+
 /// `INTER_EXT_TX_CDF[3]` (`TxSet::DctIdtx`, `reduced_tx_set = 1`) for 4x4, 8x8, 16x16.
 /// Symbol 0 = `IDTX`, symbol 1 = `DCT_DCT`.
 #[rustfmt::skip]

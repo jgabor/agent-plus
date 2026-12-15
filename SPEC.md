@@ -527,35 +527,11 @@ directory) and writes an image into the local store.
 
   <!-- waived: vendor -->
   Harnesses read project instructions and settings from their working
-  directory. The Codex adapter marks every share as trusted
-  (`trust_level = "trusted"`), so Codex loads a repository's own
-  configuration, hooks, and rules. When Codex's working directory isn't in a
-  linked git worktree, Codex loads none of them from a trusted share that
-  doesn't hold that directory. When
-  Codex's working directory is in a linked git worktree whose `.git` file
-  points into a share's main checkout, Codex takes the hooks for each
-  `.codex` directory it loads from the worktree from the main checkout's
-  `.codex` at the same relative path, and none from the worktree's own.
-  Codex loads the worktree's own configuration and rules, and none of the
-  main checkout's. When the worktree's `.git` file points nowhere in the
-  guest, as when only the worktree is shared, Codex treats it as a checkout
-  that isn't linked. So it loads the worktree's own configuration, hooks,
-  and rules, and none of the main checkout's. The
-  Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a
-  headless and an interactive run, Codex runs a hook from a share that is its
-  working directory without asking you to review it. Such a hook runs outside
-  Codex's sandbox. A hook that Codex takes from a linked worktree's main
-  checkout also runs without asking you to review it, in a headless and an
-  interactive run, and outside Codex's sandbox. In a headless run, Codex
-  warns that the flag is on. In a session, where `codex app-server` takes no
-  such flag, the session's driver turns on the same setting
-  (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook
-  without asking you to review it there too. OpenCode asks to trust no
-  directory, so the OpenCode adapter marks none. OpenCode loads a project's
-  configuration, agents, commands, and skills from its working directory and
-  every directory above it. Under Antigravity, a project's
-  `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run
-  without a trust question.
+  directory. OpenCode asks to trust no directory, so the OpenCode adapter
+  marks none. OpenCode loads a project's configuration, agents, commands, and
+  skills from its working directory and every directory above it. Under
+  Antigravity, a project's `.agents/hooks.json` hooks and its
+  `.agents/mcp_config.json` MCP servers run without a trust question.
 - **Starting OpenCode.** An interactive run starts
   `opencode --standalone`, and a headless run starts
   `opencode run --standalone`, with its standard input closed, so each run
@@ -1364,10 +1340,10 @@ ACP agent.
 
 In a session (see [Sessions](#sessions)), the adapter drives its harness
 through the harness's own structured mode, and translates what the harness
-writes into ACP's messages, unless the harness speaks ACP itself. For Codex,
-it is `codex app-server`. For Antigravity, it is `agy acp`, which speaks ACP
-itself. For OpenCode, it is `opencode acp`, which speaks ACP itself, and
-starts a private OpenCode server for the session.
+writes into ACP's messages, unless the harness speaks ACP itself. For
+Antigravity, it is `agy acp`, which speaks ACP itself. For OpenCode, it is
+`opencode acp`, which speaks ACP itself, and starts a private OpenCode server
+for the session.
 
 Each harness reports the agent's text, a tool call's start, and its result.
 
@@ -1379,13 +1355,6 @@ Each harness reports the agent's text, a tool call's start, and its result.
   one.
 - A file that a shell command changes, such as with `sed -i`, is in no
   `diff`.
-- Codex reports a call that starts a subagent as a tool call, and none of
-  the subagent's own text, reasoning, or tool calls. A question that the
-  subagent asks still goes to the client.
-- While a Codex command runs, its tool call shows at most the last 4 KiB of
-  what the command has written so far, cut where a character starts.
-- A prompt that Codex gets during a turn waits for that turn to end too,
-  because Codex would add it to that turn.
 - When the harness ends a turn with an error and goes on running,
   `session/prompt` answers with an error that holds the harness's message,
   and the session takes the next prompt.
@@ -1691,16 +1660,6 @@ redistributes it.
 
 Open-source harnesses, such as Codex, ship inside images as-is. OpenCode
 is open source, under the MIT license, so it ships inside images too.
-
-A Codex release that publishes a code-mode host, which Codex runs its tools
-through, has it installed beside Codex, and the lockfile records its digest.
-A lockfile from before `ap` recorded the host resolves the Codex version it
-locks again.
-
-A Codex release that publishes bubblewrap, which Codex's sandbox runs
-commands in, has it installed where Codex looks for its own, and the lockfile
-records its digest. A lockfile from before `ap` recorded bubblewrap resolves
-the Codex version it locks again.
 
 ### OS
 
@@ -2041,6 +2000,9 @@ maps the level to the harness's own setting.
 EFFORT high
 ```
 
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
+
 - Without `EFFORT`, the harness uses its default effort.
 - Except under OpenCode, `EFFORT` works with or without `MODEL`.
 - Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL`
@@ -2059,17 +2021,6 @@ EFFORT high
 - OpenCode takes every level as the name of a variant, so no level is a
   build warning under OpenCode. A variant that the model doesn't have is
   OpenCode's error, at run time.
-- With Codex, the adapter also sets the effort of plan mode
-  (`plan_mode_reasoning_effort`), so plan mode uses the same level, and a
-  project's settings can't pick another.
-- With Codex 0.145.0 and later, the adapter also sets the effort a subagent
-  starts with (`agents.default_subagent_reasoning_effort`), so a project
-  can't use that key to pick another. Codex then refuses to start a subagent
-  at a level that the model's metadata doesn't list, and a model Codex
-  doesn't know lists none.
-- With Codex, a subagent can still run at another effort when the model asks
-  for one as it starts the subagent, or, when the working directory is a
-  share, when an agent role that its `.codex` defines sets one.
 - Under Antigravity, some model names end in a level, such as
   `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with
   such a name at run time.
@@ -2088,47 +2039,13 @@ default is `auto`.
 
 - The harness's workspace is the working directory plus every `SHARE` and
   `REPO`. Except under OpenCode, the adapter adds those on the harness's
-  command line, with `--add-dir` or a configuration override. For a single
-  file, it adds the parent directory, unless that is the home directory. The
-  OpenCode adapter adds them as rules in its file, in the same way.
-- With `read` and `ask`, Codex's `read-only` sandbox lets it read every
-  file, so the Codex adapter adds no directory with `--add-dir`, which an
-  interactive Codex refuses with that sandbox.
-  <!-- waived: vendor -->
-- Codex's `workspace-write` sandbox keeps network access off by default.
-  With `auto`, the adapter turns it on
-  (`sandbox_workspace_write.network_access`), because `NETWORK` already
-  decides what the agent can reach. With `edit`, it stays off, so Codex asks
-  before commands that need the network.
-- With `edit` and `auto`, the Codex adapter also empties
-  `sandbox_workspace_write.writable_roots`, so a project's settings can't add
-  directories the sandbox lets the agent write.
-- With `auto`, the Codex adapter also keeps `features.guardian_approval`
-  on, and blanks the instructions a project can give the reviewer in
-  `[auto_review]`, such as `policy`, so a project can't turn the reviewer
-  off or give it instructions with those keys.
-- With `auto`, the Codex adapter also keeps `features.guardianv2` off, as
-  it is by default, so a project can't use that key to turn on the
-  classifier that lets Codex approve an action without asking the reviewer.
-- With `read`, `ask`, `edit`, or `auto`, when the working directory is a
-  share, a rule in its `.codex/rules` that allows a command lets Codex run
-  that command outside its sandbox without asking.
-- With `auto`, when the working directory is a share, its
-  `.codex/config.toml` can still name a model catalog (`model_catalog_json`)
-  that gives Codex's reviewer its own policy, policy template, and model,
-  and turns guardian v2's classifier on with its own threshold and
-  instructions.
+  command line, with `--add-dir` or a configuration
+  override. <!-- waived: pointer -->Under Codex, this differs, as
+  [MODE under Codex](#mode-under-codex) says. For a single file, it adds the
+  parent directory, unless that is the home directory. The OpenCode adapter
+  adds them as rules in its file, in the same way.
   <!-- waived: intro -->
 - `auto` depends on the harness.
-- Every Codex mode except `full` relies on Codex's own sandbox, so the
-  guest kernel has to support that sandbox.
-- In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`,
-  which selects the same sandbox, approval policy, and reviewer.
-- In a session, `codex app-server` takes only `-c` overrides. So `full` is
-  the `danger-full-access` sandbox and approval `never`, which
-  `--dangerously-bypass-approvals-and-sandbox` sets. With `edit` and `auto`,
-  the Codex adapter sets `sandbox_workspace_write.writable_roots` to the
-  workspace, in place of `--add-dir` and of the empty list.
 - The OpenCode adapter sets the mode in its file,
   `/etc/opencode/opencode.json`, which wins over a project's configuration,
   every time it starts OpenCode. It writes the mode's
@@ -2339,36 +2256,18 @@ skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. Except for OpenCode, that model
 is then rendered for the harness version in the lockfile, as a plugin in the
-harness's own format. Codex gets a root `plugin.json` in the Agent Plugins 1.0
-format, unless the plugin has a hook on an event Codex fires. A plugin with
-such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex
-loads no hooks from a root `plugin.json`. Antigravity gets
-`.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json`
-that the plugin keeps among its other files. OpenCode has no format for a
-plugin of these components, so for OpenCode, each component is written where
-OpenCode reads that kind of file.
+harness's own format. Antigravity gets `.antigravity-plugin/plugin.json`,
+which it reads before a root `plugin.json` that the plugin keeps among its
+other files. OpenCode has no format for a plugin of these components, so for
+OpenCode, each component is written where OpenCode reads that kind of file.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
 
-- In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md`
-  inside a skill, no more than 6 folders below `skills/` and in no hidden
-  folder, is checked as a skill of its own, because Codex lists it as one:
-  an invalid one fails the build, and its name joins the check for two
-  components with one name.
 - A component with no equivalent in that harness, such as a command or a
   subagent for Codex, or a hook on an event the harness never fires,
   produces a build warning that names it. `ap build --strict` makes that an
   error.
-- In a plugin rendered for Codex, a hook handler whose `type` names a type
-  Codex doesn't have, such as Claude Code's `http`, is left out with a build
-  warning that names it, because Codex loads no hooks from a hooks file that
-  has one. A hook left with no handlers is left out too, and doesn't count as
-  a hook on an event Codex fires.
-- In a Codex agent, a plugin's hook runs without asking you to review it,
-  in a headless and an interactive run, because the Codex adapter passes
-  `--dangerously-bypass-hook-trust`, as [Run](#run) says. Such a hook runs
-  outside Codex's sandbox.
 - Two components that the harness shows by the same name, from any
   combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 - Except under `AGENT opencode`, a plugin's skill may share its name with
@@ -2381,17 +2280,15 @@ OpenCode reads that kind of file.
 - Under `AGENT opencode`, a `SKILL` with the name of a plugin that has
   skills is an error, because its folder would hide that plugin's skills
   from OpenCode.
-- Under `AGENT codex`, a plugin's MCP server sharing its name with one from
-  another plugin or from `MCP` is an error, because Codex shows it by its
-  name alone. Under `AGENT opencode`, it is an error too, for the same
-  reason.
+- Under `AGENT opencode`, a plugin's MCP server sharing its name with one
+  from another plugin or from `MCP` is an error, because OpenCode shows it by
+  its name alone.
 - Under `AGENT antigravity`, a plugin's MCP server may share its name with
   one from another plugin or from `MCP`, because Antigravity shows it as
   `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
-- Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in
-  every tier, and the error names the server, its plugin, and its line,
-  because `ap`'s own server has that name. Under `AGENT opencode`, it fails
-  the build as under `AGENT codex`.
+- Under `AGENT opencode`, a plugin's MCP server named `ap` fails the build
+  in every tier, and the error names the server, its plugin, and its line,
+  because `ap`'s own server has that name.
 - A skill and a command with one name have the same name, because Claude
   Code runs both as `/<plugin>:<name>`. A subagent and an MCP server each
   have names of their own, so a skill and a subagent may share one. An MCP
@@ -2409,8 +2306,6 @@ OpenCode reads that kind of file.
   `skills/<name> -> elsewhere`, is an error that names it, because `ap`
   reads no component through a symlink. A symlink inside a skill's folder
   is a file of the skill, and stays.
-- A plugin rendered for Codex whose name a root `plugin.json` can't have is
-  an error that names it.
 - A plugin rendered for Antigravity, or read from Antigravity's manifest,
   whose name can't be the name of a folder, such as `..`, is an error that
   names it, because Antigravity keeps each plugin in a folder named after
@@ -2462,22 +2357,13 @@ OpenCode reads that kind of file.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with
   no provider, or the tools that a command allows, gets a build warning
   that names the component's file and the field, and is left out.
-- Codex expands no `${VAR}` in the `.mcp.json` of a plugin with
-  `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's
-  `args` and `env`, the plugin's directory in the guest in place of
-  `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that
-  Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
-- Codex starts a plugin's stdio server only by a bare command or a path in
-  the plugin. A server rendered for Codex with another command produces a
-  build warning that names it, and isn't installed. One with a `${VAR}`
-  that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`,
-  produces a build warning that names it, and gets the text as it is.
 - Except for a field that OpenCode can't take (see above), `ap` writes
   each component's fields as its plugin sets them, such as a command's
   `model` and allowed tools, a skill's or subagent's `model`, and an MCP
-  server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't
-  change them, and a `${VAR}` in a server still resolves as [MCP](#mcp)
-  says.
+  server's `env`. <!-- waived: pointer -->Under Codex, this differs, as
+  [PLUGIN under Codex](#plugin-under-codex) says. `MODEL`, `EFFORT`, `MODE`,
+  `ENV`, and `SECRET` don't change them, and a `${VAR}` in a server still
+  resolves as [MCP](#mcp) says.
 - A tool that a skill, a command, or a subagent allows, written in the
   harness's form for a tool of an MCP server, gets a build warning when it
   names a server that no `MCP` line and no plugin registers, and that isn't
@@ -2538,12 +2424,6 @@ that names the source.
 - Under `AGENT antigravity`, that is `~/.gemini/config/skills`. Antigravity
   loads no nested `SKILL.md` inside a skill and skips no skill named
   `synced`.
-- Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
-  folders below the skills directory and in no hidden folder, is checked as
-  a skill of its own, because Codex lists it as one: an invalid one fails
-  the build, and its name joins the check for two skills with one name.
-  From a remote source, each such `SKILL.md` counts toward the 256 skills
-  it may install.
 - A tool that a skill allows gets the build warnings that [PLUGIN](#plugin)
   gives for a tool that a plugin's skill allows.
 
@@ -2580,7 +2460,9 @@ Rules:
   not in the lockfile. *Proposed:* prefetching and locking them at build
   time comes later.
 - `${VAR}` references in server configuration resolve against the guest
-  environment, which includes `ENV` values and `SECRET` placeholders.
+  environment, which includes `ENV` values and `SECRET`
+  placeholders. <!-- waived: pointer -->Under Codex, this differs, as
+  [MCP under Codex](#mcp-under-codex) says.
 - A `${VAR}` without a default, in a server's configuration, gets a build
   warning that names the server and the variable, unless an `ENV` key, a
   `SECRET`, or a `SEAL` names it, or
@@ -2590,7 +2472,8 @@ Rules:
 - A server that the harness doesn't register, such as an `sse` server on
   Codex, gets no such warning.
 - That warning comes beside any other warning for a server with that
-  `${VAR}`, such as the Codex warning below.
+  `${VAR}`, such as the one that [MCP under Codex](#mcp-under-codex)
+  specifies.
 - Remote servers are reached through the egress proxy, under `NETWORK`.
   `ap build` suggests a rule for each remote server whose host the policy
   denies.
@@ -2681,18 +2564,6 @@ Rules:
   the same warning, and isn't registered.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`,
   such a server gets the same warning, and isn't registered.
-- On Codex, a server whose name the locked version won't start fails the
-  build, and the error names the server. Codex 0.152.0 and later start a
-  name made of ASCII letters, digits, and `_-:@/.`, and older versions
-  start one made of ASCII letters, digits, and `_-`.
-- On Codex, which expands no `${VAR}` in its configuration, the adapter
-  gives Codex the variable's name where Codex reads one from the guest
-  environment: a stdio server's `env` entry `X` whose value is `${X}`, a
-  header whose value is `${VAR}`, and a server's one `Authorization` header
-  when its value is `Bearer ${VAR}`, where the name is a letter or `_`, then
-  letters, digits, and `_`.
-  A server with any other `${VAR}` produces a build warning that names it,
-  and gets the text as it is. `ap build --strict` makes that an error.
 - On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`,
   which OpenCode replaces with the variable's value in the guest when it
   reads the file, and with nothing when the variable is unset. A server
@@ -3340,14 +3211,14 @@ need `WORKDIR` only to start somewhere other than the default: an Agentfile
 with one directory `SHARE` or `REPO` starts in it, and any other starts in
 `/home/agent` (see [Run](#run)).
 
+<!-- waived: pointer -->
+[Harnesses](#harnesses) says what each harness does differently.
+
 - `<path>` is a guest path (see [Paths](#paths)). It can be a subdirectory
   of a share or repository.
 - A path that isn't a directory when the run starts fails the run, and the
   error names it. `ap` doesn't create it.
 - `ap run --share` wins over `WORKDIR`.
-- A headless Codex run can start in a directory that isn't a git repository,
-  such as `/home/agent`, because the adapter passes
-  `codex exec --skip-git-repo-check`.
 
 ### PERSIST
 
@@ -3409,14 +3280,7 @@ PERSIST sessions
   made again at the new name, with a new inode number. File locks pass
   through to the host, so a harness's own locks work across
   runs. <!-- waived: vendor -->Those locks protect the file, not the token
-  exchange, so two runs can still race a refresh. <!-- waived: vendor -->OpenAI
-  says not to share one `auth.json` across concurrent jobs, and a lost race can
-  sign Codex out until you sign in again. <!-- waived: advice -->For parallel
-  Codex runs, use `AUTH key`. With `PERSIST sessions` and no `PERSIST home`, the
-  Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that
-  database's write-ahead log can't be shared between VMs. That database is
-  discarded when the run ends, so Codex's goals, memory state, and conversation
-  index don't carry over to later runs.
+  exchange, so two runs can still race a refresh.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
 - Under Antigravity, only one run of the agent can be active in a session
@@ -3913,9 +3777,6 @@ variables are set for the harness:
 | `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
 | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
-| `CODEX_HOME` | Every run of `codex` |
-| `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST](#persist)) |
-| `CODEX_API_KEY` | A run of `codex` with `AUTH key` |
 | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
@@ -4307,6 +4168,199 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 | `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
 | `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
+
+### Codex
+
+#### Run under Codex
+
+The Codex adapter marks every share as trusted (`trust_level = "trusted"`),
+so Codex loads a repository's own configuration, hooks, and rules. When
+Codex's working directory isn't in a linked git worktree, Codex loads none of
+them from a trusted share that doesn't hold that directory. When Codex's
+working directory is in a linked git worktree whose `.git` file points into a
+share's main checkout, Codex takes the hooks for each `.codex` directory it
+loads from the worktree from the main checkout's `.codex` at the same relative
+path, and none from the worktree's own. Codex loads the worktree's own
+configuration and rules, and none of the main checkout's. When the worktree's
+`.git` file points nowhere in the guest, as when only the worktree is shared,
+Codex treats it as a checkout that isn't linked. So it loads the worktree's
+own configuration, hooks, and rules, and none of the main checkout's.
+
+The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a
+headless and an interactive run, Codex runs a hook from a share that is its
+working directory without asking you to review it. Such a hook runs outside
+Codex's sandbox. A hook that Codex takes from a linked worktree's main
+checkout also runs without asking you to review it, in a headless and an
+interactive run, and outside Codex's sandbox. In a headless run, Codex warns
+that the flag is on. In a session, where `codex app-server` takes no such
+flag, the session's driver turns on the same setting (`bypass_hook_trust`) as
+Codex's thread starts, so Codex runs such a hook without asking you to review
+it there too.
+
+#### ap acp under Codex
+
+- For Codex, `ap acp` runs `codex app-server`.
+- Codex reports a call that starts a subagent as a tool call, and none of
+  the subagent's own text, reasoning, or tool calls. A question that the
+  subagent asks still goes to the client.
+- While a Codex command runs, its tool call shows at most the last 4 KiB of
+  what the command has written so far, cut where a character starts.
+- A prompt that Codex gets during a turn waits for that turn to end, because
+  Codex would add it to that turn.
+
+#### AGENT under Codex
+
+A Codex release that publishes a code-mode host, which Codex runs its tools
+through, has it installed beside Codex, and the lockfile records its digest.
+A lockfile from before `ap` recorded the host resolves the Codex version it
+locks again.
+
+A Codex release that publishes bubblewrap, which Codex's sandbox runs
+commands in, has it installed where Codex looks for its own, and the lockfile
+records its digest. A lockfile from before `ap` recorded bubblewrap resolves
+the Codex version it locks again.
+
+#### EFFORT under Codex
+
+- With Codex, the adapter also sets the effort of plan mode
+  (`plan_mode_reasoning_effort`), so plan mode uses the same level, and a
+  project's settings can't pick another.
+- With Codex 0.145.0 and later, the adapter also sets the effort a subagent
+  starts with (`agents.default_subagent_reasoning_effort`), so a project
+  can't use that key to pick another. Codex then refuses to start a subagent
+  at a level that the model's metadata doesn't list, and a model Codex
+  doesn't know lists none.
+- With Codex, a subagent can still run at another effort when the model asks
+  for one as it starts the subagent, or, when the working directory is a
+  share, when an agent role that its `.codex` defines sets one.
+
+#### MODE under Codex
+
+- With `read` and `ask`, Codex's `read-only` sandbox lets it read every
+  file, so the Codex adapter adds no directory with `--add-dir`, which an
+  interactive Codex refuses with that sandbox.
+  <!-- waived: vendor -->
+- Codex's `workspace-write` sandbox keeps network access off by default.
+  With `auto`, the adapter turns it on
+  (`sandbox_workspace_write.network_access`), because `NETWORK` already
+  decides what the agent can reach. With `edit`, it stays off, so Codex asks
+  before commands that need the network.
+- With `edit` and `auto`, the Codex adapter also empties
+  `sandbox_workspace_write.writable_roots`, so a project's settings can't add
+  directories the sandbox lets the agent write.
+- With `auto`, the Codex adapter also keeps `features.guardian_approval`
+  on, and blanks the instructions a project can give the reviewer in
+  `[auto_review]`, such as `policy`, so a project can't turn the reviewer
+  off or give it instructions with those keys.
+- With `auto`, the Codex adapter also keeps `features.guardianv2` off, as
+  it is by default, so a project can't use that key to turn on the
+  classifier that lets Codex approve an action without asking the reviewer.
+- With `read`, `ask`, `edit`, or `auto`, when the working directory is a
+  share, a rule in its `.codex/rules` that allows a command lets Codex run
+  that command outside its sandbox without asking.
+- With `auto`, when the working directory is a share, its
+  `.codex/config.toml` can still name a model catalog (`model_catalog_json`)
+  that gives Codex's reviewer its own policy, policy template, and model,
+  and turns guardian v2's classifier on with its own threshold and
+  instructions.
+- Every Codex mode except `full` relies on Codex's own sandbox, so the
+  guest kernel has to support that sandbox.
+- In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`,
+  which selects the same sandbox, approval policy, and reviewer.
+- In a session, `codex app-server` takes only `-c` overrides. So `full` is
+  the `danger-full-access` sandbox and approval `never`, which
+  `--dangerously-bypass-approvals-and-sandbox` sets. With `edit` and `auto`,
+  the Codex adapter sets `sandbox_workspace_write.writable_roots` to the
+  workspace, in place of `--add-dir` and of the empty list.
+
+#### PLUGIN under Codex
+
+- A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins
+  1.0 format, unless the plugin has a hook on an event Codex fires. A plugin
+  with such a hook gets `.codex-plugin/plugin.json` for Codex instead,
+  because Codex loads no hooks from a root `plugin.json`.
+- In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md`
+  inside a skill, no more than 6 folders below `skills/` and in no hidden
+  folder, is checked as a skill of its own, because Codex lists it as one:
+  an invalid one fails the build, and its name joins the check for two
+  components with one name.
+- In a plugin rendered for Codex, a hook handler whose `type` names a type
+  Codex doesn't have, such as Claude Code's `http`, is left out with a build
+  warning that names it, because Codex loads no hooks from a hooks file that
+  has one. A hook left with no handlers is left out too, and doesn't count as
+  a hook on an event Codex fires.
+- In a Codex agent, a plugin's hook runs without asking you to review it,
+  in a headless and an interactive run, because the Codex adapter passes
+  `--dangerously-bypass-hook-trust`, as [Run under Codex](#run-under-codex)
+  says. Such a hook runs outside Codex's sandbox.
+- Under `AGENT codex`, a plugin's MCP server sharing its name with one from
+  another plugin or from `MCP` is an error, because Codex shows it by its
+  name alone.
+- Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in
+  every tier, and the error names the server, its plugin, and its line,
+  because `ap`'s own server has that name.
+- A plugin rendered for Codex whose name a root `plugin.json` can't have is
+  an error that names it.
+- Codex expands no `${VAR}` in the `.mcp.json` of a plugin with
+  `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's
+  `args` and `env`, the plugin's directory in the guest in place of
+  `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that
+  Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+- Codex starts a plugin's stdio server only by a bare command or a path in
+  the plugin. A server rendered for Codex with another command produces a
+  build warning that names it, and isn't installed. One with a `${VAR}`
+  that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`,
+  produces a build warning that names it, and gets the text as it is.
+
+#### SKILL under Codex
+
+- Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
+  folders below the skills directory and in no hidden folder, is checked as
+  a skill of its own, because Codex lists it as one: an invalid one fails
+  the build, and its name joins the check for two skills with one name.
+  From a remote source, each such `SKILL.md` counts toward the 256 skills
+  it may install.
+
+#### MCP under Codex
+
+- On Codex, a server whose name the locked version won't start fails the
+  build, and the error names the server. Codex 0.152.0 and later start a
+  name made of ASCII letters, digits, and `_-:@/.`, and older versions
+  start one made of ASCII letters, digits, and `_-`.
+- On Codex, which expands no `${VAR}` in its configuration, the adapter
+  gives Codex the variable's name where Codex reads one from the guest
+  environment: a stdio server's `env` entry `X` whose value is `${X}`, a
+  header whose value is `${VAR}`, and a server's one `Authorization` header
+  when its value is `Bearer ${VAR}`, where the name is a letter or `_`, then
+  letters, digits, and `_`.
+  A server with any other `${VAR}` produces a build warning that names it,
+  and gets the text as it is. `ap build --strict` makes that an error.
+
+#### WORKDIR under Codex
+
+- A headless Codex run can start in a directory that isn't a git repository,
+  such as `/home/agent`, because the adapter passes
+  `codex exec --skip-git-repo-check`.
+
+#### PERSIST under Codex
+
+<!-- waived: vendor -->
+- OpenAI says not to share one `auth.json` across concurrent jobs, and a lost
+  race to refresh it can sign Codex out until you sign in
+  again. <!-- waived: advice -->For parallel Codex runs, use `AUTH key`.
+- With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each
+  run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log
+  can't be shared between VMs. That database is discarded when the run ends,
+  so Codex's goals, memory state, and conversation index don't carry over to
+  later runs.
+
+#### Guest environment under Codex
+
+| Variable | Set in |
+|---|---|
+| `CODEX_HOME` | Every run of `codex` |
+| `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
+| `CODEX_API_KEY` | A run of `codex` with `AUTH key` |
 
 ## Example
 

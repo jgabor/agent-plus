@@ -2133,7 +2133,7 @@ fn openai_with_companions(host: &str, bwrap: Option<&str>) -> common::Server {
     })
 }
 
-// spec(AGENT): A Codex release that publishes bubblewrap, which Codex's sandbox runs commands in, has it installed where Codex looks for its own, and the lockfile records its digest.
+// spec(AGENT under Codex): A Codex release that publishes bubblewrap, which Codex's sandbox runs commands in, has it installed where Codex looks for its own, and the lockfile records its digest.
 #[test]
 fn a_codex_release_with_bubblewrap_locks_downloads_and_installs_it() {
     let digest = common::digest(&common::codex_file());
@@ -2186,7 +2186,7 @@ fn bubblewrap_with_the_wrong_digest_is_not_stored_and_writes_no_lock() {
     assert_eq!(settling.cached(), cached);
 }
 
-// spec(AGENT): A lockfile from before `ap` recorded bubblewrap resolves the Codex version it locks again.
+// spec(AGENT under Codex): A lockfile from before `ap` recorded bubblewrap resolves the Codex version it locks again.
 #[test]
 fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() {
     let digest = common::digest(&common::codex_file());
@@ -2237,7 +2237,7 @@ fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() 
     }
 }
 
-// spec(AGENT): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
+// spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
 #[test]
 fn a_codex_release_with_a_code_mode_host_locks_downloads_and_installs_it() {
     let digest = common::digest(&common::codex_file());
@@ -2304,7 +2304,7 @@ fn a_build_whose_cached_code_mode_host_has_another_digest_fails() {
     assert!(settling.scratch.agents().list().unwrap().is_empty());
 }
 
-// spec(AGENT): A lockfile from before `ap` recorded the host resolves the Codex version it locks again.
+// spec(AGENT under Codex): A lockfile from before `ap` recorded the host resolves the Codex version it locks again.
 #[test]
 fn an_old_codex_lock_resolves_its_version_again_and_gets_the_host() {
     let digest = common::digest(&common::codex_file());
@@ -5132,7 +5132,7 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(message.contains("`b/pdf`"), "{message}");
 }
 
-// spec(SKILL): Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6 folders below the skills directory and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two skills with one name.
+// spec(SKILL under Codex): Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6 folders below the skills directory and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two skills with one name.
 #[test]
 fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     let scratch = Scratch::new("skill-nested");
@@ -5206,7 +5206,7 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(message.contains("`Broken`"), "{message}");
 }
 
-// spec(SKILL): Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6 folders below the skills directory and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two skills with one name.
+// spec(SKILL under Codex): Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6 folders below the skills directory and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two skills with one name.
 #[test]
 fn a_codex_skill_inside_a_skill_from_a_remote_source_is_checked_as_one() {
     let scratch = Scratch::new("skill-remote-nested");
@@ -5668,7 +5668,7 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// Under Codex, the 256 skills inside `s001` are skills of their own too.
 // spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
 // spec(SKILL): | 256 skills | Fails when `ap build` would install more than 256 skills |
-// spec(SKILL): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
+// spec(SKILL under Codex): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {
     let scratch = Scratch::new("skill-remote-many");
@@ -6306,8 +6306,8 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
     assert!(file.contains("\"type\": \"ws\""), "{file}");
 }
 
-// spec(MCP): On Codex, a server whose name the locked version won't start fails the build, and the error names the server.
-// spec(MCP): Codex 0.152.0 and later start a name made of ASCII letters, digits, and `_-:@/.`, and older versions start one made of ASCII letters, digits, and `_-`.
+// spec(MCP under Codex): On Codex, a server whose name the locked version won't start fails the build, and the error names the server.
+// spec(MCP under Codex): Codex 0.152.0 and later start a name made of ASCII letters, digits, and `_-:@/.`, and older versions start one made of ASCII letters, digits, and `_-`.
 #[test]
 fn a_name_codex_wont_start_fails_the_build() {
     let scratch = Scratch::new("mcp-name-codex");
@@ -6598,7 +6598,7 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
     }
 }
 
-// spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
+// spec(MCP under Codex): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
 #[test]
 fn a_variable_in_a_cwd_is_a_warning_on_codex() {
     let scratch = Scratch::new("mcp-cwd-variable");
@@ -6780,8 +6780,8 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
     }
 }
 
-// spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
-// spec(MCP): `ap build --strict` makes that an error.
+// spec(MCP under Codex): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
+// spec(MCP under Codex): `ap build --strict` makes that an error.
 #[test]
 fn a_variable_codex_wont_expand_is_a_warning() {
     let scratch = Scratch::new("mcp-variable-codex");
@@ -6935,7 +6935,7 @@ fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> Stri
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
 // spec(PLUGIN): Except for OpenCode, that model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
-// spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
     let scratch = Scratch::new("plugin-own");
@@ -7404,7 +7404,7 @@ fn plugin_hooks(dir: &Path, events: &[&str]) {
     fs::write(dir.join("hooks/hooks.json"), hooks).unwrap();
 }
 
-// spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+// spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 #[test]
@@ -7466,7 +7466,7 @@ fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
     assert_eq!(file, "[plugins.\"tools@ap\"]\nenabled = true\n");
 }
 
-// spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(Build): Anything it cannot translate is a build warning.
 #[test]
@@ -7506,8 +7506,8 @@ fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
 /// A hook handler of Claude Code's that Codex doesn't have.
 const HTTP_HANDLER: &str = "{\"type\": \"http\", \"url\": \"http://localhost:8080/hook\"}";
 
-// spec(PLUGIN): In a plugin rendered for Codex, a hook handler whose `type` names a type Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
-// spec(PLUGIN): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
+// spec(PLUGIN under Codex): In a plugin rendered for Codex, a hook handler whose `type` names a type Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
+// spec(PLUGIN under Codex): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
 #[test]
 fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
     let scratch = Scratch::new("plugin-codex-handler");
@@ -7553,7 +7553,7 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
     );
 }
 
-// spec(PLUGIN): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
 #[test]
 fn a_plugin_whose_only_handlers_codex_doesn_t_have_gets_a_root_plugin_json() {
     let scratch = Scratch::new("plugin-codex-unread");
@@ -7587,7 +7587,7 @@ fn a_plugin_whose_only_handlers_codex_doesn_t_have_gets_a_root_plugin_json() {
     );
 }
 
-// spec(PLUGIN): In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md` inside a skill, no more than 6 folders below `skills/` and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two components with one name.
+// spec(PLUGIN under Codex): In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md` inside a skill, no more than 6 folders below `skills/` and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two components with one name.
 #[test]
 fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
     let scratch = Scratch::new("plugin-codex-nested");
@@ -7800,9 +7800,9 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
 
 // spec(PLUGIN across harnesses): In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other way around for Claude Code.
 // spec(PLUGIN across harnesses): A stdio server's command that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for Claude Code, and with `./` for Codex.
-// spec(PLUGIN): Codex starts a plugin's stdio server only by a bare command or a path in the plugin.
-// spec(PLUGIN): A server rendered for Codex with another command produces a build warning that names it, and isn't installed.
-// spec(PLUGIN): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.
+// spec(PLUGIN under Codex): Codex starts a plugin's stdio server only by a bare command or a path in the plugin.
+// spec(PLUGIN under Codex): A server rendered for Codex with another command produces a build warning that names it, and isn't installed.
+// spec(PLUGIN under Codex): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.
 #[test]
 fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     let scratch = Scratch::new("plugin-servers");
@@ -7887,7 +7887,7 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     );
 }
 
-// spec(PLUGIN): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+// spec(PLUGIN under Codex): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
 #[test]
 fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     let scratch = Scratch::new("plugin-codex-variables");
@@ -7927,7 +7927,7 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     );
 }
 
-// spec(PLUGIN): A plugin rendered for Codex whose name a root `plugin.json` can't have is an error that names it.
+// spec(PLUGIN under Codex): A plugin rendered for Codex whose name a root `plugin.json` can't have is an error that names it.
 #[test]
 fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
     let scratch = Scratch::new("plugin-codex-name");
@@ -8507,7 +8507,7 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
     assert!(message.contains(twice), "{message}");
 }
 
-// spec(PLUGIN): Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in every tier, and the error names the server, its plugin, and its line, because `ap`'s own server has that name.
+// spec(PLUGIN under Codex): Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in every tier, and the error names the server, its plugin, and its line, because `ap`'s own server has that name.
 // spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's MCP server named `ap` is installed, because Claude Code shows it as `plugin:<plugin>:ap`.
 #[test]
 fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {

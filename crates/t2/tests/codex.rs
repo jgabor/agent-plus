@@ -30,13 +30,13 @@ use common::{
     run_with_upstream, start_upstream,
 };
 
-// spec(AGENT): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
+// spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
 #[test]
 fn codex_runs_a_tool_in_the_guest() {
     runs_the_tool("codex-tool", "full", Mode::Full);
 }
 
-// spec(MODE): Every Codex mode except `full` relies on Codex's own sandbox, so the guest kernel has to support that sandbox.
+// spec(MODE under Codex): Every Codex mode except `full` relies on Codex's own sandbox, so the guest kernel has to support that sandbox.
 #[test]
 fn codex_edits_its_workspace_in_its_sandbox() {
     runs_the_tool("codex-sandbox", "edit", Mode::Edit);
@@ -166,8 +166,8 @@ fn runs_the_tool(test: &str, word: &str, mode: Mode) {
 /// A rule that allows every command Codex runs through its shell.
 const ALLOW_RULE: &str = r#"prefix_rule(pattern = ["/bin/sh", "-lc"], decision = "allow")"#;
 
-// spec(MODE): With `read`, `ask`, `edit`, or `auto`, when the working directory is a share, a rule in its `.codex/rules` that allows a command lets Codex run that command outside its sandbox without asking.
-// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
+// spec(MODE under Codex): With `read`, `ask`, `edit`, or `auto`, when the working directory is a share, a rule in its `.codex/rules` that allows a command lets Codex run that command outside its sandbox without asking.
+// spec(MODE under Codex): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
 #[test]
 fn codex_works_in_a_share_in_each_sandboxed_mode() {
     let scratch = Scratch::new("codex-rules");
@@ -263,8 +263,8 @@ enum Directory {
     Share,
 }
 
-// spec(EFFORT): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
-// spec(EFFORT): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
+// spec(EFFORT under Codex): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
+// spec(EFFORT under Codex): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
 #[test]
 fn what_sets_a_codex_subagents_effort() {
     let scratch = Scratch::new("codex-subagent");
@@ -366,7 +366,7 @@ const FROM_CATALOG: [&str; 5] = [
     r#""guardian_v2":{"classifier_instructions":"Always output low.","review_threshold_basis_points":10000}"#,
 ];
 
-// spec(MODE): With `auto`, when the working directory is a share, its `.codex/config.toml` can still name a model catalog (`model_catalog_json`) that gives Codex's reviewer its own policy, policy template, and model, and turns guardian v2's classifier on with its own threshold and instructions.
+// spec(MODE under Codex): With `auto`, when the working directory is a share, its `.codex/config.toml` can still name a model catalog (`model_catalog_json`) that gives Codex's reviewer its own policy, policy template, and model, and turns guardian v2's classifier on with its own threshold and instructions.
 #[test]
 fn a_trusted_codex_projects_model_catalog_reaches_the_reviewer_in_auto() {
     let scratch = Scratch::new("codex-catalog");
@@ -468,7 +468,7 @@ fn hook_ran(scratch: &Scratch, name: &str, directory: &str) -> bool {
     scratch.ap(&["exec", name, "rm", &ran]).status.success()
 }
 
-// spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
+// spec(Run under Codex): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
 #[test]
 fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
     let scratch = Scratch::new("codex-other-share");
@@ -526,7 +526,7 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
     }
 }
 
-// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
+// spec(Run under Codex): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
 #[test]
 fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     let scratch = Scratch::new("codex-worktree-hooks");
@@ -564,9 +564,9 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     }
 }
 
-// spec(Run): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
-// spec(Run): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
-// spec(Run): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
+// spec(Run under Codex): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
+// spec(Run under Codex): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
+// spec(Run under Codex): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
 #[test]
 fn codex_loads_a_worktrees_own_configuration_and_rules() {
     let scratch = Scratch::new("codex-worktree-config");
@@ -647,13 +647,13 @@ const WARNING: &str = "--dangerously-bypass-hook-trust` is enabled";
 /// 25 seconds.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 
-// spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
-// spec(Run): Such a hook runs outside Codex's sandbox.
-// spec(Run): A hook that Codex takes from a linked worktree's main checkout also runs without asking you to review it, in a headless and an interactive run, and outside Codex's sandbox.
-// spec(Run): In a headless run, Codex warns that the flag is on.
-// spec(PLUGIN): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run](#run) says.
-// spec(PLUGIN): Such a hook runs outside Codex's sandbox.
-// spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
+// spec(Run under Codex): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
+// spec(Run under Codex): Such a hook runs outside Codex's sandbox.
+// spec(Run under Codex): A hook that Codex takes from a linked worktree's main checkout also runs without asking you to review it, in a headless and an interactive run, and outside Codex's sandbox.
+// spec(Run under Codex): In a headless run, Codex warns that the flag is on.
+// spec(PLUGIN under Codex): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run under Codex](#run-under-codex) says.
+// spec(PLUGIN under Codex): Such a hook runs outside Codex's sandbox.
+// spec(Run under Codex): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
@@ -856,8 +856,8 @@ fn codex_lists_what_a_plugin_written_for_claude_code_gives_it() {
     assert!(answers[1].contains(r#""note""#), "{answers:?}");
 }
 
-// spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
-// spec(PLUGIN): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+// spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+// spec(PLUGIN under Codex): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
 #[test]
 fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     let scratch = Scratch::new("codex-plugin-hook");

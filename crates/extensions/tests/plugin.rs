@@ -1578,6 +1578,14 @@ fn a_subagent_has_the_description_and_tools_of_its_front_matter() {
         ("tools: {Read: true}\n", some(&[])),
         ("tools: \"*\"\n", None),
         ("tools: [Read, \"*\"]\n", None),
+        // Claude Code takes each tab at the start of a line as two spaces, when
+        // the front matter isn't YAML with it.
+        ("tools:\n\t- Read\n\t- Bash\n", some(&["Read", "Bash"])),
+        (
+            "tools: Read\nhooks:\n\tStop:\n\t\t- matcher: a\n",
+            some(&["Read"]),
+        ),
+        ("tools:\tRead\n", some(&["Read"])),
         // YAML takes neither value as it is written.
         ("description: Use this: now\ntools: *\n", None),
         (

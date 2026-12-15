@@ -8228,11 +8228,14 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
 }
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's front matter holds its name, its description, and its tools, and nothing else, because Antigravity loads none with a Claude Code `model` or with `tools` as text.
-// spec(PLUGIN under Antigravity): A subagent with no name of its own is named after its file, and one with no description gets `Agent from <plugin> plugin`, as in Claude Code.
+// spec(PLUGIN under Antigravity): `ap` reads it as Claude Code does, so a subagent with no name of its own is named after its file, and one with no description gets `Agent from <plugin> plugin`.
+// spec(PLUGIN under Antigravity): A subagent whose name Antigravity keeps for one of its own, which are `self`, `deepagent`, `review-agent`, and `teamwork`, is left out with a build warning that names it, and so is the second of two with one name in different folders, because Antigravity loads neither.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's `Read`, `Glob`, and `Grep` become `read_file`, its `Edit` and `MultiEdit` `edit_file`, its `Write` `write_file`, its `Bash` `run_command` and `manage_task`, and its `WebSearch` and `WebFetch` `search_web`, as Antigravity's own guide maps them.
 // spec(PLUGIN under Antigravity): A subagent that sets no `tools` gets all of those, and none keeps one that its `disallowedTools` maps to.
+// spec(PLUGIN under Antigravity): Both count a tool without what follows it in parentheses, so `Bash(git:*)` is `Bash`, as in Claude Code.
 // spec(PLUGIN under Antigravity): Any other tool is left out with a build warning that names it, because Antigravity doesn't start a subagent that names a tool it doesn't have.
-// spec(PLUGIN under Antigravity): A tool of an MCP server gets no such warning, because Antigravity gives each subagent the tools of every server.
+// spec(PLUGIN under Antigravity): A tool of an MCP server gets no such warning, because Antigravity gives each subagent the tools of every server, whatever its `tools` says.
+// spec(PLUGIN under Antigravity): One that `disallowedTools` names gets a build warning that the subagent keeps it.
 #[test]
 fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
     let scratch = Scratch::new("plugin-subagents-to-antigravity");
@@ -8270,7 +8273,8 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
         ("bare", "", ("bare", "Agent from tools plugin", all)),
         (
             "denied",
-            "---\ndescription: Reads.\ndisallowedTools: Write, Edit, Bash(rm:*)\n---\n",
+            "---\ndescription: Reads.\ndisallowedTools: Write, Edit, Bash(rm:*), \
+             mcp__notes__drop\n---\n",
             ("denied", "Reads.", "read_file, search_web"),
         ),
         (
@@ -8278,9 +8282,22 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
             "---\ndescription: Plans.\ntools: TodoWrite, Agent(a, b)\n---\n",
             ("unknown", "Plans.", ""),
         ),
+        (
+            "z/first",
+            "---\nname: twin\n---\n",
+            ("twin", "Agent from tools plugin", all),
+        ),
     ];
     let prompt = "\n# Prompt\n\n---\n\nUse `Read`.\n";
-    for (file, front, _) in &cases {
+    let left_out = [
+        ("self", ""),
+        ("other", "---\nname: teamwork\n---\n"),
+        ("z/z/second", "---\nname: twin\n---\n"),
+    ];
+    fs::create_dir_all(agents.join("z/z")).unwrap();
+    for (file, front) in (cases.iter().map(|(file, front, _)| (file, front)))
+        .chain(left_out.iter().map(|(file, front)| (file, front)))
+    {
         fs::write(
             agents.join(format!("{file}.md")),
             format!("{front}{prompt}"),
@@ -8292,14 +8309,29 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         stderr(&output),
-        "Agentfile:3: warning: Antigravity has no `TodoWrite` tool, so `ap` leaves it out of \
+        "Agentfile:3: warning: Antigravity gives each subagent every MCP server's tools, so the \
+         plugin `tools`'s subagent `denied` keeps `mcp__notes__drop`, which its \
+         `disallowedTools` names\n\
+         Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
+         and the plugin `tools` has one named `teamwork`, so `ap` leaves out its subagent \
+         `teamwork`\n\
+         Agentfile:3: warning: Antigravity loads no subagent with the name of one of its own, \
+         and the plugin `tools` has one named `self`, so `ap` leaves out its subagent `self`\n\
+         Agentfile:3: warning: Antigravity has no `TodoWrite` tool, so `ap` leaves it out of \
          the plugin `tools`'s subagent `unknown`\n\
          Agentfile:3: warning: Antigravity has no `Agent(a, b)` tool, so `ap` leaves it out of \
-         the plugin `tools`'s subagent `unknown`\n"
+         the plugin `tools`'s subagent `unknown`\n\
+         Agentfile:3: warning: Antigravity loads one subagent of each name, and the plugin \
+         `tools` has two named `twin`, so `ap` leaves out its subagent `z:z:twin`\n"
     );
     let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    for (file, ..) in &left_out {
+        let file = file.rsplit('/').next().unwrap();
+        assert!(!found.contains_key(&format!("agents/{file}.md")), "{file}");
+    }
     for (file, _, (name, description, tools)) in &cases {
+        let file = file.rsplit('/').next().unwrap();
         assert_eq!(
             file_text(&found, &format!("agents/{file}.md")),
             format!(

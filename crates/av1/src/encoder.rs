@@ -1495,7 +1495,7 @@ impl<'a> TileState<'a> {
         if stack.count > 0 && (0..stack.count.min(4)).any(|i| stack.vector(i) == mv) {
             return true;
         }
-        let max_drl = stack.count.min(3).max(1);
+        let max_drl = stack.count.clamp(1, 3);
         (0..max_drl).any(|i| {
             let pred = stack.vector(i);
             (mv.row_px() - pred.row_px()).abs() <= MAX_MV_PIXELS
@@ -1873,7 +1873,7 @@ impl<'a> TileState<'a> {
         }
 
         // `NEWMV`: pick the DRL predictor in `0..=2` minimizing L1 pixel delta.
-        let max_drl = stack.count.min(3).max(1);
+        let max_drl = stack.count.clamp(1, 3);
         let mut best_idx = 0usize;
         let mut best_cost = i32::MAX;
         for idx in 0..max_drl {

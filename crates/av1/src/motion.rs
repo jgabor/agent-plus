@@ -596,8 +596,8 @@ fn write_mv_component(enc: &mut RangeEncoder, cdfs: &mut FrameCdfs, comp: usize,
         let class = (31 - m.leading_zeros()) as usize;
         let integer = m - (1u32 << class);
         enc.encode_symbol(class, &mut cdfs.mv_class[comp], 11);
-        for bit in 0..class {
-            enc.encode_bool(((integer >> bit) & 1) != 0, &mut cdfs.mv_bits[comp][bit]);
+        for (bit, cdf) in cdfs.mv_bits[comp].iter_mut().enumerate().take(class) {
+            enc.encode_bool(((integer >> bit) & 1) != 0, cdf);
         }
     }
 }
@@ -662,9 +662,9 @@ pub(crate) fn predict_inter_plane(
             for r in 0..size {
                 let sy = (ry0 + r as isize).clamp(0, last_y) as usize * ref_stride;
                 let drow = &mut dst[r * size..r * size + size];
-                for c in 0..size {
+                for (c, out) in drow.iter_mut().enumerate() {
                     let sx = (rx0 + c as isize).clamp(0, last_x) as usize;
-                    drow[c] = ref_plane[sy + sx];
+                    *out = ref_plane[sy + sx];
                 }
             }
         }

@@ -26,15 +26,11 @@ pub fn command_lines(readme: &str) -> Vec<Line> {
     let lines: Vec<&str> = readme.lines().collect();
     let fenced = spec::fenced(&lines);
     let headings = spec::headings_of(&lines, &fenced);
-    let Some(at) = headings.iter().position(|(_, title, _)| *title == HEADING) else {
+    let Some(found) = spec::section(&headings, HEADING) else {
         return Vec::new();
     };
-    let (depth, _, start) = headings[at];
-    let closes = |(next, _, _): &&(usize, &str, usize)| *next <= depth;
-    let end = headings[at + 1..]
-        .iter()
-        .find(closes)
-        .map_or(lines.len(), |(_, _, line)| *line);
+    let start = headings[found.start].2;
+    let end = headings.get(found.end).map_or(lines.len(), |next| next.2);
     let is_heading = |line: usize| headings.iter().any(|(_, _, known)| *known == line);
 
     let mut items: Vec<String> = Vec::new();

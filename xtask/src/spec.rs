@@ -2,6 +2,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
@@ -404,28 +405,25 @@ pub fn headings(spec: &str) -> HashSet<String> {
     titles.map(|(_, title, _)| title.to_string()).collect()
 }
 
-/// The depth of the heading `title` among `headings`, and the headings nested
-/// in it, which run to the next heading at its depth or above. `None` if there
-/// is no such heading.
-fn section<'h, 'a>(headings: &'h [Heading<'a>], title: &str) -> Option<(usize, &'h [Heading<'a>])> {
+/// Where the heading `title` and those nested in it are among `headings`. They
+/// run to the next heading at its depth or above. `None` if there is no such
+/// heading.
+pub fn section(headings: &[Heading], title: &str) -> Option<Range<usize>> {
     let at = headings.iter().position(|(_, found, _)| *found == title)?;
-    let depth = headings[at].0;
-    let after = &headings[at + 1..];
-    let end = (after.iter())
-        .position(|(nested, _, _)| *nested <= depth)
-        .unwrap_or(after.len());
-    Some((depth, &after[..end]))
+    let (depth, after) = (headings[at].0, at + 1);
+    let nested = headings[after..].iter().take_while(|next| next.0 > depth);
+    Some(at..after + nested.count())
 }
 
 /// The heading `title`, if SPEC.md has it, and each heading nested in it.
 pub fn nested_in(spec: &str, title: &str) -> HashSet<String> {
     let lines: Vec<&str> = spec.lines().collect();
     let headings = headings_of(&lines, &fenced(&lines));
-    let Some((_, nested)) = section(&headings, title) else {
-        return HashSet::new();
-    };
-    let titles = nested.iter().map(|(_, nested, _)| nested.to_string());
-    titles.chain([title.to_string()]).collect()
+    let found = &headings[section(&headings, title).unwrap_or_default()];
+    found
+        .iter()
+        .map(|(_, title, _)| title.to_string())
+        .collect()
 }
 
 /// The commands, in document order. A command is a heading one level below
@@ -435,11 +433,12 @@ pub fn commands(spec: &str) -> Vec<Command> {
     let lines: Vec<&str> = spec.lines().collect();
     let fenced = fenced(&lines);
     let headings = headings_of(&lines, &fenced);
-    let Some((parent, nested)) = section(&headings, COMMANDS) else {
+    let Some(found) = section(&headings, COMMANDS) else {
         return Vec::new();
     };
+    let parent = headings[found.start].0;
     let mut commands = Vec::new();
-    for (depth, title, line) in nested {
+    for (depth, title, line) in &headings[found] {
         if *depth != parent + 1 {
             continue;
         }

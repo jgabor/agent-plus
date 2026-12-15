@@ -387,8 +387,8 @@ fn floor_auth_key() {
     check_auth_key("floor-auth-key", "claude:0.0.0", "ANTHROPIC_API_KEY", &[]);
 }
 
-// spec(Guest environment): | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
-// spec(Guest environment): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
+// spec(Guest environment under Antigravity): | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
+// spec(Guest environment under Antigravity): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 #[test]
 fn floor_auth_key_antigravity() {
     check_auth_key(

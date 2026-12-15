@@ -359,7 +359,7 @@ fn a_plugin_with_several_manifests_is_read_from_the_targets_first() {
 }
 
 // spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.
-// spec(PLUGIN): Antigravity gets `.antigravity-plugin/plugin.json`, which it reads before a root `plugin.json` that the plugin keeps among its other files.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
 // spec(PLUGIN): | Antigravity | `.antigravity-plugin/plugin.json`, with a `plugin.json` at the plugin root whose `$schema` is `https://antigravity.google/schemas/v1/plugin.json` as a fallback | none |
 #[test]
 fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {

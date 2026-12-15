@@ -750,7 +750,7 @@ fn read_issue(value: &Json) -> Option<Issue> {
         body: value.get("body")?.as_str()?.to_string(),
         labels: read_labels(value)?,
         comments: comments.iter().map(read_comment).collect::<Option<_>>()?,
-        is_parent: read_sub_issues(value.get("subIssuesSummary")?)?.total > 0,
+        is_parent: value.get("subIssuesSummary")?.get("total")?.as_u64()? > 0,
     })
 }
 

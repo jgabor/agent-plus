@@ -2985,13 +2985,16 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
     golden_in("antigravity", "workspace.txt", text.as_bytes());
 }
 
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and in an interactive or headless run, Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(EFFORT under Antigravity): In a session of an `antigravity` agent, `EFFORT` replaces the level in such a name.
 // spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
 // spec(MODE under Antigravity): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbox_and_project_hooks_to_agy()
  {
+    use guest::protocol::ConfigKey;
+
     // Real Antigravity proves each runtime behavior in T2. This checks the
     // adapter's part: model and effort pass through unchanged, non-full modes
     // keep approvals and sandbox settings instead of skipping permissions, and
@@ -3011,6 +3014,28 @@ fn antigravity_adapter_leaves_runtime_effort_conflicts_headless_approvals_sandbo
             .any(|pair| pair == ["--model", "gemini-3.8-flash-medium"])
             && conflict.windows(2).any(|pair| pair == ["--effort", "low"]),
         "{conflict:?}"
+    );
+    // A session's driver sets the model first, so the level that `agy` is
+    // given last is the one of `EFFORT`.
+    let session = antigravity::session_driver(
+        "1.5.30",
+        Some("gemini-3.8-flash-medium"),
+        Some(Effort::Low),
+        Mode::Full,
+        Some(Auth::Key),
+    );
+    let settings: Vec<_> = (session.config_options.iter())
+        .map(|setting| (&setting.key, setting.value.as_str()))
+        .collect();
+    assert_eq!(
+        settings,
+        [
+            (
+                &ConfigKey::Category("model".to_owned()),
+                "gemini-3.8-flash-medium"
+            ),
+            (&ConfigKey::Category("thought_level".to_owned()), "low"),
+        ]
     );
 
     let dirs = ["/home/agent/work"];

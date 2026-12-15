@@ -492,7 +492,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 }
 
 // spec(EFFORT): `EFFORT` works with or without `MODEL`.
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and in an interactive or headless run, Antigravity refuses a different `EFFORT` with such a name at run time.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
@@ -983,6 +983,8 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
 }
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and in an interactive or headless run, Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(EFFORT under Antigravity): In a session of an `antigravity` agent, `EFFORT` replaces the level in such a name.
 #[test]
 fn antigravity_session_records_reported_model_in_lockfile() {
     let scratch = Scratch::new("antigravity-model-lock");

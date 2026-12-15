@@ -4433,8 +4433,10 @@ The only channel for `antigravity` is `latest`.
 #### EFFORT under Antigravity
 
 - Under Antigravity, some model names end in a level, such as
-  `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with
-  such a name at run time.
+  `gemini-3.8-flash-medium`, and in an interactive or headless run,
+  Antigravity refuses a different `EFFORT` with such a name at run time. In a
+  session of an `antigravity` agent, `EFFORT` replaces the level in such a
+  name.
 
 #### MODE under Antigravity
 

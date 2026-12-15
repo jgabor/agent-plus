@@ -2069,9 +2069,10 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Sandbox fallback window | 30 minutes, shared across the repository's worktrees |
 
 The time limit on an issue is the same for every issue, so none carries an
-estimate. Active time is all the time the issue has held `in-progress`, under
-any worker, and not the time it was parked. The issue's timeline on GitHub
-shows when the label came and went.
+estimate. Active time runs from the worker's claim, while the issue holds
+`in-progress`, so time parked doesn't count, and a worker that takes the issue
+over starts from zero. The edit history of the status comment shows when its
+thread claimed the issue.
 
 A job's memory limit is a systemd scope, because `ulimit` counts each process
 alone. macOS has no systemd, and nothing there limits a whole process tree, so

@@ -205,7 +205,8 @@ your thread, and stop if it doesn't.
 - If you hit a usage limit, update the status comment and stop cleanly. The
   dispatcher restarts the issue later.
 - Stay inside the budget. After three different attempts fail at the same
-  check, or at twice the time the issue expected, stop and park it.
+  check, or when the issue reaches its
+  [time limit](HARNESS.md#isolation-and-limits), stop and park it.
 - If `main` has moved past your work, reassess it, as well as rebasing it. If
   another PR made yours obsolete, say so and park it.
 

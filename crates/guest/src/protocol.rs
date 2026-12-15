@@ -184,8 +184,9 @@ pub enum ToGuest {
     /// The computer-use request on this connection was carried out, and the
     /// screen was still changing when the time limit passed.
     Unsettled,
-    /// The [`Computer::Type`] on this connection typed nothing, because no
-    /// key in the desktop's keyboard layout types one of its characters.
+    /// The [`Computer::Type`] on this connection typed nothing, because a
+    /// character of the text isn't printable ASCII, a newline, or a tab, or
+    /// has no key in the desktop's keyboard layout.
     /// The guest's compositor types the text instead, as
     /// [`ToCompositor::Type`] asks it to.
     NoKey,

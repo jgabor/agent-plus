@@ -434,6 +434,19 @@ fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layou
 
     press_keys(&compositor, &[KEY_Y, KEY_1, KEY_CAPSLOCK, KEY_Y]);
     expected += "Z1z";
+
+    // A keymap that comes after a text stays, though the text's goes: one
+    // whose only key, Y on a US keyboard, gives q.
+    let typed = ask(&compositor, ToCompositor::Type("ü".to_owned()));
+    assert_eq!(typed, Ok(Carried::Settled));
+    let keymap = compositor.directory.link.join("keymap");
+    let only = "xkb_keymap { xkb_keycodes { <AD06> = 29; }; xkb_types { }; \
+                xkb_compat { }; xkb_symbols { key <AD06> { [ q ] }; }; };";
+    std::fs::write(&keymap, only).unwrap();
+    let no_layout = compositor.directory.link.join("layout");
+    compositor.take_keymap(keymap, no_layout).unwrap();
+    press_keys(&compositor, &[KEY_Y]);
+    expected += "üq";
     // It answers once it has handled the keys.
     compositor.windows();
     window.queue.roundtrip(&mut window.client).unwrap();
@@ -1159,13 +1172,8 @@ impl Dispatch<WlKeyboard, ()> for Client {
                 let mut text = vec![0; size as usize];
                 File::from(fd).read_exact_at(&mut text, 0).unwrap();
                 let text = String::from_utf8(text).unwrap();
-                let keymap = xkb::Keymap::new_from_string(
-                    &xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES),
-                    text.trim_end_matches('\0').to_owned(),
-                    xkb::KEYMAP_FORMAT_TEXT_V1,
-                    xkb::KEYMAP_COMPILE_NO_FLAGS,
-                );
-                client.keyboard = Some(xkb::State::new(&keymap.unwrap()));
+                let keymap = common::compiled(text.trim_end_matches('\0'));
+                client.keyboard = Some(xkb::State::new(&keymap));
             }
             wl_keyboard::Event::Modifiers {
                 mods_depressed,

@@ -445,30 +445,38 @@ impl Headless {
     /// why it can't.
     pub fn layout(&self, layout: &str) -> Result<(), String> {
         let layout = layout.to_owned();
-        let change: Change = Box::new(move |state| {
+        self.changed(Box::new(move |state| {
             let config = XkbConfig {
                 layout: &layout,
                 ..XkbConfig::default()
             };
             let keyboard = state.keyboard.clone();
             (keyboard.set_xkb_config(state, config)).map_err(|error| error.to_string())
-        });
-        let (reply, answer) = mpsc::channel();
-        self.ask(Request::Change(change, reply));
-        answer.recv().expect("the compositor ended")
+        }))
     }
 
     /// Selects the layout at `index`, from 0, of those the keyboard has, as
     /// a session on your machine switches between its input sources, and
     /// returns once it has.
     pub fn select_layout(&self, index: u32) {
-        let (reply, answer) = mpsc::channel();
-        let change: Change = Box::new(move |state| {
+        let _ = self.changed(Box::new(move |state| {
             state.select_layout(index);
             Ok(())
-        });
+        }));
+    }
+
+    /// Gives the keyboard the keymap at `keymap`, and the layout of it that
+    /// `layout` names, as the compositor on the guest's devices takes them
+    /// when the init asks, and returns once it has, or says why it can't.
+    pub fn take_keymap(&self, keymap: PathBuf, layout: PathBuf) -> Result<(), String> {
+        self.changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
+    }
+
+    /// Makes `change`, and returns what became of it.
+    fn changed(&self, change: Change) -> Result<(), String> {
+        let (reply, answer) = mpsc::channel();
         self.ask(Request::Change(change, reply));
-        let _ = answer.recv().expect("the compositor ended");
+        answer.recv().expect("the compositor ended")
     }
 
     /// Makes `change`, with no word of what became of it.

@@ -326,7 +326,7 @@ fn the_host_carries_out_each_pixel_level_tool_on_the_guest_s_devices() {
         refused("(0, 800) is outside the 1280 by 800 screen"),
         refused("a click's count is 1, 2, or 3, not 0"),
         refused("no key is named \"nosuchkey\""),
-        refused("the guest's keyboard has no key that types 'é'"),
+        refused("no key"),
     ]);
     let screenshot = answered.first().cloned();
     let without_png: Vec<_> = (answered.into_iter())

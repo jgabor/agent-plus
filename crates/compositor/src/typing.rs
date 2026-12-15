@@ -4,17 +4,23 @@
 //! takes a keyboard layout's.
 
 use std::fmt::Write;
-use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB};
+use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB, ROWS};
 
-/// The keys that a keymap can give characters, by their evdev codes: those
-/// that type characters on a US keyboard, but for the space bar, and the key
-/// beside the left Shift that most others have too. An app can act on any
-/// other key by its code, as Chromium reloads a page on F5.
-const KEYS: [std::ops::RangeInclusive<u16>; 5] = [2..=13, 16..=27, 30..=41, 43..=53, 86..=86];
+/// The key beside the left Shift that most keyboards have, but not a US one.
+const KEY_102ND: u16 = 86;
 /// The most characters to type before the window must catch up. Each takes
 /// two events of 24 bytes, and a client's socket has room for that many. A
 /// client that the compositor can't write to is dropped.
 pub const MOST: usize = 1024;
+
+/// The keys that a keymap can give characters, by their evdev codes: those
+/// in [`ROWS`], and [`KEY_102ND`]. An app can act on any other key by its
+/// code, as Chromium reloads a page on F5.
+fn keys() -> impl Iterator<Item = u16> {
+    (ROWS.into_iter())
+        .flat_map(|(first, plain, _)| (first..).take(plain.len()))
+        .chain([KEY_102ND])
+}
 
 /// A part of a text, and the keymap whose keys type it.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,7 +36,7 @@ pub fn parts(text: &str) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
-        let mut free = KEYS.into_iter().flatten();
+        let mut free = keys();
         let mut given: Vec<(char, u16)> = Vec::new();
         let mut codes = Vec::new();
         let mut taken = 0;
@@ -61,8 +67,9 @@ pub fn parts(text: &str) -> Vec<Part> {
 }
 
 /// The keymap, as XKB text, where each key of `given` types the character
-/// beside it, whatever modifier is held, and the Return and Tab keys are
-/// themselves. So is the left Shift key, which no text presses. XWayland
+/// beside it, with Shift held or not, and the Return and Tab keys are
+/// themselves. An X11 app that doesn't use XKB takes a letter given once as
+/// its lowercase, and as its capital with Shift, so a key gives it twice. So is the left Shift key, which no text presses. XWayland
 /// takes US English in place of a keymap with no compatibility map, and
 /// libxkbcommon writes only as much of one as the keys use, which is none
 /// without a modifier's key.
@@ -70,7 +77,7 @@ fn keymap(given: &[(char, u16)]) -> String {
     let (mut codes, mut symbols) = (String::new(), String::new());
     let mut add = |code: u16, keysym: &str| {
         let _ = writeln!(codes, "<K{code}> = {};", code + 8);
-        let _ = writeln!(symbols, "key <K{code}> {{ [ {keysym} ] }};");
+        let _ = writeln!(symbols, "key <K{code}> {{ [ {keysym}, {keysym} ] }};");
     };
     add(KEY_ENTER, "Return");
     add(KEY_TAB, "Tab");

@@ -9,6 +9,8 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use compositor::typing;
 use smithay::input::keyboard::xkb::{self, KeyDirection, Keycode, Keysym};
 use std::collections::BTreeSet;
@@ -354,18 +356,10 @@ fn the_default_layout_is_libxkbcommon_s_us_english() {
 /// What `text` types, as libxkbcommon has it, with each part's keys pressed
 /// in a state of the part's keymap. Return types a carriage return.
 fn typed(text: &str) -> String {
-    let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
     let mut typed = String::new();
     for part in typing::parts(text) {
         assert!((1..=typing::MOST).contains(&part.codes.len()));
-        let keymap = xkb::Keymap::new_from_string(
-            &context,
-            part.keymap.clone(),
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        );
-        let keymap = keymap.unwrap_or_else(|| panic!("{}", part.keymap));
-        let state = xkb::State::new(&keymap);
+        let state = xkb::State::new(&common::compiled(&part.keymap));
         for code in part.codes {
             assert!(KEYS.contains(&code), "{code}");
             typed += &state.key_get_utf8(keycode(code));
@@ -375,7 +369,7 @@ fn typed(text: &str) -> String {
 }
 
 // spec(OS): `type` is the exception, because it types any text.
-// spec(OS): When the desktop's layout has no such keys for a character of the text, the compositor types the whole text in a layout of its own, which gives each character a key.
+// spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
 #[test]
 fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     // Each character of the Latin, Greek, and Cyrillic blocks, and some of

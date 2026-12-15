@@ -304,7 +304,7 @@ const MODIFIERS: [(&str, [&str; 2]); 4] = [
 /// The keys of a US keyboard's four rows of characters: the first key's
 /// code, what its keys type, and what they type with Shift. The guest's
 /// default layout is US English.
-const ROWS: [(u16, &str, &str); 4] = [
+pub const ROWS: [(u16, &str, &str); 4] = [
     (2, "1234567890-=", "!@#$%^&*()_+"),
     (16, "qwertyuiop[]", "QWERTYUIOP{}"),
     (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
@@ -701,7 +701,7 @@ impl Layout {
     /// The events that type `text` in this layout, each a report of its
     /// own: for each character, the key that gives its keysym pressed and
     /// released, inside the keys it is held with. `None` if a character has
-    /// no key.
+    /// no key, or isn't printable ASCII, a newline, or a tab.
     pub fn type_events(&self, text: &str) -> Option<Vec<Event>> {
         let mut events = Vec::new();
         for character in text.chars() {

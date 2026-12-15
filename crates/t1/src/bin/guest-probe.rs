@@ -158,6 +158,7 @@ fn ask(port: u32, frames: &[u8]) -> Vec<u8> {
                         let reason = String::from_utf8_lossy(&reason);
                         return format!("Agent+ refused {reason}\n").into_bytes();
                     }
+                    Ok(Some(ToGuest::NoKey)) => return b"Agent+ refused no key\n".to_vec(),
                     _ => return b"Agent+ ended\n".to_vec(),
                 }
             }

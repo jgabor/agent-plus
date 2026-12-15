@@ -776,7 +776,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 // spec(OS): | `type` | `text` | Types the text |
 // spec(OS): `type` is the exception, because it types any text.
-// spec(OS): When the desktop's layout has no such keys for a character of the text, the compositor types the whole text in a layout of its own, which gives each character a key.
+// spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
 // spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]

@@ -1944,7 +1944,8 @@ fn refused(reason: &str) -> Computing {
 pub enum Unfit {
     /// It can't be carried out, for this reason.
     Refused(String),
-    /// The text to type has a character that no key types.
+    /// The text to type has a character that the host has no key for, as
+    /// [`ToGuest::NoKey`] says.
     NoKey,
 }
 

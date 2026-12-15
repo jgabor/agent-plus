@@ -11,6 +11,8 @@ use vmm::input::{KEY_ENTER, KEY_TAB};
 /// beside the left Shift that most others have too. An app can act on any
 /// other key by its code, as Chromium reloads a page on F5.
 const KEYS: [std::ops::RangeInclusive<u16>; 5] = [2..=13, 16..=27, 30..=41, 43..=53, 86..=86];
+/// The left Shift key.
+const KEY_LEFTSHIFT: u16 = 42;
 /// The most characters to type before the window must catch up. Each takes
 /// two events of 24 bytes, and a client's socket has room for that many. A
 /// client that the compositor can't write to is dropped.
@@ -62,7 +64,10 @@ pub fn parts(text: &str) -> Vec<Part> {
 
 /// The keymap, as XKB text, where each key of `given` types the character
 /// beside it, whatever modifier is held, and the Return and Tab keys are
-/// themselves.
+/// themselves. So is the left Shift key, which no text presses. XWayland
+/// takes US English in place of a keymap with no compatibility map, and
+/// libxkbcommon writes only as much of one as the keys use, which is none
+/// without a modifier's key.
 fn keymap(given: &[(char, u16)]) -> String {
     let (mut codes, mut symbols) = (String::new(), String::new());
     let mut add = |code: u16, keysym: &str| {
@@ -71,6 +76,7 @@ fn keymap(given: &[(char, u16)]) -> String {
     };
     add(KEY_ENTER, "Return");
     add(KEY_TAB, "Tab");
+    add(KEY_LEFTSHIFT, "Shift_L");
     for (character, code) in given {
         add(*code, &format!("U{:04X}", u32::from(*character)));
     }

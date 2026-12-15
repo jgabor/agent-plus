@@ -4240,7 +4240,8 @@ a headless run starts `opencode run --standalone`, with its standard input
 closed, so each run has a private OpenCode server, which ends with the run. A
 session starts `opencode acp` (see
 [ap acp under OpenCode](#ap-acp-under-opencode)). The adapter prepares no
-first-launch state for OpenCode (see [PERSIST](#persist)).
+first-launch state for OpenCode (see
+[PERSIST across harnesses](#persist-across-harnesses)).
 
 #### ap acp under OpenCode
 
@@ -4437,8 +4438,9 @@ the other hosts that OpenCode's own sign-in to that provider needs.
 - Under OpenCode, one database holds the history of every directory, so two
   host directories that both appear as `~/<name>` in the guest share it.
 - Under OpenCode, only one run of the agent can be active at a time with
-  `AUTH login` too, because OpenCode's database keeps a write-ahead log, which
-  can't be shared between VMs.
+  `AUTH login` too, as [PERSIST](#persist) says for `PERSIST home`, because
+  OpenCode's database keeps a write-ahead log, which can't be shared between
+  VMs.
 - Under OpenCode, the latest session for `ap run --resume` is the one that
   OpenCode's own session list shows first for the run's working directory,
   which is the session that OpenCode updated last.
@@ -4453,7 +4455,7 @@ provider, not their hosts.
   provider's row in the table under
   [AUTH under OpenCode](#auth-under-opencode).
 - With no `MODEL`, or with a provider outside that table, OpenCode has no
-  harness host.
+  harness host, so under `NETWORK -`, the agent can lose its own model.
 - A build that changes `MODEL`'s provider under `NETWORK -` asks again, and
   names the hosts the new provider adds, as a change of harness does.
 - OpenCode's other calls, such as to `models.opencode.ai` for its catalog

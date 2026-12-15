@@ -805,7 +805,14 @@ fn decoded(path: &Path) -> (Option<Vec<u8>>, String) {
     let decoded = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
+        .args([
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base",
+            "1:1000",
+            "-f",
+            "rawvideo",
+        ])
         .args(["-pix_fmt", "rgb24", "-"])
         .output()
         .expect("ffmpeg, which decodes the recording");

@@ -3139,21 +3139,17 @@ fn planes_match_within(
     planes_match_offset_within(a, b, stride, x, y, x, y, size, tol)
 }
 
-#[allow(clippy::too_many_arguments, reason = "offset plane block comparison")]
-fn planes_match_offset_within(
+fn blocks_match_within(
     a: &[u8],
+    a_stride: usize,
     b: &[u8],
-    stride: usize,
-    ax: usize,
-    ay: usize,
-    bx: usize,
-    by: usize,
+    b_stride: usize,
     size: usize,
     tol: u8,
 ) -> bool {
     for r in 0..size {
-        let ra = &a[(ay + r) * stride + ax..(ay + r) * stride + ax + size];
-        let rb = &b[(by + r) * stride + bx..(by + r) * stride + bx + size];
+        let ra = &a[r * a_stride..r * a_stride + size];
+        let rb = &b[r * b_stride..r * b_stride + size];
         if tol == 0 {
             if ra != rb {
                 return false;
@@ -3169,6 +3165,28 @@ fn planes_match_offset_within(
     true
 }
 
+#[allow(clippy::too_many_arguments, reason = "offset plane block comparison")]
+fn planes_match_offset_within(
+    a: &[u8],
+    b: &[u8],
+    stride: usize,
+    ax: usize,
+    ay: usize,
+    bx: usize,
+    by: usize,
+    size: usize,
+    tol: u8,
+) -> bool {
+    blocks_match_within(
+        &a[ay * stride + ax..],
+        stride,
+        &b[by * stride + bx..],
+        stride,
+        size,
+        tol,
+    )
+}
+
 fn pred_matches_within(
     src: &[u8],
     stride: usize,
@@ -3178,22 +3196,7 @@ fn pred_matches_within(
     pred: &[u8],
     tol: u8,
 ) -> bool {
-    for r in 0..size {
-        let sr = &src[(y + r) * stride + x..(y + r) * stride + x + size];
-        let pr = &pred[r * size..r * size + size];
-        if tol == 0 {
-            if sr != pr {
-                return false;
-            }
-        } else {
-            for c in 0..size {
-                if sr[c].abs_diff(pr[c]) > tol {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    blocks_match_within(&src[y * stride + x..], stride, pred, size, size, tol)
 }
 
 /// Compute `(sad, max_abs_err)` between two `size x size` blocks with independent strides.

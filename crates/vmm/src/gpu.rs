@@ -101,6 +101,18 @@ pub fn validate_motion_hint(hint: MotionHint) -> Option<MotionHint> {
     Some(hint)
 }
 
+/// Packs a [`MotionHint`] into its 6 wire `u32` words (`x, y, width, height, dx, dy`).
+const fn hint_words(hint: MotionHint) -> [u32; SHARED_HINT_WORDS] {
+    [
+        hint.x,
+        hint.y,
+        hint.width,
+        hint.height,
+        hint.dx as u32,
+        hint.dy as u32,
+    ]
+}
+
 /// Encodes up to [`MAX_MOTION_HINTS`] hints into `out` (at least
 /// [`MOTION_HINT_BUFFER_BYTES`] bytes) for transfer over a 2D virtio-gpu buffer.
 pub fn encode_motion_hints(hints: &[MotionHint], out: &mut [u8]) {
@@ -117,15 +129,7 @@ pub fn encode_motion_hints(hints: &[MotionHint], out: &mut [u8]) {
             continue;
         };
         let off = MOTION_HINT_HEADER + written * MOTION_HINT_SIZE;
-        let fields = [
-            hint.x,
-            hint.y,
-            hint.width,
-            hint.height,
-            hint.dx as u32,
-            hint.dy as u32,
-        ];
-        for (i, field) in fields.into_iter().enumerate() {
+        for (i, field) in hint_words(hint).into_iter().enumerate() {
             out[off + i * 4..off + i * 4 + 4].copy_from_slice(&field.to_le_bytes());
         }
         written += 1;
@@ -182,17 +186,7 @@ pub fn shared_hints_page(seq: u32, hints: &[MotionHint]) -> [u8; SHARED_HINTS_BY
             continue;
         };
         let off = 8 + count * SHARED_HINT_WORDS * 4;
-        for (i, word) in [
-            hint.x,
-            hint.y,
-            hint.width,
-            hint.height,
-            hint.dx as u32,
-            hint.dy as u32,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, word) in hint_words(hint).into_iter().enumerate() {
             page[off + i * 4..off + i * 4 + 4].copy_from_slice(&word.to_le_bytes());
         }
         count += 1;
@@ -450,14 +444,11 @@ impl Shared {
         words[0].store(odd, Ordering::Relaxed);
         fence(Ordering::AcqRel);
         words[1].store(count as u32, Ordering::Relaxed);
-        for (idx, hint) in hints.iter().take(count).enumerate() {
+        for (idx, &hint) in hints.iter().take(count).enumerate() {
             let base = 2 + idx * SHARED_HINT_WORDS;
-            words[base].store(hint.x, Ordering::Relaxed);
-            words[base + 1].store(hint.y, Ordering::Relaxed);
-            words[base + 2].store(hint.width, Ordering::Relaxed);
-            words[base + 3].store(hint.height, Ordering::Relaxed);
-            words[base + 4].store(hint.dx as u32, Ordering::Relaxed);
-            words[base + 5].store(hint.dy as u32, Ordering::Relaxed);
+            for (i, word) in hint_words(hint).into_iter().enumerate() {
+                words[base + i].store(word, Ordering::Relaxed);
+            }
         }
         words[0].store(odd.wrapping_add(1), Ordering::Release);
     }
@@ -2071,17 +2062,19 @@ mod tests {
         assert_eq!(told(&mut window), [[100, 120, 300, 200]]);
 
         // Read the shared mailbox page as the host recorder does.
-        let mut page = [0u8; SHARED_HINTS_BYTES];
-        std::os::unix::fs::FileExt::read_exact_at(&file, &mut page, SHARED_BYTES as u64).unwrap();
+        #[repr(C, align(4))]
+        struct AlignedPage([u8; SHARED_HINTS_BYTES]);
+        let mut page = AlignedPage([0u8; SHARED_HINTS_BYTES]);
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut page.0, SHARED_BYTES as u64).unwrap();
         let mut last_seq = 0;
-        assert_eq!(read_shared_hints(&page, &mut last_seq), Some(vec![good]));
-        assert_eq!(read_shared_hints(&page, &mut last_seq), None);
+        assert_eq!(read_shared_hints(&page.0, &mut last_seq), Some(vec![good]));
+        assert_eq!(read_shared_hints(&page.0, &mut last_seq), None);
 
         // A subsequent flush with no new hints clears the mailbox (empty vec, new seq).
         assert_eq!(driver.flush(1, [0, 0, 16, 16]), OK_NODATA);
         assert_eq!(told(&mut window), [[0, 0, 16, 16]]);
-        std::os::unix::fs::FileExt::read_exact_at(&file, &mut page, SHARED_BYTES as u64).unwrap();
-        assert_eq!(read_shared_hints(&page, &mut last_seq), Some(Vec::new()));
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut page.0, SHARED_BYTES as u64).unwrap();
+        assert_eq!(read_shared_hints(&page.0, &mut last_seq), Some(Vec::new()));
 
         // Malformed / out-of-bounds / overflow hints from an untrusted guest are filtered out.
         let mut raw = vec![0u8; MOTION_HINT_BUFFER_BYTES];

@@ -1572,7 +1572,7 @@ impl State {
         }
         if let Some(screen) = &mut self.screen {
             let stride = screen.stride();
-            if hints.len() < MAX_MOTION_HINTS {
+            if screen.has_hint_buffer() && hints.len() < MAX_MOTION_HINTS {
                 collect_scroll_hints(
                     screen.pixels(),
                     stride,
@@ -1597,7 +1597,7 @@ impl State {
             if !hints.is_empty() {
                 let mut buf = [0u8; MOTION_HINT_BUFFER_BYTES];
                 encode_motion_hints(&hints, &mut buf);
-                screen.send_hint_bytes(&buf);
+                let _ = screen.send_hint_bytes(&buf);
             }
             if let Err(error) = screen.flush(&damage) {
                 eprintln!("compositor: can't flush the screen: {error}");
@@ -2018,40 +2018,20 @@ fn collect_scroll_hints(
         if area.size.w < MIN_SCROLL_SPAN || area.size.h < MIN_SCROLL_SPAN {
             continue;
         }
-        let found = with_renderer_surface_state(surface, |state| {
-            let buffer = state.buffer()?;
-            shm::with_buffer_contents(buffer, |pool, len, data| {
-                if !matches!(
-                    data.format,
-                    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888
-                ) || data.width <= 0
-                    || data.height <= 0
-                    || data.stride < data.width.saturating_mul(4)
-                {
-                    return None;
-                }
-                // SAFETY: Smithay maps the pool for `len` bytes while this callback runs.
-                let pool = unsafe { slice::from_raw_parts(pool, len) };
-                let pixels = usize::try_from(data.offset)
-                    .ok()
-                    .and_then(|offset| pool.get(offset..))?;
-                let new_img = Image {
-                    pixels,
-                    width: data.width,
-                    height: data.height,
-                    stride: data.stride,
-                    format: Format::Xrgb8888,
-                };
-                detect_scroll_hint(
-                    prev_screen,
-                    screen_stride,
-                    &new_img,
-                    (place.loc.x, place.loc.y),
-                    rect(area),
-                )
-            })
-            .ok()
-            .flatten()
+        let found = with_surface_image(surface, |new_img| {
+            if new_img.width <= 0
+                || new_img.height <= 0
+                || new_img.stride < new_img.width.saturating_mul(4)
+            {
+                return None;
+            }
+            detect_scroll_hint(
+                prev_screen,
+                screen_stride,
+                new_img,
+                (place.loc.x, place.loc.y),
+                rect(area),
+            )
         })
         .flatten();
         if let Some(hint) = found {
@@ -2060,9 +2040,10 @@ fn collect_scroll_hints(
     }
 }
 
-/// Fast O(1) probe detecting an integer vertical or horizontal scroll shift
-/// between `prev_screen` (`SIZE` xrgb8888) and a stationary surface's new buffer
-/// `new_img` placed at `origin`, inside on-screen `area`.
+/// Bounded scanline probe (up to `2 * MAX_SCROLL_SHIFT` shifts per axis across
+/// 3 contrasting scanlines) detecting an integer vertical or horizontal scroll
+/// shift between `prev_screen` (`SIZE` xrgb8888) and a stationary surface's new
+/// buffer `new_img` placed at `origin`, inside on-screen `area`.
 fn detect_scroll_hint(
     prev_screen: &[u8],
     screen_stride: i32,
@@ -2287,20 +2268,20 @@ fn line_match_score(
         .then_some(matched)
 }
 
-/// Draws `surface`'s shared-memory buffer, if it has one, with its top
-/// left corner at `origin`, inside `clip` only.
-fn draw_surface(canvas: &mut Canvas, surface: &WlSurface, origin: Point<i32, Logical>, clip: Rect) {
+/// Runs `f` with `surface`'s shared-memory image if it has an `Argb8888` or
+/// `Xrgb8888` buffer attached.
+fn with_surface_image<R>(surface: &WlSurface, f: impl FnOnce(&Image) -> R) -> Option<R> {
     with_renderer_surface_state(surface, |state| {
         let buffer = state.buffer()?;
         shm::with_buffer_contents(buffer, |pool, len, data| {
             let format = match data.format {
                 wl_shm::Format::Argb8888 => Format::Argb8888,
                 wl_shm::Format::Xrgb8888 => Format::Xrgb8888,
-                _ => return,
+                _ => return None,
             };
             // SAFETY: Smithay maps the pool for `len` bytes, and keeps it
             // mapped while this runs. The client can write to it meanwhile,
-            // which changes only the pixels drawn.
+            // which changes only the pixels read.
             let pool = unsafe { slice::from_raw_parts(pool, len) };
             let pixels = usize::try_from(data.offset)
                 .ok()
@@ -2313,9 +2294,19 @@ fn draw_surface(canvas: &mut Canvas, surface: &WlSurface, origin: Point<i32, Log
                 stride: data.stride,
                 format,
             };
-            blit::blit(canvas, &image, (origin.x, origin.y), clip);
+            Some(f(&image))
         })
         .ok()
+        .flatten()
+    })
+    .flatten()
+}
+
+/// Draws `surface`'s shared-memory buffer, if it has one, with its top
+/// left corner at `origin`, inside `clip` only.
+fn draw_surface(canvas: &mut Canvas, surface: &WlSurface, origin: Point<i32, Logical>, clip: Rect) {
+    with_surface_image(surface, |image| {
+        blit::blit(canvas, image, (origin.x, origin.y), clip);
     });
 }
 

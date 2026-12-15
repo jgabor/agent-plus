@@ -475,11 +475,12 @@ impl Screens {
 }
 
 /// The screen, recorded to a file as AV1 video in a WebM container, from
-/// the first change on: a frame then, and one for each change after, timed
-/// from the first. A screen that never changes leaves no file. It ends when
-/// the VMM's end hangs up, or once the next frame would take the file past
-/// its bound, and its file is whole then. A file that a recording ending
-/// some other way leaves holds each frame written before that.
+/// the first change on: a frame then, one for each change after, timed from
+/// the first, and at most one higher-quality settle frame on the 250 ms quiet
+/// boundary with no frames while settled. A screen that never changes leaves
+/// no file. It ends when the VMM's end hangs up, or once the next frame would
+/// take the file past its bound, and its file is whole then. A file that a
+/// recording ending some other way leaves holds each frame written before that.
 pub struct Recording(JoinHandle<()>);
 
 impl Recording {
@@ -535,35 +536,34 @@ fn record(
         video.write_frame(&frame, at).map_err(cant(path))?;
 
         let next = loop {
-            let change = if let Some(wait) = settling {
-                match wait.at(Instant::now()) {
-                    Settle::Settled => match changes.next_until(Instant::now()) {
+            let change = match settling.map(|wait| wait.at(Instant::now())) {
+                Some(Settle::Until(deadline)) => match changes.next_until(deadline) {
+                    NextChange::Changed(dirty, hints) => Some((dirty, hints)),
+                    NextChange::Timeout => continue,
+                    NextChange::Ended => break None,
+                },
+                Some(Settle::Settled | Settle::Unsettled) => {
+                    match changes.next_until(Instant::now()) {
                         NextChange::Changed(dirty, hints) => Some((dirty, hints)),
                         NextChange::Ended => break None,
                         NextChange::Timeout => {
+                            let now = Instant::now();
                             let dirty = mem::take(&mut unsettled);
                             settling = None;
                             if let Some(crisp) = encoder
                                 .encode_settle_xrgb(pixels.bytes(), &dirty, SETTLE_BASE_Q_IDX)
                                 .map_err(cant(path))?
                             {
-                                break Some((crisp, started.elapsed().as_millis() as u64));
+                                break Some((
+                                    crisp,
+                                    now.duration_since(started).as_millis() as u64,
+                                ));
                             }
                             continue;
                         }
-                    },
-                    Settle::Unsettled => {
-                        settling = None;
-                        continue;
                     }
-                    Settle::Until(deadline) => match changes.next_until(deadline) {
-                        NextChange::Changed(dirty, hints) => Some((dirty, hints)),
-                        NextChange::Timeout => continue,
-                        NextChange::Ended => break None,
-                    },
                 }
-            } else {
-                changes.next().map(|(_, dirty, hints)| (dirty, hints))
+                None => changes.next().map(|(_, dirty, hints)| (dirty, hints)),
             };
             let Some((dirty, hints)) = change else {
                 break None;
@@ -1800,19 +1800,20 @@ mod tests {
                 telling.lock().unwrap().push(message.to_owned())
             })
             .unwrap();
-        // Wait past the 250 ms settle boundary plus a full quiet interval to
-        // verify no frames are emitted once the screen is settled.
-        let pause = std::time::Duration::from_millis(600);
-        let wait_settled = || {
+        // A quiet period past the 250 ms settle boundary proves no frames are
+        // emitted once the screen is settled.
+        let settled = std::time::Duration::from_millis(350);
+        let pause = || {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the screen stays settled this long"
             )]
-            thread::sleep(pause);
+            thread::sleep(settled);
         };
         let (red, green) = (0x00c0_2020, 0x0020_c020);
         // The first frame is the whole screen, which shows each change
-        // before it, though it touched one part.
+        // before it, though it touched one part. Flat gray needs no settle
+        // refinement, so staying settled writes no extra frame.
         sharing.file.write_all_at(&[0x40; SHARED_BYTES], 0).unwrap();
         draw(
             &sharing.file,
@@ -1821,43 +1822,40 @@ mod tests {
             0x0040_4040,
         );
         recorded(&path, 1);
-        wait_settled();
-        let after_first = frames(&path).len();
+        pause();
+        // Drawing a colored rectangle emits its frame, then one crisp settle
+        // frame on the 250 ms boundary, and nothing while staying settled.
         draw(
             &sharing.file,
             &sharing.damage,
             rect(100, 100, 200, 100),
             red,
         );
-        recorded(&path, after_first + 1);
-        wait_settled();
-        let after_second = frames(&path).len();
+        recorded(&path, 3);
+        pause();
         draw(
             &sharing.file,
             &sharing.damage,
             rect(700, 500, 300, 200),
             green,
         );
-        recorded(&path, after_second + 1);
-        wait_settled();
+        recorded(&path, 4);
         drop(sharing);
         recording.wait();
 
         let frames = frames(&path);
-        // Each change emits its frame plus at most one settle frame on the 250 ms
-        // boundary, and zero frames while settled thereafter.
-        assert!(
-            (3..=6).contains(&frames.len()),
-            "unexpected frame count while settled: {frames:?}"
-        );
+        assert_eq!(frames.len(), 4, "{frames:?}");
         assert_eq!(frames[0], (0, true), "{frames:?}");
-        for pair in frames.windows(2) {
-            assert!(!pair[1].1, "{frames:?}");
-            assert!(pair[1].0 > pair[0].0, "{frames:?}");
-        }
-        // The last change arrived after two full settled pauses.
         assert!(
-            frames.last().unwrap().0 >= pause.as_millis() as u64 * 2,
+            !frames[1].1 && frames[1].0 >= settled.as_millis() as u64,
+            "{frames:?}"
+        );
+        assert!(
+            !frames[2].1 && frames[2].0 >= frames[1].0 + 240,
+            "{frames:?}"
+        );
+        assert!(
+            !frames[3].1 && frames[3].0 >= frames[2].0 + settled.as_millis() as u64,
             "{frames:?}"
         );
         let last = last_frame(&path);
@@ -2035,7 +2033,14 @@ mod tests {
         let decoded = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(path)
-            .args(["-fps_mode", "drop", "-f", "rawvideo"])
+            .args([
+                "-fps_mode",
+                "passthrough",
+                "-enc_time_base",
+                "1:1000",
+                "-f",
+                "rawvideo",
+            ])
             .args(["-pix_fmt", "rgb24", "-"])
             .output()
             .expect("ffmpeg, which decodes the recording");
@@ -2050,6 +2055,7 @@ mod tests {
             .collect()
     }
 
+    // spec(Run): When the screen settles, a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
     #[test]
     fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
         let path = scratch("settle-quality").join("screen.webm");
@@ -2125,106 +2131,148 @@ mod tests {
     fn a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints() {
         let region = rect(128, 128, 1024, 512);
         let dy: i32 = -16;
-        // Precompute the initial frame and 5 scrolled frames so the recording loop
-        // only copies prebuilt buffers and doesn't trip settle timers under load.
-        let mut sequence = Vec::with_capacity(6);
-        let mut fb = vec![0x18u8; SHARED_BYTES];
+        // Build an anti-aliased initial frame (which always emits one settle
+        // frame so `settling` becomes `None`) and one scrolled frame. Once
+        // frame 0 settles (`recorded(&path, 2)`), no settle timer is active;
+        // writing the scrolled frame and immediately dropping `sharing` then
+        // guarantees exactly 3 frames (0: key, 1: settle, 2: scrolled) with
+        // zero timer race regardless of CPU load.
+        let mut initial = vec![0x18u8; SHARED_BYTES];
         for y in 128..640usize {
             for x in 128..1152usize {
-                let ink = ((x * 7 + y * 13) % 19 < 5) && ((y % 11) < 6);
-                let color: u32 = if ink { 0x00e0_e8f0 } else { 0x0018_1c24 };
+                let gx = x % 11;
+                let gy = y % 15;
+                let shade = match (gx, gy) {
+                    (2 | 8, 2..=12) | (3..=7, 2 | 7) => 236u8,
+                    (1 | 3 | 7 | 9, 2..=12) => ((x * 19 + y * 29) % 160 + 48) as u8,
+                    _ => (24 + ((x + y) % 12)) as u8,
+                };
                 let off = (y * WIDTH as usize + x) * 4;
-                fb[off..off + 4].copy_from_slice(&color.to_le_bytes());
+                initial[off] = shade;
+                initial[off + 1] = shade;
+                initial[off + 2] = shade;
+                initial[off + 3] = 0;
             }
         }
-        sequence.push(fb.clone());
-        for step in 1usize..=5 {
-            let mut next = fb.clone();
-            for y in 128..640usize {
-                for x in 128..1152usize {
-                    let sy = y as i32 - dy;
-                    let dst = (y * WIDTH as usize + x) * 4;
-                    if (128..640).contains(&sy) {
-                        let src = (sy as usize * WIDTH as usize + x) * 4;
-                        next[dst..dst + 4].copy_from_slice(&fb[src..src + 4]);
+        let mut scrolled = initial.clone();
+        for y in 128..640usize {
+            for x in 128..1152usize {
+                let sy = y as i32 - dy;
+                let dst = (y * WIDTH as usize + x) * 4;
+                if (128..640).contains(&sy) {
+                    let src = (sy as usize * WIDTH as usize + x) * 4;
+                    scrolled[dst..dst + 4].copy_from_slice(&initial[src..src + 4]);
+                } else {
+                    let shade = if ((x + 5) % 9 < 4) && (y % 7 < 4) {
+                        220u8
                     } else {
-                        let ink = ((x + step * 5) % 9 < 4) && (y % 7 < 4);
-                        let color: u32 = if ink { 0x00d0_e0f0 } else { 0x0018_1c24 };
-                        next[dst..dst + 4].copy_from_slice(&color.to_le_bytes());
-                    }
+                        28u8
+                    };
+                    scrolled[dst] = shade;
+                    scrolled[dst + 1] = shade;
+                    scrolled[dst + 2] = shade;
+                    scrolled[dst + 3] = 0;
                 }
             }
-            fb = next;
-            sequence.push(fb.clone());
         }
         let rows_start = (128 * WIDTH as usize) * 4;
         let rows_end = (640 * WIDTH as usize) * 4;
 
-        let run_scroll = |name: &str, with_hints: bool, corrupt_last: bool| -> (u64, Vec<u8>) {
+        let run_once = |name: &str, mode: Option<bool>| -> (u64, Vec<u8>) {
             let path = scratch(name).join("screen.webm");
             let (screen, sharing) = Screen::new().unwrap();
             let screens = Screens::new(screen, |_| {}).unwrap();
             let recording = screens.record(path.clone(), |_| {}).unwrap();
 
-            sharing.file.write_all_at(&sequence[0], 0).unwrap();
+            sharing.file.write_all_at(&initial, 0).unwrap();
             (&sharing.damage)
                 .write_all(&damage_message(Rect::SCREEN))
                 .unwrap();
-            recorded(&path, 1);
+            // Wait for frame 0 + its settle frame so no settle timer is running.
+            recorded(&path, 2);
+            let before_scroll_bytes = std::fs::metadata(&path).unwrap().len();
 
-            let mut seq = 2u32;
-            for (step, frame) in sequence[1..].iter().enumerate() {
-                let before = frames(&path).len();
+            sharing
+                .file
+                .write_all_at(&scrolled[rows_start..rows_end], rows_start as u64)
+                .unwrap();
+            if let Some(corrupt) = mode {
+                let page = if corrupt {
+                    let mut junk = [0xFFu8; SHARED_HINTS_BYTES];
+                    junk[..4].copy_from_slice(&2u32.to_le_bytes());
+                    junk
+                } else {
+                    vmm::gpu::shared_hints_page(
+                        2,
+                        &[MotionHint {
+                            x: region.x,
+                            y: region.y,
+                            width: region.width,
+                            height: region.height,
+                            dx: 0,
+                            dy,
+                        }],
+                    )
+                };
                 sharing
                     .file
-                    .write_all_at(&frame[rows_start..rows_end], rows_start as u64)
+                    .write_all_at(&page, SHARED_BYTES as u64)
                     .unwrap();
-                if with_hints {
-                    let page = if corrupt_last && step == 4 {
-                        // Inject malformed count and out-of-bounds hint words directly.
-                        let mut junk = [0xFFu8; SHARED_HINTS_BYTES];
-                        junk[..4].copy_from_slice(&seq.to_le_bytes());
-                        junk
-                    } else {
-                        vmm::gpu::shared_hints_page(
-                            seq,
-                            &[MotionHint {
-                                x: region.x,
-                                y: region.y,
-                                width: region.width,
-                                height: region.height,
-                                dx: 0,
-                                dy,
-                            }],
-                        )
-                    };
-                    sharing
-                        .file
-                        .write_all_at(&page, SHARED_BYTES as u64)
-                        .unwrap();
-                    seq += 2;
-                }
-                (&sharing.damage)
-                    .write_all(&damage_message(region))
-                    .unwrap();
-                recorded(&path, before + 1);
             }
+            (&sharing.damage)
+                .write_all(&damage_message(region))
+                .unwrap();
+            // Closing the damage stream right after writing guarantees `record()`
+            // encodes the scrolled frame and exits before any settle timer fires.
             drop(sharing);
             recording.wait();
-            let size = std::fs::metadata(&path).unwrap().len();
+            assert_eq!(
+                frames(&path).len(),
+                3,
+                "{name}: expected key + settle + scroll"
+            );
+            let delta = std::fs::metadata(&path)
+                .unwrap()
+                .len()
+                .saturating_sub(before_scroll_bytes);
             let last = last_frame(&path);
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-            (size, last)
+            (delta, last)
         };
 
-        let (base_bytes, _) = run_scroll("scroll-no-hints", false, false);
-        let (hint_bytes, last_hint) = run_scroll("scroll-with-hints", true, false);
-        let (_, last_corrupt) = run_scroll("scroll-corrupt-hints", true, true);
+        let (base_delta, last_base) = run_once("scroll-no-hints", None);
+        let (hint_delta, last_hint) = run_once("scroll-with-hints", Some(false));
+        let (_, last_corrupt) = run_once("scroll-corrupt-hints", Some(true));
         assert!(
-            hint_bytes * 2 < base_bytes,
-            "motion hints must reduce WebM recording size by >2x (hint={hint_bytes} B vs base={base_bytes} B)"
+            hint_delta * 2 < base_delta,
+            "motion hints must reduce scrolled inter-frame bytes by >2x (hint={hint_delta} B vs base={base_delta} B)"
         );
-        assert_eq!(last_hint.len(), (WIDTH * HEIGHT * 3) as usize);
-        assert_eq!(last_corrupt.len(), (WIDTH * HEIGHT * 3) as usize);
+        // Corrupt hints must decode to the same pixels as the unhinted recording
+        // and stay faithful to the scrolled framebuffer.
+        assert_eq!(last_corrupt, last_base);
+        let mean_abs_err = |rgb: &[u8]| -> f64 {
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for y in 128..640usize {
+                for x in 128..1152usize {
+                    let s = (y * WIDTH as usize + x) * 4;
+                    let d = (y * WIDTH as usize + x) * 3;
+                    sum += u64::from(rgb[d].abs_diff(scrolled[s + 2]));
+                    sum += u64::from(rgb[d + 1].abs_diff(scrolled[s + 1]));
+                    sum += u64::from(rgb[d + 2].abs_diff(scrolled[s]));
+                    count += 3;
+                }
+            }
+            sum as f64 / count as f64
+        };
+        assert!(
+            mean_abs_err(&last_hint) < 16.0,
+            "hinted frame drifted from scrolled fb"
+        );
+        assert!(
+            mean_abs_err(&last_corrupt) < 16.0,
+            "corrupt-hint frame drifted from scrolled fb"
+        );
+        assert!(about(&last_corrupt, 16, 16, 0x0018_1818));
     }
 }

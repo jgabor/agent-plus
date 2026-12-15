@@ -659,7 +659,9 @@ directory) and writes an image into the local store.
   the same file, and its clock runs through the gap. A recording writes a
   frame when the screen first draws and at variable frame rate as it changes,
   with each frame's time from the start of the recording, and writes none
-  while the screen is settled (see [OS](#os)). `--record=<path>` works on
+  while the screen is settled (see [OS](#os)). When the screen settles, a
+  recording writes at most one higher-quality frame for what changed, and
+  writes no more until the screen changes again. `--record=<path>` works on
   headless and interactive runs, with or without `--gui`, and needs no
   Wayland session on your host. A recording holds at most 256 MiB, and `ap`
   writes no frame that would take it past that, keeping what it recorded

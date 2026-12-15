@@ -5279,20 +5279,73 @@ fn av1_input(input: &str) -> usize {
             }
         }
 
+        // Optional motion hints or settle-frame coding on inter frames so the
+        // nightly fuzzer checks those paths against `nanocodec` too.
+        let inter_kind = if is_key { 0 } else { (mode >> 6) & 0x03 };
+        let hints = if inter_kind == 1 {
+            let count = usize::from(next_byte() & 0x07);
+            let mut list = Vec::with_capacity(count);
+            for _ in 0..count {
+                let x = u32::from(next_byte()) * 2;
+                let y = u32::from(next_byte()) * 2;
+                let w = u32::from(next_byte()) * 2;
+                let h = u32::from(next_byte()) * 2;
+                let dx = i32::from(next_byte() as i8);
+                let dy = i32::from(next_byte() as i8);
+                list.push(av1::MotionHint {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                    dx,
+                    dy,
+                });
+            }
+            list
+        } else {
+            Vec::new()
+        };
+
         let bitstream = if use_i420 {
             let frame = av1::Frame::from_i420(width, height, &y_buf, &u_buf, &v_buf)
                 .expect("valid fuzz I420 frame");
             if is_key {
-                enc.encode_keyframe(&frame).expect("encode_keyframe")
+                Some(enc.encode_keyframe(&frame).expect("encode_keyframe"))
+            } else if inter_kind == 2 {
+                let settle_q = next_byte() & 0x1F;
+                enc.encode_settle(&frame, &dirty_mask, settle_q)
+                    .expect("encode_settle")
+            } else if inter_kind == 1 {
+                Some(
+                    enc.encode_inter_with_hints(&frame, &dirty_mask, &hints)
+                        .expect("encode_inter_with_hints"),
+                )
             } else {
-                enc.encode_inter(&frame, &dirty_mask).expect("encode_inter")
+                Some(enc.encode_inter(&frame, &dirty_mask).expect("encode_inter"))
             }
         } else if is_key {
-            enc.encode_keyframe_xrgb(&xrgb)
-                .expect("encode_keyframe_xrgb")
+            Some(
+                enc.encode_keyframe_xrgb(&xrgb)
+                    .expect("encode_keyframe_xrgb"),
+            )
+        } else if inter_kind == 2 {
+            let settle_q = next_byte() & 0x1F;
+            enc.encode_settle_xrgb(&xrgb, &dirty_mask, settle_q)
+                .expect("encode_settle_xrgb")
+        } else if inter_kind == 1 {
+            Some(
+                enc.encode_inter_xrgb_with_hints(&xrgb, &dirty_mask, &hints)
+                    .expect("encode_inter_xrgb_with_hints"),
+            )
         } else {
-            enc.encode_inter_xrgb(&xrgb, &dirty_mask)
-                .expect("encode_inter_xrgb")
+            Some(
+                enc.encode_inter_xrgb(&xrgb, &dirty_mask)
+                    .expect("encode_inter_xrgb"),
+            )
+        };
+
+        let Some(bitstream) = bitstream else {
+            continue;
         };
 
         assert_av1_matches_nanocodec(&mut dec, &bitstream, enc.reconstructed(), frame_idx);

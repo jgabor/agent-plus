@@ -34,8 +34,8 @@
 //! the harness's own format, where the adapter keeps them, as `ap::add`
 //! says, and the harness configuration turns them on for a harness that
 //! reads that from a file. Two components that the harness shows by one
-//! name, from any `PLUGIN`, `SKILL`, or `MCP` lines, fail. A `REPO` with a local
-//! source, an `MCP` or `PLUGIN` with a remote one, and the instructions
+//! name, from any `PLUGIN`, `SKILL`, or `MCP` lines, fail. A `REPO` with a
+//! local source, an `MCP` or `PLUGIN` with a remote one, and the instructions
 //! that need any other fetch, fail. The build lists the hosts in the URLs
 //! of the servers the harness registers, each with a rule for it if
 //! `NETWORK` denies it.
@@ -3278,9 +3278,10 @@ mod tests {
 
     /// Under `Reach::Approved(_)`, a `SKILL.md` longer than `lint::MAX_FILE`
     /// whose name matches another skill (in the same local or remote `SKILL`
-    /// directory, across two `SKILL` lines, or in one Codex plugin) emits no duplicate-name error in `Reading::findings`, keeps
-    /// warnings from other lines, and still passes the oversized skill text to
-    /// `Reading::texts`, while `Reach::All` still reports the errors.
+    /// directory, across two `SKILL` lines, or in one Codex plugin) emits no
+    /// duplicate-name error in `Reading::findings`, keeps warnings from other
+    /// lines, and still passes the oversized skill text to `Reading::texts`,
+    /// while `Reach::All` still reports the errors.
     #[test]
     fn oversized_duplicate_skill_emits_no_error_and_keeps_other_warnings_when_bounded() {
         let root = scratch("oversized-dup");

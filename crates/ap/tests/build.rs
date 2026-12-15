@@ -8719,10 +8719,11 @@ fn a_plugin_s_skill_may_share_its_name_with_another_line_s() {
         for name in ["tools", "more"] {
             let plugin = dir.join(name);
             claude_plugin(&plugin, Some(name));
-            fs::remove_dir_all(plugin.join("commands")).unwrap();
             fs::remove_file(plugin.join(".mcp.json")).unwrap();
         }
-        let output = scratch.ap(&dir, &["build", "--strict"]);
+        // The command `hello` of each, which only Claude Code has, shares its
+        // name too.
+        let output = scratch.ap(&dir, &["build"]);
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(0), "{harness}: {message}");
     }

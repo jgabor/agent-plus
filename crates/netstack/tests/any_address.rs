@@ -163,12 +163,25 @@ fn exchange_rewriting(
     guest: &mut Guest,
     stack: &mut Stack,
     start: Instant,
+    decide: impl FnMut(&Flow) -> bool,
+    rewrite: impl Fn(Vec<u8>) -> Vec<u8>,
+) -> Vec<Vec<u8>> {
+    exchange_by(guest, stack, start, Instant::now, decide, rewrite)
+}
+
+/// Moves frames both ways until the link is quiet, as [`exchange_rewriting`]
+/// does, at the times `clock` gives.
+fn exchange_by(
+    guest: &mut Guest,
+    stack: &mut Stack,
+    start: Instant,
+    clock: impl Fn() -> Instant,
     mut decide: impl FnMut(&Flow) -> bool,
     rewrite: impl Fn(Vec<u8>) -> Vec<u8>,
 ) -> Vec<Vec<u8>> {
     let mut sent = Vec::new();
     for _ in 0..64 {
-        let now = Instant::now();
+        let now = clock();
         let millis = i64::try_from(now.duration_since(start).as_millis()).unwrap();
         guest.iface.poll(
             SmolInstant::from_millis(millis),
@@ -1440,10 +1453,11 @@ fn reassembled(frames: &[Vec<u8>]) -> Vec<(SocketAddr, SocketAddr, Vec<u8>)> {
 }
 
 /// A stack that took a datagram from the guest to each of `to`, and knows
-/// the guest's MAC address, and where each datagram came from.
-fn asked(to: &[SocketAddr]) -> (Stack, Vec<SocketAddr>) {
-    let start = Instant::now();
+/// the guest's MAC address, when it did, and where each datagram came from.
+/// It forgets the address after a minute, so a test polls it at that time.
+fn asked(to: &[SocketAddr]) -> (Stack, Instant, Vec<SocketAddr>) {
     let mut stack = stack();
+    let now = Instant::now();
     let mut sources = Vec::new();
     for &to in to {
         // smoltcp asks for one neighbor a second, so each guest asks for one.
@@ -1454,12 +1468,12 @@ fn asked(to: &[SocketAddr]) -> (Stack, Vec<SocketAddr>) {
             .get_mut::<udp::Socket>(handle)
             .send_slice(b"query", to)
             .unwrap();
-        exchange(&mut guest, &mut stack, start);
+        exchange_by(&mut guest, &mut stack, now, || now, allow, |frame| frame);
         let datagram = stack.recv_datagram().expect("the stack took the datagram");
         assert_eq!(datagram.destination, to);
         sources.push(datagram.source);
     }
-    (stack, sources)
+    (stack, now, sources)
 }
 
 /// The frames the stack has for the guest.
@@ -1485,11 +1499,10 @@ fn a_udp_reply_larger_than_one_frame_reaches_the_guest_in_fragments() {
         ),
     ] {
         let to: SocketAddr = to.parse().unwrap();
-        let (mut stack, guest) = asked(&[to]);
+        let (mut stack, now, guest) = asked(&[to]);
         for (size, frames) in sizes {
             let reply = payload(size);
             assert!(stack.send_datagram(to, guest[0], &reply), "{size} to {to}");
-            let now = Instant::now();
             stack.poll(now);
             let sent = transmitted(&mut stack);
             assert_eq!(sent.len(), frames, "{size} bytes from {to}");
@@ -1508,7 +1521,7 @@ fn large_udp_replies_sent_together_each_reach_the_guest_whole() {
         "[2606:4700::1111]:54",
     ]
     .map(|to| to.parse().unwrap());
-    let (mut stack, guest) = asked(&to);
+    let (mut stack, now, guest) = asked(&to);
     let mut replies = Vec::new();
     for size in [3000, 100, 20000] {
         for (&to, &guest) in to.iter().zip(&guest) {
@@ -1518,7 +1531,7 @@ fn large_udp_replies_sent_together_each_reach_the_guest_whole() {
             replies.push((to, guest, reply));
         }
     }
-    stack.poll(Instant::now());
+    stack.poll(now);
     let mut got = reassembled(&transmitted(&mut stack));
     got.sort();
     replies.sort();
@@ -1529,21 +1542,16 @@ fn large_udp_replies_sent_together_each_reach_the_guest_whole() {
 fn a_large_udp_reply_to_a_silent_address_waits_and_holds_up_no_other() {
     let silent = Ipv4Addr::new(10, 0, 2, 99);
     let to: SocketAddr = "1.1.1.1:53".parse().unwrap();
-    let query = datagram_frame(to);
-    let mut stack = introduced();
-    let now = Instant::now();
-    let mut from = |source| {
-        let query = readdressed(&query, Some(IpAddr::V4(source)), None);
-        stack.receive(&query, now, allow);
-        stack.recv_datagram().unwrap().source
-    };
-    let (guest, unknown) = (from(GUEST_V4), from(silent));
+    let (mut stack, now, guest) = asked(&[to]);
+    let query = readdressed(&datagram_frame(to), Some(IpAddr::V4(silent)), None);
+    stack.receive(&query, now, allow);
+    let unknown = stack.recv_datagram().unwrap().source;
 
     assert!(stack.send_datagram(to, unknown, &payload(3000)));
-    assert!(stack.send_datagram(to, guest, &payload(4000)));
+    assert!(stack.send_datagram(to, guest[0], &payload(4000)));
     stack.poll(now);
     let sent = transmitted(&mut stack);
-    assert!(reassembled(&sent) == [(to, guest, payload(4000))]);
+    assert!(reassembled(&sent) == [(to, guest[0], payload(4000))]);
     let asks = |frame: &Vec<u8>| frame[12..14] == [0x08, 0x06] && frame[38..42] == silent.octets();
     assert_eq!(sent.iter().filter(|frame| asks(frame)).count(), 1);
 
@@ -1566,12 +1574,12 @@ fn a_large_udp_reply_to_a_silent_address_waits_and_holds_up_no_other() {
 #[test]
 fn an_unbound_port_sends_none_of_its_large_replies() {
     let to = ["1.1.1.1:53", "[2606:4700::1111]:54"].map(|to| to.parse().unwrap());
-    let (mut stack, guest) = asked(&to);
+    let (mut stack, now, guest) = asked(&to);
     for (&to, &guest) in to.iter().zip(&guest) {
         assert!(stack.send_datagram(to, guest, &payload(3000)));
     }
     stack.unbind(53);
-    stack.poll(Instant::now());
+    stack.poll(now);
     let sent = reassembled(&transmitted(&mut stack));
     assert!(sent == [(to[1], guest[1], payload(3000))]);
 }
@@ -1580,13 +1588,18 @@ fn an_unbound_port_sends_none_of_its_large_replies() {
 fn a_udp_reply_that_no_datagram_or_buffer_holds_is_refused() {
     for (to, most) in [("1.1.1.1:53", 65507), ("[2606:4700::1111]:53", 65527)] {
         let to: SocketAddr = to.parse().unwrap();
-        let (mut stack, guest) = asked(&[to]);
+        let (mut stack, now, guest) = asked(&[to]);
         assert!(!stack.send_datagram(to, guest[0], &payload(most + 1)));
+        // smoltcp sends nothing to port 0.
+        let nowhere = SocketAddr::new(guest[0].ip(), 0);
+        for size in [100, 3000] {
+            assert!(!stack.send_datagram(to, nowhere, &payload(size)));
+        }
         // A port holds 64 KiB of them, until they go out.
         assert!(stack.send_datagram(to, guest[0], &payload(40000)));
         assert!(stack.send_datagram(to, guest[0], &payload(25536)));
         assert!(!stack.send_datagram(to, guest[0], &payload(2000)));
-        stack.poll(Instant::now());
+        stack.poll(now);
         let sent = reassembled(&transmitted(&mut stack));
         assert_eq!(sent.len(), 2, "{to}");
         assert!(stack.send_datagram(to, guest[0], &payload(2000)));
@@ -1595,33 +1608,46 @@ fn a_udp_reply_that_no_datagram_or_buffer_holds_is_refused() {
 
 #[test]
 fn a_large_udp_reply_over_ipv6_is_fragmented_as_linux_does() {
-    // The first 62 bytes of each frame that Linux 7.3 sent on a TAP device
-    // with an MTU of 1500, with flow labels off, for the same datagram. The
-    // last 4 are the identification, which Linux picks at random.
-    const LINUX: [&str; 3] = [
-        "02000000001502000000000286dd6000000005b02c40\
-         26064700000000000000000000001111fd000000000000000000000000000015\
-         1100000136876601",
-        "02000000001502000000000286dd6000000005b02c40\
-         26064700000000000000000000001111fd000000000000000000000000000015\
-         110005a936876601",
-        "02000000001502000000000286dd6000000000782c40\
-         26064700000000000000000000001111fd000000000000000000000000000015\
-         11000b5036876601",
+    // What Linux 7.3 sent on a TAP device with an MTU of 1500, and flow
+    // labels off, for the same datagrams: the UDP header, and from each
+    // frame, the IPv6 payload's length, and the fragment header up to the
+    // identification, which Linux picks at random. The second datagram
+    // fills its last fragment.
+    let linux = [
+        (
+            3000,
+            "00359c400bc05253",
+            vec![
+                ("05b0", "11000001"),
+                ("05b0", "110005a9"),
+                ("0078", "11000b50"),
+            ],
+        ),
+        (
+            2888,
+            "00359c400b504b63",
+            vec![("05b0", "11000001"), ("05b0", "110005a8")],
+        ),
     ];
-    // The UDP header, with the checksum that Linux gave it.
-    let mut datagram = vec![0x00, 0x35, 0x9c, 0x40, 0x0b, 0xc0, 0x52, 0x53];
-    datagram.extend(payload(3000));
-    let to: SocketAddr = "[2606:4700::1111]:53".parse().unwrap();
-    let (mut stack, guest) = asked(&[to]);
-    assert!(stack.send_datagram(to, guest[0], &payload(3000)));
-    stack.poll(Instant::now());
-    let sent = transmitted(&mut stack);
-    assert_eq!(sent.len(), LINUX.len());
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
-    for ((frame, linux), data) in sent.iter().zip(LINUX).zip(datagram.chunks(1448)) {
-        assert_eq!(hex(&frame[..58]), linux[..116]);
-        assert_eq!(frame[58..62], sent[0][58..62], "one identification");
-        assert!(frame[62..] == *data);
+    let to: SocketAddr = "[2606:4700::1111]:53".parse().unwrap();
+    let (mut stack, now, guest) = asked(&[to]);
+    for (size, udp, fragments) in linux {
+        assert!(stack.send_datagram(to, guest[0], &payload(size)));
+        stack.poll(now);
+        let sent = transmitted(&mut stack);
+        assert_eq!(sent.len(), fragments.len());
+        let mut datagram = Vec::new();
+        for (frame, (length, place)) in sent.iter().zip(&fragments) {
+            let expected = format!(
+                "02000000001502000000000286dd60000000{length}2c40\
+                 26064700000000000000000000001111fd000000000000000000000000000015{place}"
+            );
+            assert_eq!(hex(&frame[..58]), expected);
+            assert_eq!(frame[58..62], sent[0][58..62], "one identification");
+            datagram.extend(&frame[62..]);
+        }
+        assert_eq!(hex(&datagram[..8]), udp);
+        assert!(datagram[8..] == payload(size));
     }
 }

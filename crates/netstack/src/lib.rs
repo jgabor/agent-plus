@@ -433,7 +433,8 @@ impl Stack {
 
     /// Queues `payload` for the guest as one UDP datagram from `from` to
     /// `to`, on a port the guest has sent to. It goes out at the next
-    /// [`Stack::poll`], in fragments if it is larger than one frame. Returns
+    /// [`Stack::poll`], in fragments if it is larger than one frame. Such a
+    /// datagram goes out after the smaller ones queued with it. Returns
     /// whether it was queued.
     pub fn send_datagram(&mut self, from: SocketAddr, to: SocketAddr, payload: &[u8]) -> bool {
         let Some(&handle) = self.udp.get(&from.port()) else {
@@ -693,13 +694,16 @@ fn large_ipv4(from: SocketAddr, to: SocketAddr, payload: &[u8]) -> Option<Socket
 
 /// The socket of a [`Large`] that sends `payload` over IPv6, in fragments
 /// with `ident`, made here because smoltcp can't. `None` if it is more than
-/// a datagram holds.
+/// a datagram holds, or to no port or address, as smoltcp refuses to send.
 fn large_ipv6(
     from: SocketAddrV6,
     to: SocketAddrV6,
     payload: &[u8],
     ident: u32,
 ) -> Option<SocketSet<'static>> {
+    if to.port() == 0 || to.ip().is_unspecified() {
+        return None;
+    }
     let mut datagram = vec![0; UDP_HEADER_LEN + payload.len()];
     u16::try_from(datagram.len()).ok()?;
     let udp = UdpRepr {

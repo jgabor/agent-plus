@@ -55,6 +55,8 @@ rule that decided.
 - On a host whose traffic the proxy decrypts, and that has no URL rules,
   the rule for UDP that decryption denies, such as QUIC, is the host's
   decryption.
+- Where your host's resolver gives a name no address, the connection is
+  denied, and the rule says so.
 
 `ap logs` escapes the names that an agent chose, such as a destination,
 so a control character or a bidirectional override in one shows as it

@@ -435,6 +435,19 @@ pub(super) mod tests {
         (Keeper::new(&args, log), reader)
     }
 
+    /// The lines of the decisions in `log`, which holds nothing else.
+    pub(in super::super) fn lines(mut log: File) -> Vec<String> {
+        std::io::Seek::rewind(&mut log).unwrap();
+        let mut lines = Vec::new();
+        while let Some(part) = crate::runs::read_log(&mut log).unwrap() {
+            match part {
+                crate::runs::Logged::Decision(_, line) => lines.push(line),
+                other => panic!("{other:?}"),
+            }
+        }
+        lines
+    }
+
     // spec(ap logs): A connection's destination is its name, or else its address, with its port.
     // spec(ap logs): A name that the resolver refuses is a decision too, and its destination is the name alone.
     // spec(ap logs): The rule is the `NETWORK` line that decided, or else the default, the harness's hosts, or your host's loopback.

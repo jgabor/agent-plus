@@ -1243,17 +1243,24 @@ mod tests {
         assert!(read(closed, "github.com") == (Check::Name, true));
     }
 
+    /// What the network process reads of the `NETWORK` rules of `rules`,
+    /// for a harness with no hosts.
+    #[cfg(target_os = "linux")]
+    fn read_rules(rules: &[&str]) -> (Network, Vec<String>) {
+        let args: Vec<std::ffi::OsString> = (std::iter::once("--").chain(rules.iter().copied()))
+            .map(Into::into)
+            .collect();
+        super::super::rules(&args).unwrap()
+    }
+
     /// The line `ap logs` shows for UDP to `example.com` on `port`, under
     /// the `NETWORK` rules of `rules`, with the secrets of `injection`.
     #[cfg(target_os = "linux")]
     fn udp_line(rules: &[&str], injection: Injection, port: u16) -> String {
-        let args: Vec<std::ffi::OsString> = (std::iter::once("--").chain(rules.iter().copied()))
-            .map(Into::into)
-            .collect();
-        let (network, harness) = super::super::rules(&args).unwrap();
+        let (network, harness) = read_rules(rules);
         let (mine, theirs) = super::super::link().unwrap();
         let reporter = Reporter::new(theirs.as_raw_fd(), network.clone(), harness);
-        let (mut keeper, mut log) = super::super::decisions::tests::keeper(rules);
+        let (mut keeper, log) = super::super::decisions::tests::keeper(rules);
         let name = Some("example.com");
         let addresses: [IpAddr; 1] = [Ipv4Addr::new(93, 184, 215, 14).into()];
         let found = (&addresses[..], &[][..]);
@@ -1265,11 +1272,7 @@ mod tests {
         let mut message = [0; 512];
         let len = mine.recv(&mut message).unwrap();
         assert!(keeper.take(&message[..len]));
-        std::io::Seek::rewind(&mut log).unwrap();
-        match crate::runs::read_log(&mut log).unwrap() {
-            Some(crate::runs::Logged::Decision(_, line)) => line,
-            other => panic!("{other:?}"),
-        }
+        super::super::decisions::tests::lines(log).remove(0)
     }
 
     // spec(ap logs): On a host the proxy decrypts that has no URL rules, the rule for UDP that decryption denies, such as QUIC, is the host's decryption.
@@ -1308,16 +1311,14 @@ mod tests {
         );
     }
 
-    // spec(ap logs): A connection to a name that gets no address is denied, and its rule is no address from your host's resolver.
+    // spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
+    // spec(ap logs): A TCP connection whose lookup takes longer than 15 seconds counts as one.
     // spec(Run): It leaves out a connection to a name that gets no address.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_name_that_gets_no_address_is_logged_and_is_no_blocked_host() {
         let rules = ["-", "+example.com"];
-        let args: Vec<std::ffi::OsString> = (std::iter::once("--").chain(rules))
-            .map(Into::into)
-            .collect();
-        let (network, harness) = super::super::rules(&args).unwrap();
+        let (network, harness) = read_rules(&rules);
         let (reports, theirs) = super::super::link().unwrap();
         let reporter = Reporter::new(theirs.as_raw_fd(), network.clone(), harness.clone());
         let (ap_run, lookups) = super::super::link().unwrap();
@@ -1356,22 +1357,15 @@ mod tests {
         proxy.answers(&mut stack, late).unwrap();
         drop((proxy, theirs));
 
-        let (mut keeper, mut log) = super::super::decisions::tests::keeper(&rules);
+        let (mut keeper, log) = super::super::decisions::tests::keeper(&rules);
         let reports = UnixDatagram::from(reports);
         let mut message = [0; 512];
         while let Ok(len @ 1..) = reports.recv(&mut message) {
             // Each report is a decision, and none is a blocked host.
             assert!(keeper.take(&message[..len]));
         }
-        std::io::Seek::rewind(&mut log).unwrap();
-        let mut lines = Vec::new();
-        while let Some(crate::runs::Logged::Decision(_, line)) =
-            crate::runs::read_log(&mut log).unwrap()
-        {
-            lines.push(line);
-        }
         let line = "deny   example.com:443  no address from your host's resolver";
-        assert_eq!(lines, [line; 3]);
+        assert_eq!(super::super::decisions::tests::lines(log), [line; 3]);
     }
 
     /// `ap run` holds the other end of the socket the proxy asks for

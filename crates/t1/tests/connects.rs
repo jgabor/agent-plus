@@ -961,7 +961,7 @@ const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 // spec(NETWORK): For an address from the pool, the proxy resolves the name itself and connects only to the addresses it gets.
 // spec(NETWORK): It resolves through your host's resolver configuration as it is at each connection, which on Linux is `/etc/hosts` and the servers in `/etc/resolv.conf`, so a run follows your host to another network.
 // spec(NETWORK): On Linux, a name that your host resolves only through another source, such as a `.local` name through mDNS, gets no address.
-// spec(ap logs): A connection to a name that gets no address is denied, and its rule is no address from your host's resolver.
+// spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
 // spec(NETWORK): **IP rules** are checked against the real destination address.
 // spec(NETWORK): `NETWORK` covers only the agent's own connections.
 // spec(NETWORK): So under `NETWORK -`, a name you allow reaches only public addresses that aren't your host's, unless an IP rule allows the address.

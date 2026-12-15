@@ -175,6 +175,10 @@ connection against the rules.
   connections a `+` rule allows under which a narrower `-` rule applies,
   and on a hidden secret's bound hosts and `AUTH key`'s hosts, to put in
   the value. It never decrypts a harness host for a rule.
+- `ap` looks each name up as your host is set up at that moment. On Linux,
+  it reads `/etc/hosts` and asks the servers in `/etc/resolv.conf`, so a
+  name that your host gets another way, such as a `.local` name through
+  mDNS, has no address in a run. `ap logs` says when a name got none.
 - UDP follows the same rules. ICMP isn't carried, so `ping` gets no reply.
 
 For enforcement in depth, see the [Manuals](../../manuals/_index.md).

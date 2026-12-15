@@ -410,18 +410,8 @@ mod tests {
         let reports = lookups.reports(Duration::from_secs(5));
         // The host it blocked is still reported.
         assert_eq!(reports.blocked.len(), 1, "{reports:?}");
-        let mut log = log;
-        std::io::Seek::rewind(&mut log).unwrap();
-        let mut log = std::io::BufReader::new(log);
-        let mut lines = Vec::new();
-        while let Some(part) = crate::runs::read_log(&mut log).unwrap() {
-            match part {
-                crate::runs::Logged::Decision(_, line) => lines.push(line),
-                other => panic!("{other:?}"),
-            }
-        }
         assert_eq!(
-            lines,
+            super::super::decisions::tests::lines(log),
             [
                 "allow  host.ap.internal:8080  NETWORK +host.ap.internal",
                 "deny   denied.example  the default",

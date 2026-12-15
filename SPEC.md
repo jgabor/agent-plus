@@ -1065,8 +1065,9 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
   traffic that isn't HTTP, the host's URL rules.
 - On a host the proxy decrypts that has no URL rules, the rule for UDP that
   decryption denies, such as QUIC, is the host's decryption.
-- A connection to a name that gets no address is denied, and its rule is no
-  address from your host's resolver.
+- A connection to a name that gets no address is denied, and its rule says
+  that your host's resolver gave none. A TCP connection whose lookup takes
+  longer than 15 seconds counts as one.
 
 ### ap trace
 

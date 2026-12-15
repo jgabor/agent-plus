@@ -762,7 +762,9 @@ fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
     }
     // Codex skips a hidden folder.
     let hidden = source.with("skills/.c/SKILL.md", &skill("c"));
-    assert_eq!(names(&hidden.plugin(Harness::Codex))["skills"], ["a"]);
+    for target in ALL {
+        assert_eq!(names(&hidden.plugin(target))["skills"], ["a"]);
+    }
 }
 
 // spec(PLUGIN): It has no hooks, because Codex loads none from it.

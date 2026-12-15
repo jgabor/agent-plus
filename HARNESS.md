@@ -1980,7 +1980,9 @@ ends with a link to it. The details have four parts:
 1. Each milestone, with its commands and its steps as the journey just ran
    them. The milestone's parent is the issue whose body names it in a
    `Milestone:` line, and it is shown with how many of its sub-issues are
-   closed. An open parent whose steps all pass is ready to close.
+   closed. GitHub's search finds a closed parent, so one that closed minutes
+   ago can be missing until the next run. An open parent whose steps all pass
+   is ready to close.
 2. What comes after v0.1.0: the commands that SPEC.md marks as planned or
    proposed, and the open sub-issues of the roadmap issue.
 3. What waits on the owner. It begins with what to do: each open issue

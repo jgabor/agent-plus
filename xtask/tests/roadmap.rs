@@ -762,7 +762,7 @@ fn a_listing_that_could_leave_an_issue_out_is_an_error() {
         body: "Milestone: Boot.",
         ..PLAIN
     };
-    let left_out = "GitHub's search left out closed issues";
+    let left_out = "GitHub's search could have left out closed issues";
     repo.set_found(2, false, &[one.found((0, 0))]);
     refused(&["roadmap", "--details"], left_out);
     // GitHub says so when its search ran out of time.
@@ -931,8 +931,12 @@ fn a_milestone_line_names_the_parent() {
         "See Milestone: Boot. for more",
         "Milestone: Author.",
     ] {
-        let line = parent_line(&repo, &[boot(7, "OPEN", body)]);
-        assert_eq!(line, "Parent: none.", "{body}");
+        // GitHub's search finds the closed ones too, because it looks for the
+        // words anywhere.
+        for state in ["OPEN", "CLOSED"] {
+            let line = parent_line(&repo, &[boot(7, state, body)]);
+            assert_eq!(line, "Parent: none.", "{state}: {body}");
+        }
     }
     assert_eq!(
         parent_line(

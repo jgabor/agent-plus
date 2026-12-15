@@ -462,7 +462,7 @@ impl Gh {
             read_search(&value).ok_or_else(|| unexpected("gh api search/issues"))?;
         if incomplete || found.len() as u64 != total {
             return Err(Problem(format!(
-                "GitHub's search left out closed issues: it gave {} of {total}, so a milestone's parent could be missing. Run this again, and if it still fails, read more than one page",
+                "GitHub's search could have left out closed issues: it gave {} of {total}, so a milestone's parent could be missing. Run this again, and if it still fails, read more than one page",
                 found.len()
             )));
         }

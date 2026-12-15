@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use git::{Id, Kind, Object, Repository, Target};
+use git::{Content, Id, Kind, Object, Refs, Repository, Target};
 
 use super::*;
 
@@ -35,8 +35,6 @@ const BRANCH: &str = "branch";
 /// Where `ap apply` writes the agent's objects before `git fsck` checks
 /// them, in the share's pending directory.
 const QUARANTINE: &str = "quarantine";
-/// How many symbolic refs a ref may go through, as git's `SYMREF_MAXDEPTH`.
-const MAX_DEPTH: usize = 5;
 const GITLINK: u32 = 0o160000;
 const SYMLINK: u32 = 0o120000;
 const TREE: u32 = 0o40000;
@@ -57,13 +55,6 @@ const MAX_PATH: usize = 1024;
 pub(super) const MAX_OBJECT: usize = 512 << 20;
 /// The author and committer of the last commit.
 const IDENTITY: &str = "Agent+ <ap@localhost>";
-
-/// A file in the agent's `.git`: a regular file's contents, or the target
-/// of a symlink.
-enum Content {
-    File(Vec<u8>),
-    Link(Vec<u8>),
-}
 
 /// The agent's git directory, as the agent's git sees it.
 struct Agent<'a> {
@@ -113,11 +104,20 @@ impl<'a> Agent<'a> {
     /// a file longer than `MAX_OBJECT` is refused.
     fn file(&self, path: &str) -> Result<Option<Content>, git::Error> {
         let inner = format!(".git/{path}");
+        let written = || read_beneath(&self.dir.join("tree"), &inner);
         let read = match self.records.view(inner.as_bytes()) {
-            View::Agent(Entry::File { .. }) => read_beneath(&self.dir.join("tree"), &inner),
+            View::Agent(Entry::File { .. }) => written(),
             View::Agent(Entry::Symlink { target }) => Ok(Some(Content::Link(target.clone()))),
-            View::Agent(_) | View::Absent => Ok(None),
+            View::Agent(_) => return Ok(None),
+            View::Absent => Ok(None),
             View::Yours => read_beneath(&self.dir.join(GIT), path),
+        };
+        // The agent's git lists a table once it has written it, so the list
+        // can name one that it wrote since the records were read. Git gives
+        // no two tables one name, and changes none, so the tree holds it.
+        let read = match read {
+            Ok(None) if path.starts_with("reftable/") => written(),
+            read => read,
         };
         read.map_err(|error| match error.kind() {
             io::ErrorKind::FileTooLarge => {
@@ -129,40 +129,7 @@ impl<'a> Agent<'a> {
 
     /// The commit the agent's `HEAD` names, or `None` if it names none.
     fn head(&self) -> Result<Option<Id>, git::Error> {
-        let mut name = "HEAD".to_owned();
-        for _ in 0..MAX_DEPTH {
-            let target = match self.file(&name)? {
-                Some(Content::File(contents)) => git::parse_ref(&name, &contents)?,
-                // A symlink is a symbolic ref, as git once wrote them, and
-                // must point under `refs/`. It is never followed.
-                Some(Content::Link(target)) => {
-                    let contents = [&b"ref: "[..], &target].concat();
-                    match git::parse_ref(&name, &contents) {
-                        Ok(Target::Symbolic(next)) if next != "HEAD" => Target::Symbolic(next),
-                        _ => {
-                            return Err(git::Error::Corrupt(format!("{name} links outside refs/")));
-                        }
-                    }
-                }
-                None => {
-                    let packed = match self.file("packed-refs")? {
-                        Some(Content::File(contents)) => contents,
-                        _ => Vec::new(),
-                    };
-                    match git::parse_packed_refs(&packed)?.remove(&name) {
-                        Some(id) => Target::Object(id),
-                        None => return Ok(None),
-                    }
-                }
-            };
-            match target {
-                Target::Object(id) => return Ok(Some(id)),
-                Target::Symbolic(next) => name = next,
-            }
-        }
-        Err(git::Error::Corrupt(
-            "HEAD is too deep a chain of symbolic refs".to_owned(),
-        ))
+        Refs::open(&|path| self.file(path), MAX_OBJECT)?.resolve("HEAD")
     }
 
     /// The object named `id`, from the agent's objects or yours. Its

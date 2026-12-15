@@ -7,6 +7,9 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "../../git/tests/plant/mod.rs"]
+#[allow(dead_code, reason = "the tests here plant only reftables")]
+mod plant;
 
 use common::repo;
 
@@ -1580,6 +1583,176 @@ fn the_agent_s_commits_land_as_a_branch_from_the_start_commit() {
     assert_eq!(repository.scratch.read("README"), "hello\n");
     assert!(!repository.scratch.exists("docs"));
     assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
+}
+
+/// From #1898: your repository keeps its refs in reftable, and so does the
+/// agent's git, whose `HEAD` is on its first branch, on one it made, or on
+/// none. A run that made no commits makes no branch, so the commit your
+/// `HEAD` was at when the run started is read there too.
+// spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
+#[test]
+fn a_repository_with_its_refs_in_reftable_gets_the_agent_s_commits() {
+    let cases: [(&str, &[&str]); 3] = [
+        ("main", &[]),
+        ("branch", &["checkout", "-q", "-b", "work"]),
+        ("detached", &["checkout", "-q", "--detach"]),
+    ];
+    for (name, checkout) in cases {
+        let name = format!("reftable-{name}");
+        let repository = Repository::new(&name, true, &["--ref-format=reftable"]);
+        if !checkout.is_empty() {
+            repo::run(&repository.guest, checkout);
+        }
+        // Enough commits that the agent's git merges its tables.
+        for n in 0..8 {
+            repository.commit("README", &format!("hello {n}\n"));
+        }
+        repository.land();
+
+        let output = repository.apply();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "");
+        let history = repo::history(repository.share(), &repository.branch());
+        assert_eq!(history, repo::history(&repository.guest, "HEAD"));
+        assert_eq!(history.len(), 9);
+        assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
+        repo::run(repository.share(), &["fsck", "--strict", "--no-dangling"]);
+    }
+}
+
+/// The agent's git packed the branch it made, so no loose file holds it.
+// spec(SHARE): It reads refs from loose files, `packed-refs`, and reftable.
+#[test]
+fn a_branch_the_agent_s_git_packed_is_imported() {
+    let repository = Repository::new("packed-branch", true, &[]);
+    repo::run(&repository.guest, &["checkout", "-q", "-b", "work"]);
+    repository.commit("README", "hello, world\n");
+    repo::run(&repository.guest, &["pack-refs", "--all"]);
+    assert!(!repository.guest.join(".git/refs/heads/work").exists());
+    repository.land();
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let history = repo::history(repository.share(), &repository.branch());
+    assert_eq!(history, repo::history(&repository.guest, "HEAD"));
+    assert_eq!(history.len(), 2);
+}
+
+/// From #1898: in a repository that keeps its refs in reftable, a branch
+/// that exists is found, and an `ap apply` that has nothing to import makes
+/// none.
+// spec(SHARE): Otherwise, if the branch already exists, `ap apply` refuses the import, says so, and everything stays pending.
+// spec(SHARE): When the agent's `HEAD` names no commit, or the commit your `HEAD` was at when the run started, and the agent left no files uncommitted, there is no branch.
+#[test]
+fn a_branch_in_reftable_is_found() {
+    let init = &["--ref-format=reftable"];
+    let repository = Repository::new("reftable-exists", true, init);
+    repository.commit("README", "hello, world\n");
+    repository.land();
+    repo::run(repository.share(), &["branch", &repository.branch()]);
+    let before = repository.objects_and_refs();
+    let output = repository.apply();
+    let error = format!(
+        "the branch {} already exists, so everything stays pending",
+        repository.branch()
+    );
+    repository.stays_pending(&output, &error, &before);
+
+    let repository = Repository::new("reftable-no-commits", true, init);
+    fs::write(repository.share().join(".gitignore"), "*.log\n").unwrap();
+    write(&repository.pending, "debug.log", 0o644, b"noise\n");
+    let output = repository.apply();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
+    assert!(!repository.has_branch());
+}
+
+/// From #1898: a table the agent's git wrote, or the list of them, is a
+/// byte more than 512 MiB long, or 10 GiB, as a sparse file, or 20 tables
+/// are 30 MiB each, or a table of less than 200 KB holds names that are
+/// longer in all, so `ap apply` refuses the import within a fixed time.
+/// With no list, or a fifo in its place, for which the share server keeps an
+/// empty file, the agent's refs are somewhere `ap` doesn't look, and the
+/// import is refused too.
+// spec(SHARE): They do the same when the list of the tables in the agent's reftable is larger than 512 MiB.
+// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
+// spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+#[test]
+fn a_reftable_larger_than_the_limit_stays_pending() {
+    let cases = [
+        ("table", (512 << 20) + 1),
+        ("table", 10 << 30),
+        ("list", 10 << 30),
+        ("many", 30 << 20),
+        ("names", 0),
+        ("fifo", 0),
+        ("gone", 0),
+    ];
+    for (case, len) in cases {
+        let name = format!("reftable-too-large-{case}-{len}");
+        let repository = Repository::new(&name, true, &["--ref-format=reftable"]);
+        repository.commit("a", "a\n");
+        repository.land();
+        let dir = repository.pending.join("tree/.git/reftable");
+        let list = fs::read_to_string(dir.join("tables.list")).unwrap();
+        let table = list.lines().last().unwrap();
+        let grow = |name: &str| {
+            repo::sparse(&repository.pending, &format!(".git/reftable/{name}"), len);
+        };
+        let why = match case {
+            "table" => {
+                grow(table);
+                format!("the agent's .git/reftable/{table} is larger than the limit")
+            }
+            "list" => {
+                grow("tables.list");
+                "the agent's .git/reftable/tables.list is larger than the limit".to_owned()
+            }
+            "many" => {
+                let names: Vec<String> = (0..20).map(|n| format!("{n}.ref")).collect();
+                names.iter().for_each(|name| grow(name));
+                fs::write(dir.join("tables.list"), names.join("\n")).unwrap();
+                "the tables in reftable are larger than the limit in all".to_owned()
+            }
+            "names" => {
+                // Each record holds only the end of its name: how much of
+                // the name before it is the same, 3 more bytes, which say
+                // that the ref is deleted, and when it last changed.
+                let start = format!("refs/heads/{}", "a".repeat(60_000));
+                let mut records = plant::ref_record(0, &start, 0, &[]);
+                for n in 0..9_000 {
+                    let end = format!("{n:04}");
+                    records.extend(plant::ref_record(start.len(), &end, 0, &[]));
+                }
+                let planted = plant::reftable::reftable(0, false, &[records]);
+                assert!(planted.len() < 200_000);
+                let path = format!(".git/reftable/{table}");
+                write(&repository.pending, &path, 0o644, &planted);
+                "the names in reftable are larger than the limit in all".to_owned()
+            }
+            _ => {
+                record(&repository.pending, "DELETE \".git/reftable/tables.list\"");
+                fs::remove_file(dir.join("tables.list")).unwrap();
+                if case == "fifo" {
+                    write(&repository.pending, ".git/reftable/tables.list", 0o644, b"");
+                    record(
+                        &repository.pending,
+                        "FIFO \".git/reftable/tables.list\" 644",
+                    );
+                }
+                "HEAD says the refs aren't in files, and there is no reftable/tables.list"
+                    .to_owned()
+            }
+        };
+        let before = repository.objects_and_refs();
+
+        let output = repository.apply_within(5);
+
+        let error = format!("{why}, so everything stays pending");
+        repository.stays_pending(&output, &error, &before);
+    }
 }
 
 // spec(SHARE): If the agent's history no longer descends from that commit, or the repository had no commits, the branch is the agent's history as it stands.

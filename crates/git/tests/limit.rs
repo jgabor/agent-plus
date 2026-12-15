@@ -12,7 +12,10 @@ use git::{Error, Id, Kind, Object, Repository, Target};
 
 mod plant;
 
-use plant::{delta_header, entry_header, plant_pack, ref_delta, whole};
+use plant::reftable::{plant_reftable, reftable};
+use plant::{
+    delta_header, entry_header, plant_pack, ref_delta, ref_record, symbolic_record, whole,
+};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -271,4 +274,70 @@ fn pack_indexes_larger_than_the_limit_in_all_are_refused_before_one_is_read() {
     let (result, held) = peak(|| Repository::at(&git).with_limit(LIMIT).object(&id(1)));
     assert_corrupt(result);
     assert!(held < LIMIT / 2, "held {held} bytes");
+}
+
+/// A name shares its start with the one before it, so a table of a few KiB
+/// can hold names far longer in all than the limit. The names count in
+/// full, whichever table holds them.
+// spec(SHARE): They do the same when those tables are larger than that in all, or when the ref names in them are, each counted in full.
+#[test]
+fn names_in_reftable_larger_than_the_limit_in_all_are_refused() {
+    let root = scratch("reftable-names");
+    let repo = |limit| Repository::at(root.join(".git")).with_limit(limit);
+    let first = format!("refs/heads/{}", "a".repeat(5000));
+    // Each name is one byte longer than the last, but for the first.
+    let mut records = ref_record(0, &first, 1, &id(1).0);
+    let mut names = first.len();
+    for n in 1..200 {
+        records.extend(ref_record(first.len() + n - 1, "a", 0, &[]));
+        names += first.len() + n;
+    }
+    let head = symbolic_record("HEAD", &first);
+    let tables = [reftable(0, false, &[head]), reftable(0, false, &[records])];
+    names += "HEAD".len();
+    plant_reftable(&root, &tables);
+    assert!(tables[1].len() < 10_000 && names > 1_000_000);
+    let read = repo(names).resolve("HEAD").unwrap();
+    assert_eq!(read, Some(id(1)));
+    let (result, held) = peak(|| repo(names - 1).resolve("HEAD"));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+    assert!(held < 100_000, "held {held} bytes");
+    let (result, held) = peak(|| repo(names - 1).refs());
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+    assert!(held < 2 * names, "held {held} bytes");
+}
+
+#[test]
+fn reftables_larger_than_the_limit_are_refused() {
+    let root = scratch("reftable-tables");
+    let dir = root.join(".git/reftable");
+    let repo = |limit| Repository::at(root.join(".git")).with_limit(limit);
+    let table = |n: u8| {
+        let name = format!("refs/heads/{n}");
+        reftable(0, false, &[ref_record(0, &name, 1, &id(n).0)])
+    };
+    let tables: Vec<_> = (1..=20).map(table).collect();
+    plant_reftable(&root, &tables);
+    // Each table is within the limit, and together they are as long as it.
+    let all = tables.iter().map(Vec::len).sum();
+    let read = repo(all).resolve("refs/heads/7").unwrap();
+    assert_eq!(read, Some(id(7)));
+    let result = repo(all - 1).resolve("refs/heads/7");
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+    // Sparse, each is most of the limit long, and no more than two are held.
+    for n in 0..tables.len() {
+        let path = dir.join(format!("{n}.ref"));
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(LIMIT as u64 * 3 / 4).unwrap();
+    }
+    let (result, held) = peak(|| repo(LIMIT).resolve("refs/heads/7"));
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+    assert!(held < 2 * LIMIT, "held {held} bytes");
+    // A table, or the list, longer than the limit is refused unread.
+    for file in ["0.ref", "tables.list"] {
+        sparse(&dir.join(file), b"0.ref\n");
+        let (result, held) = peak(|| repo(LIMIT).resolve("refs/heads/7"));
+        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+        assert!(held < LIMIT, "held {held} bytes");
+    }
 }

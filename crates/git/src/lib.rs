@@ -5,12 +5,14 @@
 #![forbid(unsafe_code)]
 
 mod pack;
+mod reftable;
 mod stream;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use miniz_oxide::deflate;
 
 use pack::Pack;
+use reftable::Reftable;
 use stream::{CHUNK, Stream, Why};
 
 /// An object's SHA-1 name.
@@ -595,63 +598,35 @@ impl Repository {
         Ok(id)
     }
 
-    /// The ref named `name`, which is `HEAD` or a full name under `refs/`,
-    /// from its loose file or else from `packed-refs`.
+    /// The ref named `name`, as [`Refs::find`] finds it.
     pub fn find_ref(&self, name: &str) -> Result<Option<Target>, Error> {
-        check_name(name)?;
-        if let Some(target) = self.loose_ref(name)? {
-            return Ok(Some(target));
-        }
-        Ok(self.packed_refs()?.remove(name).map(Target::Object))
+        Refs::open(&|path| self.file(path), self.limit)?.find(name)
     }
 
     /// The object that `name` points at, through any symbolic refs.
     pub fn resolve(&self, name: &str) -> Result<Option<Id>, Error> {
-        let mut name = name.to_string();
-        for _ in 0..MAX_DEPTH {
-            match self.find_ref(&name)? {
-                None => return Ok(None),
-                Some(Target::Object(id)) => return Ok(Some(id)),
-                Some(Target::Symbolic(next)) => name = next,
-            }
-        }
-        Err(corrupt(format!(
-            "{name} is too deep a chain of symbolic refs"
-        )))
+        Refs::open(&|path| self.file(path), self.limit)?.resolve(name)
     }
 
-    /// Every ref under `refs/`, loose and packed, sorted by name, each once.
+    /// Every ref under `refs/`, wherever it is kept, sorted by name, each once.
     /// Like `git for-each-ref`, it leaves out a ref it can't read. A ref
     /// whose name isn't UTF-8 is left out too. Git writes `packed-refs`
     /// sorted and with each name once; given one that isn't, git lists it in
     /// file order, and this lists the last record of each name, in order.
     pub fn refs(&self) -> Result<Vec<(String, Target)>, Error> {
-        let mut refs: BTreeMap<String, Target> = self
-            .packed_refs()?
-            .into_iter()
-            .map(|(name, id)| (name, Target::Object(id)))
-            .collect();
-        let mut loose = Vec::new();
-        self.loose_refs("refs", &mut loose)?;
-        for name in loose {
-            match self.loose_ref(&name) {
-                Ok(Some(target)) => {
-                    refs.insert(name, target);
-                }
-                // A broken loose ref still hides the packed one.
-                Ok(None) | Err(Error::Corrupt(_)) => {
-                    refs.remove(&name);
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let files = |path: &str| self.file(path);
+        let refs = Refs::open(&files, self.limit)?;
+        let found = match &refs.tables {
+            Some(tables) => tables.refs()?,
+            None => self.refs_in_files(&refs)?,
+        };
         // A ref that leads nowhere, or to the null id, is left out, as git
         // leaves it out.
         let mut listed = Vec::new();
-        for (name, target) in refs {
+        for (name, target) in found {
             let id = match &target {
                 Target::Object(id) => *id,
-                Target::Symbolic(_) => match self.resolve(&name) {
+                Target::Symbolic(_) => match refs.resolve(&name) {
                     Ok(Some(id)) => id,
                     Ok(None) | Err(Error::Corrupt(_)) => continue,
                     Err(error) => return Err(error),
@@ -664,27 +639,45 @@ impl Repository {
         Ok(listed)
     }
 
-    /// The loose ref `name`, or `None` if it has no file. A symlink is a
-    /// symbolic ref, as git once wrote them, and must point under `refs/`.
-    fn loose_ref(&self, name: &str) -> Result<Option<Target>, Error> {
-        let path = self.git_dir.join(name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(e) if is_missing(&e) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        if metadata.is_symlink() {
-            let link = fs::read_link(&path)?;
-            let target = link
-                .to_str()
-                .filter(|target| check_name(target).is_ok() && *target != "HEAD")
-                .ok_or_else(|| corrupt(format!("{name} links outside refs/")))?;
-            return Ok(Some(Target::Symbolic(target.to_string())));
+    /// Every ref that `refs` finds under `refs/`, loose and packed, by name,
+    /// but for a broken one.
+    fn refs_in_files(&self, refs: &Refs) -> Result<BTreeMap<String, Target>, Error> {
+        let mut found: BTreeMap<String, Target> = (refs.packed()?.into_iter())
+            .map(|(name, id)| (name, Target::Object(id)))
+            .collect();
+        let mut loose = Vec::new();
+        self.loose_refs("refs", &mut loose)?;
+        for name in loose {
+            match refs.find(&name) {
+                Ok(Some(target)) => {
+                    found.insert(name, target);
+                }
+                // A broken loose ref still hides the packed one.
+                Ok(None) | Err(Error::Corrupt(_)) => {
+                    found.remove(&name);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        match read(&path, self.limit)? {
-            Some(contents) => parse_loose_ref(name, &contents).map(Some),
-            None => Ok(None),
+        Ok(found)
+    }
+
+    /// What the git directory holds at `path`. Only where a loose ref would
+    /// be is a symlink read as itself. Git follows any other.
+    fn file(&self, path: &str) -> Result<Option<Content>, Error> {
+        let at = self.git_dir.join(path);
+        if check_name(path).is_ok() {
+            match fs::symlink_metadata(&at) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    let target = fs::read_link(&at)?.into_os_string().into_vec();
+                    return Ok(Some(Content::Link(target)));
+                }
+                Ok(_) => {}
+                Err(e) if is_missing(&e) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
         }
+        Ok(read(&at, self.limit)?.map(Content::File))
     }
 
     /// The name of every loose ref under `dir`. A file whose name git
@@ -710,13 +703,73 @@ impl Repository {
         }
         Ok(())
     }
+}
 
-    /// The refs in `packed-refs` under `refs/`, by name, as
-    /// [`parse_packed_refs`] reads them.
-    fn packed_refs(&self) -> Result<BTreeMap<String, Id>, Error> {
-        match read(&self.git_dir.join("packed-refs"), self.limit)? {
-            Some(contents) => parse_packed_refs(&contents),
-            None => Ok(BTreeMap::new()),
+/// What a git directory holds at a path: a regular file's contents, or a
+/// symlink's target.
+pub enum Content {
+    File(Vec<u8>),
+    Link(Vec<u8>),
+}
+
+/// Gives what a git directory holds at a path in it, or `None` if there is
+/// neither a regular file nor a symlink there.
+pub type Files<'a> = dyn Fn(&str) -> Result<Option<Content>, Error> + 'a;
+
+/// The refs of a git directory, from its loose files and `packed-refs`, or
+/// from its reftable.
+pub struct Refs<'a> {
+    files: &'a Files<'a>,
+    tables: Option<Reftable>,
+}
+
+impl<'a> Refs<'a> {
+    /// The refs of the git directory that `files` reads. A reftable is
+    /// refused as corrupt when its tables are longer than `limit` bytes in
+    /// all, and so are the names in it, each in full.
+    pub fn open(files: &'a Files<'a>, limit: usize) -> Result<Refs<'a>, Error> {
+        let tables = Reftable::open(files, limit)?;
+        Ok(Refs { files, tables })
+    }
+
+    /// The ref named `name`, which is `HEAD` or a full name under `refs/`.
+    /// A symlink in place of a loose ref is a symbolic ref, as git once
+    /// wrote them, and must point under `refs/`.
+    pub fn find(&self, name: &str) -> Result<Option<Target>, Error> {
+        check_name(name)?;
+        if let Some(tables) = &self.tables {
+            return tables.find(name);
+        }
+        match (self.files)(name)? {
+            Some(Content::File(contents)) => parse_loose_ref(name, &contents).map(Some),
+            Some(Content::Link(target)) => match String::from_utf8(target) {
+                Ok(target) if is_ref_name(&target) => Ok(Some(Target::Symbolic(target))),
+                _ => Err(corrupt(format!("{name} links outside refs/"))),
+            },
+            None => Ok(self.packed()?.remove(name).map(Target::Object)),
+        }
+    }
+
+    /// The object that `name` points at, through any symbolic refs.
+    pub fn resolve(&self, name: &str) -> Result<Option<Id>, Error> {
+        let mut next = name.to_string();
+        for _ in 0..MAX_DEPTH {
+            match self.find(&next)? {
+                None => return Ok(None),
+                Some(Target::Object(id)) => return Ok(Some(id)),
+                Some(Target::Symbolic(target)) => next = target,
+            }
+        }
+        Err(corrupt(format!(
+            "{name} is too deep a chain of symbolic refs"
+        )))
+    }
+
+    /// The refs in `packed-refs` under `refs/`, by name.
+    fn packed(&self) -> Result<BTreeMap<String, Id>, Error> {
+        match (self.files)("packed-refs")? {
+            Some(Content::File(contents)) => parse_packed_refs(&contents),
+            _ => Ok(BTreeMap::new()),
         }
     }
 }
@@ -726,7 +779,7 @@ impl Repository {
 /// whitespace byte other than a newline, and a name up to a newline, with an
 /// optional `^` line that peels it. A name git calls dangerous refuses the
 /// file, and any other bad name is left out.
-pub fn parse_packed_refs(contents: &[u8]) -> Result<BTreeMap<String, Id>, Error> {
+fn parse_packed_refs(contents: &[u8]) -> Result<BTreeMap<String, Id>, Error> {
     let mut refs = BTreeMap::new();
     let mut rest = contents;
     let mut sorted = false;
@@ -844,13 +897,6 @@ fn is_safe(name: &[u8]) -> bool {
 /// The bytes git's `isspace` takes as whitespace.
 fn is_git_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
-}
-
-/// What `contents`, the file of the loose ref `name`, says, as
-/// [`Repository::find_ref`] reads it.
-pub fn parse_ref(name: &str, contents: &[u8]) -> Result<Target, Error> {
-    check_name(name)?;
-    parse_loose_ref(name, contents)
 }
 
 /// What a loose ref file says: 40 hex digits, or `ref:` and another ref.

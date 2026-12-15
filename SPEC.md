@@ -2849,8 +2849,9 @@ changes.
 
 When `ap` reads git state that an agent wrote, here or in a persisted
 repository, it reads refs, objects, the index, and ignore files with its
-own code. It never runs that repository's hooks or uses its config or
-attributes, because those can run commands.
+own code. It reads refs from loose files, `packed-refs`, and reftable. It
+never runs that repository's hooks or uses its config or attributes, because
+those can run commands.
 
 - `ap diff <agent | run>` shows what changed, during a run or after it.
   - It prints a unified diff of each changed text file against your file as
@@ -2929,7 +2930,10 @@ attributes, because those can run commands.
     a larger one, `ap diff`'s first line says why, and `ap apply` refuses
     the branch import, says why, and everything stays pending. They do the
     same when the agent's pack indexes are larger than 512 MiB in all,
-    before they read one.
+    before they read one. They do the same when the list of the tables in
+    the agent's reftable is larger than 512 MiB. They do the same when
+    those tables are larger than that in all, or when the ref names in them
+    are, each counted in full.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
     than 512 MiB, say why, and read none of it. The last commit holds that
     path as the agent's `HEAD` holds it.

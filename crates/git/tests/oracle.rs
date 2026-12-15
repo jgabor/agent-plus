@@ -8,6 +8,7 @@
 //! with:sorted`, which the crate refuses. The gate reads this line, and stops
 //! before any check when the `git` on `PATH` is older.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -16,11 +17,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
-use git::{Error, Id, Kind, Object, Repository, Target, TreeEntry};
+use git::{Content, Error, Id, Kind, Object, Refs, Repository, Target, TreeEntry};
 
 mod plant;
 
-use plant::{delta_header, entry_header, plant_pack, ref_delta, whole};
+use plant::reftable::{plant_reftable, reftable};
+use plant::{
+    delta_header, entry_header, plant_pack, ref_delta, ref_record, symbolic_record, whole,
+};
 
 /// A new, empty directory that only the test that names it uses. Tests run
 /// at once, so two that shared one would each see the other's objects.
@@ -1366,4 +1370,460 @@ fn trees_and_commits_made_are_the_ones_git_makes() {
         "Agent+ <ap@localhost> 0 Root\n"
     );
     run(&root, &["fsck", "--strict", "--no-dangling"]);
+}
+
+/// A repository that keeps its refs in reftable, with one commit.
+fn init_reftable(name: &str) -> PathBuf {
+    let root = scratch(name);
+    run(
+        &root,
+        &["init", "-q", "-b", "main", "--ref-format=reftable"],
+    );
+    commit(&root, "a", b"a\n");
+    root
+}
+
+/// Runs `git` as [`run`] does, but it merges no tables on its own.
+fn run_stacking(root: &Path, args: &[&str]) {
+    let mut git = git(root);
+    git.env("GIT_TEST_REFTABLE_AUTOCOMPACTION", "false");
+    assert!(git.args(args).status().unwrap().success(), "git {args:?}");
+}
+
+/// The tables of the repository at `root`, oldest first.
+fn reftables(root: &Path) -> Vec<PathBuf> {
+    let dir = root.join(".git/reftable");
+    let list = fs::read_to_string(dir.join("tables.list")).unwrap();
+    list.lines().map(|name| dir.join(name)).collect()
+}
+
+#[test]
+fn refs_in_reftable_read_as_git_reads_them() {
+    let root = init_reftable("reftable");
+    assert_refs_match(&root);
+    run(&root, &["tag", "light"]);
+    run(&root, &["tag", "-a", "-m", "m", "heavy"]);
+    run(&root, &["branch", "nested/deeper/name"]);
+    run(&root, &["branch", "gone"]);
+    run(&root, &["pack-refs", "--all"]);
+    assert_eq!(reftables(&root).len(), 1);
+    assert_refs_match(&root);
+
+    // A later table changes a ref, deletes one, and adds others.
+    commit(&root, "b", b"b\n");
+    run_stacking(&root, &["branch", "-q", "-D", "gone"]);
+    for (name, target) in [
+        ("refs/remotes/origin/HEAD", "refs/heads/main"),
+        ("refs/heads/alias", "refs/tags/heavy"),
+        ("refs/heads/dangling", "refs/heads/nothing"),
+    ] {
+        run_stacking(&root, &["symbolic-ref", name, target]);
+    }
+    assert!(reftables(&root).len() > 3);
+    assert_refs_match(&root);
+    let repo = Repository::at(root.join(".git"));
+    for (name, target) in [
+        ("HEAD", Some("refs/heads/main")),
+        ("refs/heads/alias", Some("refs/tags/heavy")),
+        ("refs/heads/gone", None),
+        ("refs/heads/ma", None),
+        ("refs/heads/main2", None),
+    ] {
+        let target = target.map(|target| Target::Symbolic(target.into()));
+        assert_eq!(repo.find_ref(name).unwrap(), target, "{name}");
+    }
+    assert!(matches!(
+        repo.find_ref("refs/heads/.invalid"),
+        Err(Error::Corrupt(_))
+    ));
+
+    run(&root, &["checkout", "-q", "--detach", "HEAD~1"]);
+    assert_refs_match(&root);
+    assert!(matches!(
+        repo.find_ref("HEAD").unwrap(),
+        Some(Target::Object(_))
+    ));
+}
+
+#[test]
+fn a_reftable_with_no_commits_has_no_refs() {
+    let root = scratch("reftable-empty");
+    run(&root, &["init", "-q", "--ref-format=reftable"]);
+    let repo = Repository::at(root.join(".git"));
+    assert_eq!(repo.refs().unwrap(), Vec::new());
+    assert_eq!(repo.resolve("HEAD").unwrap(), None);
+    assert!(matches!(
+        repo.find_ref("HEAD").unwrap(),
+        Some(Target::Symbolic(_))
+    ));
+}
+
+/// Enough refs that a table has many blocks, an index, and reflogs.
+#[test]
+fn a_reftable_of_many_blocks_reads_as_git_reads_it() {
+    for block in ["512", "4096", "65536"] {
+        let root = init_reftable(&format!("reftable-blocks-{block}"));
+        run(&root, &["config", "reftable.blockSize", block]);
+        run(&root, &["config", "core.logAllRefUpdates", "always"]);
+        let head = text(&root, &["rev-parse", "HEAD"]);
+        run(&root, &["tag", "-a", "-m", "m", "heavy"]);
+        let tag = text(&root, &["rev-parse", "heavy"]);
+        let mut updates = String::new();
+        for n in 0..2000 {
+            let (kind, id) = match n % 5 {
+                0 => ("tags", &tag),
+                _ => ("heads", &head),
+            };
+            updates.push_str(&format!("update refs/{kind}/topic-{n} {id}"));
+        }
+        let out = output(&root, &["update-ref", "--stdin"], updates.as_bytes());
+        assert!(out.status.success(), "{out:?}");
+        assert_listed(&root);
+        run(&root, &["pack-refs", "--all"]);
+        assert_eq!(reftables(&root).len(), 1);
+        assert_listed(&root);
+    }
+}
+
+/// Refs must be listed as `git for-each-ref` lists them. Unlike
+/// [`assert_refs_match`], this starts git once, however many there are.
+fn assert_listed(root: &Path) {
+    let repo = Repository::at(root.join(".git"));
+    let expected = text(root, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let mut actual = String::new();
+    for (name, target) in repo.refs().unwrap() {
+        let Target::Object(id) = target else {
+            panic!("{name} is symbolic");
+        };
+        actual.push_str(&format!("{name} {id}\n"));
+    }
+    assert!(actual == expected, "{}", root.display());
+    assert!(actual.lines().count() > 2000);
+    let (last, id) = expected
+        .trim_end()
+        .rsplit_once('\n')
+        .unwrap()
+        .1
+        .split_once(' ')
+        .unwrap();
+    assert_eq!(repo.resolve(last).unwrap(), Some(self::id(id)));
+}
+
+#[test]
+fn refs_migrated_to_and_from_reftable_read_as_git_reads_them() {
+    let root = init("migrated");
+    commit(&root, "a", b"a\n");
+    run(&root, &["tag", "t"]);
+    run(&root, &["pack-refs", "--all"]);
+    run(&root, &["branch", "loose"]);
+    for format in ["reftable", "files"] {
+        run(
+            &root,
+            &["refs", "migrate", &format!("--ref-format={format}")],
+        );
+        assert_eq!(root.join(".git/reftable").exists(), format == "reftable");
+        assert_refs_match(&root);
+    }
+}
+
+#[test]
+fn a_reftable_git_wouldn_t_write_is_refused() {
+    let root = init_reftable("reftable-bad");
+    run(&root, &["pack-refs", "--all"]);
+    let table = reftables(&root).remove(0);
+    let good = fs::read(&table).unwrap();
+    let repo = Repository::at(root.join(".git"));
+    let main = repo.resolve("refs/heads/main").unwrap();
+    assert!(main.is_some());
+    let refused = |why: &str| {
+        let found = repo.resolve("refs/heads/main");
+        assert!(matches!(found, Err(Error::Corrupt(_))), "{why}: {found:?}");
+        assert!(matches!(repo.refs(), Err(Error::Corrupt(_))), "{why}");
+        let out = output(&root, &["rev-parse", "--verify", "-q", "HEAD"], b"");
+        assert!(!out.status.success(), "git reads {why}");
+    };
+    fs::set_permissions(&table, fs::Permissions::from_mode(0o644)).unwrap();
+    // The magic, the version, a size the footer doesn't repeat, the type of
+    // the first block, and its length.
+    for (at, byte) in [(0, b'r'), (4, 3), (6, 0x20), (24, b'x'), (25, 0xff)] {
+        let mut bad = good.clone();
+        bad[at] = byte;
+        fs::write(&table, bad).unwrap();
+        refused(&format!("{byte:#x} at {at}"));
+    }
+    for len in [0, 23, 24, 91, good.len() - 1] {
+        fs::write(&table, &good[..len]).unwrap();
+        refused(&format!("{len} bytes"));
+    }
+    fs::remove_file(&table).unwrap();
+    refused("a missing table");
+    fs::write(&table, &good).unwrap();
+    assert_eq!(repo.resolve("refs/heads/main").unwrap(), main);
+
+    // Git reads these, but never writes them: a table outside the
+    // directory, and a table twice.
+    let list = root.join(".git/reftable/tables.list");
+    let name = fs::read_to_string(&list).unwrap();
+    for listed in [format!("../reftable/{name}"), format!("{name}{name}")] {
+        fs::write(&list, &listed).unwrap();
+        let found = repo.resolve("refs/heads/main");
+        assert!(matches!(found, Err(Error::Corrupt(_))), "{listed}");
+    }
+    // With no list, git says there are no refs.
+    fs::remove_file(&list).unwrap();
+    let found = repo.resolve("refs/heads/main");
+    assert!(matches!(found, Err(Error::Corrupt(_))), "{found:?}");
+}
+
+/// Git merges its tables into a new one and removes them after the list
+/// was read, so the list is read again, but only while it changes.
+#[test]
+fn tables_git_replaces_while_they_are_read_are_read_again() {
+    let root = init_reftable("reftable-replaced");
+    run_stacking(&root, &["branch", "other"]);
+    assert!(reftables(&root).len() > 1);
+    let lists = Cell::new(0);
+    let open = |path: &str| {
+        let at = root.join(".git").join(path);
+        let contents = fs::read(&at).ok();
+        if path == "reftable/tables.list" {
+            lists.set(lists.get() + 1);
+            if lists.get() == 1 {
+                run(&root, &["pack-refs", "--all"]);
+            }
+        }
+        Ok(contents.map(Content::File))
+    };
+    let refs = Refs::open(&open, usize::MAX).unwrap();
+    let head = id(&text(&root, &["rev-parse", "HEAD"]));
+    assert_eq!(refs.resolve("HEAD").unwrap(), Some(head));
+    assert_eq!(lists.get(), 2);
+
+    // A list that stays the same is read twice, and one that never stops
+    // changing a few times.
+    for (changes, reads) in [(false, 2), (true, 5)] {
+        lists.set(0);
+        let open = |path: &str| {
+            Ok(match path {
+                "HEAD" => Some(Content::File(b"ref: refs/heads/.invalid\n".to_vec())),
+                "reftable/tables.list" => {
+                    lists.set(lists.get() + 1);
+                    let n = if changes { lists.get() } else { 0 };
+                    Some(Content::File(format!("{n}.ref\n").into_bytes()))
+                }
+                _ => None,
+            })
+        };
+        let opened = Refs::open(&open, usize::MAX).map(|_| ());
+        assert!(matches!(opened, Err(Error::Corrupt(_))), "{opened:?}");
+        assert_eq!(lists.get(), reads);
+    }
+}
+
+/// How the crate reads a planted reftable, next to how git does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Verdict {
+    /// Both read the same refs.
+    Read,
+    /// The crate refuses it, and git does too, or says nothing and lists
+    /// only the refs before what it can't read.
+    Refused,
+    /// The crate refuses it, and git reads it, but never writes it.
+    Stricter,
+}
+
+#[test]
+fn a_planted_reftable_reads_as_git_reads_it() {
+    use Verdict::{Read, Refused, Stricter};
+    let root = init_reftable("reftable-planted");
+    let a = id(&text(&root, &["rev-parse", "HEAD"])).0;
+    let b = id(&text(&root, &["rev-parse", "HEAD^{tree}"])).0;
+    let head = symbolic_record("HEAD", "refs/heads/m");
+    let main = ref_record(0, "refs/heads/m", 1, &a);
+    let two = [&main[..], &ref_record(11, "n", 2, &[a, b].concat())].concat();
+    let later = ref_record(0, "refs/heads/z", 1, &b);
+    let one = |records: Vec<u8>| vec![reftable(0, false, &[records])];
+    let after = |record: Vec<u8>| one([&main[..], &record].concat());
+    let with = |record: Vec<u8>| vec![one(two.clone()).remove(0), one(record).remove(0)];
+    let gone = ref_record(0, "refs/heads/m", 0, &[]);
+    let blocks = [head.clone(), two.clone(), later.clone()];
+    // The same table, with `bytes` at `at`.
+    let patched = |at: usize, bytes: &[u8]| {
+        let mut table = one(two.clone()).remove(0);
+        table[at..at + bytes.len()].copy_from_slice(bytes);
+        vec![table]
+    };
+    let restarts = 24 + 4 + two.len() + 3;
+    let cases = [
+        ("no tables", vec![], Read),
+        ("no blocks", vec![reftable(0, false, &[])], Read),
+        (
+            "blocks that aren't padded",
+            vec![reftable(0, false, &blocks)],
+            Read,
+        ),
+        ("padded blocks", vec![reftable(256, true, &blocks)], Read),
+        (
+            "blocks shorter than they say",
+            vec![reftable(256, false, &blocks)],
+            Read,
+        ),
+        (
+            "a block longer than they say",
+            vec![reftable(40, false, &blocks)],
+            Refused,
+        ),
+        (
+            "a ref changed",
+            with(ref_record(0, "refs/heads/m", 1, &b)),
+            Read,
+        ),
+        ("a ref deleted", with(gone.clone()), Read),
+        (
+            "a ref made again",
+            [with(gone), one(main.clone())].concat(),
+            Read,
+        ),
+        (
+            "a symbolic ref",
+            with(symbolic_record("refs/heads/s", "refs/heads/n")),
+            Read,
+        ),
+        (
+            "one to nothing",
+            with(symbolic_record("refs/heads/s", "refs/heads/x")),
+            Read,
+        ),
+        (
+            "one to itself",
+            with(symbolic_record("refs/heads/s", "refs/heads/s")),
+            Read,
+        ),
+        (
+            "one to a bad name",
+            with(symbolic_record("refs/heads/s", "refs/../x")),
+            Read,
+        ),
+        (
+            "the null id",
+            with(ref_record(0, "refs/heads/s", 1, &[0; 20])),
+            Read,
+        ),
+        (
+            "a name outside refs/",
+            with(ref_record(0, "OTHER", 1, &a)),
+            Read,
+        ),
+        (
+            "a bad name",
+            with(ref_record(0, "refs/heads/s t", 1, &a)),
+            Read,
+        ),
+        (
+            "a dangerous name",
+            with(ref_record(0, "refs/../s", 1, &a)),
+            Refused,
+        ),
+        (
+            "one deleted",
+            with(ref_record(0, "refs/../s", 0, &[])),
+            Read,
+        ),
+        (
+            "a type that isn't one",
+            after(ref_record(11, "n", 4, &a)),
+            Refused,
+        ),
+        (
+            "a short id",
+            after(ref_record(11, "n", 1, &a[..19])),
+            Refused,
+        ),
+        (
+            "a short peeled id",
+            after(ref_record(11, "n", 2, &[a, b].concat()[..39])),
+            Refused,
+        ),
+        (
+            "a short target",
+            after(ref_record(11, "n", 3, b"\x05refs")),
+            Refused,
+        ),
+        ("a name past the block", after(vec![0, 0x7f, b'r']), Refused),
+        ("a number past the block", after(vec![0x80]), Refused),
+        (
+            "a number too large",
+            after([vec![0xff; 10], vec![0]].concat()),
+            Refused,
+        ),
+        (
+            "more shared than there is",
+            after(ref_record(13, "n", 1, &a)),
+            Refused,
+        ),
+        ("a block of nothing", one(Vec::new()), Refused),
+        ("no name", one(ref_record(0, "", 1, &a)), Refused),
+        (
+            "shared with no name",
+            one(ref_record(1, "x", 1, &a)),
+            Refused,
+        ),
+        (
+            "shared with the last block",
+            vec![reftable(
+                0,
+                false,
+                &[main.clone(), ref_record(11, "n", 1, &a)],
+            )],
+            Refused,
+        ),
+        (
+            "too many restarts",
+            patched(restarts, &[0xff, 0xff]),
+            Refused,
+        ),
+        ("a length too short", patched(25, &[0, 0, 29]), Refused),
+        (
+            "a length too long",
+            patched(25, &[0xff, 0xff, 0xff]),
+            Refused,
+        ),
+        (
+            "names out of order",
+            after(ref_record(11, "a", 1, &b)),
+            Stricter,
+        ),
+        ("a name twice", after(ref_record(12, "", 1, &b)), Stricter),
+        (
+            "a name with a NUL",
+            after(ref_record(11, "n\0o", 1, &b)),
+            Stricter,
+        ),
+    ];
+    for (name, tables, verdict) in cases {
+        plant_reftable(&root, &tables);
+        let format = "--format=%(refname) %(objectname)";
+        let theirs = output(&root, &["for-each-ref", format], b"");
+        let repo = Repository::at(root.join(".git"));
+        let ours = repo.refs().map(|refs| {
+            let lines = refs.into_iter().map(|(name, _)| {
+                let id = repo.resolve(&name).unwrap().unwrap();
+                format!("{name} {id}\n")
+            });
+            lines.collect::<String>()
+        });
+        let listed = String::from_utf8(theirs.stdout).unwrap();
+        let found = match ours {
+            Ok(ours) => {
+                assert!(theirs.status.success(), "{name}: git refuses it");
+                assert_eq!(ours, listed, "{name}");
+                Read
+            }
+            // The malformed ones hold at most one ref that can be read.
+            Err(Error::Corrupt(_)) if listed.lines().count() > 1 => Stricter,
+            Err(Error::Corrupt(_)) => Refused,
+            Err(error) => panic!("{name}: {error}"),
+        };
+        assert_eq!(found, verdict, "{name}");
+    }
 }

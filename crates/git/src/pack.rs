@@ -221,18 +221,8 @@ impl Pack {
             3 => Entry::Whole(Kind::Blob),
             4 => Entry::Whole(Kind::Tag),
             6 => {
-                // As git's `get_delta_base`: big-endian, with one added for
-                // each byte after the first, so each length has one encoding.
-                let mut byte = bytes.next().ok_or_else(short)?;
-                let mut back = u64::from(byte & 0x7f);
-                while byte & 0x80 != 0 {
-                    byte = bytes.next().ok_or_else(short)?;
-                    back = back
-                        .checked_add(1)
-                        .filter(|back| back >> 57 == 0)
-                        .ok_or_else(|| self.bad(format!("has a bad base at {offset}")))?;
-                    back = back << 7 | u64::from(byte & 0x7f);
-                }
+                let back = varint(&mut bytes)
+                    .ok_or_else(|| self.bad(format!("has a bad base at {offset}")))?;
                 if back == 0 || back >= offset {
                     return Err(self.bad(format!("has a bad base at {offset}")));
                 }
@@ -341,6 +331,20 @@ impl Pack {
         }
         Ok(out)
     }
+}
+
+/// A number as git's `get_delta_base` and `get_var_int` read it: big-endian,
+/// with one added for each byte after the first, so each number has one
+/// encoding. `None` if it is cut short, or doesn't fit.
+pub(crate) fn varint(bytes: &mut impl Iterator<Item = u8>) -> Option<u64> {
+    let mut byte = bytes.next()?;
+    let mut value = u64::from(byte & 0x7f);
+    while byte & 0x80 != 0 {
+        byte = bytes.next()?;
+        value = value.checked_add(1).filter(|value| value >> 57 == 0)?;
+        value = value << 7 | u64::from(byte & 0x7f);
+    }
+    Some(value)
 }
 
 /// A size in a delta's header, as git's `get_delta_hdr_size` reads it: it

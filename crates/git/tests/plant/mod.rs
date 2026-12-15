@@ -1,4 +1,7 @@
-//! Packs planted from raw entries, for the tests that read them.
+//! Packs and reftables planted from raw entries, for the tests that read
+//! them.
+
+pub mod reftable;
 
 use std::fs;
 use std::path::Path;
@@ -82,4 +85,29 @@ pub fn delta_header(base: usize, result: usize) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// A number as a reftable writes it: big-endian, 7 bits a byte, with one
+/// taken from each byte but the last.
+fn varint(mut number: usize) -> Vec<u8> {
+    let mut bytes = vec![(number & 0x7f) as u8];
+    while number >= 0x80 {
+        number = (number >> 7) - 1;
+        bytes.push(0x80 | (number & 0x7f) as u8);
+    }
+    bytes.reverse();
+    bytes
+}
+
+/// A record in a reftable: the name, which shares its first `shared` bytes
+/// with the one before it, and a value of type `kind`.
+pub fn ref_record(shared: usize, rest: &str, kind: u8, value: &[u8]) -> Vec<u8> {
+    let more = varint(rest.len() << 3 | usize::from(kind));
+    [&varint(shared), &more, rest.as_bytes(), &[0], value].concat()
+}
+
+/// A record of the symbolic ref `name`, which points at `target`.
+pub fn symbolic_record(name: &str, target: &str) -> Vec<u8> {
+    let target = [&varint(target.len()), target.as_bytes()].concat();
+    ref_record(0, name, 3, &target)
 }

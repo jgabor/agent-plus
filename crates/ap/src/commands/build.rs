@@ -33,8 +33,8 @@
 //! `PLUGIN` with a local source is a layer that puts its plugins, each in
 //! the harness's own format, where the adapter keeps them, as `ap::add`
 //! says, and the harness configuration turns them on for a harness that
-//! reads that from a file. Two components with one name, from any `PLUGIN`,
-//! `SKILL`, or `MCP` lines, fail. A `REPO` with a local
+//! reads that from a file. Two components that the harness shows by one
+//! name, from any `PLUGIN`, `SKILL`, or `MCP` lines, fail. A `REPO` with a local
 //! source, an `MCP` or `PLUGIN` with a remote one, and the instructions
 //! that need any other fetch, fail. The build lists the hosts in the URLs
 //! of the servers the harness registers, each with a rule for it if
@@ -72,6 +72,7 @@ use ap::output;
 use ap::paths::HostPath;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
+use extensions::plugin::Kind;
 use graviola::hashing::sha2::Sha256Context;
 use net::Blocked;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
@@ -1538,9 +1539,9 @@ fn plan(
             content: Content::Repo(repo, cache.to_path_buf()),
         });
     }
-    // Each name that two components may not share, with the line it comes
-    // from, which is checked once every line is read.
-    let mut names: Vec<(Space, String, usize, &str)> = Vec::new();
+    // The name the harness shows for each component, which no two may share,
+    // and which is checked once every line is read.
+    let mut names: Vec<Named> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
     let nested = ap::adapter::nested_skills(settings.agent.harness);
     let mut left_out = None;
@@ -1659,7 +1660,13 @@ fn plan(
             if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &name) {
                 warnings.push(fail(skill.line, warning));
             }
-            names.push((Space::Skill, name, skill.line, "a skill"));
+            names.push(Named {
+                space: Space::Skill,
+                name,
+                line: skill.line,
+                what: "a skill",
+                plugin: None,
+            });
         }
         placed.push(Planned {
             line: skill.line,
@@ -1757,17 +1764,13 @@ fn plan(
             }
         };
         for server in found {
-            if server.name == guest::mcp::NAME {
-                errors.push(fail(
-                    line,
-                    format!(
-                        "the MCP server `{}` has the name of `ap`'s own MCP server",
-                        server.name
-                    ),
-                ));
-                continue;
-            }
-            names.push((Space::Server, server.name.clone(), line, "an MCP server"));
+            names.push(Named {
+                space: Space::Server,
+                name: server.name.clone(),
+                line,
+                what: "an MCP server",
+                plugin: None,
+            });
             match ap::adapter::unregistered(harness, &server) {
                 Some(warning) => warnings.push(fail(line, warning)),
                 None => {
@@ -1839,40 +1842,38 @@ fn plan(
         resolved.skills(line, harness, &layer.texts);
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
-            // Claude Code shows a plugin's server as `plugin:<plugin>:<name>`,
-            // Antigravity as `<plugin>_<name>`, and Codex by its name alone,
-            // as it shows `ap`'s own.
-            let own = (one.servers.iter()).any(|server| server.name == guest::mcp::NAME);
-            if harness == Harness::Codex && own {
-                errors.push(fail(
+            let skills = (one.skills.iter()).map(|skill| (Kind::Skill, &skill.name));
+            let commands = (one.commands.iter()).map(|command| (Kind::Command, &command.name));
+            let agents = (one.agents.iter()).map(|agent| (Kind::Agent, &agent.name));
+            let servers = (one.servers.iter()).map(|server| (Kind::Server, &server.name));
+            for (kind, name) in skills.chain(commands).chain(agents).chain(servers) {
+                let Some(name) = shown_name(harness, &one.name, kind, name) else {
+                    continue;
+                };
+                let (space, what) = match kind {
+                    Kind::Skill => (Space::Skill, "a skill"),
+                    Kind::Command => (Space::Skill, "a command"),
+                    Kind::Agent => (Space::Agent, "a subagent"),
+                    Kind::Server => (Space::Server, "an MCP server"),
+                };
+                names.push(Named {
+                    space,
+                    name,
                     line,
-                    format!(
-                        "the MCP server `{}` in the plugin `{}` has the name of `ap`'s own MCP \
-                         server",
-                        guest::mcp::NAME,
-                        one.name
-                    ),
-                ));
-            }
-            let skills = (one.skills.iter()).map(|skill| (Space::Skill, &skill.name, "a skill"));
-            let commands =
-                (one.commands.iter()).map(|command| (Space::Skill, &command.name, "a command"));
-            let agents = (one.agents.iter()).map(|agent| (Space::Agent, &agent.name, "a subagent"));
-            // Antigravity shows a plugin's server as `<plugin>_<name>`.
-            let shown: Vec<String> = (one.servers.iter())
-                .map(|server| match harness {
-                    Harness::Antigravity => format!("{}_{}", one.name, server.name),
-                    _ => server.name.clone(),
-                })
-                .collect();
-            let servers = (shown.iter()).map(|name| (Space::Server, name, "an MCP server"));
-            for (space, name, what) in skills.chain(commands).chain(agents).chain(servers) {
-                names.push((space, name.clone(), line, what));
+                    what,
+                    plugin: Some(one.name.clone()),
+                });
             }
             let started = (one.servers.iter())
                 .filter(|server| ap::adapter::unregistered(harness, server).is_none());
             hosts.extend(started.filter_map(|server| reached(&server.transport)));
-            names.push((Space::Plugin, one.name.clone(), line, "a plugin"));
+            names.push(Named {
+                space: Space::Plugin,
+                name: one.name.clone(),
+                line,
+                what: "a plugin",
+                plugin: None,
+            });
             plugins.push(one.name);
         }
         placed.push(Planned {
@@ -1885,21 +1886,33 @@ fn plan(
     }
     // The first of two components with one name is the one on the earlier
     // line.
-    names.sort_by_key(|(_, _, line, _)| *line);
-    let mut named: Vec<(Space, String, usize, &str)> = Vec::new();
-    for (space, name, line, what) in names {
+    names.sort_by_key(|one| one.line);
+    for (index, one) in names.iter().enumerate() {
+        let (name, what) = (&one.name, one.what);
+        if one.space == Space::Server && name == guest::mcp::NAME {
+            let of = (one.plugin.as_ref())
+                .map(|plugin| format!(" in the plugin `{plugin}`"))
+                .unwrap_or_default();
+            errors.push(fail(
+                one.line,
+                format!("the MCP server `{name}`{of} has the name of `ap`'s own MCP server"),
+            ));
+            continue;
+        }
         let earlier =
-            (named.iter()).find(|(other, earlier, ..)| *other == space && *earlier == name);
-        match earlier {
-            Some((_, _, first, kind)) if *kind == what => errors.push(fail(
-                line,
-                format!("{what} named `{name}` comes from line {first} too"),
-            )),
-            Some((_, _, first, kind)) => errors.push(fail(
-                line,
-                format!("{what} named `{name}` comes from line {first} too, as {kind}"),
-            )),
-            None => named.push((space, name, line, what)),
+            (names[..index].iter()).find(|other| other.space == one.space && other.name == *name);
+        if let Some(Named {
+            line, what: kind, ..
+        }) = earlier
+        {
+            let kind = match *kind == what {
+                true => String::new(),
+                false => format!(", as {kind}"),
+            };
+            errors.push(fail(
+                one.line,
+                format!("{what} named `{name}` comes from line {line} too{kind}"),
+            ));
         }
     }
     placed.sort_by_key(|layer| layer.line);
@@ -2032,15 +2045,44 @@ fn reached(transport: &Transport) -> Option<Blocked> {
     }
 }
 
-/// The names that two components may not share, as SPEC.md's `PLUGIN`
-/// says. A skill and a command share them, because Claude Code runs both as
-/// `/<plugin>:<name>`.
+/// What a name is for. Two components of one `Space` may not share a name,
+/// as SPEC.md's `PLUGIN` says. A skill and a command are of one, because
+/// Claude Code runs both as `/<plugin>:<name>`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Space {
     Skill,
     Agent,
     Server,
     Plugin,
+}
+
+/// A component by the name the harness shows for it, or a plugin by its own.
+struct Named {
+    space: Space,
+    name: String,
+    line: usize,
+    /// What it is, with its article, such as `a skill`.
+    what: &'static str,
+    /// The plugin that a component comes from, if one.
+    plugin: Option<String>,
+}
+
+/// The name `harness` shows for the component `name` of the plugin `plugin`,
+/// or `None` for one it has no equivalent for, which `ap` leaves out.
+fn shown_name(harness: Harness, plugin: &str, kind: Kind, name: &str) -> Option<String> {
+    match (kind, harness) {
+        (Kind::Skill, _) | (Kind::Command | Kind::Agent, Harness::Claude) => {
+            Some(format!("{plugin}:{name}"))
+        }
+        (Kind::Command, Harness::Codex | Harness::Antigravity) | (Kind::Agent, Harness::Codex) => {
+            None
+        }
+        (Kind::Agent, Harness::Antigravity) | (Kind::Server, Harness::Codex) => {
+            Some(name.to_string())
+        }
+        (Kind::Server, Harness::Claude) => Some(format!("plugin:{plugin}:{name}")),
+        (Kind::Server, Harness::Antigravity) => Some(format!("{plugin}_{name}")),
+    }
 }
 
 /// What [`plan`] returns.

@@ -505,7 +505,9 @@ impl Layer {
                         let front = rendering.fronts.iter().find(|(to, ..)| *to == path);
                         if let (Some((_, front, rest)), Entry::File(_, text)) = (front, &mut entry)
                         {
-                            text.splice(..*rest, front.bytes());
+                            // `ap lint` leaves the files it copies empty.
+                            let rest = text.len().min(*rest);
+                            text.splice(..rest, front.bytes());
                         }
                         put(&mut tree, &path, entry);
                     }

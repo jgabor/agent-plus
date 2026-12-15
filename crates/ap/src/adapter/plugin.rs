@@ -106,6 +106,10 @@ const ANTIGRAVITY_TOOLS: [(&str, &[&str]); 9] = [
     ("WebFetch", &["search_web"]),
 ];
 
+/// The names Antigravity 1.5.30 keeps for subagents of its own, as
+/// `agy plugin validate` says. It loads no other subagent with one.
+const ANTIGRAVITY_SUBAGENTS: [&str; 4] = ["self", "deepagent", "review-agent", "teamwork"];
+
 /// The events Codex fires a hook on, as `HookEventsToml` in
 /// `codex-rs/protocol/src/hooks.rs` lists them at tags `rust-v0.171.0` and
 /// `rust-v0.172.0`.
@@ -378,28 +382,43 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // Each subagent goes directly in `agents/`, which Claude Code reads, and
     // the only folder Antigravity reads subagents from.
     let mut files = Vec::new();
+    let mut names = Vec::new();
     for agent in plugin.agents.iter().filter(|_| harness != Harness::Codex) {
         let file = agent.file.rsplit('/').next().unwrap_or(&agent.file);
-        if files.contains(&file) {
+        let own = agent.own_name.as_str();
+        let why = if files.contains(&file) {
+            Some((
+                "reads subagents only from the files directly in `agents/`",
+                format!("two named `{file}`"),
+            ))
+        } else if harness == Harness::Antigravity && names.contains(&own) {
+            Some((
+                "loads one subagent of each name",
+                format!("two named `{own}`"),
+            ))
+        } else if harness == Harness::Antigravity && ANTIGRAVITY_SUBAGENTS.contains(&own) {
+            Some((
+                "loads no subagent with the name of one of its own",
+                format!("one named `{own}`"),
+            ))
+        } else {
+            None
+        };
+        if let Some((why, has)) = why {
             rendering.warnings.push(format!(
-                "{shown} reads subagents only from the files directly in `agents/`, and the \
-                 plugin `{name}` has two named `{file}`, so `ap` leaves out its subagent `{}`",
+                "{shown} {why}, and the plugin `{name}` has {has}, so `ap` leaves out its \
+                 subagent `{}`",
                 agent.name
             ));
             continue;
         }
         files.push(file);
+        names.push(own);
         let to = format!("agents/{file}");
         if harness == Harness::Antigravity {
-            let (front, unknown) = antigravity_front(agent, name);
+            let (front, warnings) = antigravity_front(agent, name);
             (rendering.fronts).push((to.clone(), front, agent.body));
-            for tool in unknown {
-                rendering.warnings.push(format!(
-                    "{shown} has no `{tool}` tool, so `ap` leaves it out of the plugin \
-                     `{name}`'s subagent `{}`",
-                    agent.name
-                ));
-            }
+            rendering.warnings.extend(warnings);
         }
         (rendering.copied).push((agent.file.clone(), to));
     }
@@ -483,12 +502,13 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
 }
 
 /// The front matter of `agent`, from the plugin named `plugin`, as
-/// Antigravity 1.5.30 reads it, and each tool it may use that Antigravity has
-/// no equivalent for. Antigravity loads no subagent with a `model` of Claude
-/// Code's, with `tools` as text, or without a `name` and a `description`, so
-/// those three keys are all it gets. An MCP server's tool isn't one of
-/// `tools`, because Antigravity gives every subagent each server's tools.
-fn antigravity_front<'a>(agent: &'a Agent, plugin: &str) -> (String, Vec<&'a str>) {
+/// Antigravity 1.5.30 reads it, and a warning for each tool that it can't
+/// give or keep from `agent`. Antigravity loads no subagent with a `model` of
+/// Claude Code's, with `tools` as text, or without a `name` and a
+/// `description`, so those three keys are all it gets. An MCP server's tool
+/// isn't one of `tools`, because Antigravity gives every subagent each
+/// server's tools, even with its `inheritMcp: false`.
+fn antigravity_front(agent: &Agent, plugin: &str) -> (String, Vec<String>) {
     let known = |tool: &str| {
         let name = tool.split('(').next();
         (ANTIGRAVITY_TOOLS.iter()).find_map(|(one, tools)| (Some(*one) == name).then_some(*tools))
@@ -503,7 +523,7 @@ fn antigravity_front<'a>(agent: &'a Agent, plugin: &str) -> (String, Vec<&'a str
         None => ANTIGRAVITY_TOOLS.iter().map(|(tool, _)| *tool).collect(),
     };
     let mut tools: Vec<&str> = Vec::new();
-    let mut unknown = Vec::new();
+    let mut warnings = Vec::new();
     for tool in allowed {
         match known(tool) {
             Some(names) => {
@@ -514,9 +534,21 @@ fn antigravity_front<'a>(agent: &'a Agent, plugin: &str) -> (String, Vec<&'a str
                 }
             }
             None if tool.starts_with("mcp__") => {}
-            None => unknown.push(tool),
+            None => warnings.push(format!(
+                "Antigravity has no `{tool}` tool, so `ap` leaves it out of the plugin \
+                 `{plugin}`'s subagent `{}`",
+                agent.name
+            )),
         }
     }
+    let kept = (agent.disallowed_tools.iter()).filter(|tool| tool.starts_with("mcp__"));
+    warnings.extend(kept.map(|tool| {
+        format!(
+            "Antigravity gives each subagent every MCP server's tools, so the plugin \
+             `{plugin}`'s subagent `{}` keeps `{tool}`, which its `disallowedTools` names",
+            agent.name
+        )
+    }));
     let description = match &agent.description {
         Some(description) => json(description),
         None => json(&format!("Agent from {plugin} plugin")),
@@ -526,7 +558,7 @@ fn antigravity_front<'a>(agent: &'a Agent, plugin: &str) -> (String, Vec<&'a str
         json(&agent.own_name),
         tools.join(", ")
     );
-    (front, unknown)
+    (front, warnings)
 }
 
 /// Whether a `SessionStart` group with `matcher` runs when a conversation

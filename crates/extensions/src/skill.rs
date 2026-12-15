@@ -377,10 +377,13 @@ fn read_fields(yaml: &str) -> Result<BTreeMap<String, Field>, Problem> {
 }
 
 /// `yaml`, with quotes around each value on a key's own line that YAML may
-/// read as something other than text, such as `Use this: now`, as Claude Code
-/// adds them. A value in quotes and a list stay as they are.
+/// read as something other than text, such as `Use this: now`, and two spaces
+/// for each tab at the start of a line, as Claude Code writes them. A value in
+/// quotes and a list stay as they are. Claude Code's reader also takes a tab
+/// between a key and its value, which this one doesn't, so a space replaces
+/// it.
 fn quoted(yaml: &str) -> String {
-    let odd = |line: &str| {
+    let text = |line: &str| {
         let (key, value) = line.split_once(':')?;
         let word = |byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-');
         if key.is_empty() || !key.bytes().all(word) || !value.starts_with([' ', '\t']) {
@@ -393,11 +396,19 @@ fn quoted(yaml: &str) -> String {
                 && read_fields(line).is_ok_and(|read| matches!(read.get(key), Some(Field::List(_))))
         };
         let odd = value.contains(|c| "{}[]*&#!|>%@`".contains(c)) || value.contains(": ");
-        (odd && !within('"', '"') && !within('\'', '\'') && !list())
-            .then(|| format!("{key}: {}", crate::json::string(value)))
+        Some(
+            match odd && !within('"', '"') && !within('\'', '\'') && !list() {
+                true => format!("{key}: {}", crate::json::string(value)),
+                false => format!("{key}: {value}"),
+            },
+        )
     };
     (yaml.lines())
-        .map(|line| odd(line).unwrap_or_else(|| line.to_string()) + "\n")
+        .map(|line| {
+            let rest = line.trim_start_matches('\t');
+            let indent = "  ".repeat(line.len() - rest.len());
+            indent + &text(line).unwrap_or_else(|| rest.to_string()) + "\n"
+        })
         .collect()
 }
 

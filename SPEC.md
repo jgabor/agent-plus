@@ -4463,17 +4463,25 @@ The only channel for `antigravity` is `latest`.
 - In a plugin rendered for Antigravity, a subagent's front matter holds its
   name, its description, and its tools, and nothing else, because
   Antigravity loads none with a Claude Code `model` or with `tools` as text.
-  A subagent with no name of its own is named after its file, and one with
-  no description gets `Agent from <plugin> plugin`, as in Claude Code.
+  `ap` reads it as Claude Code does, so a subagent with no name of its own is
+  named after its file, and one with no description gets
+  `Agent from <plugin> plugin`. A subagent whose name Antigravity keeps for
+  one of its own, which are `self`, `deepagent`, `review-agent`, and
+  `teamwork`, is left out with a build warning that names it, and so is the
+  second of two with one name in different folders, because Antigravity loads
+  neither.
 - In a plugin rendered for Antigravity, a subagent's `Read`, `Glob`, and
   `Grep` become `read_file`, its `Edit` and `MultiEdit` `edit_file`, its
   `Write` `write_file`, its `Bash` `run_command` and `manage_task`, and its
   `WebSearch` and `WebFetch` `search_web`, as Antigravity's own guide maps
   them. A subagent that sets no `tools` gets all of those, and none keeps one
-  that its `disallowedTools` maps to. Any other tool is left out with a build
-  warning that names it, because Antigravity doesn't start a subagent that
-  names a tool it doesn't have. A tool of an MCP server gets no such warning,
-  because Antigravity gives each subagent the tools of every server.
+  that its `disallowedTools` maps to. Both count a tool without what follows
+  it in parentheses, so `Bash(git:*)` is `Bash`, as in Claude Code. Any other
+  tool is left out with a build warning that names it, because Antigravity
+  doesn't start a subagent that names a tool it doesn't have. A tool of an MCP
+  server gets no such warning, because Antigravity gives each subagent the
+  tools of every server, whatever its `tools` says. One that `disallowedTools`
+  names gets a build warning that the subagent keeps it.
 - In a plugin rendered for Antigravity, the hooks go under one hook named
   after the plugin, in `hooks.json`. A hook on an event that takes no
   matcher, such as `SessionStart` or `Stop`, gets the handlers of each

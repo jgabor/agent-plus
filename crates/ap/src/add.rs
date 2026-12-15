@@ -501,7 +501,12 @@ impl Layer {
                     for path in rendering.removed {
                         clear(&mut tree, path);
                     }
-                    for (path, entry) in copied {
+                    for (path, mut entry) in copied {
+                        let front = rendering.fronts.iter().find(|(to, ..)| *to == path);
+                        if let (Some((_, front, rest)), Entry::File(_, text)) = (front, &mut entry)
+                        {
+                            text.splice(..*rest, front.bytes());
+                        }
                         put(&mut tree, &path, entry);
                     }
                     for (path, content) in rendering.written {

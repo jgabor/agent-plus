@@ -724,6 +724,13 @@ impl Encoder {
     /// Convert a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer and
     /// encode it as an AV1 keyframe temporal unit.
     pub fn encode_keyframe_xrgb(&mut self, xrgb: &[u8]) -> Result<Vec<u8>, Error> {
+        self.encode_keyframe_xrgb_at(xrgb, self.config.base_q_idx)
+    }
+
+    /// Encode an `xrgb8888` buffer as [`Self::encode_keyframe_xrgb`] does, at
+    /// `q_idx`. At a settle frame's, the keyframe needs no settle frame after
+    /// it. The inter frames that follow stay at the configured `base_q_idx`.
+    pub fn encode_keyframe_xrgb_at(&mut self, xrgb: &[u8], q_idx: u8) -> Result<Vec<u8>, Error> {
         self.validate_xrgb_len(xrgb)?;
         let w = self.config.width as usize;
         let h = self.config.height as usize;
@@ -733,11 +740,11 @@ impl Encoder {
         {
             self.last_xrgb_converted_sbs = self.superblock_cols() * self.superblock_rows();
         }
-        let tile_bytes = self.encode_tile_impl(None, None, self.config.base_q_idx, &[]);
+        let tile_bytes = self.encode_tile_impl(None, None, q_idx, &[]);
         pad_frame_edges(&mut self.reconstructed);
         self.has_reference = true;
 
-        Ok(self.wrap_temporal_unit(true, self.config.base_q_idx, &tile_bytes))
+        Ok(self.wrap_temporal_unit(true, q_idx, &tile_bytes))
     }
 
     /// Encode an I420 frame as a damage-driven AV1 inter temporal unit

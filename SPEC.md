@@ -661,15 +661,17 @@ directory) and writes an image into the local store.
   with each frame's time from the start of the recording, and writes none
   while the screen is settled (see [OS](#os)). When the screen settles, a
   recording writes at most one higher-quality frame for what changed, and
-  writes no more until the screen changes again. `--record=<path>` works on
-  headless and interactive runs, with or without `--gui`, and needs no
-  Wayland session on your host. A recording holds at most 256 MiB, and `ap`
-  writes no frame that would take it past that, keeping what it recorded
-  while the run goes on. If a recording stops before the run ends, because
-  it holds 256 MiB or can't be written, `ap` says why, and the run goes on.
-  Once recording has started, ending the run, including with `ap stop` or a
-  signal, leaves a valid WebM video at `<path>` up to the last completed
-  frame.
+  writes no more until the screen changes again. A recording's first frame is
+  a keyframe, and so is the next frame it writes once 10 seconds have passed
+  since its last keyframe. It holds a cue for each keyframe, so a player can
+  seek in a long recording without decoding it from the start.
+  `--record=<path>` works on headless and interactive runs, with or without
+  `--gui`, and needs no Wayland session on your host. A recording holds at most
+  256 MiB, and `ap` writes no frame that would take it past that, keeping what
+  it recorded while the run goes on. If a recording stops before the run ends,
+  because it holds 256 MiB or can't be written, `ap` says why, and the run goes
+  on. Once recording has started, ending the run, including with `ap stop` or a
+  signal, leaves a valid WebM video at `<path>` up to the last completed frame.
 
 ## Commands
 

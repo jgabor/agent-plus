@@ -73,10 +73,13 @@ const WHEEL_STEP: f64 = 15.0;
 
 /// The most bytes a recording holds, as SPEC.md's Run says.
 const RECORDING_BYTES: u64 = 256 << 20;
-/// What a recording's file may hold past the frames it counts: the headers
-/// before the first, a cluster's and a block's before each, and the cues
-/// after the last.
+/// What a frame may add to a recording's file past its own bytes: the
+/// headers before the first, and a cluster's, a block's, and a cue's for
+/// each.
 const RECORDING_SLACK: u64 = 4096;
+/// How long after a recording's last keyframe its next frame is one too, in
+/// milliseconds, as SPEC.md's Run says.
+const RECORDING_KEYFRAMES: u64 = 10_000;
 /// The screen's superblocks, as the encoder codes them, in rows.
 const BLOCK_COLUMNS: u32 = WIDTH.div_ceil(SUPERBLOCK_SIZE as u32);
 /// The words of a mask with a bit for each superblock, as the encoder takes
@@ -434,19 +437,21 @@ impl Screens {
         path: PathBuf,
         tell: impl Fn(&str) + Send + 'static,
     ) -> io::Result<Recording> {
-        self.record_at_most(path, RECORDING_BYTES, tell)
+        self.record_within(path, RECORDING_BYTES, RECORDING_KEYFRAMES, tell)
     }
 
-    /// Records as [`Screens::record`] does, in at most `most` bytes.
-    fn record_at_most(
+    /// Records as [`Screens::record`] does, in at most `most` bytes, with a
+    /// keyframe each `every` milliseconds.
+    fn record_within(
         &self,
         path: PathBuf,
         most: u64,
+        every: u64,
         tell: impl Fn(&str) + Send + 'static,
     ) -> io::Result<Recording> {
         let screen = self.file.try_clone()?;
         let thread = self.hear("ap-recording", move |changes| {
-            if let Err(why) = record(&changes, &screen, &path, most, &tell) {
+            if let Err(why) = record(&changes, &screen, &path, most, every, &tell) {
                 tell(&why);
             }
             changes.end();
@@ -477,7 +482,9 @@ impl Screens {
 /// The screen, recorded to a file as AV1 video in a WebM container, from
 /// the first change on: a frame then, one for each change after, timed from
 /// the first, and at most one higher-quality settle frame on the 250 ms quiet
-/// boundary with no frames while settled. A screen that never changes leaves
+/// boundary with no frames while settled. The next frame once
+/// [`RECORDING_KEYFRAMES`] have passed since the last keyframe is one too, so
+/// that a player can seek to it. A screen that never changes leaves
 /// no file. It ends when the VMM's end hangs up, or once the next frame would
 /// take the file past its bound, and its file is whole then. A file that a
 /// recording ending some other way leaves holds each frame written before that.
@@ -499,6 +506,7 @@ fn record(
     screen: &File,
     path: &Path,
     most: u64,
+    every: u64,
     tell: &dyn Fn(&str),
 ) -> Result<(), String> {
     if changes.next().is_none() {
@@ -522,10 +530,11 @@ fn record(
         .encode_keyframe_xrgb(pixels.bytes())
         .map_err(cant(path))?;
     let mut at = 0;
+    let mut keyed = at;
     let mut unsettled = blocks(Rect::SCREEN);
     let mut settling = Some(Settling::after(started));
     loop {
-        if video.bytes_written() + frame.len() as u64 + RECORDING_SLACK > most {
+        if video.finished_bytes() + frame.len() as u64 + RECORDING_SLACK > most {
             tell(&format!(
                 "the recording at {} holds {} MiB, as much as it can, so it records no more",
                 path.display(),
@@ -584,6 +593,16 @@ fn record(
         };
         frame = next_frame;
         at = next_at;
+        if at - keyed >= every {
+            // A keyframe takes the frame's place. At the settle frame's
+            // quality, it leaves nothing on the screen to sharpen.
+            frame = encoder
+                .encode_keyframe_xrgb_at(pixels.bytes(), SETTLE_BASE_Q_IDX)
+                .map_err(cant(path))?;
+            unsettled = Blocks::default();
+            settling = None;
+            keyed = at;
+        }
     }
     video.finish().map_err(cant(path))?;
     Ok(())
@@ -1709,6 +1728,10 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
+    /// For a test that counts frames: no keyframe but the first, however
+    /// long a busy machine takes.
+    const NEVER: u64 = u64::MAX;
+
     /// A scratch directory for the test `test`, empty.
     fn scratch(test: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("ap-window-{test}-{}", std::process::id()));
@@ -1754,8 +1777,14 @@ mod tests {
     /// What `ffprobe` says of the WebM file at `path`, if it reads it, and
     /// each video frame it reads, as [`frames`] says.
     fn probed(path: &Path) -> (Option<String>, Vec<(u64, bool)>) {
+        probed_with(path, &[])
+    }
+
+    /// What [`probed`] says, with `more` arguments to `ffprobe`.
+    fn probed_with(path: &Path, more: &[&str]) -> (Option<String>, Vec<(u64, bool)>) {
         let probed = std::process::Command::new("ffprobe")
             .args(["-v", "error", "-select_streams", "v:0"])
+            .args(more)
             .args(["-show_entries", "packet=pts,flags", "-of", "csv=p=0"])
             .arg(path)
             .output()
@@ -1796,7 +1825,7 @@ mod tests {
         let told = Arc::new(Mutex::new(Vec::new()));
         let telling = Arc::clone(&told);
         let recording = screens
-            .record(path.clone(), move |message| {
+            .record_within(path.clone(), RECORDING_BYTES, NEVER, move |message| {
                 telling.lock().unwrap().push(message.to_owned())
             })
             .unwrap();
@@ -1941,7 +1970,7 @@ mod tests {
         let screens = Screens::new(screen, |_| {}).unwrap();
         let (telling, told) = std::sync::mpsc::channel();
         let recording = screens
-            .record_at_most(path.clone(), most, move |message| {
+            .record_within(path.clone(), most, NEVER, move |message| {
                 let _ = telling.send(message.to_owned());
             })
             .unwrap();
@@ -2055,15 +2084,9 @@ mod tests {
             .collect()
     }
 
-    // spec(Run): When the screen settles, a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
-    #[test]
-    fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
-        let path = scratch("settle-quality").join("screen.webm");
-        let (screen, sharing) = Screen::new().unwrap();
-        let screens = Screens::new(screen, |_| {}).unwrap();
-        let recording = screens.record(path.clone(), |_| {}).unwrap();
-
-        // Draw grayscale anti-aliased desktop text detail in `(128..384, 128..320)`.
+    /// A gray screen with the detail of grayscale anti-aliased text in
+    /// `(128..384, 128..320)`.
+    fn text() -> Vec<u8> {
         let mut xrgb = vec![0x20u8; SHARED_BYTES];
         for y in 128..320u32 {
             for x in 128..384u32 {
@@ -2081,6 +2104,105 @@ mod tests {
                 xrgb[off + 3] = 0;
             }
         }
+        xrgb
+    }
+
+    /// How far the text of `rgb`, a decoded frame, is from that of `xrgb`,
+    /// the screen that [`text`] makes.
+    fn text_sad(rgb: &[u8], xrgb: &[u8]) -> u64 {
+        let mut sad = 0u64;
+        for y in 128..320usize {
+            for x in 128..384usize {
+                let src_off = (y * WIDTH as usize + x) * 4;
+                let dst_off = (y * WIDTH as usize + x) * 3;
+                sad += u64::from(rgb[dst_off].abs_diff(xrgb[src_off + 2]));
+                sad += u64::from(rgb[dst_off + 1].abs_diff(xrgb[src_off + 1]));
+                sad += u64::from(rgb[dst_off + 2].abs_diff(xrgb[src_off]));
+            }
+        }
+        sad
+    }
+
+    /// The first frame that a player reads once it seeks to `at`
+    /// milliseconds in the WebM file at `path`, as `ffprobe` does, and as
+    /// [`frames`] says it.
+    fn sought(path: &Path, at: u64) -> (u64, bool) {
+        let interval = format!("{}.{:03}%+#1", at / 1000, at % 1000);
+        let (said, frames) = probed_with(path, &["-read_intervals", &interval]);
+        assert_eq!(said.as_deref(), Some(""));
+        frames[0]
+    }
+
+    // spec(Run): A recording's first frame is a keyframe, and so is the next frame it writes once 10 seconds have passed since its last keyframe.
+    // spec(Run): It holds a cue for each keyframe, so a player can seek in a long recording without decoding it from the start.
+    #[test]
+    fn a_recording_holds_a_keyframe_each_interval_that_a_player_seeks_to() {
+        assert_eq!(RECORDING_KEYFRAMES, 10_000);
+        let every = 300;
+        let path = scratch("keyframes").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens
+            .record_within(path.clone(), RECORDING_BYTES, every, |_| {})
+            .unwrap();
+        let xrgb = text();
+        sharing.file.write_all_at(&xrgb, 0).unwrap();
+        (&sharing.damage)
+            .write_all(&damage_message(Rect::SCREEN))
+            .unwrap();
+        // The first frame, and the one that sharpens the text once it
+        // settles. Then a corner changes, and nothing else, until there are
+        // keyframes to seek to.
+        let mut count = 2;
+        recorded(&path, count);
+        let started = Instant::now();
+        while probed(&path).1.iter().filter(|(_, key)| *key).count() < 4 {
+            assert!(started.elapsed().as_secs() < 60, "not 4 keyframes");
+            let color = [0x00c0_2020, 0x0020_c020][count % 2];
+            draw(&sharing.file, &sharing.damage, rect(0, 0, 8, 8), color);
+            count += 1;
+            recorded(&path, count);
+        }
+        drop(sharing);
+        recording.wait();
+
+        let frames = frames(&path);
+        let sizes = packet_sizes(&path);
+        let decoded = all_frames_rgb(&path);
+        assert_eq!((sizes.len(), decoded.len()), (frames.len(), frames.len()));
+        let blurred = text_sad(&decoded[0], &xrgb);
+        let mut last = 0;
+        for (index, &(at, key)) in frames.iter().enumerate() {
+            let due = index == 0 || at - frames[last].0 >= every;
+            assert_eq!(key, due, "{at}: {frames:?}");
+            if key {
+                last = index;
+            }
+            // A player that seeks to any frame starts at its keyframe.
+            assert_eq!(sought(&path, at), frames[last], "{at}: {frames:?}");
+            // The text stays sharp in each later keyframe, so no frame after
+            // it has to sharpen the text again, and only the keyframe itself
+            // makes the recording larger.
+            if last > 0 {
+                let sad = text_sad(&decoded[index], &xrgb);
+                assert!(sad * 2 < blurred, "{at}: {sad}, {blurred}");
+                assert!(key || sizes[index] * 10 < sizes[last], "{at}: {sizes:?}");
+            }
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    // spec(Run): When the screen settles, a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
+    #[test]
+    fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
+        let path = scratch("settle-quality").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens
+            .record_within(path.clone(), RECORDING_BYTES, NEVER, |_| {})
+            .unwrap();
+
+        let xrgb = text();
         sharing.file.write_all_at(&xrgb, 0).unwrap();
         (&sharing.damage)
             .write_all(&damage_message(Rect::SCREEN))
@@ -2105,21 +2227,8 @@ mod tests {
 
         let decoded = all_frames_rgb(&path);
         assert_eq!(decoded.len(), 2);
-        let region_sad = |rgb: &[u8]| -> u64 {
-            let mut sad = 0u64;
-            for y in 128..320usize {
-                for x in 128..384usize {
-                    let src_off = (y * WIDTH as usize + x) * 4;
-                    let dst_off = (y * WIDTH as usize + x) * 3;
-                    sad += u64::from(rgb[dst_off].abs_diff(xrgb[src_off + 2]));
-                    sad += u64::from(rgb[dst_off + 1].abs_diff(xrgb[src_off + 1]));
-                    sad += u64::from(rgb[dst_off + 2].abs_diff(xrgb[src_off]));
-                }
-            }
-            sad
-        };
-        let sad_initial = region_sad(&decoded[0]);
-        let sad_settled = region_sad(&decoded[1]);
+        let sad_initial = text_sad(&decoded[0], &xrgb);
+        let sad_settled = text_sad(&decoded[1], &xrgb);
         assert!(
             sad_settled * 2 < sad_initial,
             "settle frame must sharpen text (initial SAD={sad_initial}, settled SAD={sad_settled})"
@@ -2248,7 +2357,9 @@ mod tests {
             let path = scratch(name).join("screen.webm");
             let (screen, sharing) = Screen::new().unwrap();
             let screens = Screens::new(screen, |_| {}).unwrap();
-            let recording = screens.record(path.clone(), |_| {}).unwrap();
+            let recording = screens
+                .record_within(path.clone(), RECORDING_BYTES, NEVER, |_| {})
+                .unwrap();
 
             sharing.file.write_all_at(&initial, 0).unwrap();
             (&sharing.damage)

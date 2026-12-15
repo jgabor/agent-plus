@@ -491,7 +491,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     );
 }
 
-// spec(EFFORT): Except under OpenCode, `EFFORT` works with or without `MODEL`.
+// spec(EFFORT): `EFFORT` works with or without `MODEL`.
 // spec(EFFORT): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and Antigravity refuses a different `EFFORT` with such a name at run time.
 // spec(Run): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]

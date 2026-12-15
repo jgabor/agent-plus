@@ -2026,11 +2026,15 @@ In a session (see [ap api](#ap-api)), the adapter sets the mode as the table
 says, and what the harness would ask you in its own interface, it asks the
 client (see [Questions](#questions)), unless `ap` answers it itself.
 
-`MODE` governs the harness's own tools. Hooks, MCP servers, and other code
-that runs outside those tools aren't bound by it. So whatever the mode, the
-agent can still change what its `rw` shares and persisted state hold, use a
-secret's bound hosts, and reach what `NETWORK` allows. Narrow those with
-`SHARE` modes, `PERMISSIONS`, and `NETWORK` rules.
+`MODE` governs the harness's own tools. <!-- waived: pointer -->Under
+Claude Code, this differs, as [MODE under Claude Code](#mode-under-claude-code)
+says. <!-- waived: pointer -->Under Codex, this differs, as
+[MODE under Codex](#mode-under-codex) says. <!-- waived: pointer -->Under
+OpenCode, this differs, as [MODE under OpenCode](#mode-under-opencode) says.
+Hooks, MCP servers, and other code that runs outside those tools aren't bound
+by it. So whatever the mode, the agent can still change what its `rw` shares
+and persisted state hold, use a secret's bound hosts, and reach what `NETWORK`
+allows. Narrow those with `SHARE` modes, `PERMISSIONS`, and `NETWORK` rules.
 
 ### ADD
 
@@ -2237,7 +2241,9 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   it.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and an
-  MCP server's `env`. <!-- waived: pointer -->Under Codex, this differs, as
+  MCP server's `env`. <!-- waived: pointer -->Under Claude Code, this
+  differs, as [PLUGIN across harnesses](#plugin-across-harnesses)
+  says. <!-- waived: pointer -->Under Codex, this differs, as
   [PLUGIN under Codex](#plugin-under-codex)
   says. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PLUGIN under OpenCode](#plugin-under-opencode)
@@ -3035,7 +3041,11 @@ PERSIST sessions
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
   and Claude Code's file snapshots for
-  rewinding. <!-- waived: pointer -->Under Antigravity, this differs, as
+  rewinding. <!-- waived: pointer -->Under Claude Code, this differs, as
+  [AUTH under Claude Code](#auth-under-claude-code)
+  says. <!-- waived: pointer -->Under OpenCode, this differs, as
+  [MODE under OpenCode](#mode-under-opencode)
+  says. <!-- waived: pointer -->Under Antigravity, this differs, as
   [PERSIST under Antigravity](#persist-under-antigravity) says.
 - With `AUTH login` and no `PERSIST home`, the rest of what a harness writes
   in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in

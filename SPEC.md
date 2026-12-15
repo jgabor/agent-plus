@@ -1971,8 +1971,10 @@ record and compare the model too.
 EFFORT low | medium | high | xhigh | max
 ```
 
-`EFFORT` sets how much the model reasons before it answers. The adapter
-maps the level to the harness's own setting.
+`EFFORT` sets how much the model reasons before it
+answers. <!-- waived: pointer -->Under Codex, this differs, as
+[EFFORT under Codex](#effort-under-codex) says. The adapter maps the level to
+the harness's own setting.
 
 ```
 EFFORT high
@@ -2000,8 +2002,13 @@ EFFORT high
 MODE read | ask | edit | auto | full
 ```
 
-`MODE` sets how much the harness does inside the VM without asking. The
-default is `auto`.
+`MODE` sets how much the harness does inside the VM without
+asking. <!-- waived: pointer -->Under Claude Code, this differs, as
+[MODE under Claude Code](#mode-under-claude-code)
+says. <!-- waived: pointer -->Under Codex, this differs, as
+[MODE under Codex](#mode-under-codex) says. <!-- waived: pointer -->Under
+OpenCode, this differs, as [MODE under OpenCode](#mode-under-opencode) says.
+The default is `auto`.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.
@@ -2237,7 +2244,9 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   it.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and an
-  MCP server's `env`. <!-- waived: pointer -->Under Codex, this differs, as
+  MCP server's `env`. <!-- waived: pointer -->Under Claude Code, this
+  differs, as [PLUGIN across harnesses](#plugin-across-harnesses)
+  says. <!-- waived: pointer -->Under Codex, this differs, as
   [PLUGIN under Codex](#plugin-under-codex)
   says. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PLUGIN under OpenCode](#plugin-under-opencode)
@@ -3035,13 +3044,20 @@ PERSIST sessions
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
   and Claude Code's file snapshots for
-  rewinding. <!-- waived: pointer -->Under Antigravity, this differs, as
+  rewinding. <!-- waived: pointer -->Under Claude Code, this differs, as
+  [AUTH under Claude Code](#auth-under-claude-code)
+  says. <!-- waived: pointer -->Under OpenCode, this differs, as
+  [MODE under OpenCode](#mode-under-opencode)
+  says. <!-- waived: pointer -->Under Antigravity, this differs, as
   [PERSIST under Antigravity](#persist-under-antigravity) says.
 - With `AUTH login` and no `PERSIST home`, the rest of what a harness writes
   in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in
   the store while the run lasts. `ap run` removes it when the run ends, and
   the next run of the agent removes what an ended run left, as on a host
-  that crashed.
+  that crashed. <!-- waived: pointer -->Under Claude Code, this differs, as
+  [AUTH under Claude Code](#auth-under-claude-code)
+  says. <!-- waived: pointer -->Under OpenCode, this differs, as
+  [MODE under OpenCode](#mode-under-opencode) says.
 - Persisted state lives in the store, under the agent's name, together with
   the sign-in from `AUTH login`. An image with no local Agentfile keeps it
   under its digest instead (see [Grants](#grants)). It survives rebuilds.

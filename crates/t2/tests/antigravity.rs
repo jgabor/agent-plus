@@ -497,7 +497,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 }
 
 // spec(EFFORT): `EFFORT` works with or without `MODEL`.
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and in an interactive or headless run, Antigravity refuses a different `EFFORT` with such a name at run time.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and a headless run with such a name and a different `EFFORT` fails with Antigravity's error.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
@@ -983,8 +983,8 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
 }
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and in an interactive or headless run, Antigravity refuses a different `EFFORT` with such a name at run time.
-// spec(EFFORT under Antigravity): In a session of an `antigravity` agent, `EFFORT` replaces the level in such a name.
+// spec(EFFORT under Antigravity): In an interactive Antigravity run, the same pair shows a warning, and the run uses Antigravity's default model instead.
+// spec(EFFORT under Antigravity): In an Antigravity session, `EFFORT` replaces the level in such a name.
 #[test]
 fn antigravity_session_records_reported_model_in_lockfile() {
     let scratch = Scratch::new("antigravity-model-lock");
@@ -1073,13 +1073,6 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         assert_eq!(after, format!("{before}MODEL {named} gemini-3.8-flash\n"));
     }
 
-    // The agent whose session just ran is refused by an interactive `ap run`.
-    let mut run = Interactive::start(wired(scratch.run("agy-conflict"), &upstream));
-    let status = run.wait_until_exit(WITHIN);
-    let shown = plain_text(&run.shown());
-    assert!(!status.success(), "conflicting effort must fail: {shown}");
-    assert!(shown.contains("conflicts with --effort=low"), "{shown}");
-
     // 3. Default model (no MODEL line): Agentfile.lock records `MODEL - <resolved>`.
     build_antigravity(&scratch, port, "agy-default", "MODE full\n");
     let default_lock = scratch.root.join("agy-default/Agentfile.lock");
@@ -1101,6 +1094,20 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         after_default,
         format!("{before_default}MODEL - {default_model}\n")
     );
+
+    // 4. An interactive run of the agent whose level conflicts warns, and
+    // asks the default model.
+    let mut run = Interactive::start(wired(scratch.run("agy-conflict"), &upstream));
+    run.wait_until("the warning and the prompt", WITHIN, |shown| {
+        let text = plain_text(shown);
+        text.contains("conflicts with --effort=low") && text.contains("for shortcuts")
+    });
+    forget_requests(&upstream);
+    run.send(b"Say hi.\r");
+    let asked = format!("/v1beta/models/{default_model}:streamGenerateContent");
+    run.wait_until("a request to the default model", WITHIN, |_| {
+        requests(&upstream).concat().contains(&asked)
+    });
 }
 
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).

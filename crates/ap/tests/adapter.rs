@@ -2985,8 +2985,9 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
     golden_in("antigravity", "workspace.txt", text.as_bytes());
 }
 
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and in an interactive or headless run, Antigravity refuses a different `EFFORT` with such a name at run time.
-// spec(EFFORT under Antigravity): In a session of an `antigravity` agent, `EFFORT` replaces the level in such a name.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and a headless run with such a name and a different `EFFORT` fails with Antigravity's error.
+// spec(EFFORT under Antigravity): In an interactive Antigravity run, the same pair shows a warning, and the run uses Antigravity's default model instead.
+// spec(EFFORT under Antigravity): In an Antigravity session, `EFFORT` replaces the level in such a name.
 // spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
 // spec(MODE under Antigravity): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.

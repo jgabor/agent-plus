@@ -8,11 +8,11 @@
 )]
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, PipeWriter, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, ExitStatus, Output, Stdio};
+use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -155,10 +155,6 @@ impl Drop for Scratch {
     }
 }
 
-/// What [`Interactive`] writes to the terminal after its run exits, so that
-/// what comes before it is all the run wrote.
-const ENDED: &[u8] = b"\0the run ended\0";
-
 /// `ap run` in a terminal of its own. Dropping it kills `ap run`, which
 /// stops the VM, so a failed check leaves none behind.
 pub struct Interactive {
@@ -173,7 +169,7 @@ pub struct Interactive {
     /// run is killed.
     controller: File,
     /// The guest side of the terminal, kept open until the run is killed.
-    terminal: File,
+    _terminal: File,
 }
 
 impl Interactive {
@@ -212,12 +208,13 @@ impl Interactive {
             stop_reading: Some(stop_reading),
             reader: Some(reader),
             controller,
-            terminal,
+            _terminal: terminal,
         }
     }
 
     /// Writes `bytes` to the terminal's input, as if you typed them.
     pub fn send(&mut self, bytes: &[u8]) {
+        use std::io::Write;
         self.controller.write_all(bytes).unwrap();
     }
 
@@ -229,42 +226,20 @@ impl Interactive {
     /// Waits until `done`, given what the terminal has shown, returns true,
     /// and asks it again every 100 ms. Fails, naming `what` it waited for,
     /// if the run exits first, or `within` passes.
-    pub fn wait_until(&mut self, what: &str, within: Duration, done: impl FnMut(&str) -> bool) {
-        if let Some(exited) = self.wait(what, within, done) {
-            panic!(
-                "exited {exited:?} while waiting for {what}: {}",
-                self.shown()
-            );
-        }
-    }
-
-    /// Waits until the run exits by itself, and returns its status. `shown`
-    /// then has everything the run wrote. Fails if `within` passes.
-    pub fn wait_until_exit(&mut self, within: Duration) -> ExitStatus {
-        (self.wait("the run to exit", within, |_| false)).expect("only an exit ends this wait")
-    }
-
-    /// Waits until `done` returns true, or the run exits. Returns the status
-    /// of a run that exited when `done` is false of everything it wrote.
-    fn wait(
-        &mut self,
-        what: &str,
-        within: Duration,
-        mut done: impl FnMut(&str) -> bool,
-    ) -> Option<ExitStatus> {
+    pub fn wait_until(&mut self, what: &str, within: Duration, mut done: impl FnMut(&str) -> bool) {
         let deadline = Instant::now() + within;
         loop {
+            // Read before `done` asks, so a run that gets there and then
+            // exits still passes.
             let exited = self.run.try_wait().unwrap();
-            if exited.is_some() {
-                self.read_rest();
-            }
             let shown = self.shown();
             if done(&shown) {
-                return None;
+                return;
             }
-            if exited.is_some() {
-                return exited;
-            }
+            assert!(
+                exited.is_none(),
+                "exited {exited:?} while waiting for {what}: {shown}"
+            );
             assert!(
                 Instant::now() < deadline,
                 "waited {within:?} for {what}: {shown}"
@@ -275,28 +250,6 @@ impl Interactive {
             )]
             thread::sleep(Duration::from_millis(100));
         }
-    }
-
-    /// Reads what the reader hasn't of what the run wrote before it exited,
-    /// which is everything before [`ENDED`], because a terminal keeps order.
-    fn read_rest(&mut self) {
-        let Some(reader) = self.reader.take() else {
-            return;
-        };
-        // The reader still runs, so a full terminal can't block this.
-        self.terminal.write_all(ENDED).unwrap();
-        drop(self.stop_reading.take());
-        reader.join().unwrap();
-        let mut shown = self.shown.lock().unwrap();
-        let mut buffer = [0; 4096];
-        let end = loop {
-            if let Some(end) = shown.windows(ENDED.len()).position(|part| part == ENDED) {
-                break end;
-            }
-            let count = self.controller.read(&mut buffer).unwrap();
-            shown.extend_from_slice(&buffer[..count]);
-        };
-        shown.truncate(end);
     }
 }
 

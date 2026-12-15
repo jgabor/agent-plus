@@ -822,16 +822,29 @@ fn only_this_repositorys_sub_issues_count() {
         labels: &["auto:pr"],
         ..PLAIN
     };
-    let foreign = foreign.json().replace(
-        "\"parent\":null",
-        "\"parent\":{\"number\":1,\"url\":\"https://github.com/o/other/issues/1\"}",
-    );
-    repo.set_json(&[roadmap.json(), foreign], &[]);
-    let text = repo.details();
-    let after = "## After v0.1.0\n\n- `ap push`: later\n- `ap mcp`: a proposal\n\n## Waiting";
-    assert!(text.contains(after), "{text}");
-    let text = repo.roadmap();
-    assert!(text.ends_with("- `ap mcp`\n"), "{text}");
+    // The second home only starts with this repository's name.
+    for home in ["o/other", "o/r2"] {
+        let parent =
+            format!("\"parent\":{{\"number\":1,\"url\":\"https://github.com/{home}/issues/1\"}}");
+        let foreign = foreign.json().replace("\"parent\":null", &parent);
+        repo.set_json(&[roadmap.json(), foreign], &[]);
+        let text = repo.details();
+        let after = "## After v0.1.0\n\n- `ap push`: later\n- `ap mcp`: a proposal\n\n## Waiting";
+        assert!(text.contains(after), "{home}: {text}");
+        let text = repo.roadmap();
+        assert!(text.ends_with("- `ap mcp`\n"), "{home}: {text}");
+    }
+}
+
+#[test]
+fn a_parent_that_is_not_an_issue_is_a_problem() {
+    let repo = Repo::new("odd-parent");
+    let odd = PLAIN.json().replace("\"parent\":null", "\"parent\":{}");
+    repo.set_json(&[odd], &[]);
+    let output = repo.xtask(&["roadmap"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected shape"), "{stderr}");
 }
 
 #[test]

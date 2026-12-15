@@ -363,7 +363,6 @@ struct View<'a> {
     host: Host,
     issues: Vec<Issue>,
     open: HashSet<u64>,
-    parents: HashSet<u64>,
 }
 
 fn has(issue: &Issue, label: &str) -> bool {
@@ -389,16 +388,16 @@ impl<'a> View<'a> {
         let owner = forge.owner()?;
         let mut issues = forge.issues()?;
         for issue in &mut issues {
-            if issue.open && issue.comments.len() >= LISTED_COMMENTS {
+            if issue.comments.len() >= LISTED_COMMENTS {
                 *issue = forge.issue(issue.number)?;
             }
         }
+        // An issue can close between the list and its full read.
         let open = issues
             .iter()
             .filter(|issue| issue.open)
             .map(|issue| issue.number)
             .collect();
-        let parents = issues.iter().filter_map(|issue| issue.parent).collect();
         Ok(View {
             forge,
             owner,
@@ -406,7 +405,6 @@ impl<'a> View<'a> {
             host,
             issues,
             open,
-            parents,
         })
     }
 
@@ -430,7 +428,7 @@ impl<'a> View<'a> {
         }
         if autonomy(issue).is_none()
             || touches(&issue.body).is_empty()
-            || self.parents.contains(&issue.number)
+            || issue.is_parent
             || names_a_milestone(&issue.body)
         {
             return Ok(State::Unavailable);
@@ -1053,6 +1051,7 @@ mod tests {
         /// As `gh issue list`, which gives only the first comments.
         fn issues(&self) -> Result<Vec<Issue>, Problem> {
             let mut issues = self.issues.borrow().clone();
+            issues.retain(|issue| issue.open);
             for issue in &mut issues {
                 issue.comments.truncate(LISTED_COMMENTS);
             }
@@ -1162,7 +1161,7 @@ mod tests {
             body: TOUCHES.to_string(),
             labels: vec!["auto:merge".to_string()],
             comments,
-            parent: None,
+            is_parent: false,
         }
     }
 
@@ -1787,6 +1786,25 @@ mod tests {
 
     /// A claim that lost a race retires its comment with a lease in the same
     /// minute as the winner's, and a higher id.
+    /// A blocker at the comment limit is read again, and may have closed since.
+    #[test]
+    fn a_blocker_that_closes_before_its_full_read_blocks_nothing() {
+        let mut blocker = issue(vec![comment(1, "someone", "x"); LISTED_COMMENTS]);
+        blocker.number = 3;
+        blocker.labels.clear();
+        let mut blocked = issue(vec![]);
+        blocked.body.push_str("\nBlocked by #3.\n");
+        let forge = Fake::new(vec![blocker, blocked]);
+        let listed = || {
+            next(&forge, NOW, Host::Linux, &HashMap::new())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(listed(), 0);
+        *forge.interfere.borrow_mut() = Some(Box::new(|issues| issues[0].open = false));
+        assert_eq!(listed(), 1);
+    }
+
     #[test]
     fn a_retired_loser_is_not_the_last_claim() {
         let winner = status_of("parked", NOW + 3600, "won");

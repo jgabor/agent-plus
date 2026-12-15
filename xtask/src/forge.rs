@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
-const FIELDS: &str = "number,state,body,labels,comments,parent,url";
+const FIELDS: &str = "number,state,body,labels,comments,subIssuesSummary";
 const ISSUE_LIMIT: usize = 2000;
 /// `gh issue list` gives at most this many comments per issue.
 pub const LISTED_COMMENTS: usize = 100;
@@ -37,8 +37,8 @@ pub struct Issue {
     pub body: String,
     pub labels: Vec<String>,
     pub comments: Vec<Comment>,
-    /// The issue that GitHub lists this one under, as a sub-issue.
-    pub parent: Option<u64>,
+    /// Whether GitHub lists a sub-issue under this one, open or closed.
+    pub is_parent: bool,
 }
 
 /// An open issue, as far as the nightly report needs one.
@@ -92,6 +92,8 @@ pub struct OpenPr {
 pub trait Forge {
     /// The login of the repository's owner.
     fn owner(&self) -> Result<String, Problem>;
+    /// The open issues. Reading the closed ones too takes longer with each
+    /// issue that closes.
     fn issues(&self) -> Result<Vec<Issue>, Problem>;
     fn issue(&self, number: u64) -> Result<Issue, Problem>;
     /// The date of the branch's newest commit, or `None` if there's no branch.
@@ -561,7 +563,7 @@ impl Forge for Gh {
     }
 
     fn issues(&self) -> Result<Vec<Issue>, Problem> {
-        self.listed("all", FIELDS)?
+        self.listed("open", FIELDS)?
             .iter()
             .map(|item| read_issue(item).ok_or_else(|| unexpected("gh issue list")))
             .collect()
@@ -669,7 +671,7 @@ fn read_issue(value: &Json) -> Option<Issue> {
         body: value.get("body")?.as_str()?.to_string(),
         labels: read_labels(value)?,
         comments: comments.iter().map(read_comment).collect::<Option<_>>()?,
-        parent: parent_here(value)?,
+        is_parent: value.get("subIssuesSummary")?.get("total")?.as_u64()? > 0,
     })
 }
 

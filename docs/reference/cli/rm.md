@@ -52,7 +52,8 @@ uses:
 ## Output
 
 When it refuses, `ap rm` lists the runs with pending changes, newest
-first.
+first. When `--force` makes it wait for an [`ap apply`](apply.md) or
+[`ap discard`](discard.md) to finish, it says so on standard error.
 
 ## Exit status
 

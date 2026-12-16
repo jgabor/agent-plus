@@ -3004,8 +3004,9 @@ those can run commands.
 - `ap apply` and `ap discard` run one at a time, even for different runs,
   because two runs can change the same file. One that starts while another
   is running waits for it, and says so on standard error. `ap rm --force`
-  and `ap reset --force` wait their turn too, and say so, so they never
-  delete changes that an `ap apply` is landing.
+  and `ap reset --force` take turns with them too, so they never delete
+  changes that an `ap apply` is landing. Any of the four that waits says so
+  on standard error, even if it then succeeds.
 - `ap diff`, `ap apply`, and `ap discard` take an agent or a run. A name
   means an agent in the store if there is one, and a run otherwise. `ap`
   never gives a run the name of an agent in the store.

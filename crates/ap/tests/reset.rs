@@ -17,7 +17,7 @@
 
 mod common;
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
@@ -323,7 +323,8 @@ fn reset_refuses_for_pending_changes_unless_forced() {
     assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
 }
 
-// spec(SHARE): `ap rm --force` and `ap reset --force` wait their turn too, and say so, so they never delete changes that an `ap apply` is landing.
+// spec(SHARE): `ap rm --force` and `ap reset --force` take turns with them too, so they never delete changes that an `ap apply` is landing.
+// spec(SHARE): Any of the four that waits says so on standard error, even if it then succeeds.
 #[cfg(target_os = "linux")]
 #[test]
 fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
@@ -334,16 +335,30 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
     let run = scratch.pending_run("notes", 1);
     // Held as an `ap apply` of the run holds it.
     let held = runs.hold_pending(|| {}).unwrap().unwrap();
-    let lock = scratch.store().join("pending");
+    let pending_lock = scratch.store().join("pending");
+    // Held as a run that is starting holds it.
+    let agents = scratch.store().join("agents/.lock");
+    let starting = File::open(&agents).unwrap();
+    starting.lock_shared().unwrap();
     let mut reset = scratch.spawn(&["reset", "--force", "notes"]);
     wait_until("ap reset", || {
-        reset.exited() || waits_for_a_lock(reset.id(), Some(&lock))
+        reset.exited() || waits_for_a_lock(reset.id(), Some(&pending_lock))
     });
 
     // Nothing is deleted yet: not the changes, and not the state.
     assert!(runs.has_pending(&run).unwrap());
     assert!(scratch.has_state("notes"));
     drop(held);
+    wait_until("ap reset's turn", || {
+        reset.exited() || waits_for_a_lock(reset.id(), Some(&agents))
+    });
+    // It is its turn now, and no `ap apply` starts until it finishes.
+    assert!(matches!(
+        File::open(&pending_lock).unwrap().try_lock(),
+        Err(TryLockError::WouldBlock)
+    ));
+    assert!(runs.has_pending(&run).unwrap());
+    drop(starting);
 
     let reset = reset.output();
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));

@@ -35,8 +35,10 @@
 //!
 //! `root` holds the directory's absolute path, as bytes, with no newline.
 //!
-//! `ap apply` and `ap discard` hold an exclusive lock on `pending` itself
-//! while they change what it holds, which [`Runs::hold_pending`] takes. Two
+//! `ap apply`, `ap discard`, `ap rm --force`, and `ap reset --force` hold an
+//! exclusive lock on `pending` itself while they change what it holds,
+//! which [`Runs::hold_pending`] takes. Whoever also takes the lock on the
+//! store's agents takes this one first, so neither waits for the other. Two
 //! runs can change the same file of yours, so one command waits for the
 //! other whatever runs they name.
 

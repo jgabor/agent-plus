@@ -53,9 +53,10 @@ empty state. `ap reset <digest>` deletes the state of one version.
 
 ## Output
 
-On success, `ap reset` prints nothing. When it refuses, it says why on
-standard error: it names each active run, or lists the runs with pending
-changes, newest first.
+On success, `ap reset` prints nothing, unless `--force` made it wait for an
+[`ap apply`](apply.md) or [`ap discard`](discard.md) to finish, which it says
+on standard error. When it refuses, it says why on standard error: it names
+each active run, or lists the runs with pending changes, newest first.
 
 ## Exit status
 

@@ -1,0 +1,37 @@
+issue = 1833
+pr = 2670
+commit = "ea3b87bd0978f345989b97c8b5ae53c9448cae20"
+base = "8e9d7d3c8221388993ecb864b63735a27cfec566"
+date = "2026-12-16"
+host = "linux-x86_64"
+spec = { proven = 1688, promises = 2001, tested = false }
+journey = { passing = 18, steps = 29, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12006352
+boot_ms = 123.45
+desktop_idle_mib = 0.21
+idle_mib = 55
+kernel_bytes = 15655304
+noop_build_ms = 1.32
+os_bytes = 183574528
+run_ms = 147.07
+spec_general = 1663
+spec_promises = 2001
+spec_unproven = 313
+version_ms = 0.29
+
+[seconds]
+slot = 3670.1
+place = 0.0
+activity_lock = 0.0
+handoff = 17.9
+start = 7.2
+lint = 21.1
+steps = {  }
+programs = []
+
+[downloads]
+layers = 0
+files = 0

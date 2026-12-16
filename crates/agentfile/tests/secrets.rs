@@ -685,6 +685,7 @@ fn auth_token_needs_claude_code() {
     for source in [
         "AGENT codex\nAUTH token\n",
         "AGENT antigravity\nAUTH token\n",
+        "AGENT opencode\nAUTH token\n",
     ] {
         let errors = errors(source);
         assert_eq!(lines_of(&errors), [2], "{source:?}: {errors:?}");
@@ -1049,7 +1050,7 @@ fn parse_for_checks_the_agents_own_harness() {
             set: vec!["KEPT_BY_CODEX"],
             ..Reserved::default()
         },
-        Harness::Claude | Harness::Antigravity => Reserved::default(),
+        _ => Reserved::default(),
     };
     let source = "AGENT codex\nOS minimal\nENV KEPT_BY_CODEX 1\n";
     let errors = parse_for(source, adapter).unwrap_err();

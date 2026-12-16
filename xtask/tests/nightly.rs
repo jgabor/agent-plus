@@ -1616,7 +1616,8 @@ fn a_passing_t1_release_test_is_reported() {
 /// The pins a proof tests, as the real file has them.
 const PINS: &str = "HARNESS claude 2.1.323 604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e\n\
 HARNESS codex 0.171.0 0fd9ae1125788932131a29e296c4fef9995fc4f0c2a2ef6161221786e45ffa8c 8db4b4899dd36d24defa4a0c4f431e9db527fb689e017c88be9f54ea2949e674 6f122933bd4cb7113d11aec2db1b8ba2977ff11b961b26fec65950057aafe28c\n\
-HARNESS antigravity 1.5.30 716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060\n";
+HARNESS antigravity 1.5.30 716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060\n\
+HARNESS opencode 2.5.1 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def\n";
 
 /// A stand-in for journey step 8, which the nightly runs with `channel`. It
 /// locks Claude Code ahead of the pin and Codex at it, and records how it
@@ -1639,8 +1640,17 @@ mkdir antigravity
 echo "HARNESS antigravity 1.5.31 $(printf '%064d' 3)" > antigravity/Agentfile.lock
 "#;
 
-/// A repository whose journey steps 8 and 19 are `step` and `antigravity`,
-/// with a `t2` package, so that the workspace can hold the pins.
+/// A stand-in for journey step 22, which the nightly runs with `channel`.
+const OPENCODE_CHANNELS: &str = r#"#!/bin/sh
+[ "$1" = channel ] || exit 3
+command -v ap >/dev/null || exit 4
+mkdir opencode
+echo "HARNESS opencode 2.5.2 $(printf '%064d' 4)" > opencode/Agentfile.lock
+"#;
+
+/// A repository whose journey steps 8, 19, and 22 are `step`, `antigravity`,
+/// and [`OPENCODE_CHANNELS`], with a `t2` package, so that the workspace can
+/// hold the pins.
 fn channels_repo(name: &str, ap: &str, step: &str, antigravity: &str) -> Repo {
     let manifest = common::manifest("t2");
     Repo::with(
@@ -1652,6 +1662,7 @@ fn channels_repo(name: &str, ap: &str, step: &str, antigravity: &str) -> Repo {
             ("crates/t2/harnesses.lock", PINS),
             ("harness/journey/08-harnesses.sh", step),
             ("harness/journey/19-antigravity.sh", antigravity),
+            ("harness/journey/22-opencode.sh", OPENCODE_CHANNELS),
         ],
     )
 }
@@ -1670,7 +1681,8 @@ fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
             "\n## Harness channels\n\n\
              - `claude:stable` gave 2.1.330, ahead of the pin at 2.1.323\n\
              - `codex:latest` gave 0.171.0, the pinned version\n\
-             - `antigravity:latest` gave 1.5.31, ahead of the pin at 1.5.30\n"
+             - `antigravity:latest` gave 1.5.31, ahead of the pin at 1.5.30\n\
+             - `opencode:latest` gave 2.5.2, ahead of the pin at 2.5.1\n"
         ),
         "{comment}"
     );
@@ -1707,7 +1719,8 @@ fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
             "\n## Harness channels\n\n\
              - `claude:stable` gave 2.1.300, behind the pin at 2.1.323\n\
              - `codex:latest` gave no version\n\
-             - `antigravity:latest` gave 1.5.30, the pinned version\n"
+             - `antigravity:latest` gave 1.5.30, the pinned version\n\
+             - `opencode:latest` gave 2.5.2, ahead of the pin at 2.5.1\n"
         ),
         "{comment}"
     );

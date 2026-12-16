@@ -336,6 +336,10 @@ fn the_harness_is_a_grant_only_under_network_deny() {
         round_trip(&grants),
         "AGENT antigravity\nNETWORK -\nPOLICY -\n"
     );
+    let instructions = parse("AGENT opencode:2.5.1\nNETWORK -").unwrap();
+    let grants = Grants::read(&instructions, resolve).unwrap();
+    assert_eq!(grants.harness, Some(Harness::OpenCode));
+    assert_eq!(round_trip(&grants), "AGENT opencode\nNETWORK -\nPOLICY -\n");
 }
 
 #[test]
@@ -351,8 +355,9 @@ fn an_agent_line_takes_the_agentfile_s_argument_once() {
             },
             Error {
                 line: 2,
-                message: "`AGENT` takes `claude`, `codex`, or `antigravity`, but found `gemini`"
-                    .to_string(),
+                message:
+                    "`AGENT` takes `claude`, `codex`, `antigravity`, or `opencode`, but found `gemini`"
+                        .to_string(),
             },
             Error {
                 line: 4,

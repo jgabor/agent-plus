@@ -35,8 +35,8 @@ impl fmt::Debug for Swap<'_> {
 /// grow past [`LONGEST`] is added unchanged too.
 ///
 /// Returns whether `head` carries a header that `headers` names, and each one
-/// held a placeholder that it replaced, and no other key. A key's host
-/// requires both, by NETWORK in SPEC.md.
+/// held only a placeholder that it replaced, alone or after `Bearer`. A key's
+/// host requires both, by NETWORK in SPEC.md.
 pub fn inject(
     head: &[u8],
     name: &str,
@@ -67,7 +67,8 @@ pub fn inject(
 pub const LONGEST: usize = 1024 * 1024;
 
 /// Rewrites `head` into `out`, and returns whether the head has a header on
-/// the list, and each one held only a placeholder that it replaced.
+/// the list, and each one held only a placeholder that it replaced. `Basic`
+/// credentials never do, because they can hold a second key.
 fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> bool {
     let mut lines = head.split_inclusive(|&byte| byte == b'\n');
     // The request line.
@@ -87,10 +88,13 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> 
         out.extend_from_slice(field);
         let authorization = field[..colon].eq_ignore_ascii_case(b"authorization");
         let basic = authorization.then(|| basic(value, swaps)).flatten();
-        let (value, only) = basic.unwrap_or_else(|| {
-            let bearer = authorization.then(|| credentials(value, b"bearer"));
-            replaced(value, bearer.flatten().unwrap_or(value), swaps)
-        });
+        let (value, only) = match basic {
+            Some(value) => (value, false),
+            None => {
+                let bearer = authorization.then(|| credentials(value, b"bearer"));
+                replaced(value, bearer.flatten().unwrap_or(value), swaps)
+            }
+        };
         out.extend_from_slice(&value);
         any = true;
         each &= only;
@@ -144,9 +148,9 @@ fn credentials<'a>(value: &'a [u8], scheme: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// An `Authorization` header's `value`, after its colon, with the
-/// placeholders replaced in its credentials, and whether one was and nothing
-/// follows them, if it is `Basic`, and its credentials decode.
-fn basic(value: &[u8], swaps: &[Swap]) -> Option<(Vec<u8>, bool)> {
+/// placeholders replaced in its credentials, if it is `Basic`, and its
+/// credentials decode.
+fn basic(value: &[u8], swaps: &[Swap]) -> Option<Vec<u8>> {
     let token = credentials(value, b"basic")?;
     let before = value.len() - token.len();
     let length = token
@@ -154,8 +158,7 @@ fn basic(value: &[u8], swaps: &[Swap]) -> Option<(Vec<u8>, bool)> {
         .take_while(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
         .count();
     let (token, rest) = token.split_at(length);
-    let decoded = STANDARD.decode(token).ok()?;
-    let mut swapped = decoded.clone();
+    let mut swapped = STANDARD.decode(token).ok()?;
     for swap in swaps {
         if !swap.placeholder.is_empty() {
             swapped = replace(&swapped, swap.placeholder, swap.value);
@@ -164,8 +167,7 @@ fn basic(value: &[u8], swaps: &[Swap]) -> Option<(Vec<u8>, bool)> {
     let mut out = value[..before].to_vec();
     out.extend_from_slice(STANDARD.encode(&swapped).as_bytes());
     out.extend_from_slice(rest);
-    let only = swapped != decoded && rest.trim_ascii().is_empty();
-    Some((out, only))
+    Some(out)
 }
 
 /// `bytes`, with each `from` replaced by `to`.

@@ -3360,9 +3360,9 @@ brought itself. With `AUTH key`, the proxy allows only requests that carry the
 key's placeholder on the key's hosts. On a key's host, each header on the
 adapter's allowlist that a request carries must hold the key's placeholder.
 There, an `Authorization` header holds only the placeholder, alone or after
-`Bearer`, or only `Basic` credentials that decode to text that holds it. Any
-other header on the allowlist holds only the placeholder. The other harness
-hosts stay an exfiltration path.
+`Bearer` in any case, and any other header on the allowlist holds only the
+placeholder. So the proxy refuses `Basic` credentials there, because they can
+hold a second key. The other harness hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.

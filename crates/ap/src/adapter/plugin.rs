@@ -287,14 +287,19 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 ));
                 continue;
             }
-            for handler in handlers(&mut group).into_iter().flatten() {
-                let Value::Object(fields) = handler else {
-                    continue;
-                };
-                for (key, value) in fields {
-                    if let ("command", Value::String(command)) = (key.as_str(), value) {
-                        *command = antigravity_command(command);
-                    }
+        }
+        for handler in handlers(&mut group).into_iter().flatten() {
+            let Value::Object(fields) = handler else {
+                continue;
+            };
+            if plugin.format == Format::Antigravity && !fields.iter().any(|(key, _)| key == "type")
+            {
+                let kind = Value::String("command".to_string());
+                fields.insert(0, ("type".to_string(), kind));
+            }
+            for (key, value) in fields {
+                if let ("command", Value::String(command)) = (key.as_str(), value) {
+                    *command = hook_command(command, harness, plugin.format);
                 }
             }
         }
@@ -573,6 +578,27 @@ fn at_startup(matcher: &Value) -> bool {
             matches!(matcher.as_str(), "" | "*") || matcher.split('|').any(|it| it == "startup")
         }
         _ => false,
+    }
+}
+
+/// `command`, from a hook of a plugin read in `format`, as `harness` runs it.
+/// Antigravity 1.5.30 runs a hook in the folder of its `hooks.json`, with
+/// `PLUGIN_ROOT` and `PLUGIN_DATA` set. Claude Code and Codex run one in the
+/// session's directory, Claude Code with only its own two variables set, and
+/// Codex with both pairs, as `codex-rs/hooks/src/engine/discovery.rs` says at
+/// tag `rust-v0.171.0`. A `cd` that fails exits 1, because 2 would block what
+/// the hook is for.
+fn hook_command(command: &str, harness: Harness, format: Format) -> String {
+    match (harness, format) {
+        (Harness::Antigravity, _) => antigravity_command(command),
+        (Harness::Claude, Format::Antigravity) => format!(
+            "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
+             PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; {command}"
+        ),
+        (Harness::Codex, Format::Antigravity) => {
+            format!("cd \"$PLUGIN_ROOT\" || exit 1; {command}")
+        }
+        _ => command.to_string(),
     }
 }
 

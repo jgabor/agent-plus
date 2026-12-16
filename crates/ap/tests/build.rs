@@ -992,8 +992,8 @@ fn an_antigravity_effort_unlike_the_level_in_the_model_name_fails_the_build() {
         &format!("{agent}MODEL gemini-3.8-flash-medium\nEFFORT low\n"),
     );
     let refused = "Agentfile:4: `MODEL gemini-3.8-flash-medium` on line 3 ends in the level \
-                   `medium`, so `EFFORT` can't be `low`. Remove this `EFFORT` line, or the level \
-                   from the model's name\n";
+                   `medium`, so it conflicts with `EFFORT low`. Remove this `EFFORT` line, or the \
+                   level from the model's name\n";
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(stderr(&output), refused);

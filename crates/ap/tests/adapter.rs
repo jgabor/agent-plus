@@ -3396,20 +3396,24 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
 #[test]
 fn antigravity_reads_the_level_a_model_name_ends_in() {
     for effort in EFFORTS {
-        let model = format!("gemini-4-neon-{}", effort_name(effort));
-        assert_eq!(antigravity::named_level(&model), Some(effort), "{model}");
-        // Antigravity reads the name in any case.
-        let model = model.to_uppercase();
-        assert_eq!(antigravity::named_level(&model), Some(effort), "{model}");
-    }
-    for model in [
-        "gemini-4-neon",
-        "gemini-medium-4",
-        "gemini-4-supermax",
-        "gemini-4-neon-medium-",
-        "medium",
-    ] {
-        assert_eq!(antigravity::named_level(model), None, "{model}");
+        for named in EFFORTS {
+            let other = (named != effort).then(|| effort_name(named));
+            let model = format!("gemini-4-neon-{}", effort_name(named));
+            // Antigravity reads the name in any case.
+            for model in [model.to_uppercase(), model] {
+                let found = antigravity::other_level(&model, effort);
+                assert_eq!(found, other, "{model} {effort:?}");
+            }
+        }
+        for model in [
+            "gemini-4-neon",
+            "gemini-medium-4",
+            "gemini-4-supermax",
+            "gemini-4-neon-medium-",
+            "medium",
+        ] {
+            assert_eq!(antigravity::other_level(model, effort), None, "{model}");
+        }
     }
 }
 

@@ -257,6 +257,19 @@ pub fn effort(_version_text: &str, effort: Effort) -> (&'static str, Option<Stri
     (effort_name(effort), None)
 }
 
+/// The level that the model's name `model` ends in, as
+/// `gemini-3.8-flash-medium` does, when that isn't `effort`. Antigravity
+/// 1.5.30 reads the name in any case, and gives such a pair a meaning for each
+/// way to start it: a headless run fails, an interactive run uses the default
+/// model, and a session uses `effort`.
+pub fn other_level(model: &str, effort: Effort) -> Option<&'static str> {
+    use Effort::{High, Low, Max, Medium, Xhigh};
+    let (_, end) = model.rsplit_once('-')?;
+    let named = ([Low, Medium, High, Xhigh, Max].into_iter())
+        .find(|&level| effort_name(level).eq_ignore_ascii_case(end))?;
+    (named != effort).then(|| effort_name(named))
+}
+
 /// What [`MODE_SETTINGS`] holds for an interactive or headless run starting in
 /// `directory` with `workspace` directories from [`super::workspace`], from
 /// SPEC.md's `MODE` table. Every key is set explicitly so neither a persisted

@@ -1340,6 +1340,8 @@ fn plan(
         &mut errors,
         Settings::read(instructions).inspect_err(&mut stops),
     );
+    let conflict = (settings.as_ref()).and_then(|settings| level_conflict(instructions, settings));
+    errors.extend(conflict);
     // The line of the `OS` instruction, if there is one.
     let os_line = instructions
         .iter()
@@ -2220,6 +2222,31 @@ fn settle_sources(
         source.credentials = approving.needs(&source.repository);
     }
     Ok(settled)
+}
+
+/// The error for an `EFFORT` that isn't the level that the name in `MODEL`
+/// ends in, under a harness that reads a level there, on the line of the
+/// `EFFORT`.
+fn level_conflict(instructions: &[Instruction], settings: &Settings) -> Option<Error> {
+    let (model, effort) = (settings.model.as_deref()?, settings.effort?);
+    let level = match settings.agent.harness {
+        Harness::Antigravity => ap::adapter::antigravity::other_level(model, effort)?,
+        Harness::Claude | Harness::Codex => return None,
+    };
+    let line = |name: &str| {
+        let found = instructions.iter().find(|found| found.name == name)?;
+        Some(found.line)
+    };
+    let (model_line, line) = (line("MODEL")?, line("EFFORT")?);
+    Some(Error {
+        line,
+        message: format!(
+            "`{}` on line {model_line} ends in the level `{level}`, so it conflicts with `{}`. \
+             Remove this `EFFORT` line, or the level from the model's name",
+            label(instructions, model_line),
+            label(instructions, line),
+        ),
+    })
 }
 
 /// The warning for an `EFFORT` that the locked harness doesn't take, on the

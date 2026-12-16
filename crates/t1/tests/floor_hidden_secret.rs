@@ -285,6 +285,12 @@ fn floor_hidden_secret_antigravity_swaps_x_goog_api_key() {
     );
 }
 
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
+#[test]
+fn floor_hidden_secret_opencode_leaves_x_goog_api_key_unswapped() {
+    check_hidden_secret("floor-hidden-secret-opencode", "opencode:2.5.1", false);
+}
+
 /// On the host, no process that `ap run` started holds the value in its
 /// arguments or its environment. Each environment holds `HOME`, so an
 /// unreadable one doesn't pass for one without the value.
@@ -310,7 +316,16 @@ fn no_process_holds_the_value(run: &Started) {
     }
 }
 
-fn check_auth_key(label: &str, agent: &str, variable: &str, expected_env: &[(&str, &str)]) {
+/// Proves that the key `AUTH key` reads from `variable`, for `agent` with
+/// `lines` too, is never in the guest, and goes to no host but its own. The
+/// harness starts with a placeholder for it, and with `expected_env`.
+fn check_auth_key(
+    label: &str,
+    agent: &str,
+    lines: &str,
+    variable: &str,
+    expected_env: &[(&str, &str)],
+) {
     let _turn = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -323,7 +338,7 @@ fn check_auth_key(label: &str, agent: &str, variable: &str, expected_env: &[(&st
         "keyed",
         &agentfile_for(
             agent,
-            "NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n",
+            &format!("{lines}NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n"),
         ),
     );
 
@@ -384,7 +399,13 @@ fn check_auth_key(label: &str, agent: &str, variable: &str, expected_env: &[(&st
 // spec(AUTH): | `key` | With the harness's API key from your host | A placeholder only |
 #[test]
 fn floor_auth_key() {
-    check_auth_key("floor-auth-key", "claude:0.0.0", "ANTHROPIC_API_KEY", &[]);
+    check_auth_key(
+        "floor-auth-key",
+        "claude:0.0.0",
+        "",
+        "ANTHROPIC_API_KEY",
+        &[],
+    );
 }
 
 // spec(Guest environment under Antigravity): | `GEMINI_API_KEY` | A run of `antigravity` with `AUTH key` |
@@ -394,7 +415,20 @@ fn floor_auth_key_antigravity() {
     check_auth_key(
         "floor-auth-key-antigravity",
         "antigravity:1.5.30",
+        "",
         "GEMINI_API_KEY",
         &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+    );
+}
+
+// spec(Guest environment under OpenCode): | The variable of `MODEL`'s provider (see [AUTH under OpenCode](#auth-under-opencode)) | A run of `opencode` with `AUTH key` |
+#[test]
+fn floor_auth_key_opencode() {
+    check_auth_key(
+        "floor-auth-key-opencode",
+        "opencode:2.5.1",
+        "MODEL openrouter/z-ai/glm-5\n",
+        "OPENROUTER_API_KEY",
+        &[("OPENCODE_DISABLE_AUTOUPDATE", "1")],
     );
 }

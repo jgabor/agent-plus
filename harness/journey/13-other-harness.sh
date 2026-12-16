@@ -7,9 +7,10 @@ set -eu
 # 12's Agentfile, two lines change: `AGENT` names the harness, and `MODEL`
 # names the cheapest model that harness lists, because `MODEL` passes a name
 # through unchanged, and no name works across harnesses. Its grants change
-# only in `AGENT`. The journey gives each step its provider's paid checks key
-# in the variable that harness's `AUTH key` reads, so step 12's checks for its
-# key read that variable instead. Nothing this step prints may hold the key.
+# only in `AGENT`, which under OpenCode names the provider in `MODEL` too. The
+# journey gives each step its provider's paid checks key in the variable that
+# harness's `AUTH key` reads, so step 12's checks for its key read that
+# variable instead. Nothing this step prints may hold the key.
 
 run_prompt_for_harness() {
   step_id=$1
@@ -17,10 +18,15 @@ run_prompt_for_harness() {
   display=$3
   model=$4
   key_var=$5
+  # What the grants say after `AGENT`.
+  case $harness in
+    opencode) granted="$harness ${model%%/*}" ;;
+    *) granted=$harness ;;
+  esac
   twelve="$(dirname "$0")/12-prompt.sh"
   sed -e "s/^AGENT claude\$/AGENT $harness/" \
-    -e "s/^printf 'AGENT claude\\\\n/printf 'AGENT $harness\\\\n/" \
-    -e "s/^MODEL .*/MODEL $model/" \
+    -e "s/^printf 'AGENT claude\\\\n/printf 'AGENT $granted\\\\n/" \
+    -e "s|^MODEL .*|MODEL $model|" \
     -e "s/ANTHROPIC_API_KEY/$key_var/g" \
     -e "s/Claude Code/$display/g" \
     "$twelve" >step.sh
@@ -36,11 +42,13 @@ run_prompt_for_harness() {
     fi
   }
   has "^AGENT $harness\$" 1
-  has "^printf 'AGENT $harness\\\\n" 1
+  has "^printf 'AGENT $granted\\\\n" 1
   has 'AGENT claude' 0
   has "^MODEL $model\$" 1
   has 'MODEL' 1
-  has 'ANTHROPIC_API_KEY' 0
+  if [ "$key_var" != ANTHROPIC_API_KEY ]; then
+    has 'ANTHROPIC_API_KEY' 0
+  fi
   has "${key_var}:-" 1
 
   exec /bin/sh step.sh

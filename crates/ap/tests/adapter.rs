@@ -684,18 +684,27 @@ fn a_codex_agentfile_without_mode_starts_in_auto() {
 /// The errors the adapter for `agent`'s harness finds in `lines`.
 fn reserved_errors(agent: &str, lines: &str) -> Vec<agentfile::Error> {
     let instructions = agentfile::parse(&format!("AGENT {agent}\n{lines}")).unwrap();
-    let harness = agentfile::Settings::read(&instructions)
-        .unwrap()
-        .agent
-        .harness;
-    agentfile::reserved(&instructions, &ap::adapter::reserved(harness))
+    let settings = agentfile::Settings::read(&instructions).unwrap();
+    let reserved = ap::adapter::reserved(settings.agent.harness, settings.provider());
+    agentfile::reserved(&instructions, &reserved)
 }
 
-/// The variables the adapter for `harness` keeps, one per line, each after
+/// What `show` gives for each provider whose key `AUTH key` knows under
+/// OpenCode, in the order of SPEC.md's table, each after its name.
+fn each_provider(show: fn(agentfile::Harness, Option<&str>) -> String) -> String {
+    (opencode::PROVIDERS.iter())
+        .map(|known| {
+            let shown = show(agentfile::Harness::OpenCode, Some(known.name));
+            format!("{}:\n{shown}", known.name)
+        })
+        .collect()
+}
+
+/// The variables the adapter for `harness` and `provider` keeps, one per line, each after
 /// the reason it is kept: `set` when `ap` or the adapter sets it, `sign-in`
 /// when the harness reads it for sign-in, and `key` when `AUTH key` reads it.
-fn reserved_variables(harness: agentfile::Harness) -> String {
-    let reserved = ap::adapter::reserved(harness);
+fn reserved_variables(harness: agentfile::Harness, provider: Option<&str>) -> String {
+    let reserved = ap::adapter::reserved(harness, provider);
     let mut lines = String::new();
     for (why, names) in [
         ("set", reserved.set.as_slice()),
@@ -713,17 +722,22 @@ fn reserved_variables(harness: agentfile::Harness) -> String {
 fn each_adapter_keeps_its_variables() {
     golden(
         "reserved.txt",
-        reserved_variables(agentfile::Harness::Claude).as_bytes(),
+        reserved_variables(agentfile::Harness::Claude, None).as_bytes(),
     );
     golden_in(
         "codex",
         "reserved.txt",
-        reserved_variables(agentfile::Harness::Codex).as_bytes(),
+        reserved_variables(agentfile::Harness::Codex, None).as_bytes(),
     );
     golden_in(
         "antigravity",
         "reserved.txt",
-        reserved_variables(agentfile::Harness::Antigravity).as_bytes(),
+        reserved_variables(agentfile::Harness::Antigravity, None).as_bytes(),
+    );
+    golden_in(
+        "opencode",
+        "reserved.txt",
+        each_provider(reserved_variables).as_bytes(),
     );
 }
 
@@ -738,7 +752,7 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
         agentfile::Harness::Antigravity,
         agentfile::Harness::OpenCode,
     ] {
-        let reserved = ap::adapter::reserved(harness);
+        let reserved = ap::adapter::reserved(harness, None);
         for (name, _) in &env {
             let name = std::str::from_utf8(name).unwrap();
             assert!(reserved.set.contains(&name), "{harness:?}: {name}");
@@ -781,7 +795,11 @@ fn one_harness_may_use_what_the_other_keeps() {
 // spec(ENV): | With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
 #[test]
 fn an_env_value_cannot_read_the_key_auth_key_hides() {
-    for (agent, key) in [("claude", claude::KEY), ("codex", codex::KEY)] {
+    for (agent, key, model) in [
+        ("claude", claude::KEY, ""),
+        ("codex", codex::KEY, ""),
+        ("opencode", "OPENROUTER_API_KEY", "MODEL openrouter/a\n"),
+    ] {
         for value in [
             format!("${key}"),
             format!("${{{key}}}"),
@@ -793,7 +811,7 @@ fn an_env_value_cannot_read_the_key_auth_key_hides() {
                 (format!("AUTH key\n{env}\n"), 4, 3),
                 (format!("{env}\nAUTH key\n"), 3, 4),
             ] {
-                let source = format!("AGENT {agent}\nOS minimal\n{lines}");
+                let source = format!("AGENT {agent}\nOS minimal\n{lines}{model}");
                 let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
                 let lines: Vec<usize> = errors.iter().map(|error| error.line).collect();
                 assert_eq!(lines, [env_line], "{source:?}: {errors:?}");
@@ -818,11 +836,12 @@ fn an_env_value_cannot_read_the_key_auth_key_hides() {
             // `AUTH token` works only with Claude Code.
             allowed.push(format!("AUTH token\nENV LEAK ${key}\n"));
         } else {
-            // Codex reads `OPENAI_API_KEY` to sign in, but `AUTH key` doesn't.
+            // Codex reads `OPENAI_API_KEY` to sign in, but `AUTH key` doesn't,
+            // and it is another provider's key for OpenCode here.
             allowed.push("AUTH key\nENV LEAK $OPENAI_API_KEY\n".to_string());
         }
         for lines in allowed {
-            let source = format!("AGENT {agent}\nOS minimal\n{lines}");
+            let source = format!("AGENT {agent}\nOS minimal\n{lines}{model}");
             let parsed = agentfile::parse_for(&source, ap::adapter::reserved);
             assert!(parsed.is_ok(), "{source:?}: {parsed:?}");
         }
@@ -1030,15 +1049,15 @@ fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
     assert_eq!(headers, ["authorization", "x-api-key", "x-goog-api-key"]);
 }
 
-/// How each `AUTH` method signs `harness` in, one line each.
-fn sign_ins(harness: agentfile::Harness) -> String {
+/// How each `AUTH` method signs `harness` in with `provider`, one line each.
+fn sign_ins(harness: agentfile::Harness, provider: Option<&str>) -> String {
     let mut lines = String::new();
     for (method, auth) in [
         ("login", Auth::Login),
         ("key", Auth::Key),
         ("token", Auth::Token),
     ] {
-        let shown = match ap::adapter::sign_in(harness, auth) {
+        let shown = match ap::adapter::sign_in(harness, provider, auth) {
             None => "none".to_owned(),
             Some(sign_in) if sign_in.hosts.is_empty() => format!("{} visible", sign_in.variable),
             Some(sign_in) => {
@@ -1178,25 +1197,32 @@ fn antigravity_s_kept_home_leaves_out_the_tools_of_earlier_servers() {
 // spec(AUTH across harnesses): With `AUTH key`, on your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, the way it reads any [secret](#secret).
 #[test]
 fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
-    golden("auth.txt", sign_ins(agentfile::Harness::Claude).as_bytes());
+    golden(
+        "auth.txt",
+        sign_ins(agentfile::Harness::Claude, None).as_bytes(),
+    );
     golden_in(
         "codex",
         "auth.txt",
-        sign_ins(agentfile::Harness::Codex).as_bytes(),
+        sign_ins(agentfile::Harness::Codex, None).as_bytes(),
     );
     golden_in(
         "antigravity",
         "auth.txt",
-        sign_ins(agentfile::Harness::Antigravity).as_bytes(),
+        sign_ins(agentfile::Harness::Antigravity, None).as_bytes(),
     );
+    golden_in("opencode", "auth.txt", each_provider(sign_ins).as_bytes());
     // A key's hosts are the harness's own, which a `SECRET` can't bind.
-    for harness in [
-        agentfile::Harness::Claude,
-        agentfile::Harness::Codex,
-        agentfile::Harness::Antigravity,
-    ] {
-        let sign_in = ap::adapter::sign_in(harness, Auth::Key).unwrap();
-        let own = ap::adapter::reserved(harness);
+    let providers =
+        (opencode::PROVIDERS.iter()).map(|known| (agentfile::Harness::OpenCode, Some(known.name)));
+    let others = [
+        (agentfile::Harness::Claude, None),
+        (agentfile::Harness::Codex, None),
+        (agentfile::Harness::Antigravity, None),
+    ];
+    for (harness, provider) in providers.chain(others) {
+        let sign_in = ap::adapter::sign_in(harness, provider, Auth::Key).unwrap();
+        let own = ap::adapter::reserved(harness, provider);
         assert!(sign_in.hosts.iter().all(|host| own.hosts.contains(host)));
         assert!(own.sign_in.contains(&sign_in.variable));
     }
@@ -1216,7 +1242,7 @@ fn auth_appears_once_and_auth_key_works_under_either_harness() {
         let settings = agentfile::Settings::read(&instructions).unwrap();
         let auth = agentfile::Secrets::read(&instructions).unwrap().auth;
         assert_eq!(auth, Some(Auth::Key), "{agent}");
-        let sign_in = ap::adapter::sign_in(settings.agent.harness, auth.unwrap()).unwrap();
+        let sign_in = ap::adapter::sign_in(settings.agent.harness, None, auth.unwrap()).unwrap();
         assert_eq!(sign_in.variable, key, "{agent}");
         let twice = format!("{source}AUTH login\n");
         let errors = agentfile::parse_for(&twice, ap::adapter::reserved).unwrap_err();
@@ -1224,6 +1250,94 @@ fn auth_appears_once_and_auth_key_works_under_either_harness() {
         assert_eq!(lines, [4], "{twice:?}: {errors:?}");
         let message = &errors[0].message;
         assert!(message.contains("`AUTH` can appear only once"), "{message}");
+    }
+}
+
+/// What the adapter keeps for the agent in `source`, and how its `AUTH key`
+/// signs it in.
+fn keyed(source: &str) -> (agentfile::Reserved<'static>, ap::adapter::SignIn) {
+    let instructions = agentfile::parse_for(source, ap::adapter::reserved).unwrap();
+    let settings = agentfile::Settings::read(&instructions).unwrap();
+    let auth = agentfile::Secrets::read(&instructions).unwrap().auth;
+    let (harness, provider) = (settings.agent.harness, settings.provider());
+    (
+        ap::adapter::reserved(harness, provider),
+        ap::adapter::sign_in(harness, provider, auth.unwrap()).unwrap(),
+    )
+}
+
+// spec(AUTH across harnesses): For OpenCode, it maps `AUTH key` to the key of the provider that `MODEL` names, so after you change `AGENT` to `opencode`, the line works with a `MODEL` of that provider, such as `anthropic/claude-haiku-5-5` for the key that Claude Code read.
+#[test]
+fn auth_key_reads_the_same_key_after_a_change_to_opencode() {
+    let lines = "OS minimal\nAUTH key\n";
+    let (_, claude) = keyed(&format!("AGENT claude\nMODEL haiku\n{lines}"));
+    let model = "MODEL anthropic/claude-haiku-5-5";
+    let (_, opencode) = keyed(&format!("AGENT opencode\n{model}\n{lines}"));
+    assert_eq!(opencode.variable, claude.variable);
+    assert_eq!(opencode.hosts, ["api.anthropic.com"]);
+}
+
+// spec(AUTH under OpenCode): For `AUTH key` under OpenCode, `ap` reads the variable of `MODEL`'s provider on your host, from the table below.
+// spec(AUTH under OpenCode): Under OpenCode, each provider that `AUTH key` knows has a row in this table.
+// spec(AUTH under OpenCode): The key is bound to the provider's host, and its sign-in hosts are the other hosts that OpenCode's own sign-in to that provider needs.
+// spec(AUTH under OpenCode): | `anthropic` | `ANTHROPIC_API_KEY` | `api.anthropic.com` | none |
+// spec(AUTH under OpenCode): | `openai` | `OPENAI_API_KEY` | `api.openai.com` | `auth.openai.com` and `chatgpt.com` |
+// spec(AUTH under OpenCode): | `openrouter` | `OPENROUTER_API_KEY` | `openrouter.ai` | none |
+// spec(AUTH under OpenCode): | `opencode` | `OPENCODE_API_KEY` | `opencode.ai` | none |
+// spec(AUTH under OpenCode): | `opencode-go` | `OPENCODE_API_KEY` | `opencode.ai` | none |
+// spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
+#[test]
+fn opencode_s_key_and_hosts_follow_from_the_provider_in_its_model() {
+    let openai = ["auth.openai.com", "chatgpt.com"];
+    let rows: [(&str, &str, &str, &[&str]); 5] = [
+        ("anthropic", "ANTHROPIC_API_KEY", "api.anthropic.com", &[]),
+        ("openai", "OPENAI_API_KEY", "api.openai.com", &openai),
+        ("openrouter", "OPENROUTER_API_KEY", "openrouter.ai", &[]),
+        ("opencode", "OPENCODE_API_KEY", "opencode.ai", &[]),
+        ("opencode-go", "OPENCODE_API_KEY", "opencode.ai", &[]),
+    ];
+    let known = opencode::PROVIDERS.iter().map(|known| known.name);
+    assert!(known.eq(rows.iter().map(|row| row.0)));
+    for (provider, variable, bound, sign_in_hosts) in rows {
+        let source = format!("AGENT opencode\nOS minimal\nMODEL {provider}/any/model\nAUTH key\n");
+        let (reserved, sign_in) = keyed(&source);
+        assert_eq!(sign_in.variable, variable, "{provider}");
+        assert_eq!(sign_in.hosts, [bound], "{provider}");
+        assert_eq!(reserved.hosts, [&[bound], sign_in_hosts].concat());
+    }
+}
+
+// spec(ENV under OpenCode): Under OpenCode, the name the harness reads for sign-in is the variable of the provider that `MODEL` names, from the table under [AUTH under OpenCode](#auth-under-opencode).
+// spec(ENV under OpenCode): The key of any other provider is a name it reads only to reach a model through another provider.
+// spec(SECRET under OpenCode): Under OpenCode, a key for a provider other than the one that `MODEL` names is a name the harness reads only to reach a model through another provider.
+// spec(SECRET under OpenCode): So it is a `SECRET` bound to that provider's host, as in `SECRET OPENROUTER_API_KEY @openrouter.ai`.
+#[test]
+fn only_the_key_of_the_model_s_provider_is_opencode_s_sign_in() {
+    for named in &opencode::PROVIDERS {
+        for other in &opencode::PROVIDERS {
+            let model = format!("MODEL {}/a", named.name);
+            for line in [
+                format!("ENV {} x", other.key),
+                format!("SECRET {} @example.com", other.key),
+                format!("SECRET {} @{}", other.key, other.hosts[0]),
+            ] {
+                let errors = reserved_errors("opencode", &format!("{model}\n{line}\nNETWORK +\n"));
+                let case = format!("{model}, {line}: {errors:?}");
+                // `opencode` and `opencode-go` share a key and a host.
+                if other.key != named.key {
+                    assert!(errors.is_empty(), "{case}");
+                    continue;
+                }
+                assert_eq!(errors[0].line, 3, "{case}");
+                assert!(errors[0].message.contains(other.key), "{case}");
+                assert!(errors[0].message.contains("sign in"), "{case}");
+            }
+        }
+    }
+    // Without a provider, OpenCode reads no name for sign-in.
+    for model in ["", "MODEL groq/a\n"] {
+        let lines = format!("{model}SECRET OPENROUTER_API_KEY @openrouter.ai\nNETWORK +\n");
+        assert_eq!(reserved_errors("opencode", &lines), []);
     }
 }
 
@@ -1639,6 +1753,11 @@ fn trusted(state: &str) -> Vec<String> {
 /// in SPEC.md's NETWORK section, with `harness`'s hosts as its adapter lists
 /// them.
 fn worked_example(harness: agentfile::Harness, url: &str) -> String {
+    worked_example_with(harness, None, url)
+}
+
+/// What [`worked_example`] gives when `MODEL` names `provider`.
+fn worked_example_with(harness: agentfile::Harness, provider: Option<&str>, url: &str) -> String {
     let agent = match harness {
         agentfile::Harness::Claude => "claude",
         agentfile::Harness::Codex => "codex",
@@ -1663,7 +1782,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
         }),
         on_your_host: false,
     };
-    let hosts = ap::adapter::reserved(harness).hosts;
+    let hosts = ap::adapter::reserved(harness, provider).hosts;
     match net::proxied(&network, hosts, &connection) {
         net::Proxied::Harness => "allow by harness host".to_owned(),
         net::Proxied::Decided(decision) => match (decision.sign, decision.by) {
@@ -1720,6 +1839,50 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
             "deny by default",
             "{host}"
         );
+    }
+}
+
+// spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
+// spec(NETWORK under OpenCode): OpenCode's other calls, such as to `models.opencode.ai` for its catalog of models, get no harness host, and a turn works without them.
+#[test]
+fn under_opencode_the_worked_example_s_harness_rows_follow_the_provider() {
+    let decide = |provider, host: &str| {
+        let url = format!("https://{host}/v1");
+        worked_example_with(agentfile::Harness::OpenCode, provider, &url)
+    };
+    for named in &opencode::PROVIDERS {
+        for other in &opencode::PROVIDERS {
+            for host in other.hosts {
+                let expected = match named.hosts.contains(host) {
+                    true => "allow by harness host",
+                    false => "deny by default",
+                };
+                assert_eq!(
+                    decide(Some(named.name), host),
+                    expected,
+                    "{}: {host}",
+                    named.name
+                );
+            }
+        }
+        // Real OpenCode takes a turn without its catalog in T2.
+        assert_eq!(
+            decide(Some(named.name), "models.opencode.ai"),
+            "deny by default"
+        );
+    }
+    for provider in [None, Some("google")] {
+        for host in [
+            "opencode.ai",
+            "api.anthropic.com",
+            "generativelanguage.googleapis.com",
+        ] {
+            assert_eq!(
+                decide(provider, host),
+                "deny by default",
+                "{provider:?}: {host}"
+            );
+        }
     }
 }
 
@@ -2928,7 +3091,14 @@ fn opencode_sets_and_reserves_its_variables() {
         let expected: Vec<_> = (names.iter())
             .map(|name| ((*name).to_owned(), "1".to_owned()))
             .collect();
-        assert_eq!(opencode::environment(model), expected, "{model:?}");
+        let line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
+        let instructions = agentfile::parse(&format!("AGENT opencode\n{line}")).unwrap();
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        assert_eq!(
+            opencode::environment(settings.provider()),
+            expected,
+            "{model:?}"
+        );
     }
     for name in [updates, free] {
         for line in [

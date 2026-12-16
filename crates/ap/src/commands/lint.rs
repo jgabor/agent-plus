@@ -99,7 +99,7 @@ pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
     let approved = ::store::Approvals::new(&places.root)
         .get(located.agentfile.path())
         .map_err(|error| format!("ap: {error}"))?;
-    let reach = Reach::Approved(approved);
+    let reach = Reach::Approved(approved.map(Box::new));
     let reading = build::read(located, &places.home, Some(cache), reach, false)?;
     let texts = reading.texts;
     let system: Vec<lint::Value> = (texts.system.iter())

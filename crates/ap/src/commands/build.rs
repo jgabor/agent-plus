@@ -371,7 +371,7 @@ pub enum Reach {
     /// file is read only up to [`lint::MAX_FILE`] bytes; a `SKILL.md` past
     /// that size produces no contract finding, and is still kept in
     /// [`Reading::texts`].
-    Approved(Option<Grants>),
+    Approved(Option<Box<Grants>>),
 }
 
 impl Reach {
@@ -1449,15 +1449,15 @@ fn plan(
     if settings.agent.harness == Harness::OpenCode {
         let calls = (policy.as_ref()).is_some_and(Policy::allows_any);
         let not_built: Vec<Error> = (instructions.iter())
-            .filter(|it| {
-                ap::adapter::opencode::NOT_BUILT.contains(&it.name.as_str())
-                    || calls && it.name == "POLICY"
-            })
-            .map(|it| {
-                fail(
-                    it.line,
-                    format!("`{}` is not built yet for OpenCode", it.name),
-                )
+            .filter_map(|it| {
+                let shown = match it.name.as_str() {
+                    "AUTH" if it.arguments == ["login"] => "AUTH login",
+                    "POLICY" if calls => "POLICY",
+                    name if ap::adapter::opencode::NOT_BUILT.contains(&name) => name,
+                    _ => return None,
+                };
+                let message = format!("`{shown}` is not built yet for OpenCode");
+                Some(fail(it.line, message))
             })
             .collect();
         if !not_built.is_empty() {
@@ -1985,7 +1985,7 @@ fn plan(
     });
     warnings.sort_by_key(|warning| warning.line);
     // `NETWORK` has no errors here, or the plan has failed.
-    let harness_hosts = ap::adapter::reserved(harness).hosts;
+    let harness_hosts = ap::adapter::reserved(harness, settings.provider()).hosts;
     let hints = network.map_or_else(Vec::new, |network| hints(&network, harness_hosts, hosts));
     Ok(Plan {
         layers: planned,
@@ -2834,7 +2834,7 @@ mod tests {
 
     /// The grants in their text form, `listed`, as you approved them.
     fn approved(listed: &str) -> Reach {
-        Reach::Approved(Some(Grants::from_str(listed).unwrap()))
+        Reach::Approved(Some(Box::new(Grants::from_str(listed).unwrap())))
     }
 
     fn not_checked(line: usize, why: &str) -> Finding {

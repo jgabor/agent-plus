@@ -84,10 +84,9 @@ fn ask(name: &str, destination: &str) -> u8 {
         // A run with no `--network` flag decides by these rules too.
         let instructions = ap::store::declared(&agent);
         let unread = || format!("ap: agent {name}'s rules can't be read");
-        let harness = (agentfile::Settings::read(&instructions).map_err(|_| unread())?)
-            .agent
-            .harness;
-        let args = ap::network::arguments(ap::adapter::reserved(harness).hosts, &instructions);
+        let settings = agentfile::Settings::read(&instructions).map_err(|_| unread())?;
+        let reserved = ap::adapter::reserved(settings.agent.harness, settings.provider());
+        let args = ap::network::arguments(reserved.hosts, &instructions);
         ap::network::answer(&args, &asked).ok_or_else(unread)
     });
     let answer = match answer {

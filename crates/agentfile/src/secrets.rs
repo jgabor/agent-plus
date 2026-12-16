@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::settings::{agent, word};
+use crate::settings::{named, word};
 use crate::text::one_quoted_string;
 use crate::{Error, Harness, Instruction, Network, read_argument};
 
@@ -107,13 +107,17 @@ pub struct Reserved<'a> {
     pub key: &'a str,
     /// The harness's own hosts.
     pub hosts: &'a [&'a str],
+    /// For a harness whose `MODEL` names a provider, the providers whose
+    /// keys `AUTH key` knows. Empty for any other harness.
+    pub providers: Vec<&'a str>,
 }
 
 /// The errors from an `ENV` that sets a key in `reserved`, or that reads
 /// the key `AUTH key` hides, from a `SECRET` or `SEAL` that uses one of
 /// those names or binds one of the harness's hosts, and from `NETWORK` rules
-/// that would decrypt one of those hosts, in line order. It skips the
-/// instructions that have errors of their own.
+/// that would decrypt one of those hosts, and from an `AUTH key` with no
+/// provider whose key it knows, in line order. It skips the instructions that
+/// have errors of their own.
 pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error> {
     let harness = reserved.harness;
     let auth_key = instructions
@@ -180,8 +184,35 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
         harness,
         reserved.hosts,
     ));
+    if let Some(line) = auth_key {
+        let message = unknown_key(instructions, reserved);
+        errors.extend(message.map(|message| Error { line, message }));
+    }
     errors.sort_by_key(|error| error.line);
     errors
+}
+
+/// Why `AUTH key` has no key to read, when the provider that `MODEL` names
+/// decides it and isn't one of `reserved`'s. A `MODEL` that can't be read has
+/// an error of its own.
+fn unknown_key(instructions: &[Instruction], reserved: &Reserved) -> Option<String> {
+    let harness = reserved.harness;
+    if reserved.providers.is_empty() {
+        return None;
+    }
+    let Some(model) = instructions.iter().find(|it| it.name == "MODEL") else {
+        return Some(format!(
+            "`AUTH key` needs `MODEL` under {harness}, to know the provider whose key it reads"
+        ));
+    };
+    let (_, provider) = named(instructions)?;
+    let provider = provider?;
+    (!reserved.providers.contains(&provider)).then(|| {
+        format!(
+            "`AUTH key` doesn't know the key of `{provider}`, the provider that `MODEL` on line {} names. In its place, write a `SECRET` line for that key, bound to the provider's host, and a `NETWORK` rule for that host, such as `SECRET <name> @<host>` and `NETWORK +<host>`",
+            model.line
+        )
+    })
 }
 
 enum Item {
@@ -229,12 +260,7 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
     // names each key.
     let mut env: HashMap<&str, usize> = HashMap::new();
     let mut held: HashMap<&str, (usize, &str)> = HashMap::new();
-    let harness = instructions
-        .iter()
-        .find(|instruction| instruction.name == "AGENT")
-        .and_then(|instruction| instruction.arguments.first())
-        .and_then(|value| agent(value).ok())
-        .map(|agent| agent.harness);
+    let harness = named(instructions).map(|(harness, _)| harness);
     // `NETWORK` reports its own errors, and denies nothing until it has none.
     let network = Network::read(instructions).ok();
     for (line, item) in items {

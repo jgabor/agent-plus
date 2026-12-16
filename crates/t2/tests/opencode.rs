@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use ap::adapter::opencode::{self, PROVIDERS};
 use extensions::json::{self, Layout, Value};
 
 mod common;
@@ -114,6 +115,7 @@ done"#;
 // spec(EFFORT under OpenCode): Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL` names, as `<provider>/<model>#<level>`.
 // spec(MODEL under OpenCode): Any other agent that a project gives a model keeps it, but a headless run always starts with `MODEL`.
 // spec(SYSTEM across harnesses): | `opencode` | `~/.config/opencode/AGENTS.md` |
+// spec(NETWORK under OpenCode): OpenCode's other calls, such as to `models.opencode.ai` for its catalog of models, get no harness host, and a turn works without them.
 #[test]
 fn an_opencode_run_gives_its_model_the_prompt_the_system_text_and_the_effort() {
     let scratch = Scratch::new("opencode-headless");
@@ -155,6 +157,14 @@ fn an_opencode_run_gives_its_model_the_prompt_the_system_text_and_the_effort() {
     });
     let taken = turns(&upstream, prompt, "Be careful.");
     assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+    // No rule opens the catalog's host, so both turns went without it. OpenCode
+    // asks for it when it likes, and this run stays open until it has.
+    let name = listed(&scratch, &mut run);
+    run.wait_until("`ap` to refuse OpenCode its catalog", WITHIN, |_| {
+        let logs = scratch.ap(&["logs", &name]);
+        (String::from_utf8_lossy(&logs.stderr).lines())
+            .any(|line| line.contains("deny") && line.contains("models.opencode.ai"))
+    });
 }
 
 // spec(EFFORT under OpenCode): A variant that the model doesn't have is OpenCode's error, at run time.
@@ -323,6 +333,110 @@ fn agent<'a>(agents: &'a [Value], id: &str) -> &'a Value {
 /// The text that `value` has as `name`, or none.
 fn field(value: &Value, name: &str) -> String {
     (value.get(name).and_then(Value::as_str).unwrap_or_default()).to_owned()
+}
+
+// spec(AUTH under OpenCode): Under OpenCode, each provider that `AUTH key` knows has a row in this table.
+// spec(AUTH under OpenCode): | `anthropic` | `ANTHROPIC_API_KEY` | `api.anthropic.com` | none |
+// spec(AUTH under OpenCode): | `openai` | `OPENAI_API_KEY` | `api.openai.com` | `auth.openai.com` and `chatgpt.com` |
+// spec(AUTH under OpenCode): | `openrouter` | `OPENROUTER_API_KEY` | `openrouter.ai` | none |
+// spec(AUTH under OpenCode): | `opencode` | `OPENCODE_API_KEY` | `opencode.ai` | none |
+// spec(AUTH under OpenCode): | `opencode-go` | `OPENCODE_API_KEY` | `opencode.ai` | none |
+#[test]
+fn opencode_reads_the_key_of_each_provider_that_auth_key_knows_from_its_variable() {
+    let scratch = Scratch::new("opencode-keys");
+    // Without a `MODEL`, each key is a variable like any other. The keys are
+    // made up.
+    let mut keys: Vec<&str> = PROVIDERS.iter().map(|known| known.key).collect();
+    keys.dedup();
+    let lines: String = (keys.iter())
+        .map(|key| format!("ENV {key} made-up\n"))
+        .collect();
+    build(&scratch, &format!("NETWORK -\n{lines}"));
+    let mut run = Interactive::start(scratch.run("opencode"));
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
+    let mut expected: Vec<(String, String)> = (PROVIDERS.iter())
+        .map(|known| (known.name.to_owned(), known.key.to_owned()))
+        .collect();
+    expected.sort();
+    let mut found = Vec::new();
+    run.wait_until("OpenCode to read each key", WITHIN, |_| {
+        let answer = ask_server(&scratch, &name, "~", "auth list --format json");
+        found = (answer.as_array().unwrap().iter())
+            .flat_map(|provider| {
+                let connections = provider.get("connections").and_then(Value::as_array);
+                (connections.unwrap().iter())
+                    .filter(|connection| field(connection, "type") == "env")
+                    .map(|connection| (field(provider, "id"), field(connection, "name")))
+            })
+            .collect();
+        found.len() >= expected.len()
+    });
+    found.sort();
+    assert_eq!(found, expected);
+}
+
+/// The headers of `request` that hold a placeholder, by their names in
+/// lowercase. A placeholder is 32 hexadecimal characters.
+fn placeholder_headers(request: &str) -> Vec<String> {
+    let head = request.split("\r\n\r\n").next().unwrap();
+    (head.lines().skip(1))
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(_, value)| {
+            let word = value.split_whitespace().last().unwrap_or_default();
+            word.len() == 32 && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .map(|(name, _)| name.to_lowercase())
+        .collect()
+}
+
+// spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).
+#[test]
+fn opencode_sends_the_key_for_a_gemini_model_in_google_s_header_alone() {
+    let scratch = Scratch::new("opencode-gemini");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    // The fake upstream isn't the key's host, so what reaches it holds the
+    // placeholder, in each header that OpenCode put it in.
+    let options = format!(r#"{{"options":{{"baseURL":"https://host.ap.internal:{port}/v1"}}}}"#);
+    let config = format!(r#"{{"provider":{{"opencode":{options},"opencode-go":{options}}}}}"#);
+    fs::write(dir.join("opencode.json"), config).unwrap();
+    for (model, header) in [
+        ("opencode/gemini-4-argon", "x-goog-api-key"),
+        ("opencode-go/gemini-4-argon", "x-goog-api-key"),
+        ("opencode/claude-haiku-5-5", "x-api-key"),
+    ] {
+        forget_requests(&upstream);
+        let lines = format!("{UPSTREAM_LINES}MODEL {model}\nAUTH key\n");
+        build(
+            &scratch,
+            &format!("ADD ./opencode.json ~/opencode.json\n{lines}"),
+        );
+        let run = scratch.ap_command(&["run", "opencode", "-p", "hello there"]);
+        let mut run = reaching(run, &upstream);
+        let ran = run.env("OPENCODE_API_KEY", "made-up").output().unwrap();
+        // A Gemini model's name is in the path, and a Claude model's is in the
+        // body.
+        let id = model.split_once('/').unwrap().1;
+        let mut sent = requests(&upstream);
+        sent.retain(|one| one.contains(id) && one.contains("hello there"));
+        assert!(!sent.is_empty(), "{ran:?}: {:?}", requests(&upstream));
+        for request in sent {
+            assert_eq!(
+                placeholder_headers(&request),
+                [header],
+                "{model}: {request}"
+            );
+        }
+        let on_list = opencode::HEADERS
+            .iter()
+            .any(|one| one.eq_ignore_ascii_case(header));
+        assert_eq!(on_list, header != "x-goog-api-key");
+    }
 }
 
 // spec(MODEL under OpenCode): Under OpenCode, with no `MODEL` and no provider signed in, the default is a free model of OpenCode's own `opencode` provider, at `opencode.ai`, which needs no sign-in.

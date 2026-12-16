@@ -348,6 +348,8 @@ How approval works:
 
   A build that only narrows grants does not ask, and neither does a change
   that touches no grant, such as a new `PLUGIN`.
+- With `AUTH key`, the grants name the harness under `NETWORK +` too, because
+  the harness decides which key `ap` reads.
 - Share sources resolve at run time, so they are checked again at every
   run. If a share now resolves somewhere you haven't approved, for example
   because `data` became a symlink to `~/.ssh`, the run asks again. What
@@ -4174,7 +4176,11 @@ the Codex version it locks again.
 #### Grants under OpenCode
 
 - With `AUTH key` under OpenCode, a `MODEL` whose provider's key is in another
-  variable widens a grant.
+  variable widens a grant. So does a change of `AGENT` from the one you
+  approved, to or from OpenCode, that makes `AUTH key` read another variable,
+  and the build names that variable.
+- With `AUTH key` under OpenCode, the grants name the provider that `MODEL`
+  names, beside the harness.
 
 #### Run under OpenCode
 

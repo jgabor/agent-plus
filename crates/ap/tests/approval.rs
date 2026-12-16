@@ -347,6 +347,43 @@ fn another_harness_under_network_deny_asks_again_and_lists_its_hosts() {
     );
 }
 
+// spec(NETWORK under OpenCode): Under OpenCode, the harness hosts follow from `AGENT` and from the provider that `MODEL` names, so the grants you approve name the harness and the provider, not their hosts.
+// spec(NETWORK under OpenCode): A build that changes `MODEL`'s provider under `NETWORK -` asks again, and names the hosts the new provider adds, as a change of harness does.
+// spec(Grants under OpenCode): With `AUTH key` under OpenCode, a `MODEL` whose provider's key is in another variable widens a grant.
+#[test]
+fn another_provider_under_opencode_asks_again_and_lists_its_hosts_and_key() {
+    let scratch = Scratch::new("provider");
+    let anthropic = NOTES.replace(
+        "AGENT claude",
+        "AGENT opencode:2.5.1\nMODEL anthropic/claude-haiku-5-5\nAUTH key",
+    );
+    let dir = scratch.project("notes", &anthropic);
+    let grants = |provider: &str| {
+        let inspect = scratch.ap(&dir, &["inspect", "--grants", "notes"]);
+        let rest = "AUTH key\nNETWORK -\nNETWORK +github.com\nPOLICY -\n";
+        let expected = format!("AGENT opencode {provider}\n{rest}");
+        assert_eq!(stdout(&inspect), expected, "{}", stderr(&inspect));
+    };
+    assert_eq!(scratch.on_terminal(&dir, &["build"], "y\n").code, Some(0));
+    grants("anthropic");
+    let openai = anthropic.replace("anthropic/claude-haiku-5-5", "openai/gpt-5.5");
+    fs::write(dir.join("Agentfile"), openai).unwrap();
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+    assert_eq!(run.code, Some(1), "{}", run.screen);
+    assert!(
+        run.screen.contains(
+            "asks for more than you approved:\n  AGENT opencode openai, which may reach \
+             api.openai.com, auth.openai.com, and chatgpt.com\n  \
+             AUTH key, which reads OPENAI_API_KEY\nApprove them? [y/N] "
+        ),
+        "{}",
+        run.screen
+    );
+    let run = scratch.on_terminal(&dir, &["build"], "y\n");
+    assert_eq!(run.code, Some(0), "{}", run.screen);
+    grants("openai");
+}
+
 // spec(NETWORK): It leaves out a host that the approved rules already allow on every connection, so with `+api.openai.com` approved, a change to `AGENT codex` names only `auth.openai.com` and `chatgpt.com`.
 // spec(NETWORK): When the approved rules allow every host that the new harness adds, the build doesn't ask.
 #[test]

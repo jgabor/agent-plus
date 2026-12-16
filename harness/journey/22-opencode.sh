@@ -19,8 +19,10 @@ HARNESS_HELPERS_ONLY=1
 . "$(dirname "$0")/08-harnesses.sh"
 
 # `build` writes its second argument after `AGENT`, so this line follows it.
-model='
-MODEL anthropic/claude-haiku-5-5'
+# The grants name the provider in it, which `build` reads from `provider`.
+provider=anthropic
+model="
+MODEL $provider/claude-haiku-5-5"
 case ${1-} in
   channel)
     build opencode "opencode:latest$model"

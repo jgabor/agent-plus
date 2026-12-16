@@ -299,7 +299,7 @@ fn a_source_that_needs_your_git_credentials_is_a_grant() {
 // spec(Grants): a source that newly needs your git credentials
 #[test]
 fn a_source_that_newly_needs_your_git_credentials_widens() {
-    let adapter = |_| Reserved::default();
+    let adapter = |_, _: Option<&str>| Reserved::default();
     let approved = grants_of("REPO https://git.test/a\nREPO https://git.test/b");
     let mut now = approved.clone();
     now.credential("https://git.test/a");
@@ -320,9 +320,15 @@ fn a_source_that_newly_needs_your_git_credentials_widens() {
     );
 }
 
+// spec(Grants): With `AUTH key`, the grants name the harness under `NETWORK +` too, because the harness decides which key `ap` reads.
 #[test]
-fn the_harness_is_a_grant_only_under_network_deny() {
+fn the_harness_is_a_grant_under_network_deny_and_with_auth_key() {
     assert_eq!(grants_of("NETWORK +").harness, None);
+    assert_eq!(grants_of("NETWORK +\nAUTH token").harness, None);
+    assert_eq!(
+        round_trip(&grants_of("NETWORK +\nAUTH key")),
+        "AGENT claude\nAUTH key\nNETWORK +\nPOLICY -\n"
+    );
     assert_eq!(grants_of("NETWORK -").harness, Some(Harness::Claude));
     assert_eq!(grants_of("").harness, Some(Harness::Claude));
     let instructions = parse("AGENT codex:0.169.0\nNETWORK -").unwrap();
@@ -342,6 +348,32 @@ fn the_harness_is_a_grant_only_under_network_deny() {
     assert_eq!(round_trip(&grants), "AGENT opencode\nNETWORK -\nPOLICY -\n");
 }
 
+// spec(NETWORK under OpenCode): Under OpenCode, the harness hosts follow from `AGENT` and from the provider that `MODEL` names, so the grants you approve name the harness and the provider, not their hosts.
+// spec(Grants under OpenCode): With `AUTH key` under OpenCode, the grants name the provider that `MODEL` names, beside the harness.
+#[test]
+fn the_grants_name_opencode_s_provider_and_not_its_hosts() {
+    let opencode = |lines: &str| {
+        let instructions = parse(&format!("AGENT opencode\n{lines}")).unwrap();
+        round_trip(&Grants::read(&instructions, resolve).unwrap())
+    };
+    assert_eq!(
+        opencode("MODEL openrouter/z-ai/glm-5#high\nNETWORK -"),
+        "AGENT opencode openrouter\nNETWORK -\nPOLICY -\n"
+    );
+    assert_eq!(
+        opencode("MODEL anthropic/claude-haiku-5-5\nNETWORK +\nAUTH key"),
+        "AGENT opencode anthropic\nAUTH key\nNETWORK +\nPOLICY -\n"
+    );
+    // Without either, nothing that you approve follows from the provider.
+    assert_eq!(
+        opencode("MODEL anthropic/claude-haiku-5-5\nNETWORK +"),
+        "NETWORK +\nPOLICY -\n"
+    );
+    // Another harness's `MODEL` names no provider.
+    let claude = grants_of("MODEL anthropic/claude-haiku-5-5\nNETWORK -");
+    assert_eq!(claude.provider, None);
+}
+
 #[test]
 fn an_agent_line_takes_the_agentfile_s_argument_once() {
     let grants: Grants = "AGENT codex:latest\nNETWORK -\nPOLICY +\n".parse().unwrap();
@@ -351,7 +383,7 @@ fn an_agent_line_takes_the_agentfile_s_argument_once() {
         [
             Error {
                 line: 1,
-                message: "`AGENT` takes one harness".to_string(),
+                message: "`AGENT` needs a harness".to_string(),
             },
             Error {
                 line: 2,
@@ -365,6 +397,25 @@ fn an_agent_line_takes_the_agentfile_s_argument_once() {
             },
         ],
     );
+}
+
+#[test]
+fn only_an_opencode_agent_line_takes_a_provider() {
+    let wrong = "`AGENT` takes one harness, and for `opencode`, the provider that `MODEL` names";
+    for line in [
+        "AGENT claude anthropic",
+        "AGENT opencode \"\"",
+        "AGENT opencode anthropic openai",
+    ] {
+        assert_eq!(
+            errors_of(&format!("{line}\nNETWORK -\nPOLICY +\n")),
+            [Error {
+                line: 1,
+                message: wrong.to_string(),
+            }],
+            "{line}"
+        );
+    }
 }
 
 #[test]

@@ -29,39 +29,48 @@ use guest::protocol::{Driver, PassThroughConfig};
 /// section.
 pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 
+/// The name of `harness`, as a message gives it.
+pub fn name(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude Code",
+        Harness::Codex => "Codex",
+        Harness::Antigravity => "Antigravity",
+        Harness::OpenCode => "OpenCode",
+    }
+}
+
 /// What the adapter for `harness` keeps for itself: the variables `ap` and
 /// it set, which include the ones the guest points at the run's certificate
 /// authority, the ones the harness reads for sign-in, the one `AUTH key`
-/// reads, and the harness's own hosts.
-pub fn reserved(harness: Harness) -> Reserved<'static> {
-    let (name, set, sign_in, key, hosts): (_, _, &[&str], _, &[&str]) = match harness {
-        Harness::Claude => (
-            "Claude Code",
-            claude::SET,
-            claude::SIGN_IN,
-            claude::KEY,
-            claude::HOSTS,
-        ),
-        Harness::Codex => (
-            "Codex",
-            codex::SET,
-            codex::SIGN_IN,
-            codex::KEY,
-            codex::HOSTS,
-        ),
+/// reads, and the harness's own hosts. `provider` is the one that `MODEL`
+/// names, as [`agentfile::Settings::provider`] gives it. It decides OpenCode's
+/// key and hosts, so without one that the adapter knows, OpenCode has none.
+pub fn reserved(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
+    let mut providers = Vec::new();
+    let (set, sign_in, key, hosts): (_, &[&str], _, &[&str]) = match harness {
+        Harness::Claude => (claude::SET, claude::SIGN_IN, claude::KEY, claude::HOSTS),
+        Harness::Codex => (codex::SET, codex::SIGN_IN, codex::KEY, codex::HOSTS),
         Harness::Antigravity => (
-            "Antigravity",
             antigravity::SET,
             antigravity::SIGN_IN,
             antigravity::KEY,
             antigravity::HOSTS,
         ),
-        // OpenCode's sign-in and hosts follow from its `MODEL`, so without
-        // one, it has neither.
-        Harness::OpenCode => ("OpenCode", opencode::SET, &[], "", &[]),
+        Harness::OpenCode => {
+            providers.extend(opencode::PROVIDERS.iter().map(|known| known.name));
+            match provider.and_then(opencode::provider) {
+                Some(known) => (
+                    opencode::SET,
+                    std::slice::from_ref(&known.key),
+                    known.key,
+                    known.hosts,
+                ),
+                None => (opencode::SET, &[], "", &[]),
+            }
+        }
     };
     Reserved {
-        harness: name,
+        harness: name(harness),
         set: RUN
             .iter()
             .chain(&BUNDLE_VARIABLES)
@@ -71,6 +80,7 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
         sign_in,
         key,
         hosts,
+        providers,
     }
 }
 
@@ -250,7 +260,7 @@ pub fn persisted(
             ],
             antigravity::SESSIONS,
         ),
-        // `ap build` refuses `AUTH` and `PERSIST` for OpenCode.
+        // `ap build` refuses `AUTH login` and `PERSIST` for OpenCode.
         Harness::OpenCode => return (Vec::new(), Vec::new()),
     };
     let beneath = |root: &str| -> Vec<&'static str> {
@@ -702,7 +712,7 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
         Harness::Codex => codex::missing_transport(&server.transport),
         Harness::Antigravity => antigravity::missing_transport(&server.transport),
     }?;
-    let name = reserved(harness).harness;
+    let name = name(harness);
     Some(format!(
         "{name} has no `{missing}` transport, so the MCP server `{}` isn't registered",
         server.name
@@ -765,14 +775,13 @@ pub struct SignIn {
     pub hosts: &'static [&'static str],
 }
 
-/// How `auth` signs `harness` in, or `None` for `AUTH login`, which signs
-/// in through the harness's own flow, and for a method the harness doesn't
-/// have.
-pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
+/// How `auth` signs `harness` in, with the `provider` that [`reserved`]
+/// takes, or `None` for `AUTH login`, which signs in through the harness's
+/// own flow, and for a method the harness doesn't have.
+pub fn sign_in(harness: Harness, provider: Option<&str>, auth: Auth) -> Option<SignIn> {
     match (harness, auth) {
         (_, Auth::Login)
-        | (Harness::Codex | Harness::Antigravity, Auth::Token)
-        | (Harness::OpenCode, _) => None,
+        | (Harness::Codex | Harness::Antigravity | Harness::OpenCode, Auth::Token) => None,
         (Harness::Claude, Auth::Key) => Some(SignIn {
             variable: claude::KEY,
             hosts: claude::KEY_HOSTS,
@@ -789,6 +798,13 @@ pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
             variable: antigravity::KEY,
             hosts: antigravity::KEY_HOSTS,
         }),
+        (Harness::OpenCode, Auth::Key) => {
+            let known = opencode::provider(provider?)?;
+            Some(SignIn {
+                variable: known.key,
+                hosts: known.key_hosts(),
+            })
+        }
     }
 }
 

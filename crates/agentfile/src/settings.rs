@@ -78,6 +78,13 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The provider that `MODEL` names under OpenCode, which decides the key
+    /// that `AUTH key` reads and the harness's hosts. Any other harness
+    /// decides those alone, so it has none.
+    pub fn provider(&self) -> Option<&str> {
+        provider(self.agent.harness, self.model.as_deref())
+    }
+
     /// Reads the settings from the instructions that [`crate::parse`]
     /// returned. It skips the other instructions, and returns every error it
     /// finds, in line order.
@@ -141,14 +148,14 @@ fn check_opencode(
     effort: Option<Effort>,
 ) -> Option<Error> {
     let line = |name: &str| Some(instructions.iter().find(|it| it.name == name)?.line);
-    let (name, message) = match (model.map(opencode_variant), effort) {
+    let (name, message) = match (model.map(opencode_model), effort) {
         (Some(Err(message)), _) => ("MODEL", message),
         (None, Some(_)) => (
             "EFFORT",
             "`EFFORT` needs `MODEL` under OpenCode, because an effort is a variant of one model"
                 .to_string(),
         ),
-        (Some(Ok(Some(variant))), Some(_)) => (
+        (Some(Ok((_, Some(variant)))), Some(_)) => (
             "EFFORT",
             format!(
                 "`MODEL` on line {} already names the variant `{variant}`, so `EFFORT` can't set one. Remove one of them",
@@ -163,10 +170,29 @@ fn check_opencode(
     })
 }
 
-/// The variant that `model` names under OpenCode, if it names one. OpenCode
-/// leaves a model that it can't read out of its configuration without a word,
-/// so such a model is an error here.
-fn opencode_variant(model: &str) -> Result<Option<&str>, String> {
+/// The harness that `instructions` name, with the provider that
+/// [`Settings::provider`] gives, if they name one that can be read.
+pub(crate) fn named(instructions: &[Instruction]) -> Option<(Harness, Option<&str>)> {
+    let argument = |name: &str| {
+        let instruction = instructions.iter().find(|it| it.name == name)?;
+        instruction.arguments.first().map(String::as_str)
+    };
+    let harness = agent(argument("AGENT")?).ok()?.harness;
+    Some((harness, provider(harness, argument("MODEL"))))
+}
+
+/// The provider that `model` names under `harness`, if it names one there.
+fn provider(harness: Harness, model: Option<&str>) -> Option<&str> {
+    match harness {
+        Harness::OpenCode => Some(opencode_model(model?).ok()?.0),
+        Harness::Claude | Harness::Codex | Harness::Antigravity => None,
+    }
+}
+
+/// The provider that `model` names under OpenCode, and the variant, if it
+/// names one. OpenCode leaves a model that it can't read out of its
+/// configuration without a word, so such a model is an error here.
+fn opencode_model(model: &str) -> Result<(&str, Option<&str>), String> {
     let reads = |part: &str| !part.is_empty() && !part.contains('#');
     if let Some((provider, rest)) = model.split_once('/') {
         let (name, variant) = match rest.split_once('#') {
@@ -174,7 +200,7 @@ fn opencode_variant(model: &str) -> Result<Option<&str>, String> {
             None => (rest, None),
         };
         if reads(provider) && reads(name) && variant.is_none_or(reads) {
-            return Ok(variant);
+            return Ok((provider, variant));
         }
     }
     Err(format!(

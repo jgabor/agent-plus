@@ -25,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::net;
-use t1::scratch::Scratch;
+use t1::scratch::{Run, Scratch};
 use t1::started::Started;
 use t1::{one_port, os, running};
 
@@ -278,6 +278,66 @@ fn floor_closed_network() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(!running(network), "the network process outlived its run");
+}
+
+/// The hosts of each provider that `AUTH key` knows under OpenCode, and one
+/// that OpenCode calls for every provider.
+const OPENCODE_HOSTS: [&str; 7] = [
+    "api.anthropic.com",
+    "api.openai.com",
+    "auth.openai.com",
+    "chatgpt.com",
+    "openrouter.ai",
+    "opencode.ai",
+    "models.opencode.ai",
+];
+
+// spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
+// spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
+#[test]
+fn floor_closed_network_opencode_opens_only_its_provider_s_hosts() {
+    let scratch = Scratch::new(
+        env!("CARGO_TARGET_TMPDIR"),
+        "floor-closed-network-opencode",
+        os::put,
+        TIMEOUT,
+    );
+    let agentfile = AGENTFILE.replace("claude:0.0.0", "opencode:2.5.1");
+    // The guest can open a connection only to an address that a rule or the
+    // resolver gave it, and the resolver answers for an open host alone.
+    let script = format!(
+        "for host in {}; do\n\
+         if getent ahostsv4 $host >/dev/null; then echo $host; fi\n\
+         done\n\
+         if timeout 15 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; then echo literal; fi\n",
+        OPENCODE_HOSTS.join(" ")
+    );
+    for (agent, model, open) in [
+        ("none", "", &[][..]),
+        ("unknown", "MODEL google/gemini-4-flash\n", &[]),
+        (
+            "anthropic",
+            "MODEL anthropic/claude-haiku-5-5\n",
+            &OPENCODE_HOSTS[..1],
+        ),
+        ("openai", "MODEL openai/gpt-6-luna\n", &OPENCODE_HOSTS[1..4]),
+    ] {
+        scratch.build(agent, &format!("{agentfile}{model}"));
+        let run = Run::start(
+            &scratch,
+            &mut scratch.command(&["run", agent, "-p", "Try the network."]),
+        );
+        let tried = scratch.ap(&["exec", &run.name, "bash", "-c", &script]);
+        assert_eq!(tried.status.code(), Some(0), "{tried:?}");
+        let stdout = String::from_utf8_lossy(&tried.stdout);
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            open,
+            "{agent}: {tried:?}"
+        );
+        let stopped = scratch.ap(&["stop", &run.name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    }
 }
 
 /// What the confined process tries.

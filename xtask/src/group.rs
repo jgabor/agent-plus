@@ -186,15 +186,19 @@ mod tests {
     }
 
     /// Waits until the process `pid` is in `state`. The limit only guards
-    /// against a hang.
+    /// against a hang, and ends before the one in [`said_by_the_end`], so that
+    /// the test says what it waited for.
     #[cfg(target_os = "linux")]
     fn reaches(pid: u32, state: char) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while limit::state(pid) != Some(state) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let now = limit::state(pid);
+            if now == Some(state) {
+                return;
+            }
             assert!(
                 Instant::now() < deadline,
-                "process {pid} is in {:?}, and never reached {state:?}",
-                limit::state(pid)
+                "process {pid} is in {now:?}, and never reached {state:?}"
             );
             #[expect(
                 clippy::disallowed_methods,

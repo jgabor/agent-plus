@@ -552,7 +552,17 @@ impl Guest {
         flags: u32,
     ) -> Option<i32> {
         let (opcode, body) = renaming(old, to, new, flags);
-        match self.answer(0, opcode, from, &body) {
+        self.call_or_stop(opcode, from, &body)
+    }
+
+    /// Removes as [`Guest::remove`] does, through a server that may stop on
+    /// the way, and returns what [`Guest::rename_or_stop`] does.
+    pub fn remove_or_stop(&mut self, opcode: u32, parent: u64, name: &[u8]) -> Option<i32> {
+        self.call_or_stop(opcode, parent, &named(name))
+    }
+
+    fn call_or_stop(&mut self, opcode: u32, node: u64, body: &[u8]) -> Option<i32> {
+        match self.answer(0, opcode, node, body) {
             Ok((error, _)) => Some(error),
             Err(_) => {
                 let server = self.server.take().expect("the server has a thread");
@@ -749,7 +759,7 @@ pub fn file_id(path: &Path) -> (u64, u64) {
 
 /// What a server did, in order, since it was last taken: `sync` and the path
 /// of each file it synced, from the directory that the log is of, and `step`
-/// at each step of a move.
+/// at each step of a move or a removal.
 #[derive(Clone, Default)]
 pub struct Log(Arc<Mutex<Vec<String>>>);
 
@@ -763,15 +773,15 @@ impl Log {
     }
 }
 
-/// Where a server stops in a move: how many of its steps are left until
-/// it stops, or none while it shouldn't. A panic ends its thread there, as a
-/// kill ends `ap run`'s share server wherever it is.
+/// Where a server stops in a move or a removal: how many of its steps are
+/// left until it stops, or none while it shouldn't. A panic ends its thread
+/// there, as a kill ends `ap run`'s share server wherever it is.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<AtomicUsize>);
 
 impl Stop {
-    /// Stops the server at the `step`th step of a move from now, counting
-    /// from 1.
+    /// Stops the server at the `step`th step of a move or a removal from
+    /// now, counting from 1.
     pub fn at(&self, step: usize) {
         self.0.store(step, Ordering::SeqCst);
     }

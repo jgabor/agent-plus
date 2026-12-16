@@ -2289,8 +2289,10 @@ impl Cow {
         if view.upper.is_some() {
             self.unlink_upper(&path, if dir { libc::AT_REMOVEDIR } else { 0 })?;
         }
+        step();
         self.take_beneath(&path);
         self.set(&path, Entry::Deleted)?;
+        step();
         self.move_nodes(&path, None);
         Ok(Vec::new())
     }

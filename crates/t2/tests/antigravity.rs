@@ -1442,6 +1442,8 @@ fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<Stri
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
 // spec(PLUGIN): An Antigravity plugin's skills come from `skills/` and the folders that its manifest's `skills` names, its subagents from the Markdown files directly in `agents/`, its hooks from `hooks.json`, and its MCP servers from `mcp_config.json`.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
+// spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` gets Antigravity's names for the tools that its matcher names in Claude Code: `run_command` for `Bash`, `view_file|read_file` for `Read`, `write_to_file|write_file` for `Write`, `replace_file_content|edit_file` for `Edit`, `multi_replace_file_content|edit_file` for `MultiEdit`, `notebook_edit` for `NotebookEdit`, `find_by_name` for `Glob`, `grep_search` for `Grep`, `list_dir` for `LS`, `read_url_content` for `WebFetch`, `search_web` for `WebSearch`, and `invoke_subagent` for `Agent` and `Task`.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
 #[test]
 fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let scratch = Scratch::new("antigravity-plugins");
@@ -1485,8 +1487,17 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     );
     write(
         &tools.join("hooks/hooks.json"),
-        r#"{"hooks": {"Stop": [{"hooks": [
-            {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
+        r#"{"hooks": {
+            "PostToolUse": [{"matcher":
+                "^(Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep|LS|WebFetch|WebSearch|Task)$",
+                "hooks": [{"type": "command", "command": "echo '{}'", "timeout": 5}]}],
+            "PreToolUse": [
+                {"matcher": "Task", "hooks": [
+                    {"type": "command", "command": "touch /tmp/hook-task; echo '{}'"}]},
+                {"matcher": "Edit|Write", "hooks": [
+                    {"type": "command", "command": "touch /tmp/hook-edit; echo '{}'"}]}],
+            "Stop": [{"hooks": [
+                {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
     );
     write(
         &tools.join(".mcp.json"),
@@ -1601,6 +1612,11 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     assert!(offers("read_file") && offers("run_command"), "{asked}");
     assert!(!offers("write_file") && !offers("search_web"), "{asked}");
 
+    // That call fired the hook on Claude Code's `Task`, and no other.
+    let fired = exec(&["sh", "-c", "ls /tmp/hook-*"]);
+    let fired = String::from_utf8_lossy(&fired.stdout);
+    assert_eq!(fired, "/tmp/hook-task\n");
+
     // Antigravity's own import of the Claude Code plugin, with its subagents
     // as `ap` wrote them, lists the same components, and its command as a
     // skill, which `ap` leaves out with a warning.
@@ -1620,6 +1636,16 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     assert_eq!(tools[1], ["tidy-plugin", "tools-cmd-hello"], "{imported:?}");
     tools[1].retain(|skill| skill != "tools-cmd-hello");
     assert_eq!(tools, listed["tools"], "{imported:?}");
+    // Its hooks have the same matchers and timeouts.
+    let hooks = |plugins: &str| {
+        let file = exec(&["cat", &format!("{plugins}/tools/hooks.json")]);
+        let text = String::from_utf8_lossy(&file.stdout);
+        json::parse(&text).unwrap_or_else(|| panic!("{file:?}"))
+    };
+    assert_eq!(
+        hooks(plugins),
+        hooks("/tmp/oracle/home/.gemini/config/plugins")
+    );
 }
 
 // spec(Agents calling agents under Antigravity): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.

@@ -106,6 +106,60 @@ const ANTIGRAVITY_TOOLS: [(&str, &[&str]); 9] = [
     ("WebFetch", &["search_web"]),
 ];
 
+/// What a hook's matcher names each of Claude Code's tools by in Antigravity
+/// 1.5.30, as `agy plugin import claude` writes it, and Claude Code's newer
+/// name for `Task`, which that import doesn't know.
+const ANTIGRAVITY_MATCHES: [(&str, &[&str]); 13] = [
+    ("Bash", &["run_command"]),
+    ("Read", &["view_file", "read_file"]),
+    ("Write", &["write_to_file", "write_file"]),
+    ("Edit", &["replace_file_content", "edit_file"]),
+    ("MultiEdit", &["multi_replace_file_content", "edit_file"]),
+    ("NotebookEdit", &["notebook_edit"]),
+    ("Glob", &["find_by_name"]),
+    ("Grep", &["grep_search"]),
+    ("LS", &["list_dir"]),
+    ("WebFetch", &["read_url_content"]),
+    ("WebSearch", &["search_web"]),
+    ("Task", &["invoke_subagent"]),
+    ("Agent", &["invoke_subagent"]),
+];
+
+/// The name a matcher has for every MCP server's tools in Antigravity 1.5.30.
+const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
+
+/// The names of Antigravity 1.5.30's own tools that
+/// `agy plugin import claude` keeps in a matcher.
+const ANTIGRAVITY_OWN_MATCHES: [&str; 27] = [
+    "ask_question",
+    "browser_subagent",
+    ANTIGRAVITY_MCP_TOOL,
+    "command_status",
+    "define_subagent",
+    "edit_file",
+    "find_by_name",
+    "grep_search",
+    "invoke_subagent",
+    "list_dir",
+    "list_resources",
+    "manage_subagents",
+    "manage_task",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "read_file",
+    "read_resource",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "run_workflow",
+    "schedule",
+    "search_web",
+    "send_message",
+    "view_file",
+    "write_file",
+    "write_to_file",
+];
+
 /// The names Antigravity 1.5.30 keeps for subagents of its own, as
 /// `agy plugin validate` says. It loads no other subagent with one.
 const ANTIGRAVITY_SUBAGENTS: [&str; 4] = ["self", "deepagent", "review-agent", "teamwork"];
@@ -289,6 +343,22 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
             continue;
         }
+        if harness == Harness::Antigravity
+            && plugin::ANTIGRAVITY_GROUPED.contains(&event)
+            && let Some(Value::String(matcher)) = member(&mut group, "matcher")
+        {
+            let (tools, unknown) = antigravity_matcher(matcher);
+            for part in unknown {
+                warn(format!(
+                    "`ap` knows no Antigravity tool for `{part}`, so it leaves out the plugin \
+                     `{name}`'s `{event}` hooks for it"
+                ));
+            }
+            let Some(tools) = tools else {
+                continue;
+            };
+            *matcher = tools;
+        }
         for handler in handlers(&mut group).into_iter().flatten() {
             let Value::Object(fields) = handler else {
                 continue;
@@ -297,6 +367,12 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             {
                 let kind = Value::String("command".to_string());
                 fields.insert(0, ("type".to_string(), kind));
+            }
+            if harness == Harness::Antigravity {
+                let given = fields.iter().find(|(key, _)| key == "timeout");
+                let timeout = antigravity_timeout(given.map(|(_, value)| value)).to_string();
+                fields.retain(|(key, _)| key != "timeout");
+                fields.push(("timeout".to_string(), Value::Number(timeout)));
             }
             for (key, value) in fields {
                 if let ("command", Value::String(command)) = (key.as_str(), value) {
@@ -606,6 +682,169 @@ fn hook_command(command: &str, harness: Harness, format: Format) -> String {
     }
 }
 
+/// `matcher`, from a hook on a tool of a plugin written for another harness,
+/// with Antigravity's names for the tools that it matches in Claude Code, or
+/// `None` without any, and each part of it that `ap` knows no tool for. Claude
+/// Code 2.1.323 compares whole names when the matcher holds only names, and
+/// otherwise looks for a regular expression anywhere in a tool's name.
+/// Antigravity 1.5.30 always matches the whole name.
+fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
+    if matches!(matcher, "" | "*" | ".*") {
+        return (Some(matcher.to_string()), Vec::new());
+    }
+    let mut parts = Vec::new();
+    if (matcher.chars()).all(|c| c.is_ascii_alphanumeric() || "_-|, ".contains(c)) {
+        let names = matcher.split(['|', ',']).map(str::trim);
+        parts.extend(names.filter(|name| !name.is_empty()).map(|name| Match {
+            written: name,
+            name,
+            start: true,
+            end: true,
+        }));
+    } else {
+        matches_in(matcher, [false, false], 0, &mut parts);
+    }
+    let mut tools: Vec<&str> = Vec::new();
+    let mut unknown = Vec::new();
+    for part in &parts {
+        if part.name.is_empty() {
+            if part.start && part.end {
+                continue;
+            }
+            return (Some("*".to_string()), Vec::new());
+        }
+        let every_mcp_tool = !part.end
+            && match part.start {
+                true => "mcp__".starts_with(part.name),
+                false => "mcp__".contains(part.name),
+            };
+        let found: Vec<&str> = (ANTIGRAVITY_MATCHES.iter())
+            .filter(|(tool, _)| part.covers(tool))
+            .flat_map(|(_, tools)| tools.iter().copied())
+            .chain((ANTIGRAVITY_OWN_MATCHES.into_iter()).filter(|tool| part.name == *tool))
+            .chain(every_mcp_tool.then_some(ANTIGRAVITY_MCP_TOOL))
+            .collect();
+        if found.is_empty() {
+            unknown.push(part.written);
+        }
+        for tool in found {
+            if !tools.contains(&tool) {
+                tools.push(tool);
+            }
+        }
+    }
+    if tools.is_empty() && unknown.is_empty() {
+        unknown.push(matcher);
+    }
+    ((!tools.is_empty()).then(|| tools.join("|")), unknown)
+}
+
+/// One alternative of a matcher: the text it looks for in a tool's name, and
+/// whether the name has to start and end with it. A text that is more of a
+/// regular expression than that is in no tool's name.
+struct Match<'a> {
+    written: &'a str,
+    name: &'a str,
+    start: bool,
+    end: bool,
+}
+
+impl Match<'_> {
+    fn covers(&self, tool: &str) -> bool {
+        match (self.start, self.end) {
+            (true, true) => tool == self.name,
+            (true, false) => tool.starts_with(self.name),
+            (false, true) => tool.ends_with(self.name),
+            (false, false) => tool.contains(self.name),
+        }
+    }
+}
+
+/// Adds each alternative of the regular expression `text` to `found`, where
+/// `ends` says whether what is around `text` ties it to the start and the end
+/// of a tool's name. It reads groups up to 8 deep.
+fn matches_in<'a>(text: &'a str, ends: [bool; 2], depth: usize, found: &mut Vec<Match<'a>>) {
+    let each = alternatives(text).unwrap_or_else(|| vec![text]);
+    if each.len() > 1 {
+        for one in each {
+            matches_in(one, ends, depth, found);
+        }
+        return;
+    }
+    let [mut start, mut end] = ends;
+    let mut name = text;
+    if let Some(rest) = name.strip_prefix('^') {
+        (name, start) = (rest, true);
+    }
+    if let Some(rest) = name.strip_suffix('$') {
+        (name, end) = (rest, true);
+    }
+    if let Some(rest) = name.strip_prefix(".*") {
+        (name, start) = (rest, false);
+    }
+    if let Some(rest) = name.strip_suffix(".*") {
+        (name, end) = (rest, false);
+    }
+    let group = (name.strip_prefix("(?:"))
+        .or_else(|| name.strip_prefix('(').filter(|it| !it.starts_with('?')))
+        .and_then(|rest| rest.strip_suffix(')'));
+    match group {
+        Some(group) if depth < 8 && alternatives(group).is_some() => {
+            matches_in(group, [start, end], depth + 1, found);
+        }
+        _ => found.push(Match {
+            written: text,
+            name,
+            start,
+            end,
+        }),
+    }
+}
+
+/// The alternatives of the regular expression `text`, which a `|` outside a
+/// group and a class separates, or `None` if a group, a class, or an escape in
+/// it has no end.
+fn alternatives(text: &str) -> Option<Vec<&str>> {
+    let mut found = Vec::new();
+    let (mut from, mut groups, mut class) = (0, 0_usize, false);
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next()?;
+            }
+            ']' => class = false,
+            _ if class => {}
+            '[' => class = true,
+            '(' => groups += 1,
+            ')' => groups = groups.checked_sub(1)?,
+            '|' if groups == 0 => {
+                found.push(&text[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(&text[from..]);
+    (groups == 0 && !class).then_some(found)
+}
+
+/// The seconds a hook's handler with `timeout` gets: 60 without one above 0,
+/// as `agy plugin import claude` writes, where Antigravity 1.5.30 gives 30.
+/// Antigravity skips a hooks file with a timeout that isn't a whole number of
+/// 32 bits.
+fn antigravity_timeout(timeout: Option<&Value>) -> i32 {
+    let seconds = match timeout {
+        Some(Value::Number(number)) => number.parse().unwrap_or(0.0),
+        _ => 0.0_f64,
+    };
+    if seconds > 0.0 {
+        seconds.ceil() as i32
+    } else {
+        60
+    }
+}
+
 /// `command`, from a hook of a plugin written for another harness, as
 /// Antigravity runs it, in a shell in the plugin's folder: Claude Code's
 /// variable for the plugin's directory, braced or not, as `.`, as
@@ -659,13 +898,18 @@ fn take_unknown(group: &mut Value, known: &[&str]) -> Vec<String> {
 
 /// The handlers in a group of hooks, under its `hooks`, if they are a list.
 fn handlers(group: &mut Value) -> Option<&mut Vec<Value>> {
+    match member(group, "hooks") {
+        Some(Value::Array(handlers)) => Some(handlers),
+        _ => None,
+    }
+}
+
+/// The value of `name` in a group of hooks, to change it.
+fn member<'a>(group: &'a mut Value, name: &str) -> Option<&'a mut Value> {
     let Value::Object(members) = group else {
         return None;
     };
-    (members.iter_mut()).find_map(|(key, value)| match (key.as_str(), value) {
-        ("hooks", Value::Array(handlers)) => Some(handlers),
-        _ => None,
-    })
+    (members.iter_mut()).find_map(|(key, value)| (key == name).then_some(value))
 }
 
 /// The warning for a part of plugin `name` that the neutral model left out.

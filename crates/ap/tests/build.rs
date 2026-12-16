@@ -982,6 +982,57 @@ fn a_missing_share_source_is_an_error() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+// spec(EFFORT under Antigravity): `EFFORT` with such a `MODEL` and a different level is a build error under Antigravity, and the error names both lines.
+#[test]
+fn an_antigravity_effort_unlike_the_level_in_the_model_name_fails_the_build() {
+    let scratch = Scratch::new("agy-levels");
+    let agent = "AGENT antigravity:1.5.30\nOS minimal\n";
+    let dir = scratch.project(
+        "levels",
+        &format!("{agent}MODEL gemini-3.8-flash-medium\nEFFORT low\n"),
+    );
+    let refused = "Agentfile:4: `MODEL gemini-3.8-flash-medium` on line 3 ends in the level \
+                   `medium`, so `EFFORT` can't be `low`. Remove this `EFFORT` line, or the level \
+                   from the model's name\n";
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(stderr(&output), refused);
+    // So there is no agent that an interactive run, a headless run, or a
+    // session could start, and a run that names the path gives the error.
+    assert!(scratch.agents().list().unwrap().is_empty());
+    for arguments in [&["run", "./"][..], &["run", "./", "-p", "Say hi."]] {
+        let output = scratch.ap(&dir, arguments);
+        assert_eq!(output.status.code(), Some(125), "{output:?}");
+        assert!(stderr(&output).contains(refused), "{output:?}");
+    }
+    let output = scratch.ap(&dir, &["acp", "levels"]);
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+
+    // The lines can come in either order.
+    scratch.write_agentfile(
+        &dir,
+        &format!("{agent}EFFORT xhigh\nMODEL gemini-4-neon-high\n"),
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let message = stderr(&output);
+    assert!(
+        message.starts_with("Agentfile:3: `MODEL gemini-4-neon-high` on line 4 "),
+        "{message}"
+    );
+
+    // The same level, a name with none, and another harness's model build.
+    for settings in [
+        "AGENT antigravity:1.5.30\nMODEL gemini-3.8-flash-medium\nEFFORT medium\n",
+        "AGENT antigravity:1.5.30\nMODEL gemini-3.8-flash-medium\n",
+        "AGENT antigravity:1.5.30\nMODEL gemini-3.8-flash\nEFFORT low\n",
+        "AGENT claude\nMODEL custom-medium\nEFFORT low\n",
+    ] {
+        let dir = scratch.project("builds", &format!("{settings}OS minimal\n"));
+        scratch.build(&dir, &[]);
+    }
+}
+
 // spec(PERMISSIONS): A rule for a guest path outside every share and persisted state is an error that names the path, at build time and at run time.
 #[test]
 fn a_permissions_rule_outside_every_share_fails_the_build() {

@@ -1205,7 +1205,7 @@ fn apply_and_discard_run_one_at_a_time() {
             let mut line = String::new();
             stderr.read_line(&mut line).unwrap();
             assert_eq!(
-                line, "ap: waiting for another `ap apply` or `ap discard` to finish\n",
+                line, "ap: waiting for another `ap` command to finish with the pending changes\n",
                 "ap {args:?}"
             );
             (child, stderr)

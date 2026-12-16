@@ -639,6 +639,40 @@ fn rm_force_deletes_the_pending_changes_of_the_agent_s_finished_runs() {
     assert!(runs.has_pending(&other).unwrap());
 }
 
+// spec(SHARE): `ap rm --force` and `ap reset --force` wait their turn too, and say so, so they never delete changes that an `ap apply` is landing.
+#[cfg(target_os = "linux")]
+#[test]
+fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
+    let scratch = Scratch::new("force-waits");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let runs = Runs::new(scratch.store());
+    let (run, pending) = run_sharing(&scratch, "notes", 1);
+    fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();
+    // Held as an `ap apply` of the run holds it.
+    let held = runs.hold_pending(|| {}).unwrap().unwrap();
+    let lock = scratch.store().join("pending");
+    let mut rm = scratch.spawn(&["rm", "--force", "notes"]);
+    wait_until("ap rm", || {
+        rm.exited() || waits_for_a_lock(rm.id(), Some(&lock))
+    });
+
+    // Nothing is removed yet: not the changes, and not the agent.
+    assert!(runs.has_pending(&run).unwrap());
+    assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
+    drop(held);
+
+    let rm = rm.output();
+    assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    assert_eq!(
+        stderr(&rm),
+        "ap: waiting for another `ap` command to finish with the pending changes\n"
+    );
+    assert_eq!(scratch.ok_in(&scratch.root, &["ls"]), "");
+    assert_eq!(runs.get(&run).unwrap(), None);
+    assert!(!runs.list_pending().unwrap().contains(&run));
+}
+
 // spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.
 #[cfg(target_os = "linux")]
 #[test]

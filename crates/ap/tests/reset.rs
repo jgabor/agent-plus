@@ -323,6 +323,39 @@ fn reset_refuses_for_pending_changes_unless_forced() {
     assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
 }
 
+// spec(SHARE): `ap rm --force` and `ap reset --force` wait their turn too, and say so, so they never delete changes that an `ap apply` is landing.
+#[cfg(target_os = "linux")]
+#[test]
+fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
+    let scratch = Scratch::new("force-waits");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    let runs = Runs::new(scratch.store());
+    let run = scratch.pending_run("notes", 1);
+    // Held as an `ap apply` of the run holds it.
+    let held = runs.hold_pending(|| {}).unwrap().unwrap();
+    let lock = scratch.store().join("pending");
+    let mut reset = scratch.spawn(&["reset", "--force", "notes"]);
+    wait_until("ap reset", || {
+        reset.exited() || waits_for_a_lock(reset.id(), Some(&lock))
+    });
+
+    // Nothing is deleted yet: not the changes, and not the state.
+    assert!(runs.has_pending(&run).unwrap());
+    assert!(scratch.has_state("notes"));
+    drop(held);
+
+    let reset = reset.output();
+    assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
+    assert_eq!(
+        stderr(&reset),
+        "ap: waiting for another `ap` command to finish with the pending changes\n"
+    );
+    assert!(!scratch.has_state("notes"));
+    assert_eq!(runs.get(&run).unwrap(), None);
+    assert!(!runs.list_pending().unwrap().contains(&run));
+}
+
 // spec(ap reset): While a run of the agent is active, it refuses, even with `--force`.
 // spec(ap reset): It names each active run on standard error and exits 1.
 #[cfg(target_os = "linux")]

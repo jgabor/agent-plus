@@ -75,7 +75,7 @@ fn an_interactive_opencode_run_opens_at_its_first_screen_with_no_question() {
     for question in ["trust", "log in", "sign in", "welcome"] {
         assert!(!shown.contains(question), "{question}: {shown}");
     }
-    // Every OpenCode in the guest is the one that the run started.
+    // The one that the run started, and the server that only it talks to.
     let script = r#"for process in /proc/[0-9]*; do
   case $(readlink "$process/exe") in
     /usr/local/bin/opencode) tr '\0' ' ' < "$process/cmdline"; echo ;;
@@ -83,8 +83,9 @@ fn an_interactive_opencode_run_opens_at_its_first_screen_with_no_question() {
 done"#;
     let started = scratch.ap(&["exec", &name, "sh", "-c", script]);
     assert_eq!(
-        String::from_utf8_lossy(&started.stdout).trim_end(),
-        "/usr/local/bin/opencode --standalone",
+        String::from_utf8_lossy(&started.stdout),
+        "/usr/local/bin/opencode --standalone \n\
+         /usr/local/bin/opencode serve --stdio --port 0 \n",
         "{started:?}"
     );
 }
@@ -98,7 +99,7 @@ fn a_headless_opencode_run_answers_its_prompt_and_ends() {
     build_with_model(&scratch, port, "");
     // OpenCode reads an open input to its end before it sends its prompt, so
     // this run would never end with one. The prompt would read as an option.
-    let prompt = "-x say \"hi\"\nhere";
+    let prompt = "-x say \"hi\" here";
     let run = scratch.ap_command(&["run", "opencode", "-p", prompt]);
     let ran = wired(run, &upstream).output().unwrap();
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");

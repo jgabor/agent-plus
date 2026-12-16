@@ -480,8 +480,16 @@ fn set_clock(scratch: &Scratch, name: &str, time: u64) {
     scratch.ap(&["exec", name, "sh", "-c", &script]);
 }
 
-/// The newest turn of the run `name`, once OpenCode has started one and
-/// `done` with it.
+/// The first of what the server of the run `name` lists for `what`.
+fn first_of(scratch: &Scratch, name: &str, what: &str) -> Option<Value> {
+    let answer = ask_server(scratch, name, "~", what);
+    Some(answer.get("data")?.as_array()?.first()?.clone())
+}
+
+/// What lists the one session of a run.
+const SESSIONS: &str = "api session.list";
+
+/// The newest turn of the run `name`, once there is one and `done` accepts it.
 fn turn(
     scratch: &Scratch,
     run: &mut Interactive,
@@ -489,17 +497,12 @@ fn turn(
     what: &str,
     done: impl Fn(&Value) -> bool,
 ) -> Value {
-    let newest = |what: &str| {
-        let answer = ask_server(scratch, name, "~", what);
-        Some(answer.get("data")?.as_array()?.first()?.clone())
-    };
     let mut turn = None;
     run.wait_until(what, WITHIN, |_| {
-        turn = newest("api session.list").and_then(|session| {
+        turn = first_of(scratch, name, SESSIONS).and_then(|session| {
             let id = field(&session, "id");
-            newest(&format!(
-                "api get '/api/session/{id}/message?type=assistant&order=desc'"
-            ))
+            let turns = format!("api get '/api/session/{id}/message?type=assistant&order=desc'");
+            first_of(scratch, name, &turns)
         });
         turn.as_ref().is_some_and(&done)
     });
@@ -530,7 +533,7 @@ fn millis(value: &Value, name: &str) -> Option<u64> {
 }
 
 // spec(MODEL under OpenCode): Under OpenCode, with no `MODEL` and no provider signed in, the default is a free model of OpenCode's own `opencode` provider, at `opencode.ai`, which needs no sign-in.
-// spec(MODEL under OpenCode): A headless run has only one turn, so it ends then, with status 1.
+// spec(MODEL under OpenCode): But a headless run has only one turn, so it ends then, with status 1.
 #[test]
 fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     let scratch = Scratch::new("opencode-free");
@@ -558,7 +561,7 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
             assert_eq!(cost.get(kind), Some(&free), "{model:?}");
         }
     }
-    set_clock(&scratch, &name, retries_at(&retried).unwrap() + 55 * MINUTE);
+    set_clock(&scratch, &name, retries_at(&retried).unwrap() + 60 * MINUTE);
     run.wait_until("the run to end with status 1", WITHIN, |_| {
         let listed = String::from_utf8(scratch.ap(&["ps", "-a"]).stdout).unwrap();
         (listed.lines()).any(|row| row.starts_with(&name) && row.contains("exited 1"))
@@ -578,9 +581,11 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
     let mut run = Interactive::start(command);
     let (name, first) = retrying(&scratch, &mut run, "Retrying in");
 
-    // The turn started before its first try failed, so this is less than an
-    // hour after that failure, however slow the machine is.
-    let started = millis(first.get("time").unwrap(), "created").unwrap();
+    // The session started before the first try failed, so this is less than an
+    // hour after that failure, however slow the machine is. The turn's own
+    // time won't do, because each try moves it.
+    let session = first_of(&scratch, &name, SESSIONS).unwrap();
+    let started = millis(session.get("time").unwrap(), "created").unwrap();
     let within = started + 59 * MINUTE;
     set_clock(&scratch, &name, within);
     let what = "OpenCode to go on trying within the hour";
@@ -590,7 +595,7 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
 
     // OpenCode set this time after the first failure, so an hour past it is
     // more than an hour after that failure.
-    set_clock(&scratch, &name, retries_at(&first).unwrap() + 55 * MINUTE);
+    set_clock(&scratch, &name, retries_at(&first).unwrap() + 60 * MINUTE);
     let failed = turn(&scratch, &mut run, &name, "the turn to fail", |turn| {
         turn.get("error").is_some()
     });

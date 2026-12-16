@@ -29,8 +29,8 @@ use t1::guest_binary;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
-    run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, Scratch, UPSTREAM_LINES, extensions, listed,
+    native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -346,6 +346,35 @@ fn claude_code_lists_what_a_plugin_written_for_codex_gives_it() {
         "{init}"
     );
     assert!(init.contains("jot__note"), "{init}");
+}
+
+// spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_runs_an_antigravity_plugins_hook_in_the_plugin() {
+    let scratch = Scratch::new("native-hook");
+    let pin = pin("claude");
+    let line = native_hook(&scratch, "hooked");
+    scratch.build(
+        "hooked",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\n{line}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("hooked"));
+    let name = listed(&scratch, &mut run);
+    let pointer = ap::adapter::claude::plugin_arguments(1);
+    let pointer: Vec<&str> = pointer.iter().map(String::as_str).collect();
+    let init = init_event(&scratch, &name, &pointer);
+    let hooked = scratch.ap(&["exec", &name, "cat", NATIVE_HOOKED]);
+    assert_eq!(hooked.status.code(), Some(0), "{hooked:?}: {init}");
+    let plugin = &pointer[1];
+    assert_eq!(
+        String::from_utf8_lossy(&hooked.stdout),
+        format!("{plugin}\n{plugin}\n/home/agent/.claude/plugins/data/native-inline\n")
+    );
 }
 
 // The fake upstream answers as a fake model on Anthropic's Messages API:

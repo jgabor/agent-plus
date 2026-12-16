@@ -3771,6 +3771,14 @@ Each component of a `PLUGIN` goes where this table says:
   Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
   with no `cwd` starts in the plugin on Claude Code too, as it does on
   Codex.
+- A hook's command from an Antigravity plugin runs in the plugin's folder
+  under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set,
+  as Antigravity runs it. So `ap` writes a `cd` to that folder before the
+  command, and for Claude Code, which sets neither variable, an `export` of
+  both.
+- A hook handler from an Antigravity plugin with no `type` gets the type
+  `command`, which is Antigravity's default, because Claude Code and Codex
+  load no handler without one.
 
 ### MCP across harnesses
 

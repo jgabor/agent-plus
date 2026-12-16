@@ -8028,6 +8028,54 @@ fn gemini_plugin(dir: &Path, name: &str) {
     fs::rename(dir.join(".antigravity-plugin"), dir.join(".gemini-plugin")).unwrap();
 }
 
+// spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
+// spec(PLUGIN across harnesses): So `ap` writes a `cd` to that folder before the command, and for Claude Code, which sets neither variable, an `export` of both.
+// spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin with no `type` gets the type `command`, which is Antigravity's default, because Claude Code and Codex load no handler without one.
+#[test]
+fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex() {
+    let claude = "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
+                  PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ";
+    for (agent, at, before) in [
+        ("claude", format!("{CLAUDE_PLUGINS}/1"), claude),
+        (
+            "codex:0.171.0",
+            format!("{CODEX_PLUGINS}/tools/local"),
+            "cd \"$PLUGIN_ROOT\" || exit 1; ",
+        ),
+    ] {
+        let scratch = Scratch::new("plugin-antigravity-hook");
+        let line = "PLUGIN ./tools";
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+        let tools = dir.join("tools");
+        antigravity_plugin(&tools, "tools");
+        // Codex takes neither of these.
+        fs::remove_dir_all(tools.join("agents")).unwrap();
+        fs::remove_file(tools.join("mcp_config.json")).unwrap();
+        fs::write(
+            tools.join("hooks.json"),
+            r#"{"lint": {
+                "Stop": [{"command": "./scripts/lint.sh \"$PLUGIN_DATA\" || true", "timeout": 10}],
+                "PreToolUse": [{"matcher": "", "hooks": [
+                    {"type": "command", "command": "\"$PLUGIN_ROOT\"/check.sh"}]}]}}"#,
+        )
+        .unwrap();
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let found = plugin_files(&scratch, "notes", line, &at);
+        let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
+        let before = before.replace('"', "\\\"");
+        let expected = extensions::json::parse(&format!(
+            r#"{{"hooks": {{
+                "Stop": [{{"hooks": [{{"type": "command", "command":
+                    "{before}./scripts/lint.sh \"$PLUGIN_DATA\" || true", "timeout": 10}}]}}],
+                "PreToolUse": [{{"matcher": "", "hooks": [{{"type": "command", "command":
+                    "{before}\"$PLUGIN_ROOT\"/check.sh"}}]}}]}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(hooks, expected, "{agent}");
+    }
+}
+
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json` gets the `version` that the plugin's manifest sets, when it is text.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, each subagent's file goes directly in `agents/`, because Antigravity reads no folder below it.

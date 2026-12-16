@@ -26,8 +26,8 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
-    run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, Scratch, UPSTREAM_LINES, extensions, listed,
+    native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -654,6 +654,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(PLUGIN under Codex): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run under Codex](#run-under-codex) says.
 // spec(PLUGIN under Codex): Such a hook runs outside Codex's sandbox.
 // spec(Run under Codex): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
+// spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
@@ -665,7 +666,8 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let hooks = scratch.root.join("codex/plugin/hooks");
     fs::create_dir_all(&hooks).unwrap();
     fs::write(hooks.join("hooks.json"), HOOK.replace("$0", plugin_ran)).unwrap();
-    let (_run, name) = start_codex(&scratch, &upstream, "edit", line);
+    let lines = format!("{line}{}", native_hook(&scratch, "codex"));
+    let (_run, name) = start_codex(&scratch, &upstream, "edit", &lines);
     // Three trusted shares: a project, a main checkout, and a worktree
     // linked to it. For the project's `.codex`, Codex takes the project's
     // own hooks, and for the worktree's empty one, the main checkout's.
@@ -735,6 +737,15 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
             "{shown}"
         );
     }
+    // The Antigravity plugin's hook ran in its plugin, not in a share.
+    let native = scratch.ap(&["exec", &name, "cat", NATIVE_HOOKED]);
+    let plugin = format!("{}/native/local", ap::adapter::codex::PLUGINS);
+    let data = format!("{}/data/native-ap", ap::adapter::codex::PLUGIN_STATE);
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        format!("{plugin}\n{plugin}\n{data}\n"),
+        "{native:?}"
+    );
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the

@@ -3123,6 +3123,8 @@ those can run commands.
 - `ap diff`, `ap apply`, and `ap discard` take an agent or a run. A name
   means an agent in the store if there is one, and a run otherwise. `ap`
   never gives a run the name of an agent in the store.
+- If a run is killed while the agent deletes a file or directory, its pending
+  changes have the deletion either made or not made.
 - With an agent name, `ap diff`, `ap apply`, and `ap discard` act on its
   single run with pending changes. If several runs have pending changes,
   each command lists them and exits 1, without a prompt. The list is newest

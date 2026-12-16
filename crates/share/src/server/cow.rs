@@ -47,6 +47,9 @@
 //!   server syncs what the copy holds and the group before the move, and
 //!   the directory that names the copy before `MOVED`.
 //!
+//!   A removal is recorded before the copy goes from the tree, so a record
+//!   never names a copy that a server removed before it stopped.
+//!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
 //! run starts, and `head`, the commit `HEAD` named then, in hex, or `none`.
@@ -72,7 +75,8 @@
 //! that stopped. A last line with no newline is one a server stopped
 //! writing, so it goes, and so does whatever the tree holds with no record,
 //! when the next server starts. A whiteout whose empty file isn't in the
-//! tree gets one then.
+//! tree gets one then. The other server removes a copy that a server left
+//! in the tree after its `DELETE`.
 //!
 //! A share of kept state can keep only the names it lists at its root,
 //! each with everything beneath it. Its directory then holds those alone,
@@ -1344,6 +1348,14 @@ impl Cow {
         match read {
             Ok(deleted) => {
                 for path in deleted {
+                    if self.entries.get(&path) == Some(&Entry::Deleted) {
+                        // A server that stopped inside the removal left the
+                        // copy, which would keep its name taken.
+                        let _ = match self.unlink_upper(&path, 0) {
+                            Err(libc::EISDIR) => self.unlink_upper(&path, libc::AT_REMOVEDIR),
+                            removed => removed,
+                        };
+                    }
                     self.move_nodes(&path, None);
                 }
                 Ok(())
@@ -1570,13 +1582,6 @@ impl Cow {
         self.record(path, line(path, &entry))?;
         self.entries.insert(path.to_vec(), entry);
         Ok(())
-    }
-
-    /// Takes the extended attributes of `path` and of everything beneath
-    /// it away.
-    fn take_xattrs(&mut self, path: &[u8]) {
-        self.xattrs
-            .retain(|key, _| *key != path && !beneath(key, path));
     }
 
     /// Records that `path`, just made in the tree, is `entry`, or removes it
@@ -2198,11 +2203,6 @@ impl Cow {
         self.make(parent, &name, entry)
     }
 
-    /// Takes every entry beneath `path` away.
-    fn take_beneath(&mut self, path: &[u8]) {
-        self.entries.retain(|key, _| !beneath(key, path));
-    }
-
     /// What the records hold at `path` and beneath it, as a move to `to`
     /// puts it there.
     fn moved_to(&self, path: &[u8], to: &[u8]) -> Moved {
@@ -2223,9 +2223,9 @@ impl Cow {
     /// Takes away what the records hold at `path` and beneath it, as a
     /// `DELETE` record does.
     fn clear(&mut self, path: &[u8]) {
-        self.entries.remove(path);
-        self.take_beneath(path);
-        self.take_xattrs(path);
+        let stays = |key: &[u8]| key != path && !beneath(key, path);
+        self.entries.retain(|key, _| stays(key));
+        self.xattrs.retain(|key, _| stays(key));
     }
 
     /// Puts what a move moved where it moved it.

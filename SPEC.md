@@ -1843,12 +1843,12 @@ usual loop of screenshot, guess, click, and sleep.
 
 `windows` returns a JSON array, with an object for each window, whose
 fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and
-`focused`. An X11 window's title and app ID end before the first NUL in what
-its app set. The compositor numbers windows from 1 as they open, and never
-reuses a number while it runs. `capture` draws the window from its own
-pixels, so a window under another comes back whole. A window's size in both
-is no larger than the screen's. A capture holds the window's popups too, as
-far as they lie over the window.
+`focused`. An X11 window's app ID is its class, and its title and class each
+end before their first NUL. The compositor numbers windows from 1 as they
+open, and never reuses a number while it runs. `capture` draws the window
+from its own pixels, so a window under another comes back whole. A window's
+size in both is no larger than the screen's. A capture holds the window's
+popups too, as far as they lie over the window.
 
 `ui_tree` returns a JSON object for the window's element, whose fields are
 `id`, `role`, `name`, `actions`, and `children`, which holds an object of

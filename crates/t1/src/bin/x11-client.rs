@@ -96,7 +96,7 @@ fn main() {
     set(
         AtomEnum::WM_CLASS.into(),
         AtomEnum::STRING.into(),
-        b"x11-client\0x11-client\0more\0",
+        b"instance\0x11-client\0more\0",
     );
     connection.map_window(window).unwrap();
     // Each menu opens after the window and the menu before it, so X stacks

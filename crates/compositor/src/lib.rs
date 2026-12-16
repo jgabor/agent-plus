@@ -2930,7 +2930,7 @@ mod tests {
         assert_eq!(Drawn::at(&waits, wait, second + QUIET), Settle::Settled);
     }
 
-    // spec(OS): An X11 window's title and app ID end before the first NUL in what its app set.
+    // spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
     #[test]
     fn a_window_whose_x11_texts_hold_a_nul_reaches_the_init() {
         let listed = |title: &str, class: &str| {

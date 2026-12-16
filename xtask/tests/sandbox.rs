@@ -1055,6 +1055,7 @@ fn setup_warm_up_repo(name: &str) -> Repo {
 case "$1 $2" in
   "repo view") echo '{"owner":{"login":"o"},"url":"https://github.com/o/r"}' ;;
   "issue list"|"pr list") echo '[]' ;;
+  "api repos/modelcontextprotocol/"*) exit 1 ;;
   "api repos/"*) echo '{"statuses":[]}' ;;
   "issue create") echo "https://github.com/o/r/issues/12" ;;
   "issue comment") echo "https://github.com/o/r/issues/$3#issuecomment-1" ;;

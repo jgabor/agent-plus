@@ -1,5 +1,5 @@
 //! Writes a directory tree as an uncompressed EROFS image, and reads a file
-//! back from one it wrote.
+//! or a directory's names back from one it wrote.
 //!
 //! The format follows the kernel's `Documentation/filesystems/erofs.rst` and
 //! `fs/erofs/erofs_fs.h`. Every inode is a 32-byte compact inode with its
@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 /// A directory, with its entries by name.
 pub struct Dir {
@@ -435,51 +435,83 @@ fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
 /// Reads the regular file at `path` from an image written by [`write`] or
 /// [`write_owned`], or returns `None` when `path` is absent or isn't a
 /// regular file, or when the image holds what [`write`] doesn't write: a
-/// malformed image, or an inode that isn't compact with plain data.
-pub fn read_file(image: &[u8], path: &[u8]) -> Option<Vec<u8>> {
-    let sb = image.get(SUPER_OFFSET..SUPER_OFFSET + 64)?;
-    if get32(sb, 0) != MAGIC {
-        return None;
-    }
-    let blkszbits = sb[12];
-    if blkszbits >= usize::BITS as u8 {
-        return None;
-    }
-    let block = 1usize << blkszbits;
-    let meta = usize::try_from(get32(sb, 40)).ok()?.checked_mul(block)?;
-
-    // An inode's file type and data. Format 0 is a compact inode whose data
-    // is in whole blocks of its own, the only kind `write` makes.
-    let inode = |nid: u64| -> Option<(u16, &[u8])> {
-        let offset = usize::try_from(nid).ok()?.checked_mul(INODE_SIZE)?;
-        let at = meta.checked_add(offset)?;
-        let inode = image.get(at..at.checked_add(INODE_SIZE)?)?;
-        if get16(inode, 0) != 0 {
-            return None;
-        }
-        let size = usize::try_from(get32(inode, 8)).ok()?;
-        let start = usize::try_from(get32(inode, 16)).ok()?.checked_mul(block)?;
-        let data = match size {
-            0 => &[][..],
-            _ => image.get(start..start.checked_add(size)?)?,
-        };
-        Some((get16(inode, 4) & S_IFMT, data))
-    };
-
-    let mut found = inode(u64::from(get16(sb, 14)))?;
-    for want in path.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
-        let (kind, data) = found;
-        if kind != S_IFDIR {
-            return None;
-        }
-        found = inode(lookup_dir(data, block, want)?)?;
-    }
-    let (kind, data) = found;
-    (kind == S_IFREG).then(|| data.to_vec())
+/// malformed image, or an inode that isn't compact with plain data. It reads
+/// only the directories on the way and the file, whatever else `image`
+/// holds.
+pub fn read_file<R: Read + Seek>(image: &mut R, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    read(image, path, S_IFREG)
 }
 
-fn lookup_dir(data: &[u8], block: usize, want: &[u8]) -> Option<u64> {
-    for chunk in data.chunks(block) {
+/// The names in the directory at `path`, in order and without `.` and `..`,
+/// from an image as [`read_file`] reads one, or `None` when `path` isn't a
+/// directory there.
+pub fn read_dir<R: Read + Seek>(image: &mut R, path: &[u8]) -> io::Result<Option<Vec<Vec<u8>>>> {
+    let dirents = read(image, path, S_IFDIR)?.and_then(|data| dirents(&data));
+    Ok(dirents.map(|dirents| {
+        (dirents.into_iter())
+            .map(|(name, _)| name)
+            .filter(|name| !matches!(&name[..], b"." | b".."))
+            .collect()
+    }))
+}
+
+/// The data of the inode at `path` in `image`, if its type is `kind`.
+fn read<R: Read + Seek>(image: &mut R, path: &[u8], kind: u16) -> io::Result<Option<Vec<u8>>> {
+    let Some(sb) = bytes_at(image, SUPER_OFFSET as u64, 64)? else {
+        return Ok(None);
+    };
+    // Every image `write` makes has this block size.
+    if get32(&sb, 0) != MAGIC || sb[12] != BLKSZBITS {
+        return Ok(None);
+    }
+    let meta = u64::from(get32(&sb, 40)) * BLOCK as u64;
+    let mut nid = u64::from(get16(&sb, 14));
+    let mut names = path.split(|&b| b == b'/').filter(|part| !part.is_empty());
+    loop {
+        let want = names.next();
+        // Format 0 is a compact inode whose data is in whole blocks of its
+        // own, the only kind `write` makes.
+        let offset = (nid.checked_mul(INODE_SIZE as u64)).and_then(|at| at.checked_add(meta));
+        let inode = match offset {
+            Some(offset) => bytes_at(image, offset, INODE_SIZE as u32)?,
+            None => None,
+        };
+        let expected = if want.is_some() { S_IFDIR } else { kind };
+        let Some(inode) =
+            inode.filter(|inode| get16(inode, 0) == 0 && get16(inode, 4) & S_IFMT == expected)
+        else {
+            return Ok(None);
+        };
+        let data = match get32(&inode, 8) {
+            0 => Some(Vec::new()),
+            size => bytes_at(image, u64::from(get32(&inode, 16)) * BLOCK as u64, size)?,
+        };
+        let (Some(want), Some(data)) = (want, &data) else {
+            return Ok(data);
+        };
+        let found = dirents(data).and_then(|dirents| {
+            (dirents.into_iter()).find_map(|(name, nid)| (name == want).then_some(nid))
+        });
+        match found {
+            Some(found) => nid = found,
+            None => return Ok(None),
+        }
+    }
+}
+
+/// The `len` bytes at `offset` in `image`, or `None` past its end.
+fn bytes_at<R: Read + Seek>(image: &mut R, offset: u64, len: u32) -> io::Result<Option<Vec<u8>>> {
+    image.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    image.take(u64::from(len)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() == len as usize).then_some(bytes))
+}
+
+/// Each name in a directory's `data`, with its inode's number, in order, or
+/// `None` when `data` is malformed.
+fn dirents(data: &[u8]) -> Option<Vec<(Vec<u8>, u64)>> {
+    let mut found = Vec::new();
+    for chunk in data.chunks(BLOCK) {
         if chunk.len() < DIRENT_SIZE {
             return None;
         }
@@ -498,12 +530,10 @@ fn lookup_dir(data: &[u8], block: usize, want: &[u8]) -> Option<u64> {
                 start + tail.iter().position(|&b| b == 0).unwrap_or(tail.len())
             };
             let name = chunk.get(start..end)?;
-            if name == want {
-                return Some(get64(entry, 0));
-            }
+            found.push((name.to_vec(), get64(entry, 0)));
         }
     }
-    None
+    Some(found)
 }
 
 fn get16(b: &[u8], at: usize) -> u16 {

@@ -2743,18 +2743,17 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         (record.layers.iter().rev())
             .find(|layer| layer.instruction == super::build::CONFIGURATION)
             .map(|layer| {
-                let mut file = ::store::Layers::new(&root).open(&layer.digest)?;
-                let mut image = Vec::new();
-                file.read_to_end(&mut image)?;
-                Ok::<_, io::Error>(image)
+                let mut image = ::store::Layers::new(&root).open(&layer.digest)?;
+                erofs::read_file(&mut image, path.as_bytes())
             })
             .transpose()
+            .map(Option::flatten)
             .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))
-            .map(|image| image.and_then(|image| erofs::read_file(&image, path.as_bytes())))
     };
-    // Antigravity expands no `${VAR}` in `mcp_config.json` and reads no other
-    // MCP file, so expand it here against the guest's environment and place it
-    // at every run's start (over any persisted home via `from_image`).
+    // Antigravity expands almost no `${VAR}` in its MCP files, so expand each
+    // here against the guest's environment and place it at every run's start
+    // (over any persisted home via `from_image`).
+    let mut plugin_mcp_files = Vec::new();
     if harness == Harness::Antigravity {
         let mut guest_env: Vec<(Vec<u8>, Vec<u8>)> =
             env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -2763,7 +2762,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             guest::agent::name_display(&mut guest_env);
         }
         if let Some(raw) = configured(ap::adapter::antigravity::MCP_CONFIG)? {
-            let expanded = ap::adapter::antigravity::expand_mcp(&raw, &guest_env).unwrap_or(raw);
+            let expanded =
+                ap::adapter::antigravity::expand_mcp(&raw, &guest_env, &[]).unwrap_or(raw);
             written.push((ap::adapter::antigravity::MCP_CONFIG, expanded));
         } else if keeps_home {
             written.push((
@@ -2771,6 +2771,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 ap::adapter::antigravity::mcp(&[]),
             ));
         }
+        plugin_mcp_files = antigravity_plugin_mcp(&root, &record.layers, &guest_env)
+            .map_err(|error| fail(format!("can't read a plugin's MCP servers: {error}")))?;
     }
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.
@@ -2887,7 +2889,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 overlay: opened.overlay,
             })
             .collect(),
-        files: guest_files(written),
+        files: [guest_files(written), guest_files(plugin_mcp_files)].concat(),
         absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
@@ -3021,11 +3023,36 @@ fn hold_state(state: &Path, alone: bool) -> io::Result<Option<File>> {
     }
 }
 
+/// The MCP file of each plugin in the agent's `layers` in the store at `root`
+/// that has a variable for `ap` to expand for Antigravity, by guest path, with
+/// each one expanded against `env`.
+fn antigravity_plugin_mcp(
+    root: &Path,
+    layers: &[::store::Layer],
+    env: &[(Vec<u8>, Vec<u8>)],
+) -> io::Result<Vec<(String, Vec<u8>)>> {
+    use ap::adapter::antigravity::{self, PLUGINS};
+    let store = ::store::Layers::new(root);
+    let mut files = Vec::new();
+    for layer in (layers.iter()).filter(|layer| layer.instruction.starts_with("PLUGIN ")) {
+        let mut image = store.open(&layer.digest)?;
+        let names = erofs::read_dir(&mut image, PLUGINS.as_bytes())?;
+        for name in names.into_iter().flatten() {
+            let path = antigravity::plugin_mcp_config(&String::from_utf8_lossy(&name));
+            let raw = erofs::read_file(&mut image, path.as_bytes())?;
+            let left = &ap::adapter::plugin::AGENT_PLUGINS_VARIABLES;
+            let expanded = raw.and_then(|raw| antigravity::expand_mcp(&raw, env, left));
+            files.extend(expanded.map(|expanded| (path, expanded)));
+        }
+    }
+    Ok(files)
+}
+
 /// `files`, by guest path, as the guest takes them.
-fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
+fn guest_files(files: Vec<(impl AsRef<str>, Vec<u8>)>) -> Vec<GuestFile> {
     (files.into_iter())
         .map(|(path, contents)| GuestFile {
-            path: path.as_bytes().to_vec(),
+            path: path.as_ref().as_bytes().to_vec(),
             contents,
         })
         .collect()

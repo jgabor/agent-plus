@@ -3695,7 +3695,8 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
     .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
     .collect();
 
-    let expanded = antigravity::expand_mcp(&rendered[0].1, &env).expect("variables should expand");
+    let expanded =
+        antigravity::expand_mcp(&rendered[0].1, &env, &[]).expect("variables should expand");
     let parsed = extensions::json::parse(std::str::from_utf8(&expanded).unwrap()).unwrap();
     let mcp = parsed.get("mcpServers").unwrap();
 
@@ -3775,8 +3776,30 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
     );
 
     // Expanding a file with no variable references or malformed JSON returns None.
-    assert_eq!(antigravity::expand_mcp(&antigravity::mcp(&[]), &env), None);
-    assert_eq!(antigravity::expand_mcp(b"not json", &env), None);
+    assert_eq!(
+        antigravity::expand_mcp(&antigravity::mcp(&[]), &env, &[]),
+        None
+    );
+    assert_eq!(antigravity::expand_mcp(b"not json", &env, &[]), None);
+
+    // In a plugin's file, the references Antigravity expands stay, whatever
+    // the guest sets, and a server's URL may be its `url`.
+    let left = ap::adapter::plugin::AGENT_PLUGINS_VARIABLES;
+    let plugin = br#"{"mcpServers": {"a": {"command": "${BIN_DIR}/a", "args": ["${PLUGIN_ROOT}/b", "${DOCS_HOST}"],
+        "env": {"D": "${PLUGIN_DATA}/${DOCS_HOST}"}}, "b": {"url": "https://${DOCS_HOST}/mcp"}}}"#;
+    let env = [&env[..], &[(b"PLUGIN_DATA".to_vec(), b"/guest".to_vec())]].concat();
+    let expanded = antigravity::expand_mcp(plugin, &env, &left).expect("variables should expand");
+    let expanded = extensions::json::parse(std::str::from_utf8(&expanded).unwrap()).unwrap();
+    assert_eq!(
+        extensions::json::text(&expanded, extensions::json::Layout::Compact),
+        "{\"mcpServers\":{\"a\":{\"command\":\"/usr/local/lib/ap/mcp/1/a\",\
+         \"args\":[\"${PLUGIN_ROOT}/b\",\"mcp.example.com\"],\
+         \"env\":{\"D\":\"${PLUGIN_DATA}/mcp.example.com\"}},\
+         \"b\":{\"url\":\"https://mcp.example.com/mcp\"}}}"
+    );
+    // With no other reference, nothing changes.
+    let plugin = br#"{"mcpServers": {"a": {"command": "a", "args": ["${PLUGIN_ROOT}"]}}}"#;
+    assert_eq!(antigravity::expand_mcp(plugin, &env, &left), None);
 
     // `PERSIST home` keeps `mcp_config.json` from the image so rebuilds reach it.
     let (kept_home, _) =

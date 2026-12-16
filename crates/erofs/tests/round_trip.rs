@@ -465,10 +465,22 @@ fn edge_cases_round_trip() {
 }
 
 /// `erofs::read_file` gives each regular file's bytes as the reader here
-/// reads them, and nothing for a directory, a link, or a missing name.
+/// reads them, and nothing for a directory, a link, or a missing name, and
+/// `erofs::read_dir` gives each directory's names, and nothing for the rest.
 fn reads_each_file(img: &[u8], tree: &Tree) {
+    fn file(img: &[u8], path: &[u8]) -> Option<Vec<u8>> {
+        erofs::read_file(&mut Cursor::new(img), path).unwrap()
+    }
+    fn names(img: &[u8], path: &[u8]) -> Option<Vec<Vec<u8>>> {
+        erofs::read_dir(&mut Cursor::new(img), path).unwrap()
+    }
     fn walk(img: &[u8], tree: &Tree, path: &mut Vec<u8>) {
-        let read = erofs::read_file(img, path);
+        let read = file(img, path);
+        let listed = match tree {
+            Tree::Dir(_, entries) => Some(entries.keys().cloned().collect()),
+            _ => None,
+        };
+        assert_eq!(names(img, path), listed, "{path:?}");
         match tree {
             Tree::File(_, data) => assert_eq!(read.as_ref(), Some(data), "{path:?}"),
             Tree::Symlink(..) => assert_eq!(read, None, "{path:?}"),
@@ -476,7 +488,8 @@ fn reads_each_file(img: &[u8], tree: &Tree) {
                 assert_eq!(read, None, "{path:?}");
                 let len = path.len();
                 path.extend_from_slice(b"/\0");
-                assert_eq!(erofs::read_file(img, path), None, "{path:?}");
+                assert_eq!(file(img, path), None, "{path:?}");
+                assert_eq!(names(img, path), None, "{path:?}");
                 path.truncate(len);
                 for (name, entry) in entries {
                     let len = path.len();
@@ -489,7 +502,8 @@ fn reads_each_file(img: &[u8], tree: &Tree) {
         }
     }
     walk(img, tree, &mut Vec::new());
-    assert_eq!(erofs::read_file(b"not erofs", b"/a"), None);
+    assert_eq!(file(b"not erofs", b"/a"), None);
+    assert_eq!(names(b"not erofs", b"/"), None);
 }
 
 #[test]

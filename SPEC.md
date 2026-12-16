@@ -4568,7 +4568,8 @@ The only channel for `antigravity` is `latest`.
   build warning that names it, because Antigravity runs a `SessionStart` hook
   only when a conversation starts. A matcher that is empty, `*`,
   `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`,
-  which has a group inside a part, doesn't.
+  which has a group inside a part, doesn't. The other parts of a matcher that
+  matches it, such as `resume` in `startup,resume`, get no warning.
 - In a plugin rendered for Antigravity, a hook handler whose `type` isn't
   `command` is left out with a build warning that names it, because
   Antigravity runs only `command` handlers. One with text in its `if`, such

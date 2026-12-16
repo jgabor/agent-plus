@@ -736,10 +736,11 @@ fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
     ((!tools.is_empty()).then(|| tools.join("|")), unknown)
 }
 
-/// The alternatives of `matcher`, from a hook of a Claude Code plugin. Claude
-/// Code 2.1.323 compares whole names when the matcher holds only names, and
-/// otherwise looks for a regular expression anywhere in the name, which is a
-/// tool's, or for `SessionStart`, what started the session.
+/// The alternatives of `matcher`, from a hook of a plugin written for another
+/// harness, as Claude Code 2.1.323 reads it. It compares whole names when the
+/// matcher holds only names, and otherwise looks for a regular expression
+/// anywhere in the name, which is a tool's, or for `SessionStart`, what
+/// started the session.
 fn parts(matcher: &str) -> Vec<Match<'_>> {
     let mut parts = Vec::new();
     if (matcher.chars()).all(|c| c.is_ascii_alphanumeric() || "_-|, ".contains(c)) {

@@ -8748,6 +8748,7 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher, read the same way, doesn't match `startup` is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN under Antigravity): A matcher that is empty, `*`, `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`, which has a group inside a part, doesn't.
+// spec(PLUGIN under Antigravity): The other parts of a matcher that matches it, such as `resume` in `startup,resume`, get no warning.
 #[test]
 fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup() {
     let scratch = Scratch::new("plugin-session-start-to-antigravity");

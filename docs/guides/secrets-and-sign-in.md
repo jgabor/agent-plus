@@ -4,7 +4,7 @@ description: Sign the harness in, and give the agent credentials it can't read.
 weight: 4
 params:
   spec: [grants, run, ap-inspect, ap-reset, ap-secret, mcp, env, secret, seal,
-    auth, persist, network]
+    auth, persist, network, harnesses]
 ---
 
 An agent needs two kinds of credential: one that signs its harness in to
@@ -13,7 +13,8 @@ guide sets up both, and keeps each value out of the Agentfile and the
 image.
 
 You need an agent to work with, such as the `coder` agent from
-[Run Claude Code or Codex on a repository](run-on-a-repository.md).
+[Run Claude Code, Codex, or Antigravity on a
+repository](run-on-a-repository.md).
 
 ## Choose how the harness signs in
 
@@ -28,9 +29,9 @@ An Agentfile's `AUTH` line picks one of these:
 - With no `AUTH` line, the harness uses its own login flow on every run,
   and keeps nothing.
 
-`ap init` writes `AUTH login`. Each method works with either harness's
-`AGENT` line, apart from `token`, because the adapter maps it to that
-harness's own files and variables.
+`ap init` writes `AUTH login`. `login` and `key` work with Claude Code,
+Codex, and Antigravity, because the adapter maps each to that harness's own
+files and variables.
 
 ## Sign in once, with AUTH login
 
@@ -87,9 +88,10 @@ POLICY -
 ```
 
 `AUTH key` reads the harness's API key on your host: `ANTHROPIC_API_KEY`
-for Claude Code, and `CODEX_API_KEY` for Codex. The agent sees only a
-placeholder. The proxy puts in the real key on the hosts the adapter lists
-for it, so the agent can use the key, but never read it.
+for Claude Code, `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for
+Antigravity. The agent sees only a placeholder. The proxy puts in the real
+key on the hosts the adapter lists for it, so the agent can use the key, but
+never read it.
 
 Use it where no one can sign in, such as in CI, and for several Codex runs
 at once, which can sign each other out when they share an `AUTH login`
@@ -143,8 +145,9 @@ POLICY -
   characters, new on each run.
 - The proxy swaps in the real value only on TLS connections to the
   secret's bound hosts, and only in the `Authorization` and `x-api-key`
-  headers, never in a query string or a body. On every other connection,
-  the placeholder passes through as it is.
+  headers, and for Antigravity, `x-goog-api-key`, never in a query string
+  or a body. On every other connection, the placeholder passes through as
+  it is.
 - `GITHUB_TOKEN` is bound to `github.com` and `api.github.com` by default,
   and `ap` sets up git in the guest to use it, so `git push` works over
   HTTPS.

@@ -4,7 +4,7 @@ description: Images, layers, and persisted state, and how to remove them.
 weight: 7
 params:
   spec: [grants, build, ap-ls, ap-inspect, ap-rm, ap-logs, ap-reset, ap-push,
-    ap-pull, agent, repo, mcp, seal, auth, persist]
+    ap-pull, agent, repo, mcp, seal, auth, persist, harnesses]
 ---
 
 `ap` keeps what it builds, and what agents keep between runs, in a local
@@ -60,10 +60,10 @@ AUTH login
 PERSIST sessions
 ```
 
-| Name | Keeps | Claude Code | Codex |
-|---|---|---|---|
-| `sessions` | The conversation history, so that runs can resume | `~/.claude/projects` | `~/.codex/sessions` |
-| `home` | The agent's whole home directory, but not its shares | `/home/agent` | `/home/agent` |
+| Name | Keeps | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| `sessions` | The conversation history, so that runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` |
+| `home` | The agent's whole home directory, but not its shares | `/home/agent` | `/home/agent` | `/home/agent` |
 
 [`AUTH`](../reference/agentfile/_index.md) `login` keeps the harness's
 sign-in the same way, and for Claude Code, the record that you finished its
@@ -96,6 +96,10 @@ With `PERSIST sessions` and no `PERSIST home`, each Codex run gets a
 database of its own, because the database can't be shared between VMs. It is
 thrown away when the run ends, so Codex's goals, memory state, and
 conversation index don't carry over to later runs.
+
+Antigravity keeps its history in databases that can't be shared between VMs
+either. So under Antigravity, only one run of the agent can be active in a
+history at a time, and a second run in the same one fails.
 
 ### A persisted home
 

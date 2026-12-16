@@ -4,7 +4,7 @@ description: The ideas that the rest of the documentation builds on.
 weight: 4
 params:
   spec: [overview, grants, build, run, agent, system, share, persist, network,
-    policy, guest-environment]
+    policy, guest-environment, harnesses]
 ---
 
 This page explains agents and harnesses, the host and the guest, images
@@ -14,8 +14,8 @@ them.
 ## Agents and harnesses
 
 A **harness** is the coding agent program that runs in the guest, such as
-Claude Code or Codex. An Agentfile picks one with its `AGENT` line, which
-always comes first.
+Claude Code, Codex, or Antigravity. An Agentfile picks one with its `AGENT`
+line, which always comes first.
 
 An **agent** is what `ap build` makes from an Agentfile: the harness, plus
 what the agent knows, such as instructions, plugins, skills, MCP servers,
@@ -24,10 +24,11 @@ directory its Agentfile is in, unless you give it a name with `-t`.
 
 Each harness has an **adapter**, which writes the Agentfile into that
 harness's own files. For example, `SYSTEM` becomes `~/.claude/CLAUDE.md`
-for Claude Code, and `~/.codex/AGENTS.md` for Codex. A plugin written for
-one harness is translated for the other. So you can try an Agentfile in
-the other harness by changing its `AGENT` line. When the adapter can't
-translate something, `ap build` warns you.
+for Claude Code, `~/.codex/AGENTS.md` for Codex, and `~/.gemini/AGENTS.md`
+for Antigravity. A plugin written for one harness is translated for the
+others. So you can try an Agentfile in another harness by changing its
+`AGENT` line. When the adapter can't translate something, `ap build` warns
+you.
 
 ## The host and the guest
 
@@ -43,7 +44,7 @@ is `/home/agent`:
 | `/home/agent` | The agent's home, and where the harness starts when nothing else says |
 | `~/git/<repo>` | A repository that `REPO` cloned |
 | `~/<path>` | Files that `ADD` copied, and directories that `SHARE` shares |
-| `~/.claude`, `~/.codex`, `~/.agents/skills` | The harness's configuration, which the adapter wrote |
+| `~/.claude`, `~/.codex`, `~/.gemini`, `~/.agents/skills` | The harness's configuration, which the adapter wrote |
 
 A **run** is one start of an agent. Each has a name of eight characters,
 such as `k3x9q2mf`, which commands like `ap logs` and `ap stop` take.

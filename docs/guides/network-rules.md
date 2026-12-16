@@ -11,7 +11,8 @@ an agent with the network closed, finds out what it reaches for, and allows
 only what it needs.
 
 You need an agent to work with, such as the `coder` agent from
-[Run Claude Code or Codex on a repository](run-on-a-repository.md).
+[Run Claude Code, Codex, or Antigravity on a
+repository](run-on-a-repository.md).
 
 ## Start closed
 

@@ -4,14 +4,14 @@ description: How Agent+ runs coding agents in disposable microVMs.
 weight: 1
 params:
   spec: [agentfile-reference, overview, grants, run, agent, os, system, plugin,
-    share, network, policy]
+    share, network, policy, harnesses]
 ---
 
 Agent+ runs coding agents in isolated, disposable machines. You describe an
 agent in a text file, its Agentfile: which harness it runs, such as Claude
-Code or Codex, what it knows, and what it may reach. `ap build` turns the
-Agentfile into an image, and `ap run` starts that image in a Linux microVM
-of its own.
+Code, Codex, or Antigravity, what it knows, and what it may reach.
+`ap build` turns the Agentfile into an image, and `ap run` starts that image
+in a Linux microVM of its own.
 
 ## The problem
 
@@ -56,10 +56,10 @@ POLICY -
 ```
 
 - `AGENT claude` runs Claude Code, at its latest version. `AGENT codex`
-  would run Codex.
+  would run Codex, and `AGENT antigravity` would run Antigravity.
 - `SYSTEM` sets the harness's global instructions. For Claude Code, the
-  adapter writes them to `~/.claude/CLAUDE.md` in the guest, and for Codex
-  to `~/.codex/AGENTS.md`.
+  adapter writes them to `~/.claude/CLAUDE.md` in the guest, for Codex to
+  `~/.codex/AGENTS.md`, and for Antigravity to `~/.gemini/AGENTS.md`.
 - `PLUGIN` installs a plugin from GitHub, translated for the harness that
   `AGENT` names.
 - `NETWORK -` denies every destination that no rule allows, and

@@ -3,7 +3,8 @@ title: AUTH
 description: Choose how the harness signs in.
 weight: 20
 params:
-  spec: [grants, run, ap-init, secret, auth, persist, network, policy]
+  spec: [grants, run, ap-init, secret, auth, persist, network, policy,
+    harnesses]
 ---
 
 ```
@@ -50,15 +51,18 @@ Pro, or to your account, through the harness's own flow.
   `.claude.json`, which records that you finished Claude Code's first
   launch, is kept too. It can list MCP servers, so code that ran once can
   add a server that starts on later runs.
+- With Antigravity, the adapter keeps its three credential files, under
+  `~/.gemini/antigravity-cli` and `~/.config/antigravity`. Only
+  `PERSIST home` keeps its settings too.
 - `ap init` writes `AUTH login` into the Agentfiles it creates.
 
 ### AUTH key
 
 `AUTH key` signs the harness in with its API key.
 
-- On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code, and
-  `CODEX_API_KEY` for Codex, as it reads any
-  [secret's](secret.md#where-the-value-comes-from) value.
+- On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code,
+  `CODEX_API_KEY` for Codex, and `GEMINI_API_KEY` for Antigravity, as it
+  reads any [secret's](secret.md#where-the-value-comes-from) value.
 - The agent sees only a placeholder, and the adapter signs the harness in
   with it. The proxy puts the real key in its place on the hosts the
   adapter lists for that key, with the same checks as for a hidden
@@ -100,7 +104,12 @@ reach:
 
 The adapter never turns off a sign-in method that the harness offers.
 Whether `AUTH login` and `AUTH token` fit Anthropic's terms is an open
-question.
+question. Google's [terms for
+Antigravity](https://antigravity.google/terms), read on 2026-12-12, permit
+running the unmodified harness through its supported interfaces, such as ACP
+and its headless mode. They forbid using its sign-in in other software,
+changing or bypassing the harness, using it as a raw model proxy, and
+sharing a sign-in with other people.
 
 ## Defaults
 

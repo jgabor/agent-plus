@@ -3,7 +3,7 @@ title: PLUGIN
 description: Install a plugin, translated for the agent's harness.
 weight: 13
 params:
-  spec: [sources, grants, build, run, plugin]
+  spec: [sources, grants, build, run, plugin, harnesses]
 ---
 
 ```
@@ -44,6 +44,7 @@ installs two plugins, `context7` and `github`, from a marketplace.
 | Claude Code | `.claude-plugin/plugin.json` | `.claude-plugin/marketplace.json` |
 | Agent Plugins 1.0 | `plugin.json` at the plugin's root, with `$schema` set to `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` | none |
 | Codex | The Agent Plugins 1.0 `plugin.json` at the plugin's root, or else `.codex-plugin/plugin.json` | `.agents/plugins/marketplace.json` |
+| Antigravity | `.antigravity-plugin/plugin.json`, or else `.gemini-plugin/plugin.json`, or else a `plugin.json` at the plugin's root, with `$schema` set to `https://antigravity.google/schemas/v1/plugin.json` | none |
 
 - A plugin with several manifests is read from the one native to the
   harness, then from Agent Plugins 1.0, then from the others in the
@@ -51,13 +52,19 @@ installs two plugins, `context7` and `github`, from a marketplace.
 - Without names, a source with no plugin manifest and no marketplace
   manifest is read as a Claude Code plugin, from Claude Code's default
   locations, and is named after its directory.
-- A root `plugin.json` is read as Codex reads it, whatever the harness.
-  The plugin's name comes from `plugin.json`, its skills from `skills/`,
-  and its MCP servers from `mcp.json`. It has no hooks, because Codex
-  loads none from it. When the plugin names hooks anyway, `ap build` warns
-  and names where: the `hooks` key of its `extensions.com.openai` object,
-  or of `.codex-plugin/plugin.json` when that object is absent, or else
+- A root `plugin.json` in the Agent Plugins 1.0 format is read as Codex
+  reads it, whatever the harness. The plugin's name comes from
+  `plugin.json`, its skills from `skills/`, and its MCP servers from
+  `mcp.json`. It has no hooks, because Codex loads none from it. When the
+  plugin names hooks anyway, `ap build` warns and names where: the `hooks`
+  key of its `extensions.com.openai` object, or of
+  `.codex-plugin/plugin.json` when that object is absent, or else
   `hooks/hooks.json`. `ap` reads none of those hooks.
+- An Antigravity plugin's skills come from `skills/` and the folders that
+  its manifest's `skills` names, its subagents from the Markdown files
+  directly in `agents/`, its hooks from `hooks.json`, and its MCP servers
+  from `mcp_config.json`. With no name in its manifest, it is named after
+  its directory. `ap` leaves out a hook that sets `enabled` to false.
 
 ## How ap translates a plugin
 
@@ -66,25 +73,25 @@ skills, commands, subagents, hooks, and MCP servers. It then writes the
 model as a plugin in the harness's own format, for the harness version in
 the lockfile.
 
-| Component | `claude` | `codex` |
-|---|---|---|
-| Skills | `skills/` | `skills/` |
-| Commands | `commands/` | none |
-| Subagents | `agents/` | none |
-| Hooks | `hooks/hooks.json` | `hooks/hooks.json` |
-| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` |
+| Component | `claude` | `codex` | `antigravity` |
+|---|---|---|---|
+| Skills | `skills/` | `skills/` | `skills/` |
+| Commands | `commands/` | none | none |
+| Subagents | `agents/` | none | `agents/` |
+| Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` |
+| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` |
 
-- Claude Code gets `.claude-plugin/plugin.json`. Codex gets a root
-  `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a
-  hook on an event Codex fires. Then Codex gets
-  `.codex-plugin/plugin.json`, because Codex loads no hooks from a root
-  `plugin.json`.
-- A component with no equivalent in the harness, such as a command or a
-  subagent for Codex, or a hook on an event the harness never fires, gets
-  a build warning that names it.
-- For Codex, a hook handler of a type Codex doesn't have, such as Claude
-  Code's `http`, is left out with a warning that names it. A hook left
-  with no handler is left out too.
+- Claude Code gets `.claude-plugin/plugin.json`, and Antigravity gets
+  `.antigravity-plugin/plugin.json`. Codex gets a root `plugin.json` in
+  the Agent Plugins 1.0 format, unless the plugin has a hook on an event
+  Codex fires. Then Codex gets `.codex-plugin/plugin.json`, because Codex
+  loads no hooks from a root `plugin.json`.
+- A component with no equivalent in the harness, such as a command for
+  Codex or Antigravity, a subagent for Codex, or a hook on an event the
+  harness never fires, gets a build warning that names it.
+- For Codex and Antigravity, a hook handler of a type the harness doesn't
+  have, such as Claude Code's `http`, is left out with a warning that names
+  it. A hook left with no handler is left out too.
 - A plugin that `ap` translates keeps its other files, so a script that a
   server or a hook runs is still there. `ap` replaces only the files and
   folders the harness reads components from.
@@ -92,9 +99,10 @@ the lockfile.
   as a command's model and allowed tools, or an MCP server's `env`.
   `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them.
 - In an MCP server, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}`
-  become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other
-  way around for Claude Code. A `${VAR}` in a server resolves as
-  [`MCP`](mcp.md) says.
+  become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex and Antigravity,
+  and the other way around for Claude Code. A `${VAR}` in a server resolves
+  as [`MCP`](mcp.md) says, apart from what this section says about Codex
+  and Antigravity.
 - Codex starts a plugin's stdio server only by a bare command or a path
   in the plugin. A server with another command gets a warning, and isn't
   installed. A server with a `${VAR}` that Codex doesn't set gets a
@@ -104,19 +112,45 @@ In a Codex agent, a plugin's hooks run without asking you to review them,
 in a headless and an interactive run, and outside Codex's sandbox. The
 adapter passes `--dangerously-bypass-hook-trust` to Codex.
 
+With Antigravity:
+
+- A subagent keeps its name, its description, and its tools, and nothing
+  else. Each tool becomes Antigravity's own, such as `read_file` for `Read`
+  and `run_command` for `Bash`. One that Antigravity has no tool for is
+  left out with a warning that names it.
+- Antigravity gives each subagent the tools of every MCP server, whatever
+  its `tools` says. A server's tool in its `disallowedTools` gets a warning
+  that the subagent keeps it.
+- A subagent is left out, with a warning that names it, when it has a name
+  that Antigravity keeps for its own, `self`, `deepagent`, `review-agent`,
+  or `teamwork`. So is the second of two in different folders that have one
+  name, or whose files do.
+- A `SessionStart` hook runs only when a conversation starts. So one whose
+  matcher leaves that out, such as `resume`, is left out with a warning
+  that names it.
+- An MCP server's `command` that names a file in the plugin, such as
+  `${CLAUDE_PLUGIN_ROOT}/server`, becomes the file's path in the guest. Any
+  other `${VAR}` in a server gets a warning, and stays as it is, unless it
+  is `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` in a stdio server's `args`, `env`,
+  or `cwd`.
+
+Antigravity runs a hook's command in its plugin's folder. So a hook from an
+Antigravity plugin runs there under Claude Code and Codex too.
+
 ## Names
 
 Two components that the harness shows by the same name are an error,
 whether they come from `PLUGIN`, `SKILL`, or `MCP`. These don't count as
 the same name:
 
-- a skill, command, or subagent of a plugin, and one with its name from
-  another plugin or from `SKILL`, because the harness shows it as
-  `<plugin>:<name>`
-- with `AGENT claude`, a plugin's MCP server and one with its name from
-  another plugin or from `MCP`, because Claude Code shows it as
-  `plugin:<plugin>:<name>`. With `AGENT codex`, that is an error, because
-  Codex shows a server by its name alone.
+- a plugin's skill, and one with its name from another plugin or from
+  `SKILL`, because the harness shows it as `<plugin>:<name>`. With
+  `AGENT claude`, the same goes for a plugin's command or subagent.
+- with `AGENT claude` or `AGENT antigravity`, a plugin's MCP server and one
+  with its name from another plugin or from `MCP`. Claude Code shows it as
+  `plugin:<plugin>:<name>`, and Antigravity as `<plugin>_<name>`. With
+  `AGENT codex`, that is an error, because Codex shows a server by its name
+  alone.
 - a subagent, or an MCP server, and a component of another kind, because
   subagents and MCP servers each have names of their own. A skill and a
   command with one name do collide, because Claude Code runs both as
@@ -132,9 +166,9 @@ read as a Claude Code plugin.
 - a source that is only a marketplace, with no names. The error lists its
   plugins.
 - a source with nothing where Claude Code would look, and no manifest
-- a root `plugin.json` without the Agent Plugins 1.0 `$schema`, in a
-  plugin with no other manifest. The error names the `$schema` it has, if
-  any.
+- a root `plugin.json` with neither the Agent Plugins 1.0 `$schema` nor
+  Antigravity's, in a plugin with no other manifest. The error names the
+  `$schema` it has, if any.
 - a broken component, such as a skill that breaks the Agent Skills
   specification, a hooks file that isn't one, or an MCP server that breaks
   its file's format. The error names the component's file.
@@ -153,13 +187,17 @@ read as a Claude Code plugin.
 - two components with one name, as [Names](#names) says
 - with `AGENT codex`, a plugin's MCP server named `ap`, in any tier,
   because `ap`'s own server has that name. The error names the server,
-  its plugin, and its line. With `AGENT claude`, the server is installed,
-  because Claude Code shows it as `plugin:<plugin>:ap`.
+  its plugin, and its line. With `AGENT claude` or `AGENT antigravity`, the
+  server is installed, because the harness shows it with its plugin's name.
 - an MCP server in both `.mcp.json` and a Claude Code manifest's
   `mcpServers`
 - two plugins with the same name
 - a plugin for Codex whose name a root `plugin.json` can't have. The error
   names it.
+- a plugin for Antigravity, or in its format, whose name can't be the name
+  of a folder, such as `..`. The error names it.
+- a subagent of an Antigravity plugin with no `name` in its front matter.
+  The error names its file.
 - for Codex, with `.codex-plugin/plugin.json`, an invalid `SKILL.md` inside
   a skill, no more than 6 folders below `skills/` and in no hidden folder,
   because Codex lists it as a skill of its own. Its name counts toward

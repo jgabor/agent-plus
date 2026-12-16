@@ -4,7 +4,7 @@ description: What an agent finds in its microVM, including the ap MCP server.
 weight: 3
 params:
   spec: [paths, run, sessions, questions, os, env, secret, seal, auth,
-    guest-environment, agents-calling-agents]
+    guest-environment, agents-calling-agents, harnesses]
 ---
 
 The guest is the Linux microVM that an agent runs in. Every run gets a new
@@ -25,7 +25,7 @@ The harness runs as `agent`, a user without root. Its home is
 | `/home/agent` | The agent's home, and the working directory when nothing else sets one |
 | `~/git/<repo>` | A repository that `REPO` cloned |
 | `~/<path>` | Files and directories that `ADD` copied, and files and directories that `SHARE` shares |
-| `~/.claude`, `~/.codex`, `~/.agents/skills` | The harness's configuration, which the adapter wrote from the Agentfile |
+| `~/.claude`, `~/.codex`, `~/.gemini`, `~/.agents/skills` | The harness's configuration, which the adapter wrote from the Agentfile |
 | `~/.claude.json` | Claude Code's first-launch state, which the adapter wrote |
 | `/etc/ssl/certs/ca-certificates.crt` | Debian's CA certificates, in every tier |
 | `/etc/machine-id` | In the `desktop` tier, a machine id of the run's own, so a program can start a D-Bus session bus |
@@ -46,9 +46,9 @@ A destination can't be one of these paths, or be inside one, or hold one:
 
 - the system directories `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`,
   `/proc`, `/run`, `/sbin`, `/sys`, and `/usr`
-- the harness's configuration directories, such as `~/.claude` and
-  `~/.codex`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` for them
-  instead
+- the harness's configuration directories, such as `~/.claude`, `~/.codex`,
+  and `~/.gemini`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` for
+  them instead
 - `~/.claude.json`, Claude Code's first-launch state
 
 The [Agentfile reference](agentfile/_index.md) has the rules for paths in
@@ -135,8 +135,9 @@ The harness finds these in its environment:
 | each `SECRET` and `SEAL` name | A placeholder, unless the line ends in `visible`, which hands the agent the real value |
 
 A placeholder is 32 random hexadecimal characters, new on each run. When
-the agent sends it in an `Authorization` or `x-api-key` header, over TLS,
-to one of the secret's [bound hosts](glossary.md#bound-host), the
+the agent sends it in an `Authorization` or `x-api-key` header, or for
+Antigravity, an `x-goog-api-key` header, over TLS, to one of the secret's
+[bound hosts](glossary.md#bound-host), the
 [egress proxy](glossary.md#egress-proxy) swaps in the real value.
 Anywhere else, the placeholder stays as it is. With `AUTH key`, the
 harness's API key is a placeholder in the same way. With `AUTH token`, the
@@ -254,6 +255,7 @@ that limit for this server to 24 hours, the time limit of a run:
 |---|---|---|
 | `claude` | About 28 hours in all, 60 seconds to the first byte of the answer, and 5 minutes with neither an answer nor a progress notification | 24 hours for each, as the server's `timeout` |
 | `codex` | 300 seconds | 24 hours, as the server's `tool_timeout_sec` |
+| `antigravity` | 180 seconds | 24 hours, as the server's `timeoutSeconds` |
 
 Where the harness still ends a call at a time limit, `start_agent`,
 `message_agent`, and `wait_agent` return before it, with `stop` set to

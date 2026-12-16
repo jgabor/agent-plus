@@ -5,7 +5,8 @@ weight: 1
 params:
   spec: [overview, format, arguments, text-values, paths, sources, grants,
     build, ap-build, ap-update, ap-fmt, agent, os, system, prompt, model,
-    effort, mode, add, repo, plugin, skill, mcp, compression, seal]
+    effort, mode, add, repo, plugin, skill, mcp, compression, seal,
+    harnesses]
 ---
 
 [`ap build`](../reference/cli/_index.md) reads an Agentfile and writes an
@@ -86,11 +87,12 @@ which suits CI.
 
 An image is built up from a few kinds of content.
 
-**The harness.** `AGENT` names it, `claude` for Claude Code or `codex` for
-Codex, with a version or a channel such as `latest`. The build resolves a
-channel to an exact version. The harness can't update itself inside the
-guest, so its version changes only when the Agentfile or the lockfile does.
-Claude Code is downloaded from Anthropic on your machine, and `ap` never
+**The harness.** `AGENT` names it, `claude` for Claude Code, `codex` for
+Codex, or `antigravity` for Antigravity, with a version or a channel such as
+`latest`. The build resolves a channel to an exact version. The harness
+can't update itself inside the guest, so its version changes only when the
+Agentfile or the lockfile does. Claude Code and Antigravity are proprietary,
+so each is downloaded from its vendor on your machine, and `ap` never
 redistributes it. Codex is open source, and ships inside the image.
 
 **The OS.** [`OS`](../reference/agentfile/_index.md) picks one of three
@@ -203,21 +205,22 @@ remote source needs nothing but `ap` to build.
 ## The adapter
 
 Each harness has an adapter, which writes the Agentfile into the harness's
-own files. That is what lets one Agentfile run under either harness:
+own files. That is what lets one Agentfile run under different harnesses:
 
-| Agentfile | Claude Code | Codex |
-|---|---|---|
-| `SYSTEM` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` |
-| `MODE auto` | permission mode `auto` | `workspace-write` sandbox, with its reviewer |
-| `PERSIST sessions` | `~/.claude/projects` | `~/.codex/sessions` |
+| Agentfile | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| `SYSTEM` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` |
+| `MODE auto` | permission mode `auto` | `workspace-write` sandbox, with its reviewer | permission mode `auto`, or the settings of `MODE edit` where Antigravity refuses it with your `AUTH` method |
+| `PERSIST sessions` | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` |
 
 A plugin is read in whichever format it was written in, Claude Code's,
-Codex's, or Agent Plugins 1.0, into its skills, commands, subagents, hooks,
-and MCP servers. The adapter then writes it as a plugin in the harness's own
-format.
+Codex's, Antigravity's, or Agent Plugins 1.0, into its skills, commands,
+subagents, hooks, and MCP servers. The adapter then writes it as a plugin in
+the harness's own format.
 
-Some things don't translate, such as a plugin's commands and subagents under
-Codex, which has neither. Each one is a build warning that names it.
+Some things don't translate, such as a plugin's commands under Codex and
+Antigravity, which have none, or its subagents under Codex. Each one is a
+build warning that names it.
 `ap build --strict` turns the warnings into errors, so a build fails rather
 than lose part of a plugin.
 

@@ -4,7 +4,7 @@ description: Credentials an agent can use, and by default can't read.
 weight: 6
 params:
   spec: [grants, ap-build, ap-secret, ap-push, env, secret, seal, auth,
-    network]
+    network, harnesses]
 ---
 
 A secret is a credential that the agent can use, and by default can't
@@ -50,8 +50,8 @@ new on each run. `ap`'s egress proxy puts the real value in place of the
 placeholder only:
 
 - on TLS connections to the secret's bound hosts
-- in the `Authorization` and `x-api-key` request headers, never in a query
-  string or a body
+- in the `Authorization` and `x-api-key` request headers, and for
+  Antigravity, `x-goog-api-key`, never in a query string or a body
 
 A connection counts as one to a bound host only when the name behind the
 address it connects to, its TLS server name, and the `Host` of each
@@ -65,6 +65,7 @@ exact host, not its subdomains. A few names have bound hosts by default:
 |---|---|
 | `ANTHROPIC_API_KEY` | `api.anthropic.com` |
 | `OPENAI_API_KEY`, `CODEX_API_KEY` | `api.openai.com` |
+| `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
 | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 
 An `@<host>` list replaces these defaults. With `GITHUB_TOKEN` or
@@ -99,10 +100,10 @@ registry.
 ### `AUTH key` and `AUTH token`
 
 With `AUTH key`, `ap` reads the harness's API key, `ANTHROPIC_API_KEY` for
-Claude Code or `CODEX_API_KEY` for Codex, as it reads a secret. The agent
-sees only a placeholder, and the proxy puts the key in on the hosts the
-adapter lists for it. On those hosts, the proxy allows only requests that
-carry the key's placeholder.
+Claude Code, `CODEX_API_KEY` for Codex, or `GEMINI_API_KEY` for Antigravity,
+as it reads a secret. The agent sees only a placeholder, and the proxy puts
+the key in on the hosts the adapter lists for it. On those hosts, the proxy
+allows only requests that carry the key's placeholder.
 
 With `AUTH token`, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN` and passes it
 through as it is. The agent can read the token, and any code in the VM can

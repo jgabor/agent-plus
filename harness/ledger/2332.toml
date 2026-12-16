@@ -1,0 +1,38 @@
+issue = 2332
+pr = 2641
+commit = "7d105a587530f74072e2129fad1746d57fe40474"
+base = "adda5f5ff2f5a29beaf7284bbf0aa930173ebbaa"
+date = "2026-12-16"
+host = "linux-x86_64"
+spec = { proven = 1626, promises = 1989 }
+journey = { passing = 18, steps = 29, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12030928
+boot_ms = 117.01
+desktop_idle_mib = 0.15
+idle_mib = 54.98
+kernel_bytes = 15655304
+noop_build_ms = 1.48
+os_bytes = 183574528
+run_ms = 140.96
+spec_general = 1661
+spec_promises = 1989
+spec_unproven = 363
+version_ms = 0.25
+
+[seconds]
+slot = 995.8
+place = 0.0
+activity_lock = 0.0
+handoff = 16.3
+start = 19.4
+lint = 18.1
+tests = 254.6
+steps = {  }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 78.5, tests = 83, longest = { name = "refresh::a_failed_refresh_turns_that_pr_red_and_goes_on_to_the_next", seconds = 41.3 }, sum = 1134.7 }, { package = "xtask", name = "tests/gate.rs", seconds = 77.5, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 49.7 }, sum = 542.3 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 77.0, tests = 74, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 47.0 }, sum = 1057.6 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 69.6, tests = 42, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 46.0 }, sum = 733.8 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 64.8, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 59.9 }, sum = 786.9 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 58.5, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 48.0 }, sum = 673.8 }, { package = "xtask", name = "tests/nightly.rs", seconds = 36.8, tests = 112, longest = { name = "a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before", seconds = 14.6 }, sum = 529.7 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 35.3, tests = 13, longest = { name = "a_signal_that_ends_ap_run_leaves_the_frames_it_recorded", seconds = 35.3 }, sum = 432.9 }, { package = "xtask", name = "tests/base.rs", seconds = 33.2, tests = 34, longest = { name = "a_change_to_an_adapter_path_runs_t2", seconds = 21.3 }, sum = 438.4 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 30.8 }]
+
+[downloads]
+layers = 0
+files = 0

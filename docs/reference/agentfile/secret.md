@@ -3,7 +3,7 @@ title: SECRET
 description: Give the agent a credential that it can use without reading it.
 weight: 18
 params:
-  spec: [grants, ap-secret, secret, network]
+  spec: [grants, ap-secret, secret, network, harnesses]
 ---
 
 ```
@@ -57,8 +57,9 @@ A secret is hidden unless it says `visible`. In the guest, the variable
 each run. The proxy puts the real value in place of the placeholder only:
 
 - on TLS connections to the secret's bound hosts
-- in the request headers the adapter allows, `Authorization` and
-  `x-api-key`, and never in a query string or a body
+- in the request headers the adapter allows, `Authorization`, `x-api-key`,
+  and for Antigravity, `x-goog-api-key`, and never in a query string or a
+  body
 
 A connection counts as one to a bound host only when the name behind the
 address it connects to, its TLS server name, and each request's `Host` or
@@ -113,6 +114,7 @@ A secret is hidden. These well-known names have default bound hosts, so
 |---|---|
 | `ANTHROPIC_API_KEY` | `api.anthropic.com` |
 | `OPENAI_API_KEY`, `CODEX_API_KEY` | `api.openai.com` |
+| `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
 | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 
 ## Errors

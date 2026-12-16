@@ -3,7 +3,7 @@ title: Install ap
 description: What your machine needs to run ap, and when you can get it.
 weight: 2
 params:
-  spec: [sources, build, agent, host-requirements]
+  spec: [sources, build, agent, harnesses, host-requirements]
 ---
 
 Agent+ has no release yet, so there is no `ap` to install. The first
@@ -74,8 +74,9 @@ grep -o -w -E 'aes|ssse3|avx|avx2|adx|bmi2|pclmulqdq' /proc/cpuinfo | sort -u
 image, the kernel, and the harness. Each is downloaded once, however many
 agents use it.
 
-Claude Code is proprietary, so `ap` never ships it. `ap build` downloads it
-from Anthropic on your machine, and checks it against the agent's lockfile.
+Claude Code and Antigravity are proprietary, so `ap` never ships them.
+`ap build` downloads the one an agent needs from its vendor, on your
+machine, and checks it against the agent's lockfile.
 
 ## Next steps
 

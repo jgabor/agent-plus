@@ -4,7 +4,7 @@ description: Register Model Context Protocol servers with the harness.
 weight: 15
 params:
   spec: [sources, grants, build, plugin, mcp, network,
-    agents-calling-agents]
+    agents-calling-agents, harnesses]
 ---
 
 ```
@@ -32,9 +32,9 @@ registers one remote server, named `example`.
 
 - `MCP <source>` registers the servers declared in the
   [source's](sources.md) `.mcp.json` or `mcp.json`. When the source has
-  both, `ap` reads the one native to the harness: `.mcp.json` for `claude`,
-  and `mcp.json` for `codex`. A `.mcp.json` with no `mcpServers` key is
-  read as the servers themselves.
+  both, `ap` reads `.mcp.json` for `claude`, and `mcp.json` for any other
+  harness. A `.mcp.json` with no `mcpServers` key is read as the servers
+  themselves.
 - `MCP <name> <url>` registers a remote server that speaks MCP over HTTP.
   A server that needs a header goes in a `.mcp.json` instead, where the
   header's value can name a [`SECRET`](secret.md) as `${VAR}`.
@@ -52,13 +52,19 @@ registers one remote server, named `example`.
   `ap build` suggests a rule for each remote server whose host the policy
   denies.
 - The adapter writes the servers from `MCP`, and `ap`'s own, into a file
-  it manages, and points the harness at it, as with `--mcp-config` for
-  Claude Code. So a rebuild's changes reach a persisted home. When `ap`'s
-  own server would offer no tool, the adapter leaves it out.
+  it manages. It points the harness at the file, as with `--mcp-config` for
+  Claude Code, or writes it where the harness reads it, as with
+  `~/.gemini/config/mcp_config.json` for Antigravity. So a rebuild's
+  changes reach a persisted home. When `ap`'s own server would offer no
+  tool, the adapter leaves it out.
 - The harness also loads the servers it finds on its own, as it does on
-  your host: a plugin's, a project's `.mcp.json` or Codex project
-  configuration, those kept in Claude Code's `.claude.json`, and claude.ai
-  connectors under a claude.ai sign-in. `NETWORK` applies to all of them.
+  your host: a plugin's, a project's `.mcp.json`, Codex project
+  configuration, or `.agents/mcp_config.json` for Antigravity, those kept
+  in Claude Code's `.claude.json`, and claude.ai connectors under a
+  claude.ai sign-in. `NETWORK` applies to all of them.
+- In an Antigravity [session](../cli/api.md#sessions), `ap` holds the first
+  prompt until the servers from `MCP` and from plugins have started, for 15
+  seconds at most.
 
 `ap`'s own server lets the agent call other agents, as
 [`POLICY`](policy.md) allows, and gives it computer-use tools in the
@@ -74,6 +80,10 @@ registers one remote server, named `example`.
   a server's one `Authorization` header when it is `Bearer ${VAR}`. The
   name is a letter or `_`, then letters, digits, and `_`. Any other
   `${VAR}` gets a build warning, and stays as it is.
+- Antigravity expands no `${VAR}` in its `mcp_config.json`, so the adapter
+  writes the variable's value in its place as each run starts. One that
+  isn't set becomes nothing, and `${VAR:-default}` becomes the default when
+  the variable isn't set or is empty.
 - Keys outside what `ap` models, such as Claude Code's `headersHelper` and
   `oauth`, are dropped, for Claude Code too.
 
@@ -90,11 +100,11 @@ it:
   written as it is, so `.` in `args` names the harness's working
   directory.
 - A relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a
-  directory in the source's directory, and the server starts there on both
-  harnesses. Claude Code ignores a `cwd`, so the adapter starts such a
-  server through `/bin/sh`, which changes to the directory first.
+  directory in the source's directory, and the server starts there on every
+  harness. Claude Code ignores a `cwd`, so the adapter starts such a server
+  through `/bin/sh`, which changes to the directory first.
 - `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env`
-  names the source's directory on both harnesses.
+  names the source's directory on every harness.
 
 Each `MCP` line with a local source has a data directory,
 `~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of
@@ -103,7 +113,7 @@ directory, and another source gets another one.
 
 - `ap build` makes it in the image, empty, and the agent owns it.
 - `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names it on
-  both harnesses, and the adapter sets `PLUGIN_DATA` to it in the
+  every harness, and the adapter sets `PLUGIN_DATA` to it in the
   server's environment. `ap build` makes a `cwd` inside it too.
 - It is in the agent's home, so [`PERSIST home`](persist.md) keeps what
   the servers write there, through a rebuild too.
@@ -132,7 +142,7 @@ when it offers a tool, and the servers the harness finds on its own.
 These are warnings, and errors with `ap build --strict`:
 
 - a server whose transport the harness doesn't have, `sse` or `ws` on
-  Codex. It isn't registered.
+  Codex and Antigravity. It isn't registered.
 - with Codex, a `${VAR}` that the adapter can't hand to Codex
 
 ## Grant

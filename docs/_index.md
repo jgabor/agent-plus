@@ -5,9 +5,9 @@ params:
   spec: []
 ---
 
-Agent+ runs coding agents, such as Claude Code and Codex, in isolated,
-disposable microVMs. You describe an agent in one file, its Agentfile.
-`ap`, a single binary, builds the agent from it and runs it.
+Agent+ runs coding agents, such as Claude Code, Codex, and Antigravity, in
+isolated, disposable microVMs. You describe an agent in one file, its
+Agentfile. `ap`, a single binary, builds the agent from it and runs it.
 
 Agent+ is in development, and has no release yet. These pages describe the
 product as [SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md)

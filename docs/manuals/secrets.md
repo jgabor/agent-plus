@@ -4,7 +4,7 @@ description: How the harness signs in, and how an agent uses secrets.
 weight: 5
 params:
   spec: [variables, grants, run, ap-init, ap-secret, sessions, mcp, env,
-    secret, seal, auth, persist, agents-calling-agents, example]
+    secret, seal, auth, persist, agents-calling-agents, harnesses, example]
 ---
 
 An agent needs credentials for two things. Its harness signs in to its model
@@ -42,9 +42,10 @@ or sends that file. [`ap init`](../reference/cli/_index.md) writes
 `AUTH login` into the Agentfiles it creates.
 
 **`AUTH key`** signs in with an API key from your host's environment:
-`ANTHROPIC_API_KEY` for Claude Code, and `CODEX_API_KEY` for Codex. The
-agent sees only a placeholder, and the proxy puts the real key in on the
-key's own hosts, as it does for a hidden secret.
+`ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, and
+`GEMINI_API_KEY` for Antigravity. The agent sees only a placeholder, and the
+proxy puts the real key in on the key's own hosts, as it does for a hidden
+secret.
 
 **`AUTH token`** signs Claude Code in with `CLAUDE_CODE_OAUTH_TOKEN` from
 your host, such as a token from `claude setup-token`. The agent gets the
@@ -147,8 +148,8 @@ curl -H "Authorization: Bearer $STRIPE_API_KEY" https://api.stripe.com/v1/charge
 The proxy puts the real value in place of the placeholder only:
 
 - on TLS connections to the secret's bound hosts, and
-- in the `Authorization` and `x-api-key` headers, never in a URL's query or
-  a request's body.
+- in the `Authorization` and `x-api-key` headers, and for Antigravity,
+  `x-goog-api-key`, never in a URL's query or a request's body.
 
 Anywhere else, the placeholder passes through as it is, so the real value
 never reaches another host. In an `Authorization: Basic` header, which `git`
@@ -170,6 +171,7 @@ well-known names have bound hosts already, so they need no `@<host>`:
 |---|---|
 | `ANTHROPIC_API_KEY` | `api.anthropic.com` |
 | `OPENAI_API_KEY`, `CODEX_API_KEY` | `api.openai.com` |
+| `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
 | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 
 An `@<host>` list replaces those. A hidden secret with no bound host is an

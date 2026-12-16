@@ -3,7 +3,7 @@ title: AGENT
 description: Set the harness the agent runs, and its version.
 weight: 4
 params:
-  spec: [grants, build, run, agent, network]
+  spec: [grants, build, run, agent, network, harnesses]
 ---
 
 ```
@@ -31,6 +31,7 @@ in its place:
 AGENT claude:stable
 AGENT codex:latest
 AGENT codex
+AGENT antigravity
 ```
 
 ## Harnesses
@@ -39,6 +40,7 @@ AGENT codex
 |---|---|
 | `claude` | Claude Code |
 | `codex` | OpenAI Codex CLI |
+| `antigravity` | Google Antigravity CLI |
 
 After v0.1.0, `claude-desktop` is planned, to run Claude Desktop's Linux
 build in the agent's VM. It will need `OS desktop`, and it won't take
@@ -48,7 +50,7 @@ Desktop's Linux app yet, and that comes after Claude Desktop.
 ## Versions
 
 `<version>` is an exact version, or a channel that the harness publishes,
-such as `latest` or `stable`.
+such as `latest` or `stable`. Antigravity's only channel is `latest`.
 
 - `ap build` resolves a channel to an exact version, and records it in
   `Agentfile.lock`. Later builds reuse what the lockfile records, and
@@ -78,15 +80,16 @@ does it.
 
 ## How the harness is installed
 
-Claude Code is proprietary. `ap build` downloads it from Anthropic on your
-machine, checks it against the lockfile, and never redistributes it.
+Claude Code and Antigravity are proprietary. `ap build` downloads the one
+that `AGENT` names from its vendor on your machine, checks it against the
+lockfile, and never redistributes it.
 
 - `ap build --exe` leaves it out of the executable, which downloads it on
   its first run.
 - `--include-proprietary` puts it in the executable instead, for your own
   use offline, with a notice that the file must not be shared.
 - `ap push` is planned to replace it with a reference, which the machine
-  that receives the agent downloads from Anthropic, pinned by its digest.
+  that receives the agent downloads from the vendor, pinned by its digest.
 
 Open-source harnesses, such as Codex, ship in the image as they are.
 

@@ -1,20 +1,22 @@
 ---
-title: Run Claude Code or Codex on a repository
+title: Run Claude Code, Codex, or Antigravity on a repository
 description: Make one agent for your projects, and run it on any repository.
 weight: 1
 params:
   spec: [grants, build, run, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop,
-    agent, os, prompt, mode, repo, auth, share, persist, network, policy]
+    agent, os, prompt, mode, repo, auth, share, persist, network, policy,
+    harnesses]
 ---
 
 This guide makes one agent that you can run on any of your repositories,
-with Claude Code or Codex. Each run shares the repository with the agent,
-so it works on your code, and its changes wait for you to review them.
+with Claude Code, Codex, or Antigravity. Each run shares the repository with
+the agent, so it works on your code, and its changes wait for you to review
+them.
 
 You need:
 
 - `ap`, on a host that [Install ap](../get-started/install.md) lists
-- an account that Claude Code or Codex can sign in with
+- an account that Claude Code, Codex, or Antigravity can sign in with
 - a repository to work on
 
 [Your first agent](../get-started/first-agent.md) covers the basics that
@@ -41,7 +43,8 @@ POLICY -
 ```
 
 - `AGENT claude` runs Claude Code, at its latest version.
-  [Use Codex instead](#use-codex-instead) shows the one line to change.
+  [Use Codex or Antigravity instead](#use-codex-or-antigravity-instead)
+  shows the one line to change.
 - `OS standard` gives the agent the toolchains most projects build with:
   git, a C toolchain, Rust, Go, Python, and Node.js. The default tier,
   `desktop`, adds a desktop that this agent doesn't need.
@@ -151,10 +154,10 @@ line such as `MODE edit` to the Agentfile, and build again.
 
 | `MODE` | The harness |
 |---|---|
-| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing |
-| `ask` | Reads, and asks before anything else |
-| `edit` | Also edits files in its workspace. Claude Code asks before most commands, and Codex before it leaves its sandbox |
-| `auto` | The default. Runs without routine prompts, and the harness's own reviewer checks the rest |
+| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an interactive Antigravity run, approving a command outside its sandbox lets that command edit |
+| `ask` | Reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp` |
+| `edit` | Also edits files in its workspace. Claude Code asks before most commands, and Codex and Antigravity before they leave their sandbox |
+| `auto` | The default. Runs without routine prompts, and the harness's own reviewer checks the rest. Where Antigravity refuses it with your `AUTH` method, the build warns, and the agent runs as with `edit` |
 | `full` | Skips permission prompts and the harness's own checks, except the few actions it never approves on its own. The VM is the boundary |
 
 When the harness asks, it asks you, in the terminal of `ap run`. `MODE`
@@ -162,9 +165,9 @@ governs the harness's own tools, not hooks or MCP servers. Whatever the
 mode, a copy-on-write share keeps the agent's changes apart until you
 apply them.
 
-## Use Codex instead
+## Use Codex or Antigravity instead
 
-Change the `AGENT` line, and build again:
+Change the `AGENT` line, and build again. For Codex:
 
 ```
 AGENT codex
@@ -175,11 +178,13 @@ NETWORK -
 POLICY -
 ```
 
+For Antigravity, the line is `AGENT antigravity`.
+
 The rest of the Agentfile stays as it is. The adapter maps `AUTH login`,
-`PERSIST`, and `MODE` to Codex's own files and settings. Codex needs other
-hosts for its model and sign-in, so under `NETWORK -`, the build asks you
-again, and names the hosts that Codex adds. To keep both agents, give the
-Codex one a directory of its own.
+`PERSIST`, and `MODE` to the harness's own files and settings. Each harness
+needs other hosts for its model and sign-in, so under `NETWORK -`, the build
+asks you again, and names the hosts that the new harness adds. To keep both
+agents, give the new one a directory of its own.
 
 Three things differ with Codex:
 
@@ -195,6 +200,18 @@ Three things differ with Codex:
 - With `PERSIST sessions` and no `PERSIST home`, Codex's goals, memory
   state, and conversation index don't carry over to later runs. Only
   `PERSIST home` keeps them.
+
+Three things differ with Antigravity:
+
+- The repository's own hooks, in `.agents/hooks.json`, and MCP servers, in
+  `.agents/mcp_config.json`, run without asking you to trust them, inside
+  the VM.
+- With `PERSIST sessions`, only one run of the agent can be active on a
+  repository at a time, because its runs there share one history. A second
+  run fails.
+- In a headless run, a tool call that needs your approval is denied, and the
+  run exits 0 with no answer. So pick a `MODE` that lets the agent do the
+  task without asking.
 
 ## Work on a clone instead
 

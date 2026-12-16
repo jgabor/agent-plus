@@ -122,8 +122,8 @@ A path inside the guest, such as where `ADD` or `SHARE` puts a file.
 
 ## Harness
 
-The coding agent program that runs in the guest, such as Claude Code or
-Codex. An Agentfile's `AGENT` line picks it. See
+The coding agent program that runs in the guest, such as Claude Code, Codex,
+or Antigravity. An Agentfile's `AGENT` line picks it. See
 [Agents and harnesses](../get-started/concepts.md#agents-and-harnesses).
 
 ## Harness hosts

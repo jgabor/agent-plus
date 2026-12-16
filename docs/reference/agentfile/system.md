@@ -3,7 +3,7 @@ title: SYSTEM
 description: Set the harness's global instructions.
 weight: 6
 params:
-  spec: [format, text-values, grants, system]
+  spec: [format, text-values, grants, system, harnesses]
 ---
 
 ```
@@ -21,6 +21,7 @@ The bare form is followed by a fenced block.
 |---|---|
 | `claude` | `~/.claude/CLAUDE.md` |
 | `codex` | `~/.codex/AGENTS.md` |
+| `antigravity` | `~/.gemini/AGENTS.md` |
 
 | Phase | Repeatable |
 |---|---|

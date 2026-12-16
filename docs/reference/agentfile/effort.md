@@ -3,7 +3,7 @@ title: EFFORT
 description: Set how much the model reasons before it answers.
 weight: 9
 params:
-  spec: [build, effort]
+  spec: [build, effort, harnesses]
 ---
 
 ```
@@ -49,6 +49,14 @@ With Codex:
 - A subagent can still run at another effort when the model asks for one
   as it starts the subagent. When the working directory is a share, an
   agent role that the share's `.codex` defines can set one too.
+
+With Antigravity, some model names end in a level, such as
+`gemini-3.8-flash-medium`. When `MODEL` gives such a name, and `EFFORT`
+gives another level:
+
+- a headless run fails with Antigravity's error
+- an interactive run shows a warning, and uses Antigravity's default model
+- a session uses the level from `EFFORT`
 
 ## Defaults
 

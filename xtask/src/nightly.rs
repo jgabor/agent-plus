@@ -33,19 +33,21 @@ const REPORT_SECONDS: u64 = 600;
 /// Journey steps that build each harness at its pin. Given `channel`, each
 /// builds its harnesses from their channels instead, which is this job's check
 /// of the newest releases.
-const HARNESSES_SCRIPTS: [&str; 2] = [
+const HARNESSES_SCRIPTS: [&str; 3] = [
     "harness/journey/08-harnesses.sh",
     "harness/journey/19-antigravity.sh",
+    "harness/journey/22-opencode.sh",
 ];
 /// Where that check runs, apart from the journey.
 const HARNESSES_DIRECTORY: &str = "target/harnesses";
 /// The lockfile line of each harness that a proof tests.
 pub const PINS: &str = "crates/t2/harnesses.lock";
 /// Each harness, and the channel the check builds it from.
-const CHANNELS: [(&str, &str); 3] = [
+const CHANNELS: [(&str, &str); 4] = [
     ("claude", "claude:stable"),
     ("codex", "codex:latest"),
     ("antigravity", "antigravity:latest"),
+    ("opencode", "opencode:latest"),
 ];
 /// The `action-needed` issue filed when the nightly `sandbox` check fails on
 /// two nights in a row.

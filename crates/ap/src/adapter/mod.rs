@@ -7,6 +7,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 pub mod plugin;
 
 use std::cmp::Reverse;
@@ -22,7 +23,7 @@ use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
 use extensions::plugin::Kind;
 use guest::agent::BUNDLE_VARIABLES;
-use guest::protocol::Driver;
+use guest::protocol::{Driver, PassThroughConfig};
 
 /// The variables `ap` sets for every run, after `ENV`, from SPEC.md's ENV
 /// section.
@@ -33,7 +34,7 @@ pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 /// authority, the ones the harness reads for sign-in, the one `AUTH key`
 /// reads, and the harness's own hosts.
 pub fn reserved(harness: Harness) -> Reserved<'static> {
-    let (name, set, sign_in, key, hosts) = match harness {
+    let (name, set, sign_in, key, hosts): (_, _, &[&str], _, &[&str]) = match harness {
         Harness::Claude => (
             "Claude Code",
             claude::SET,
@@ -55,6 +56,9 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
             antigravity::KEY,
             antigravity::HOSTS,
         ),
+        // OpenCode's sign-in and hosts follow from its `MODEL`, so without
+        // one, it has neither.
+        Harness::OpenCode => ("OpenCode", opencode::SET, &[], "", &[]),
     };
     Reserved {
         harness: name,
@@ -84,8 +88,9 @@ pub enum Taking {
 
 /// The driver that runs a session of `settings`'s harness at `version` with
 /// `auth` in the guest: Claude Code's translates its `stream-json`, Codex's
-/// its app server's messages, and Antigravity's passes ACP through with the
-/// adapter's sign-in method, mode, options, and read-mode refusal.
+/// its app server's messages, Antigravity's passes ACP through with the
+/// adapter's sign-in method, mode, options, and read-mode refusal, and
+/// OpenCode's passes ACP through as it is.
 pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>) -> Driver {
     match settings.agent.harness {
         Harness::Claude => Driver::Claude,
@@ -97,6 +102,7 @@ pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>)
             settings.mode,
             auth,
         )),
+        Harness::OpenCode => Driver::PassThrough(PassThroughConfig::default()),
     }
 }
 
@@ -108,6 +114,7 @@ pub fn skills(harness: Harness) -> &'static str {
         Harness::Claude => claude::SKILLS,
         Harness::Codex => codex::SKILLS,
         Harness::Antigravity => antigravity::SKILLS,
+        Harness::OpenCode => opencode::SKILLS,
     }
 }
 
@@ -116,7 +123,7 @@ pub fn skills(harness: Harness) -> &'static str {
 /// section. Otherwise such a skill belongs to the one that holds it.
 pub fn nested_skills(harness: Harness) -> bool {
     match harness {
-        Harness::Claude | Harness::Antigravity => false,
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => false,
         Harness::Codex => true,
     }
 }
@@ -131,7 +138,7 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
                  claude.ai, so it skips this one"
             )
         }),
-        Harness::Codex | Harness::Antigravity => None,
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
     }
 }
 
@@ -142,8 +149,10 @@ pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     match (kind, harness) {
         (Kind::Server, Harness::Claude) => format!("plugin:{plugin}:{name}"),
         (Kind::Server, Harness::Antigravity) => format!("{plugin}_{name}"),
-        (Kind::Server, Harness::Codex) | (Kind::Agent, Harness::Antigravity) => name.to_string(),
-        (Kind::Skill | Kind::Command, _) | (Kind::Agent, Harness::Claude | Harness::Codex) => {
+        (Kind::Server, Harness::Codex | Harness::OpenCode)
+        | (Kind::Agent, Harness::Antigravity) => name.to_string(),
+        (Kind::Skill | Kind::Command, _)
+        | (Kind::Agent, Harness::Claude | Harness::Codex | Harness::OpenCode) => {
             format!("{plugin}:{name}")
         }
     }
@@ -242,6 +251,8 @@ pub fn persisted(
             ],
             antigravity::SESSIONS,
         ),
+        // `ap build` refuses `AUTH` and `PERSIST` for OpenCode.
+        Harness::OpenCode => return (Vec::new(), Vec::new()),
     };
     let beneath = |root: &str| -> Vec<&'static str> {
         (managed.iter())
@@ -377,6 +388,7 @@ fn latest_within(
         Harness::Antigravity => {
             listing.list(history, 0, &|_| false, true)?;
         }
+        Harness::OpenCode => {}
     }
     // The latest first, and of two that changed at once, the one named last.
     let mut head = Vec::new();
@@ -489,12 +501,14 @@ pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> O
         Harness::Claude => claude::session(name, head, directory),
         Harness::Codex => codex::session(name, head, directory),
         Harness::Antigravity => antigravity::session(name, head),
+        Harness::OpenCode => None,
     }
 }
 
 /// The arguments that resume the session `id`, from [`latest_session`],
 /// after the harness's other options and before its prompt: Claude Code's
-/// `--resume`, Codex's `resume` subcommand, and Antigravity's `--resume`.
+/// `--resume`, Codex's `resume` subcommand, Antigravity's `--resume`, and
+/// OpenCode's `--session`.
 /// `codex exec resume` takes fewer options than `codex exec`, and refuses
 /// `--add-dir`, so they all come before it. Codex 0.172.0 resumes a session
 /// by its ID, whatever started it, where `--last` passes over a headless
@@ -503,6 +517,7 @@ pub fn resume(harness: Harness, id: &str) -> Vec<String> {
     match harness {
         Harness::Claude | Harness::Antigravity => vec!["--resume".to_owned(), id.to_owned()],
         Harness::Codex => vec!["resume".to_owned(), id.to_owned()],
+        Harness::OpenCode => vec!["--session".to_owned(), id.to_owned()],
     }
 }
 
@@ -550,7 +565,7 @@ pub fn parts(path: &str) -> Vec<&str> {
 pub fn mcp_format(harness: Harness) -> Format {
     match harness {
         Harness::Claude => Format::ClaudeCode,
-        Harness::Codex | Harness::Antigravity => Format::AgentPlugins,
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => Format::AgentPlugins,
     }
 }
 
@@ -561,8 +576,12 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
         Harness::Antigravity => (antigravity::MCP_CONFIG, antigravity::mcp(servers)),
+        Harness::OpenCode => unreachable!("no MCP file is written for OpenCode yet"),
     }
 }
+
+/// Why nothing asks where OpenCode's plugins go.
+const NO_PLUGINS: &str = "`ap build` refuses `PLUGIN` for OpenCode";
 
 /// Where the adapter for `harness` puts the plugins from `PLUGIN`, each in
 /// the directory below it that [`plugin_dir`] names.
@@ -571,6 +590,7 @@ pub fn plugins(harness: Harness) -> &'static str {
         Harness::Claude => claude::PLUGINS,
         Harness::Codex => codex::PLUGINS,
         Harness::Antigravity => antigravity::PLUGINS,
+        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
     }
 }
 
@@ -581,6 +601,7 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
         Harness::Claude => claude::plugin_dir(index),
         Harness::Codex => codex::plugin_dir(name),
         Harness::Antigravity => antigravity::plugin_dir(name),
+        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
     }
 }
 
@@ -595,7 +616,7 @@ pub fn plugin_manifest(
 ) -> Option<(&'static str, Vec<u8>)> {
     match harness {
         Harness::Claude => (!has_one).then(|| claude::manifest(name)),
-        Harness::Codex | Harness::Antigravity => None,
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
     }
 }
 
@@ -640,13 +661,17 @@ fn tool_limit(server: &Server) -> Option<Duration> {
 /// an agent of the tier `os`, whose `POLICY` allows it to call an agent if
 /// `calls`, that [`has_own_server`], the file also holds [`own_server`]
 /// after `servers`, and holds it alone when the Agentfile has no `MCP`
-/// line. Claude Code gets its plugins on its command line.
+/// line. Claude Code gets its plugins on its command line. OpenCode gets no
+/// file yet, so it doesn't have [`own_server`] either.
 pub fn extension_files(
     harness: Harness,
     (os, calls): (Os, bool),
     servers: Option<&[Server]>,
     plugins: &[String],
 ) -> Vec<(&'static str, Vec<u8>)> {
+    if harness == Harness::OpenCode {
+        return Vec::new();
+    }
     let with_own;
     let servers = if has_own_server(os, calls) {
         with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
@@ -673,7 +698,7 @@ pub fn extension_files(
 /// have no `sse` or `ws` transport.
 pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
     let missing = match harness {
-        Harness::Claude => None,
+        Harness::Claude | Harness::OpenCode => None,
         Harness::Codex => codex::missing_transport(&server.transport),
         Harness::Antigravity => antigravity::missing_transport(&server.transport),
     }?;
@@ -688,7 +713,7 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
 /// starts a server only by a name of the characters it takes.
 pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity => None,
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => None,
         Harness::Codex => (!codex::starts(version, &server.name)).then(|| {
             format!(
                 "Codex {version} won't start the MCP server `{}`, because a name it starts has \
@@ -705,7 +730,7 @@ pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<Str
 /// it is.
 pub fn unexpanded(harness: Harness, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity => None,
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => None,
         Harness::Codex => codex::unexpanded(&server.transport).then(|| {
             format!(
                 "Codex expands no `${{VAR}}` in its configuration, so the MCP server `{}` gets \
@@ -723,6 +748,7 @@ pub fn headers(harness: Harness) -> &'static [&'static str] {
         Harness::Claude => claude::HEADERS,
         Harness::Codex => codex::HEADERS,
         Harness::Antigravity => antigravity::HEADERS,
+        Harness::OpenCode => opencode::HEADERS,
     }
 }
 
@@ -742,7 +768,9 @@ pub struct SignIn {
 /// have.
 pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
     match (harness, auth) {
-        (_, Auth::Login) | (Harness::Codex | Harness::Antigravity, Auth::Token) => None,
+        (_, Auth::Login)
+        | (Harness::Codex | Harness::Antigravity, Auth::Token)
+        | (Harness::OpenCode, _) => None,
         (Harness::Claude, Auth::Key) => Some(SignIn {
             variable: claude::KEY,
             hosts: claude::KEY_HOSTS,
@@ -794,7 +822,7 @@ pub fn run_files(
             written: Vec::new(),
             absent: vec![(claude::LOGIN_STATE, claude::state(directory, placeholder))],
         },
-        (Harness::Codex, _) => RunFiles::default(),
+        (Harness::Codex | Harness::OpenCode, _) => RunFiles::default(),
         (Harness::Antigravity, false) => RunFiles {
             written: vec![(
                 antigravity::SETTINGS,

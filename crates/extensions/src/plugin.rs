@@ -420,6 +420,8 @@ pub fn read<'a, R: io::Read>(
         Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],
         Harness::Codex => [AgentPlugins, Codex, ClaudeCode, Antigravity],
         Harness::Antigravity => [Antigravity, AgentPlugins, ClaudeCode, Codex],
+        // It has no format of its own.
+        Harness::OpenCode => [AgentPlugins, ClaudeCode, Codex, Antigravity],
     };
     let found = order.into_iter().find(|format| match format {
         ClaudeCode => source.files.contains(CLAUDE_CODE),

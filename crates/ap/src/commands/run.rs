@@ -2610,6 +2610,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
         Harness::Codex => ap::adapter::codex::environment(),
         Harness::Antigravity => ap::adapter::antigravity::environment(),
+        Harness::OpenCode => ap::adapter::opencode::environment(),
     };
     for (key, value) in adapter {
         env.insert(key.into_bytes(), value.into_bytes());
@@ -2728,6 +2729,20 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     for (key, value) in variables {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
+    // What the build put at `path` in the harness configuration layer.
+    let configured = |path: &str| -> Result<Option<Vec<u8>>, Error> {
+        (record.layers.iter().rev())
+            .find(|layer| layer.instruction == super::build::CONFIGURATION)
+            .map(|layer| {
+                let mut file = ::store::Layers::new(&root).open(&layer.digest)?;
+                let mut image = Vec::new();
+                file.read_to_end(&mut image)?;
+                Ok::<_, io::Error>(image)
+            })
+            .transpose()
+            .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))
+            .map(|image| image.and_then(|image| erofs::read_file(&image, path.as_bytes())))
+    };
     // Antigravity expands no `${VAR}` in `mcp_config.json` and reads no other
     // MCP file, so expand it here against the guest's environment and place it
     // at every run's start (over any persisted home via `from_image`).
@@ -2738,23 +2753,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         if settings.os == Os::Desktop {
             guest::agent::name_display(&mut guest_env);
         }
-        let configured = record
-            .layers
-            .iter()
-            .rev()
-            .find(|layer| layer.instruction == super::build::CONFIGURATION)
-            .map(|layer| {
-                let mut file = ::store::Layers::new(&root).open(&layer.digest)?;
-                let mut image = Vec::new();
-                file.read_to_end(&mut image)?;
-                Ok::<_, io::Error>(image)
-            })
-            .transpose()
-            .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))?
-            .and_then(|image| {
-                erofs::read_file(&image, ap::adapter::antigravity::MCP_CONFIG.as_bytes())
-            });
-        if let Some(raw) = configured {
+        if let Some(raw) = configured(ap::adapter::antigravity::MCP_CONFIG)? {
             let expanded = ap::adapter::antigravity::expand_mcp(&raw, &guest_env).unwrap_or(raw);
             written.push((ap::adapter::antigravity::MCP_CONFIG, expanded));
         } else if keeps_home {
@@ -2847,9 +2846,28 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(|(path, directory)| (path.as_str(), *directory)),
         resumed.as_deref(),
     );
+    let mut argv: Vec<Vec<u8>> = argv.into_iter().map(String::into_bytes).collect();
+    // A resumed session gets no `PROMPT`, as `interactive` says. A session's
+    // prompts are ACP's.
+    let mut prompt = match args.resume {
+        true => Some(args.prompt.clone().unwrap_or_default()),
+        false => args.prompt.clone(),
+    };
+    // OpenCode takes an interactive run's prompt as an option, and the guest
+    // would add it as the last argument.
+    if harness == Harness::OpenCode && taking == Taking::Interactive {
+        let given = match prompt {
+            Some(prompt) => prompt,
+            None => configured(super::build::PROMPT)?.unwrap_or_default(),
+        };
+        if !given.is_empty() {
+            argv.push(ap::adapter::opencode::prompt(&given));
+        }
+        prompt = Some(Vec::new());
+    }
 
     let start = Start {
-        argv: argv.into_iter().map(String::into_bytes).collect(),
+        argv,
         env: env.into_iter().collect(),
         directory: directory.into_bytes(),
         shares: (shares.into_iter().zip(&roots))
@@ -2864,12 +2882,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
-        // A resumed session gets no `PROMPT`, as `interactive` says. A
-        // session's prompts are ACP's.
-        prompt: match args.resume {
-            true => Some(args.prompt.clone().unwrap_or_default()),
-            false => args.prompt.clone(),
-        },
+        prompt,
         terminal,
     };
     let driver = args
@@ -3105,12 +3118,16 @@ fn harness_argv<'a>(
             }
             return argv;
         }
+        Harness::OpenCode => argv.extend(ap::adapter::opencode::arguments(taking)),
     }
     if let Some(id) = resumed {
         argv.extend(ap::adapter::resume(settings.agent.harness, id));
     }
-    // `--` keeps a prompt that starts with `-` from reading as a flag.
-    argv.push("--".to_owned());
+    // `--` keeps a prompt that starts with `-` from reading as a flag. No
+    // prompt follows an OpenCode that isn't headless.
+    if settings.agent.harness != Harness::OpenCode || taking == Taking::Headless {
+        argv.push("--".to_owned());
+    }
     argv
 }
 
@@ -4917,6 +4934,35 @@ mod tests {
             call(Taking::Session, None, None),
             ["/usr/local/bin/agy", "acp"]
         );
+    }
+
+    // spec(Run under OpenCode): **Starting OpenCode.** An interactive run starts `opencode --standalone`, and a headless run starts `opencode run --standalone`, with its standard input closed, so each run has a private OpenCode server, which ends with the run.
+    #[test]
+    fn opencode_starts_standalone_and_only_a_headless_prompt_follows_its_arguments() {
+        let instructions = agentfile::parse("AGENT opencode:2.5.1\n").unwrap();
+        let settings = Settings::read(&instructions).unwrap();
+        let shares = [("/home/agent/project", true)];
+        for (taking, expected) in [
+            (
+                Taking::Interactive,
+                &["/usr/local/bin/opencode", "--standalone"][..],
+            ),
+            (
+                Taking::Headless,
+                &["/usr/local/bin/opencode", "run", "--standalone", "--"],
+            ),
+            (Taking::Session, &["/usr/local/bin/opencode", "acp"]),
+        ] {
+            let argv = harness_argv(
+                (&settings, None, false),
+                "2.5.1",
+                taking,
+                (false, 0),
+                shares,
+                None,
+            );
+            assert_eq!(argv, expected, "{taking:?}");
+        }
     }
 
     // spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.

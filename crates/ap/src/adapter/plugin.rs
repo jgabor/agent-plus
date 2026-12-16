@@ -202,6 +202,7 @@ pub fn own_places(harness: Harness) -> impl Iterator<Item = (&'static str, usize
         Harness::Claude => &CLAUDE_LOCATIONS,
         Harness::Codex => &CODEX_LOCATIONS,
         Harness::Antigravity => &ANTIGRAVITY_LOCATIONS,
+        Harness::OpenCode => &[],
     };
     (places.iter()).map(|&place| (place, if place == "skills" { 1 } else { usize::MAX }))
 }
@@ -256,6 +257,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         Harness::Claude => (&CLAUDE_EVENTS, &[]),
         Harness::Codex => (&CODEX_EVENTS, &CODEX_HANDLERS),
         Harness::Antigravity => (&ANTIGRAVITY_EVENTS, &ANTIGRAVITY_HANDLERS),
+        Harness::OpenCode => (&[], &[]),
     };
     let mut hook_warnings = Vec::new();
     let mut warn = |warning: String| {
@@ -373,6 +375,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
                 Err(why) => rendering.warnings.push(left_out(why)),
             },
+            Harness::OpenCode => {}
         }
     }
     if harness != Harness::Claude {
@@ -497,6 +500,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 (rendering.written).push(("hooks.json", antigravity_hooks(name, &events)));
             }
         }
+        // `ap build` refuses `PLUGIN` for OpenCode.
+        Harness::OpenCode => {}
     }
     if !events.is_empty() && harness != Harness::Antigravity {
         rendering.written.push(("hooks/hooks.json", hooks(&events)));

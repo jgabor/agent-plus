@@ -1,6 +1,6 @@
-//! The Claude Code and Codex adapters, against the golden files in
-//! `golden/claude/` and `golden/codex/`: the files each renders, the
-//! arguments it starts the harness with, and the variables it keeps.
+//! The harness adapters, against the golden files in `golden/<harness>/`:
+//! the files each renders, the arguments it starts the harness with, and the
+//! variables it keeps.
 //!
 //! `AP_BLESS=1 cargo test --test adapter` writes the golden files from the
 //! adapter, for a change that means to change them. Read the diff before you
@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
-use ap::adapter::{antigravity, claude, codex};
+use ap::adapter::{Taking, antigravity, claude, codex, opencode};
 
 const EFFORTS: [Effort; 5] = [
     Effort::Low,
@@ -735,6 +735,7 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
         agentfile::Harness::Claude,
         agentfile::Harness::Codex,
         agentfile::Harness::Antigravity,
+        agentfile::Harness::OpenCode,
     ] {
         let reserved = ap::adapter::reserved(harness);
         for (name, _) in &env {
@@ -1012,7 +1013,11 @@ fn every_codex_run_bypasses_hook_trust() {
 // spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter but Antigravity's, which adds `x-goog-api-key`.
 #[test]
 fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
-    for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
+    for harness in [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::OpenCode,
+    ] {
         let headers: Vec<String> = (ap::adapter::headers(harness).iter())
             .map(|header| header.to_ascii_lowercase())
             .collect();
@@ -1108,6 +1113,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
             agentfile::Harness::Claude => claude::SESSIONS,
             agentfile::Harness::Codex => codex::SESSIONS,
             agentfile::Harness::Antigravity => antigravity::SESSIONS,
+            agentfile::Harness::OpenCode => unreachable!("it keeps nothing yet"),
         };
         assert_eq!(paths, [history]);
         let files = ap::adapter::run_files(harness, "/home/agent", None, false);
@@ -1636,6 +1642,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
         agentfile::Harness::Claude => "claude",
         agentfile::Harness::Codex => "codex",
         agentfile::Harness::Antigravity => "antigravity",
+        agentfile::Harness::OpenCode => "opencode",
     };
     let instructions = agentfile::parse(&format!(
         "AGENT {agent}\nNETWORK -\nNETWORK +github.com\nNETWORK -gist.github.com\n\
@@ -1894,6 +1901,7 @@ fn plugin_layer(
                 ("agents/review.md", 0o644),
             ]);
         }
+        agentfile::Harness::OpenCode => unreachable!("it has no plugin format"),
     }
     // The modes come from the host, so they don't depend on the umask.
     use std::os::unix::fs::PermissionsExt;
@@ -1918,7 +1926,7 @@ fn plugin_layer(
                 listing.push_str(&format!("=== {path}\n{content}"));
             }
         }
-        agentfile::Harness::Antigravity => {}
+        agentfile::Harness::Antigravity | agentfile::Harness::OpenCode => {}
     }
     for warning in &warnings {
         listing.push_str(&format!("=== warning\n{warning}\n"));
@@ -2464,6 +2472,7 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
                 (format!("nested/{d}.db"), sqlite),
             ]
         }
+        agentfile::Harness::OpenCode => unreachable!("it keeps nothing yet"),
     }
 }
 
@@ -2869,6 +2878,52 @@ fn antigravity_interactive_start_matches_golden() {
         antigravity::environment(),
     );
     golden_in("antigravity", "interactive.txt", interactive.as_bytes());
+}
+
+// spec(Run under OpenCode): OpenCode asks to trust no directory, so the OpenCode adapter marks none.
+// spec(Run under OpenCode): The adapter prepares no first-launch state for OpenCode (see [PERSIST across harnesses](#persist-across-harnesses)).
+#[test]
+fn opencode_start_matches_golden() {
+    let start = format!(
+        "binary: {}\ninteractive: {:?}\nprompt: {:?}\nheadless: {:?}\nsession: {:?}\nenv: {:?}\n",
+        opencode::BINARY,
+        opencode::arguments(Taking::Interactive),
+        String::from_utf8(opencode::prompt(b"-x say \"hi\"\nhere")).unwrap(),
+        opencode::arguments(Taking::Headless),
+        opencode::arguments(Taking::Session),
+        opencode::environment(),
+    );
+    golden_in("opencode", "start.txt", start.as_bytes());
+    let files = ap::adapter::run_files(
+        agentfile::Harness::OpenCode,
+        "/home/agent/work/app",
+        None,
+        false,
+    );
+    assert_eq!(files, ap::adapter::RunFiles::default());
+}
+
+// spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Guest environment under OpenCode): | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
+#[test]
+fn opencode_disables_its_updater_and_reserves_its_variable() {
+    let set = opencode::environment();
+    assert_eq!(
+        set,
+        [("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "1".to_owned())]
+    );
+    for line in [
+        "ENV OPENCODE_DISABLE_AUTOUPDATE 0",
+        "SECRET OPENCODE_DISABLE_AUTOUPDATE @example.com",
+    ] {
+        let source = format!("AGENT opencode\nOS minimal\nNETWORK +\n{line}\n");
+        let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
+        assert!(
+            errors[0].message.contains("`OPENCODE_DISABLE_AUTOUPDATE`"),
+            "{errors:?}"
+        );
+    }
 }
 
 // spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.

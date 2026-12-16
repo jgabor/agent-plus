@@ -537,7 +537,7 @@ impl Layout {
             }
         }
         keys.sort_by_key(|(code, ..)| *code);
-        let in_rows = |code| ROWS.iter().any(|row| row.contains(code));
+        let in_rows = |code: &u16| ROWS.iter().any(|row| row.contains(code));
         let mut layout: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
         for held in HELD {
             let holding: Option<Vec<u16>> = (held.iter())

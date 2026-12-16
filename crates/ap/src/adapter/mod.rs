@@ -147,12 +147,11 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
 /// gets the name that Claude Code shows.
 pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     match (kind, harness) {
+        (_, Harness::OpenCode) => unreachable!("{NO_EXTENSIONS}"),
         (Kind::Server, Harness::Claude) => format!("plugin:{plugin}:{name}"),
         (Kind::Server, Harness::Antigravity) => format!("{plugin}_{name}"),
-        (Kind::Server, Harness::Codex | Harness::OpenCode)
-        | (Kind::Agent, Harness::Antigravity) => name.to_string(),
-        (Kind::Skill | Kind::Command, _)
-        | (Kind::Agent, Harness::Claude | Harness::Codex | Harness::OpenCode) => {
+        (Kind::Server, Harness::Codex) | (Kind::Agent, Harness::Antigravity) => name.to_string(),
+        (Kind::Skill | Kind::Command, _) | (Kind::Agent, Harness::Claude | Harness::Codex) => {
             format!("{plugin}:{name}")
         }
     }
@@ -576,12 +575,12 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
         Harness::Antigravity => (antigravity::MCP_CONFIG, antigravity::mcp(servers)),
-        Harness::OpenCode => unreachable!("no MCP file is written for OpenCode yet"),
+        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
     }
 }
 
-/// Why nothing asks where OpenCode's plugins go.
-const NO_PLUGINS: &str = "`ap build` refuses `PLUGIN` for OpenCode";
+/// Why nothing asks how OpenCode takes a plugin or an MCP server yet.
+const NO_EXTENSIONS: &str = "`ap build` refuses `PLUGIN` and `MCP` for OpenCode";
 
 /// Where the adapter for `harness` puts the plugins from `PLUGIN`, each in
 /// the directory below it that [`plugin_dir`] names.
@@ -590,7 +589,7 @@ pub fn plugins(harness: Harness) -> &'static str {
         Harness::Claude => claude::PLUGINS,
         Harness::Codex => codex::PLUGINS,
         Harness::Antigravity => antigravity::PLUGINS,
-        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
+        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
     }
 }
 
@@ -601,7 +600,7 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
         Harness::Claude => claude::plugin_dir(index),
         Harness::Codex => codex::plugin_dir(name),
         Harness::Antigravity => antigravity::plugin_dir(name),
-        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
+        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
     }
 }
 
@@ -698,7 +697,8 @@ pub fn extension_files(
 /// have no `sse` or `ws` transport.
 pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
     let missing = match harness {
-        Harness::Claude | Harness::OpenCode => None,
+        Harness::Claude => None,
+        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
         Harness::Codex => codex::missing_transport(&server.transport),
         Harness::Antigravity => antigravity::missing_transport(&server.transport),
     }?;
@@ -713,7 +713,8 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
 /// starts a server only by a name of the characters it takes.
 pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity | Harness::OpenCode => None,
+        Harness::Claude | Harness::Antigravity => None,
+        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
         Harness::Codex => (!codex::starts(version, &server.name)).then(|| {
             format!(
                 "Codex {version} won't start the MCP server `{}`, because a name it starts has \
@@ -730,7 +731,8 @@ pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<Str
 /// it is.
 pub fn unexpanded(harness: Harness, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity | Harness::OpenCode => None,
+        Harness::Claude | Harness::Antigravity => None,
+        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
         Harness::Codex => codex::unexpanded(&server.transport).then(|| {
             format!(
                 "Codex expands no `${{VAR}}` in its configuration, so the MCP server `{}` gets \

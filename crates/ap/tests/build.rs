@@ -2645,32 +2645,41 @@ fn oracle_targz(name: &str, entries: &[(&str, &[u8])], extra_args: &[&str]) -> V
     bytes
 }
 
-fn antigravity_release(tag: &str, sha256: &str) -> Vec<u8> {
+/// Serves the GitHub release tagged `tag`, at the paths `latest` and `exact`,
+/// and its Linux x86_64 file, `archive`, at `file`. The release lists `sha256`
+/// as that file's digest, after a musl file with another.
+fn one_release(
+    [latest, exact, file]: [&'static str; 3],
+    tag: &str,
+    archive: &[u8],
+    sha256: &str,
+) -> common::Server {
+    let name = file.rsplit('/').next().unwrap();
+    let musl = name.replace(".tar.gz", "_musl.tar.gz");
     let other = "1".repeat(64);
-    format!(
+    let release = format!(
         r#"{{"tag_name":"{tag}","assets":[
-  {{"name":"agy_cli_linux_x64_musl.tar.gz","digest":"sha256:{other}"}},
-  {{"name":"agy_cli_linux_x64.tar.gz","digest":"sha256:{sha256}"}}
+  {{"name":"{musl}","digest":"sha256:{other}"}},
+  {{"name":"{name}","digest":"sha256:{sha256}"}}
 ]}}"#
-    )
-    .into_bytes()
-}
-
-fn google_antigravity(archive: Vec<u8>, sha256: &str) -> common::Server {
-    let body = antigravity_release("1.5.30", sha256);
+    );
+    let (release, archive) = (common::ok(release.as_bytes()), common::ok(archive));
     common::Server::start(move |_| {
         vec![
-            (
-                "/repos/google-antigravity/antigravity-cli/releases/latest",
-                common::ok(&body),
-            ),
-            (
-                "/repos/google-antigravity/antigravity-cli/releases/tags/1.5.30",
-                common::ok(&body),
-            ),
-            (ANTIGRAVITY_FILE, common::ok(&archive)),
+            (latest, release.clone()),
+            (exact, release.clone()),
+            (file, archive.clone()),
         ]
     })
+}
+
+fn google_antigravity(archive: &[u8], sha256: &str) -> common::Server {
+    let paths = [
+        "/repos/google-antigravity/antigravity-cli/releases/latest",
+        "/repos/google-antigravity/antigravity-cli/releases/tags/1.5.30",
+        ANTIGRAVITY_FILE,
+    ];
+    one_release(paths, "1.5.30", archive, sha256)
 }
 
 // spec(AGENT): | `antigravity` | Google Antigravity CLI |
@@ -2679,7 +2688,7 @@ fn google_antigravity(archive: Vec<u8>, sha256: &str) -> common::Server {
 fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     let archive = oracle_targz("ok", &[("antigravity", common::HARNESS)], &[]);
     let digest = common::digest(&archive);
-    let server = google_antigravity(archive.clone(), &digest);
+    let server = google_antigravity(&archive, &digest);
     let settling = Settling::new("settle-agy-latest", "AGENT antigravity\nOS minimal\n");
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
@@ -2705,7 +2714,7 @@ fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     );
     // Exact version resolves its tag directly.
     let exact = Settling::new("settle-agy-exact", "AGENT antigravity:1.5.30\nOS minimal\n");
-    let server = google_antigravity(archive, &digest);
+    let server = google_antigravity(&archive, &digest);
     assert!(exact.settle(&server).unwrap());
     assert_eq!(
         Settling::paths(&server),
@@ -2735,21 +2744,8 @@ const OPENCODE_FILE: &str =
 /// Serves OpenCode 2.5.1, whose Linux x86_64 file is `archive`, and whose
 /// release lists `sha256` as its digest.
 fn opencode_releases(archive: &[u8], sha256: &str) -> common::Server {
-    let other = "1".repeat(64);
-    let release = format!(
-        r#"{{"tag_name":"v2.5.1","assets":[
-  {{"name":"opencode-linux-x64-musl.tar.gz","digest":"sha256:{other}"}},
-  {{"name":"opencode-linux-x64.tar.gz","digest":"sha256:{sha256}"}}
-]}}"#
-    );
-    let (release, file) = (common::ok(release.as_bytes()), common::ok(archive));
-    common::Server::start(move |_| {
-        vec![
-            (OPENCODE_LATEST, release.clone()),
-            (OPENCODE_TAG, release.clone()),
-            (OPENCODE_FILE, file.clone()),
-        ]
-    })
+    let paths = [OPENCODE_LATEST, OPENCODE_TAG, OPENCODE_FILE];
+    one_release(paths, "v2.5.1", archive, sha256)
 }
 
 // spec(AGENT): | `opencode` | OpenCode |
@@ -2766,7 +2762,7 @@ fn opencode_resolves_downloads_locks_and_ships_as_it_is() {
         let server = opencode_releases(&archive, &digest);
         let settling = Settling::new(
             &format!("settle-opencode-{name}"),
-            &format!("AGENT {agent}\nOS minimal\n"),
+            &format!("AGENT {agent}\nOS minimal\nPOLICY -stranger\n"),
         );
         assert!(settling.settle(&server).unwrap());
         assert_eq!(
@@ -2810,6 +2806,8 @@ fn an_opencode_file_without_the_digest_its_release_lists_is_not_stored() {
 /// The adapter doesn't write these for OpenCode yet. Each fails the build,
 /// because an agent that silently ran without one, such as without its
 /// `MODE read`, would do what its Agentfile forbids.
+/// A `POLICY` that allows no agent needs nothing from the adapter, so it
+/// builds, as `opencode_resolves_downloads_locks_and_ships_as_it_is` shows.
 #[test]
 fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
     let scratch = Scratch::new("opencode-not-built");
@@ -2823,6 +2821,7 @@ fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
         "MCP ./servers",
         "AUTH login",
         "PERSIST sessions",
+        "POLICY +reviewer",
     ];
     let agentfile = format!("AGENT opencode:2.5.1\nOS minimal\n{}\n", lines.join("\n"));
     let dir = scratch.project("notes", &agentfile);

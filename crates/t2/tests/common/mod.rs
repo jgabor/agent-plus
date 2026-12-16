@@ -425,16 +425,21 @@ pub fn start_upstream(directory: &Path) -> (Started, u16) {
 pub const UPSTREAM_LINES: &str =
     "NETWORK -\nNETWORK +host.ap.internal\nSECRET UPSTREAM @host.ap.internal\n";
 
+/// `command`, an `ap run` of an agent whose Agentfile has [`UPSTREAM_LINES`],
+/// with the fake upstream in `upstream` reachable.
+pub fn reaching(mut command: Command, upstream: &Path) -> Command {
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused");
+    command
+}
+
 /// Starts the agent `name`, whose Agentfile has [`UPSTREAM_LINES`], with
 /// `ap run` in a terminal, and the fake upstream in `upstream` reachable.
 /// The proxy trusts the upstream's authority. Returns the run, and its
 /// name, once `ap ps` lists it.
 pub fn run_with_upstream(scratch: &Scratch, name: &str, upstream: &Path) -> (Interactive, String) {
-    let mut command = scratch.run(name);
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused");
-    let mut run = Interactive::start(command);
+    let mut run = Interactive::start(reaching(scratch.run(name), upstream));
     let name = listed(scratch, &mut run);
     (run, name)
 }

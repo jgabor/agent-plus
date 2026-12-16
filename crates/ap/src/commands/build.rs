@@ -1447,8 +1447,12 @@ fn plan(
         return Err(errors);
     };
     if settings.agent.harness == Harness::OpenCode {
+        let calls = (policy.as_ref()).is_some_and(Policy::allows_any);
         let not_built: Vec<Error> = (instructions.iter())
-            .filter(|it| ap::adapter::opencode::NOT_BUILT.contains(&it.name.as_str()))
+            .filter(|it| {
+                ap::adapter::opencode::NOT_BUILT.contains(&it.name.as_str())
+                    || calls && it.name == "POLICY"
+            })
             .map(|it| {
                 fail(
                     it.line,

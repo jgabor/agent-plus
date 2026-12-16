@@ -6,12 +6,12 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 mod common;
 use common::{
-    Interactive, Scratch, UPSTREAM_LINES, listed, pin, plain_text, requests, start_upstream,
+    Interactive, Scratch, UPSTREAM_LINES, listed, pin, plain_text, reaching, requests,
+    start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -45,14 +45,6 @@ fn build_with_model(scratch: &Scratch, port: u16, lines: &str) {
     );
 }
 
-/// `command`, an `ap run`, with what reaches the fake upstream in `upstream`.
-fn wired(mut command: Command, upstream: &Path) -> Command {
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused");
-    command
-}
-
 /// Whether OpenCode sent its model a message that is `prompt` and no more.
 fn asked(upstream: &Path, prompt: &str) -> bool {
     let text = format!("\"text\":{}", extensions::json::string(prompt));
@@ -82,10 +74,16 @@ fn an_interactive_opencode_run_opens_at_its_first_screen_with_no_question() {
   esac
 done"#;
     let started = scratch.ap(&["exec", &name, "sh", "-c", script]);
+    let lines = String::from_utf8_lossy(&started.stdout).into_owned();
+    // `/proc` lists a process by its number as text, so in any order.
+    let mut lines: Vec<&str> = lines.lines().collect();
+    lines.sort_unstable();
     assert_eq!(
-        String::from_utf8_lossy(&started.stdout),
-        "/usr/local/bin/opencode --standalone \n\
-         /usr/local/bin/opencode serve --stdio --port 0 \n",
+        lines,
+        [
+            "/usr/local/bin/opencode --standalone ",
+            "/usr/local/bin/opencode serve --stdio --port 0 ",
+        ],
         "{started:?}"
     );
 }
@@ -101,7 +99,7 @@ fn a_headless_opencode_run_answers_its_prompt_and_ends() {
     // this run would never end with one. The prompt would read as an option.
     let prompt = "-x say \"hi\" here";
     let run = scratch.ap_command(&["run", "opencode", "-p", prompt]);
-    let ran = wired(run, &upstream).output().unwrap();
+    let ran = reaching(run, &upstream).output().unwrap();
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     let out = String::from_utf8_lossy(&ran.stdout);
     assert!(out.contains(ANSWER), "{ran:?}");
@@ -118,7 +116,7 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
         (None, "-x the built one"),
         (Some("-x the given one"), "-x the given one"),
     ] {
-        let mut command = wired(scratch.run("opencode"), &upstream);
+        let mut command = reaching(scratch.run("opencode"), &upstream);
         command.arg("-i");
         if let Some(given) = given {
             command.args(["-p", given]);

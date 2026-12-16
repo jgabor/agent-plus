@@ -20,7 +20,8 @@ use super::Taking;
 pub const BINARY: &str = "opencode";
 
 /// The instructions that the adapter doesn't write for OpenCode yet, which
-/// `ap build` refuses, so that none is silently left out.
+/// `ap build` refuses, so that none is silently left out. It also refuses a
+/// `POLICY` that allows an agent, because only `ap`'s own MCP server calls one.
 pub const NOT_BUILT: [&str; 9] = [
     "SYSTEM", "MODEL", "EFFORT", "MODE", "PLUGIN", "SKILL", "MCP", "AUTH", "PERSIST",
 ];

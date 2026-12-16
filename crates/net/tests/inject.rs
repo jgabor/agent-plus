@@ -10,15 +10,15 @@ const VALUE: &[u8] = b"sk-real-value";
 const HEADERS: &[&str] = &["Authorization", "x-api-key"];
 
 fn injected(head: &str) -> String {
-    injecting(head).0
+    injecting(head, VALUE).0
 }
 
-/// `head` with the value put in, and whether each header on the list held
+/// `head` with `value` put in, and whether each header on the list held
 /// the placeholder.
-fn injecting(head: &str) -> (String, bool) {
+fn injecting(head: &str, value: &[u8]) -> (String, bool) {
     let swaps = [Swap {
         placeholder: PLACEHOLDER,
-        value: VALUE,
+        value,
     }];
     let mut out = Vec::new();
     let held = inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out);
@@ -91,23 +91,19 @@ fn a_head_whose_host_names_another_host_passes_unchanged() {
 fn a_value_with_a_line_break_is_never_put_in_a_header() {
     let p = placeholder();
     let head = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nx-api-key: {p}\r\n\r\n");
-    let swaps = [Swap {
-        placeholder: PLACEHOLDER,
-        value: b"one\r\nX-Injected: two",
-    }];
-    let mut out = Vec::new();
-    inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out);
-    assert_eq!(out, head.as_bytes());
+    let both = b"one\r\nX-Injected: two";
+    // A server can end a line at either byte alone.
+    for value in [&both[..], b"one\nX-Injected: two", b"one\rX-Injected: two"] {
+        assert_eq!(injecting(&head, value).0, head);
+    }
     // In `Basic` credentials, which are encoded, it is.
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     let sent = STANDARD.encode(format!("git:{p}"));
     let basic = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {sent}\r\n\r\n");
-    let mut out = Vec::new();
-    inject(basic.as_bytes(), NAME, HEADERS, &swaps, &mut out);
     let real = STANDARD.encode("git:one\r\nX-Injected: two");
     let expected = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {real}\r\n\r\n");
-    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    assert_eq!(injecting(&basic, both).0, expected);
 }
 
 #[test]
@@ -132,7 +128,8 @@ fn it_says_whether_each_header_on_the_allowlist_held_a_placeholder() {
 
     let p = placeholder();
     let held = |host: &str, headers: &str| {
-        injecting(&format!("POST / HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n")).1
+        let head = format!("POST / HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n");
+        injecting(&head, VALUE).1
     };
     let basic = STANDARD.encode(format!("git:{p}"));
     let mine = STANDARD.encode("git:mine");

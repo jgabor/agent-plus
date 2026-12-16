@@ -2756,6 +2756,8 @@ How it works:
 - The agent sees only what is under the share's root. A symlink inside the
   share appears to the guest as a symlink and is resolved inside the guest,
   never on your host, so it can't reach host files outside the share.
+- A directory that `ap` makes in the agent's home to hold a share or
+  persisted state belongs to the agent, so the agent can write beside it.
 - A shared file is the agent's view of that one file. If a program on your
   host replaces the file instead of changing it, as some editors do when
   they save, opening it in the agent fails with a `Stale file handle` error

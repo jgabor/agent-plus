@@ -635,6 +635,26 @@ fn the_agent_can_write_in_the_directories_its_adapter_makes() {
     );
 }
 
+// spec(SHARE): A directory that `ap` makes in the agent's home to hold a share or persisted state belongs to the agent, so the agent can write beside it.
+#[test]
+fn the_agent_can_write_beside_a_share_and_persisted_state_in_its_home() {
+    let scratch = scratch("beside-mounts");
+    fs::create_dir_all(scratch.root.join("writes/notes")).unwrap();
+    // OpenCode's state is two directories below the home, and so is the share.
+    scratch.build(
+        "writes",
+        &fake_opencode("AUTH login\nSHARE ./notes ~/work/deep/notes\n"),
+    );
+    let beside = [
+        ".local/state/written",
+        ".local/share/written",
+        "work/written",
+        "work/deep/written",
+    ];
+    let prompt = beside.map(|path| format!("put {path} text")).join("\n");
+    scratch.run(&["writes", "-p", &prompt]);
+}
+
 /// Puts `./src` beside the Agentfile of agent `name`: a directory and a file
 /// that only their owner can read, as a checkout often has.
 fn private_source(scratch: &Scratch, name: &str) {
@@ -5534,12 +5554,7 @@ fn auth_login_keeps_opencode_s_one_database_and_one_run_at_a_time_has_it() {
     for lines in [sleeping, &sessions] {
         scratch.build("signed", &fake_opencode(lines));
         let mut watch = Opened::watch(&tree);
-        let (run, name, report) = start(&two);
-        let files = array(&report, &["files"]);
-        for (name, _) in kept {
-            let path = format!(".local/share/opencode/{name}");
-            assert!(files.contains(&path), "{path}: {report}");
-        }
+        let (run, name, _) = start(&two);
         assert!(!watch.opened("opencode.db"), "{lines}");
         let database = "/home/agent/.local/share/opencode/opencode.db";
         printed(

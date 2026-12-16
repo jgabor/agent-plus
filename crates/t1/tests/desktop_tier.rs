@@ -42,7 +42,10 @@ const COMPOSITOR: &str = "/usr/lib/ap/compositor";
 /// window client.
 const WINDOW_CLIENT: &str = "/home/agent/client/window-client";
 const BTN_LEFT: u16 = 0x110;
+const BTN_RIGHT: u16 = 0x111;
 const KEY_A: u16 = 30;
+/// The key that types `y` in a US layout, and `z` in a German one.
+const KEY_Y: u16 = 21;
 /// The directories of the toolchains Debian doesn't ship, before the rest
 /// of `PATH`.
 const TOOLCHAINS: &str = "/home/agent/.cargo/bin:/home/agent/.local/bin:\
@@ -434,6 +437,84 @@ fn the_windows_of_ap_run_and_each_ap_attach_show_one_desktop() {
     assert_eq!(attached.0.wait().unwrap().code(), ran.code());
     assert_eq!(display.windows(), []);
     display.stop().unwrap();
+}
+
+// spec(ap attach): While several windows are open, the desktop uses the keyboard layout of the one that last opened, got your keyboard, or was clicked.
+#[test]
+fn the_desktop_uses_the_layout_of_the_window_you_type_in() {
+    let scratch = scratch("window-layouts");
+    build_with_client(&scratch, "watched");
+    // Two sessions, a German one and a French one. Each has one window, so
+    // it keeps its keyboard there while you type in the other.
+    let session = |socket: &str, layout: &str| {
+        let display = Headless::serve(Socket::bind(&scratch.runtime.join(socket)).unwrap());
+        display.layout(layout).unwrap();
+        display
+    };
+    let german = session("wayland-0", "de");
+    let french = session("wayland-1", "fr");
+    let mut command = scratch.command(&["run", "watched", "--gui", "-p", "go"]);
+    command.env("WAYLAND_DISPLAY", "wayland-0");
+    let (mut run, name, _) = scratch.start(command);
+    let run_window = wait_for_windows(&german, 1)[0].id;
+    let (_client, said) = show_client(&scratch, &name, 300);
+    let mut said = said.map(Result::unwrap);
+    shows_client(&german, run_window, 300);
+
+    let typed = |display: &Headless, said: &mut dyn Iterator<Item = String>, code, types| {
+        let event = |value| Event {
+            kind: EV_KEY,
+            code,
+            value,
+            time: 0,
+        };
+        display.input(vec![event(1), event(0)]);
+        for value in [1, 0] {
+            assert_eq!(said.next().unwrap(), format!("key {code} {value} {types}"));
+        }
+    };
+    // The window that opens last gives the desktop its layout.
+    let mut attach = scratch.command(&["attach", "--gui", &name]);
+    attach.env("WAYLAND_DISPLAY", "wayland-1");
+    let mut attached = Started(attach.spawn().unwrap());
+    let attached_window = wait_for_windows(&french, 1)[0].id;
+    assert_eq!(said.next().unwrap(), "keymap French");
+    shows_client(&french, attached_window, 300);
+    typed(&french, &mut said, KEY_A, "q");
+
+    // Then the one you click in does, each time you go to the other. The
+    // client ends once it hears a button let go, so each is held, and each
+    // is another. The click and the keymap take different ways into the
+    // guest, so either comes first.
+    let mut clicked = |display: &Headless, button: u16, layout: &str, code, types| {
+        let event = |kind, code, value| Event {
+            kind,
+            code,
+            value,
+            time: 0,
+        };
+        let report = event(EV_SYN, SYN_REPORT, 0);
+        display.input(vec![
+            event(EV_ABS, ABS_X, 640),
+            event(EV_ABS, ABS_Y, 150),
+            event(EV_KEY, button, 1),
+            report,
+        ]);
+        let mut heard = [said.next().unwrap(), said.next().unwrap()];
+        heard.sort();
+        let click = format!("button {button} 1 at 640 150");
+        assert_eq!(heard, [click, format!("keymap {layout}")]);
+        typed(display, &mut said, code, types);
+    };
+    clicked(&german, BTN_LEFT, "German", KEY_Y, "z");
+    clicked(&french, BTN_RIGHT, "French", KEY_A, "q");
+
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let ran = run.0.wait().unwrap();
+    assert_eq!(attached.0.wait().unwrap().code(), ran.code());
+    german.stop().unwrap();
+    french.stop().unwrap();
 }
 
 /// Builds the agent `name` of [`AGENTFILE`], with a share that holds the

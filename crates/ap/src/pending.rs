@@ -537,8 +537,11 @@ impl Host {
         let Some(file) = self.open(path, libc::O_RDONLY | libc::O_NONBLOCK)? else {
             return Ok(Yours::None);
         };
-        let mut data = Vec::new();
-        io::Read::read_to_end(&mut File::from(file), &mut data)?;
+        let data = match branch::read_at_most(File::from(file)) {
+            Ok(data) => Some(data),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => None,
+            Err(error) => return Err(error),
+        };
         Ok(Yours::File {
             mode: metadata.mode(),
             data,
@@ -705,7 +708,12 @@ impl Host {
         from: &Path,
     ) -> io::Result<bool> {
         let mut source = File::open(from)?;
-        if let Yours::File { mode: yours, data } = self.yours(path)?
+        // One of yours too large to read isn't the same, because `verdict`
+        // skips one of the agent's that large.
+        if let Yours::File {
+            mode: yours,
+            data: Some(data),
+        } = self.yours(path)?
             && yours & 0o7777 == mode
             && fs::read(from)? == data
         {
@@ -942,7 +950,8 @@ enum Yours {
     None,
     File {
         mode: u32,
-        data: Vec<u8>,
+        /// `None` for one larger than `MAX_OBJECT`, which is never read.
+        data: Option<Vec<u8>>,
     },
     Symlink(Vec<u8>),
     /// A directory or a special file, which no diff shows.
@@ -1816,7 +1825,7 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
                 quote(out, b"", path);
                 out.push(b'\n');
             }
-            if old == new {
+            if old.as_ref() == Some(&new) {
                 return;
             }
             (
@@ -1831,20 +1840,25 @@ fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
     };
     let binary = |data: &[u8]| data[..data.len().min(BINARY_PROBE)].contains(&0);
     let empty = Vec::new();
-    let old_data = old.as_ref().map_or(&empty, |(_, data)| data);
+    let old_data = match &old {
+        Some((_, data)) => data.as_ref(),
+        None => Some(&empty),
+    };
     let new_data = new.as_ref().map_or(&empty, |(_, data)| data);
     let side = |out: &mut Vec<u8>, prefix: &[u8], present: bool| match present {
         true => quote(out, prefix, path),
         false => out.extend(b"/dev/null"),
     };
-    if binary(old_data) || binary(new_data) {
+    // Git takes a file too large to read as binary too.
+    let text = old_data.filter(|old_data| !binary(old_data) && !binary(new_data));
+    let Some(old_data) = text else {
         out.extend(b"Binary files ");
         side(out, b"a/", old.is_some());
         out.extend(b" and ");
         side(out, b"b/", new.is_some());
         out.extend(b" differ\n");
         return;
-    }
+    };
     out.extend(b"diff --git ");
     quote(out, b"a/", path);
     out.push(b' ');

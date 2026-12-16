@@ -2949,6 +2949,9 @@ those can run commands.
     even if a repository lies above or below the share. A file that changed
     on your side after the agent first wrote it is not applied, and
     `ap apply` reports it.
+  - `ap diff` shows a file of yours larger than 512 MiB as a binary file.
+    Neither it nor `ap apply` reads such a file to compare it with the
+    agent's.
   - A file you changed or added beneath a directory after the agent
     removed or replaced it is not applied, `ap apply` reports it, and it
     stays pending.

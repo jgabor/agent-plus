@@ -48,10 +48,11 @@ const MAX_READ: usize = 64 << 20;
 /// which the stack holds.
 const MAX_PATH: usize = 1024;
 /// How large an object of the agent's, a pack index, all its pack
-/// indexes, a file of its refs, or a file it wrote may be, in bytes, at
-/// most. Zlib inflates about 1000 to 1, and a sparse file costs almost
-/// nothing, so a small file can say it holds far more than this. It is
-/// git's `core.bigFileThreshold`, above which git stores a blob whole.
+/// indexes, a file of its refs, a file it wrote, or a file of yours that
+/// is compared with one it wrote may be, in bytes, at most. Zlib inflates
+/// about 1000 to 1, and a sparse file costs almost nothing, so a small
+/// file can say it holds far more than this. It is git's
+/// `core.bigFileThreshold`, above which git stores a blob whole.
 pub(super) const MAX_OBJECT: usize = 512 << 20;
 /// The author and committer of the last commit.
 const IDENTITY: &str = "Agent+ <ap@localhost>";

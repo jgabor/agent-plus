@@ -462,15 +462,15 @@ fn another_provider_under_network_deny_widens_by_its_new_hosts() {
     let other_go = ("opencode", "MODEL other-go/a\nNETWORK -\n");
     let none = ("opencode", "NETWORK -\n");
     let hosts = ["other.test", "sign-in.other.test"].map(str::to_owned);
-    let widening = Widening::Harness {
+    let wider = [Widening::Harness {
         harness: Harness::OpenCode,
         provider: Some("other".to_owned()),
         hosts: hosts.to_vec(),
-    };
-    assert_eq!(widened_with(model, other), [widening.clone()]);
-    assert_eq!(widened_with(none, other), [widening.clone()]);
+    }];
+    assert_eq!(widened_with(model, other), wider);
+    assert_eq!(widened_with(none, other), wider);
     assert_eq!(
-        widening.to_string(),
+        wider[0].to_string(),
         "AGENT opencode other, which may reach other.test and sign-in.other.test"
     );
     // It names only the hosts that the approved grants don't reach.
@@ -498,21 +498,21 @@ fn a_provider_whose_key_is_in_another_variable_widens() {
     let model = ("opencode", "MODEL model/a\nNETWORK +\nAUTH key\n");
     let other = ("opencode", "MODEL other/a\nNETWORK +\nAUTH key\n");
     let other_go = ("opencode", "MODEL other-go/a\nNETWORK +\nAUTH key\n");
-    let key = Widening::Key("OTHER_KEY".to_owned());
-    assert_eq!(widened_with(model, other), [key.clone()]);
-    assert_eq!(key.to_string(), "AUTH key, which reads OTHER_KEY");
+    let key = [Widening::Key("OTHER_KEY".to_owned())];
+    assert_eq!(widened_with(model, other), key);
+    assert_eq!(key[0].to_string(), "AUTH key, which reads OTHER_KEY");
     // Under `NETWORK -`, the key widens beside the hosts.
     let old = model.1.replace("NETWORK +", "NETWORK -");
     let now = other.1.replace("NETWORK +", "NETWORK -");
     let wider = widened_with(("opencode", &old), ("opencode", &now));
     assert!(matches!(wider[0], Widening::Harness { .. }), "{wider:?}");
-    assert_eq!(wider[1..], [key.clone()]);
+    assert_eq!(wider[1..], key);
     // Two providers can share a variable, and so can another harness.
     assert_eq!(widened_with(other, other_go), []);
     assert_eq!(widened_with(other_go, other), []);
     let claude = ("claude", "NETWORK +\nAUTH key\n");
     assert_eq!(widened_with(claude, model), []);
-    assert_eq!(widened_with(claude, other), [key.clone()]);
+    assert_eq!(widened_with(claude, other), key);
     // A new `AUTH key` is a grant of its own, whatever it reads.
     let without = ("opencode", "MODEL model/a\nNETWORK +\n");
     assert_eq!(widened_with(without, other), [Widening::Auth(Auth::Key)]);
@@ -520,7 +520,7 @@ fn a_provider_whose_key_is_in_another_variable_widens() {
     let approved: Grants = "AUTH key\nNETWORK +\nPOLICY -\n".parse().unwrap();
     let instructions = parse("AGENT opencode\nMODEL other/a\nNETWORK +\nAUTH key\n").unwrap();
     let now = Grants::read(&instructions, resolve).unwrap();
-    assert_eq!(now.widening(&approved, adapter), [key]);
+    assert_eq!(now.widening(&approved, adapter), key);
 }
 
 #[test]

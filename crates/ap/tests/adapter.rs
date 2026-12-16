@@ -2497,11 +2497,28 @@ fn opencode_gets_each_variable_in_its_own_form() {
 #[test]
 fn opencode_gets_the_images_servers_at_every_start() {
     // This is the adapter's share: every start writes each server under its own
-    // name in the file that OpenCode reads last, and nothing else about
-    // servers. Real OpenCode proves what follows from that in T2.
+    // name in the file that OpenCode reads last, and neither that file nor a
+    // variable turns a project's configuration off. Real OpenCode proves what
+    // follows from that in T2.
     assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
+    let set = opencode::environment(Some("a"));
+    let set: Vec<&str> = set.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        set,
+        [
+            "OPENCODE_DISABLE_AUTOUPDATE",
+            "OPENCODE_DISABLE_FREE_MODELS"
+        ]
+    );
     let image = opencode::mcp(&mcp_servers());
     let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
+    let servers = parse(&image);
+    let servers = servers.get("mcp").and_then(|mcp| mcp.get("servers"));
+    let Some(json::Value::Object(servers)) = servers else {
+        panic!("no servers");
+    };
+    let names: Vec<&str> = servers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["notes", "docs"]);
     for mode in MODES {
         let started = |image| parse(&opencode::config(Some("a/b"), None, mode, &[], image));
         let json::Value::Object(mut members) = started(Some(&image)) else {
@@ -2515,7 +2532,9 @@ fn opencode_gets_the_images_servers_at_every_start() {
                 parse(&image).get("mcp").unwrap().to_owned()
             )
         );
-        assert_eq!(json::Value::Object(members), started(None));
+        let without = started(None);
+        assert_eq!(without.get("mcp"), None);
+        assert_eq!(json::Value::Object(members), without);
     }
 }
 

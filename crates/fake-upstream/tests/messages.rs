@@ -346,7 +346,8 @@ fn the_fake_model_makes_the_calls_that_its_prompt_names() {
 
 /// With `calls once offered`, the fake model runs `sleep 1` until the request
 /// offers it every tool that the line names. Then it makes the calls, and it
-/// ends once it has made them, or has waited 300 times.
+/// ends once it has made them, or has waited 300 times. A request with no tool
+/// gets the message at once.
 #[test]
 fn the_fake_model_waits_for_the_tools_that_its_prompt_names() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -393,7 +394,13 @@ fn the_fake_model_waits_for_the_tools_that_its_prompt_names() {
     ];
     check(&ask(&["shell"], &all), &calls, "tool_use");
     check(&ask(&all, &all), &done, "end_turn");
+    check(
+        &ask(&["shell"; 299], &all[..1]),
+        &wait("toolu_300"),
+        "tool_use",
+    );
     check(&ask(&["shell"; 300], &all[..1]), &done, "end_turn");
+    check(&ask(&[], &[]), &done, "end_turn");
     drop(upstream);
     fs::remove_dir_all(&directory).unwrap();
 }

@@ -413,8 +413,8 @@ const CALLS: &str = "calls: ";
 const CALLS_ONCE_OFFERED: &str = "calls once offered: ";
 
 /// How many calls the fake model may make before it stops waiting for a tool.
-/// Each waits for a second, and T2 stops a run after 600, so the run ends on its
-/// own first, and the check can say which call is missing.
+/// Each waits for a second, and T2 stops a run after 600, so a run whose tool
+/// never appears can end on its own first.
 const PATIENCE: usize = 300;
 
 /// The calls that the first of `messages` to name any asks for, after

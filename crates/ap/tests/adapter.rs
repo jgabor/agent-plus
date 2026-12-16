@@ -3634,6 +3634,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
 // spec(MCP under Antigravity): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
 // spec(MCP under Antigravity): Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to nothing, `${VAR:-default}` expands to the default when the variable isn't set or is empty, any other `${` stays as written, and what a variable expands to isn't expanded again.
 // spec(Agents calling agents under Antigravity): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
+// spec(PLUGIN under Antigravity): In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two as written, and expands any other `${VAR}` and `${VAR:-default}` at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
 #[test]
 fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_config() {
     use extensions::mcp::{Server, Transport};

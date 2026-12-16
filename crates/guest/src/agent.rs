@@ -22,7 +22,8 @@
 //! mounts it. Those are mounted before every other share, so each other
 //! share shows over them. Before them, the root gets each other share's
 //! mountpoint where it can have one, so an overlay that doesn't hide it
-//! shows it from below, and keeps none. A share or a path from the image
+//! shows it from below, and keeps none. `agent` owns the directories made
+//! above one in its home. A share or a path from the image
 //! beneath an overlay fails when the overlay has a symlink on the way to
 //! it, or a file above it.
 //!
@@ -846,6 +847,18 @@ fn plain_beneath(path: &Path, overlays: &[&Path]) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes what a share mounts on at `target` in the root, as
+/// [`linux::make_mountpoint`] says, and gives `agent` each directory it makes
+/// above it in the home, so the harness can keep its state beside the share.
+fn make_mountpoint_in_root(target: &Path, file: bool) -> io::Result<()> {
+    let home = Path::new(HOME);
+    let made: Vec<&Path> = (target.ancestors().skip(1))
+        .take_while(|above| above.starts_with(home) && *above != home && !above.exists())
+        .collect();
+    linux::make_mountpoint(target, file)?;
+    (made.iter()).try_for_each(|above| lchown(above, Some(ID), Some(ID)))
+}
+
 /// Binds `image` over `target`, which it makes, empty, if nothing is there,
 /// with the directories above it. A symlink there is refused, because a
 /// bind would follow it.
@@ -1225,7 +1238,7 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     // makes it.
     for (_, share) in shares.iter().filter(|(_, share)| !share.overlay) {
         let path = Path::new(OsStr::from_bytes(&share.path));
-        let _ = linux::make_mountpoint(path, share.file.is_some());
+        let _ = make_mountpoint_in_root(path, share.file.is_some());
     }
     for ((index, share), kept) in shares.into_iter().zip(images) {
         let path = Path::new(OsStr::from_bytes(&share.path));

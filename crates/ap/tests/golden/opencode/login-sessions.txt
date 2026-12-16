@@ -1,0 +1,1 @@
+share /home/agent/.local/share/opencode keeps opencode.db opencode.db-wal opencode.db-shm

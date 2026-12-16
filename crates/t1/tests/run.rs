@@ -635,6 +635,27 @@ fn the_agent_can_write_in_the_directories_its_adapter_makes() {
     );
 }
 
+// spec(SHARE): A directory that `ap` makes in the agent's home to hold a share or persisted state belongs to the agent, so the agent can write beside it.
+#[test]
+fn the_agent_can_write_beside_a_share_and_persisted_state_in_its_home() {
+    let scratch = scratch("beside-mounts");
+    fs::create_dir_all(scratch.root.join("writes/notes")).unwrap();
+    // OpenCode's state is two directories below the home, and so is the share.
+    scratch.build(
+        "writes",
+        &fake_opencode("AUTH login\nSHARE ./notes ~/work/deep/notes\nWORKDIR ~\n"),
+    );
+    let beside = [
+        ".local/state/written",
+        ".local/share/written",
+        "work/written",
+        "work/deep/written",
+    ];
+    let prompt = beside.map(|path| format!("put {path} text")).join("\n");
+    let report = scratch.run(&["writes", "-p", &prompt]);
+    assert_eq!(string(&report, &["directory"]), "/home/agent");
+}
+
 /// Puts `./src` beside the Agentfile of agent `name`: a directory and a file
 /// that only their owner can read, as a checkout often has.
 fn private_source(scratch: &Scratch, name: &str) {
@@ -5422,4 +5443,175 @@ fn persist_home_for_antigravity_keeps_home_regenerates_managed_and_leaves_out_lo
     );
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
+}
+
+/// An OpenCode Agentfile using the fake harness, with `more` appended.
+fn fake_opencode(more: &str) -> String {
+    format!("AGENT opencode:2.5.1\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}")
+}
+
+/// What inotify reports opened in a directory since it began to watch it.
+struct Opened(File);
+
+impl Opened {
+    fn watch(dir: &Path) -> Opened {
+        let name = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `inotify_init1` takes no pointers, and returns a new
+        // descriptor that nothing else owns.
+        let events = unsafe {
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            assert!(fd >= 0, "{}", io::Error::last_os_error());
+            File::from_raw_fd(fd)
+        };
+        // SAFETY: the descriptor is open, and the name is a valid C string
+        // that outlives the call.
+        let watch =
+            unsafe { libc::inotify_add_watch(events.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        assert!(watch >= 0, "{}", io::Error::last_os_error());
+        Opened(events)
+    }
+
+    /// Whether a file whose name starts with `name` was opened since the last
+    /// call.
+    fn opened(&mut self, name: &str) -> bool {
+        let mut events = vec![0; 64 << 10];
+        let read = match self.0.read(&mut events) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(error) => panic!("{error}"),
+        };
+        (events[..read].windows(name.len())).any(|bytes| bytes == name.as_bytes())
+    }
+}
+
+// spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
+// spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
+// spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
+// spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
+// spec(MODE under OpenCode): OpenCode saves a rule in its database when you answer a request with `allow_always`.
+// spec(MODE under OpenCode): `AUTH login` keeps that database, so with it, the rule holds in later runs too.
+// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
+// spec(PERSIST under OpenCode): The OpenCode adapter maps each `PERSIST` name to OpenCode's own files.
+// spec(PERSIST under OpenCode): Under OpenCode, one database holds the history of every directory, so two host directories that both appear as `~/<name>` in the guest share it.
+// spec(PERSIST under OpenCode): Under OpenCode, only one run of the agent can be active at a time with `AUTH login` too, as [PERSIST](#persist) says for `PERSIST home`, because OpenCode's database keeps a write-ahead log, which can't be shared between VMs.
+// spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(PERSIST across harnesses): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` | `~/.local/share/opencode/opencode.db`, written in place, with its write-ahead log beside it |
+// spec(PERSIST across harnesses): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
+#[test]
+fn auth_login_keeps_opencode_s_one_database_and_one_run_at_a_time_has_it() {
+    let scratch = scratch("login-opencode");
+    let [one, two] = ["one/app", "two/app"].map(|dir| {
+        let dir = scratch.root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.to_str().unwrap().to_owned()
+    });
+    let sleeping = "AUTH login\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build("signed", &fake_opencode(sleeping));
+    let start = |share: &str| {
+        let mut command = run_command(&scratch, "signed", PROMPT, &[]);
+        command.args(["--share", share]);
+        start_run(&scratch, command)
+    };
+    let stop = |mut run: Started, name: &str| {
+        printed(&scratch.ap(&["stop", name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+    };
+
+    // None of these bytes is SQLite's, so whatever reads them as a database
+    // fails. T2 has OpenCode's own sign-in, sessions, and saved rule there.
+    let (run, name, _) = start(&one);
+    let write = r"cd ~/.local/share/opencode && mkdir log &&
+        printf 'not a database\000' > opencode.db && printf 'not a log\000' > opencode.db-wal &&
+        printf 'not an index\000' > opencode.db-shm && echo typed > log/opencode.log";
+    printed(&scratch.exec(&name, &["sh", "-c", write], b""), "");
+
+    // A second run fails, even in another directory, and names the first.
+    let refused = |name: &str, args: &[&str]| {
+        let second = scratch.ap(&[&["run", "signed", "-p", PROMPT], args].concat());
+        assert_eq!(second.status.code(), Some(FAILED), "{second:?}");
+        let said = String::from_utf8_lossy(&second.stderr);
+        let names = format!(
+            "run {name} of agent signed is active, and only one run of an agent with `AUTH login` under OpenCode can be active at a time"
+        );
+        assert!(said.contains(&names), "{said}");
+    };
+    refused(&name, &["--share", &two]);
+    stop(run, &name);
+
+    // The store has the database, its log, and its index, as the guest wrote
+    // them, and nothing else of OpenCode's data.
+    let tree = sign_in(&scratch, "signed", "opencode");
+    let kept = [
+        ("opencode.db", &b"not a database\0"[..]),
+        ("opencode.db-shm", b"not an index\0"),
+        ("opencode.db-wal", b"not a log\0"),
+    ];
+    assert_eq!(names_in(&tree), kept.map(|(name, _)| name));
+    let as_written = || {
+        for (name, bytes) in kept {
+            assert_eq!(fs::read(tree.join(name)).unwrap(), bytes, "{name}");
+        }
+    };
+    as_written();
+
+    // A run in another directory of the same name has the same ones, also with
+    // `PERSIST sessions`. `ap` opens none of them by itself, and opens one for
+    // the guest once the guest does.
+    let sessions = format!("{sleeping}PERSIST sessions\n");
+    for lines in [sleeping, &sessions] {
+        scratch.build("signed", &fake_opencode(lines));
+        let mut watch = Opened::watch(&tree);
+        let (run, name, _) = start(&two);
+        assert!(!watch.opened("opencode.db"), "{lines}");
+        let database = "/home/agent/.local/share/opencode/opencode.db";
+        printed(
+            &scratch.exec(&name, &["cat", database], b""),
+            "not a database\0",
+        );
+        assert!(watch.opened("opencode.db"), "{lines}");
+        if lines != sleeping {
+            refused(&name, &["--share", &two, "--resume"]);
+        }
+        stop(run, &name);
+        assert!(!watch.opened("opencode.db"), "{lines}");
+        as_written();
+    }
+}
+
+// spec(PERSIST under OpenCode): The OpenCode adapter maps each `PERSIST` name to OpenCode's own files.
+// spec(PERSIST across harnesses): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` | `/home/agent` | `/home/agent` |
+// spec(PERSIST across harnesses): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
+#[test]
+fn persist_home_keeps_opencode_s_database_in_the_home() {
+    let scratch = scratch("home-opencode");
+    let lines = "AUTH login\nPERSIST home\nSYSTEM Be careful.\n";
+    scratch.build("home", &fake_opencode(lines));
+    let files = |report: &str| -> Vec<String> {
+        (array(report, &["files"]).into_iter())
+            .filter(|file| file.contains("opencode") || file == "notes.txt")
+            .collect()
+    };
+    // `ap` writes nothing that OpenCode could take for its first launch.
+    let first = [
+        "put notes.txt kept",
+        "put .local/share/opencode/opencode.db not a database",
+        "put .local/share/opencode/log/opencode.log typed",
+    ];
+    let report = scratch.run(&["home", "-p", &first.join("\n")]);
+    assert_eq!(files(&report), [".config/opencode/AGENTS.md"]);
+    let report = scratch.run(&["home", "-p", PROMPT]);
+    assert_eq!(
+        files(&report),
+        [
+            ".config/opencode/AGENTS.md",
+            ".local/share/opencode/log/opencode.log",
+            ".local/share/opencode/opencode.db",
+            "notes.txt",
+        ]
+    );
+    let database = "home/tree/upper/.local/share/opencode/opencode.db";
+    assert_eq!(
+        fs::read_to_string(state(&scratch, "home").join(database)).unwrap(),
+        "not a database\n"
+    );
 }

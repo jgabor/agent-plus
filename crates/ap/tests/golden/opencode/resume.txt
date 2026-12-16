@@ -1,0 +1,30 @@
+Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "/usr/local/bin/opencode", "--standalone"]
+Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
+/bin/sh -c
+ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_opencode=$5
+shift 5
+ap_listed=$("$ap_opencode" api --standalone session.list \
+  --param directory="$(pwd -P)" --param parentID=null \
+  --param archived=false --param order=desc --param limit=1) || exit
+case $ap_listed in
+  '{"data":[{"id":"ses_'*) ;;
+  '{"data":[]'*)
+    echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
+    exit 125 ;;
+  *)
+    echo "ap: can't read OpenCode's list of sessions" >&2
+    exit 125 ;;
+esac
+ap_id=${ap_listed#*'"id":"'}
+ap_id=${ap_id%%'"'*}
+switch() {
+  case $ap_listed in *"$2"*) return ;; esac
+  "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit
+}
+switch session.switchAgent "$ap_its_agent"
+switch session.switchModel "$ap_its_model"
+case $1 in
+  run) shift; set -- run --session "$ap_id" "$@" ;;
+  *) set -- --session "$ap_id" "$@" ;;
+esac
+exec "$ap_opencode" "$@"

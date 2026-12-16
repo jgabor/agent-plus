@@ -23,6 +23,11 @@
 //! [`CONFIG`] names that agent, and those at the top level are for the agents
 //! that a project adds, whose own rules come later. A policy can only deny, and
 //! no project's policy wins over one in [`CONFIG`].
+//!
+//! OpenCode keeps every sign-in and every session in one SQLite database, the
+//! first of [`DATABASE`], with a write-ahead log, which can't be shared between
+//! VMs. `ap` never opens it. [`resume`] has OpenCode say in the guest which
+//! session is the latest.
 
 use agentfile::{Effort, Mode};
 use extensions::json::{self, Layout, Value};
@@ -34,10 +39,9 @@ use super::Taking;
 pub const BINARY: &str = "opencode";
 
 /// The instructions that the adapter doesn't write for OpenCode yet, which
-/// `ap build` refuses, so that none is silently left out. It also refuses
-/// `AUTH login`, and a `POLICY` that allows an agent, because only `ap`'s own
-/// MCP server calls one.
-pub const NOT_BUILT: [&str; 4] = ["PLUGIN", "SKILL", "MCP", "PERSIST"];
+/// `ap build` refuses, so that none is silently left out. It also refuses a
+/// `POLICY` that allows an agent, because only `ap`'s own MCP server calls one.
+pub const NOT_BUILT: [&str; 3] = ["PLUGIN", "SKILL", "MCP"];
 
 /// Where OpenCode reads your instructions for every project.
 pub const INSTRUCTIONS: &str = "/home/agent/.config/opencode/AGENTS.md";
@@ -52,6 +56,15 @@ pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
+
+/// The directory of OpenCode's data, which holds [`DATABASE`], and its logs and
+/// worktrees, which end with a run.
+pub const DATA_DIR: &str = "/home/agent/.local/share/opencode";
+
+/// OpenCode's database, which holds its sign-ins and its sessions, and the
+/// write-ahead log and the index of it that SQLite keeps beside it. They are
+/// names in [`DATA_DIR`].
+pub const DATABASE: &[&str] = &["opencode.db", "opencode.db-wal", "opencode.db-shm"];
 
 /// The variable that turns OpenCode's updater off.
 pub const DISABLE_AUTOUPDATE: &str = "OPENCODE_DISABLE_AUTOUPDATE";
@@ -280,6 +293,14 @@ fn agents(mode: Mode, rules: &[Rule]) -> [(&'static str, &'static str, Vec<Rule>
     ]
 }
 
+/// The one of [`agents`] that OpenCode starts with in `mode`.
+fn first_agent(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Read => "plan",
+        Mode::Ask | Mode::Edit | Mode::Auto | Mode::Full => "build",
+    }
+}
+
 /// What [`CONFIG`] holds for a run whose workspace has `directories` besides
 /// its working directory: no updates, `model` with `effort`, and `mode`.
 ///
@@ -301,10 +322,7 @@ pub fn config(
     let named = model
         .as_deref()
         .map(|model| ("model".to_owned(), text(model)));
-    let start = match mode {
-        Mode::Read => "plan",
-        Mode::Ask | Mode::Edit | Mode::Auto | Mode::Full => "build",
-    };
+    let start = first_agent(mode);
     let rules = rules(mode, directories);
     let agents = agents(mode, &rules).map(|(name, kind, rules)| {
         let model = named.clone().filter(|_| name == "build" || name == start);
@@ -358,4 +376,79 @@ pub fn arguments(
 /// The argument that gives an interactive OpenCode `prompt` as its first.
 pub fn prompt(prompt: &[u8]) -> Vec<u8> {
     [b"--prompt=", prompt].concat()
+}
+
+/// What [`resume`] runs in the working directory. Its arguments are the
+/// agent's name, the directory as `ap` names it, the members that the session
+/// gets for its agent and its model, as OpenCode lists them, and then OpenCode
+/// with its own. A member that is empty leaves the session as it was.
+///
+/// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
+/// for a `--session` that isn't there. `opencode session list` lists a whole
+/// project's. So this asks for what `--continue` takes: the last session that
+/// OpenCode updated in this directory, and no archived one, because OpenCode
+/// archives sessions of its own in the home. A session keeps its agent and its
+/// model, whatever [`CONFIG`] says. The answer is JSON on one line, where text
+/// such as a title has a `\` before each quote, so what looks like a member is
+/// one, and OpenCode gives a session no metadata that names an agent or a model.
+/// The variables have a prefix, because a shell hands on a change to one that
+/// `ENV` set. Status 125 is the one that `ap run` fails with.
+const RESUME: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_opencode=$5
+shift 5
+ap_listed=$("$ap_opencode" api --standalone session.list \
+  --param directory="$(pwd -P)" --param parentID=null \
+  --param archived=false --param order=desc --param limit=1) || exit
+case $ap_listed in
+  '{"data":[{"id":"ses_'*) ;;
+  '{"data":[]'*)
+    echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
+    exit 125 ;;
+  *)
+    echo "ap: can't read OpenCode's list of sessions" >&2
+    exit 125 ;;
+esac
+ap_id=${ap_listed#*'"id":"'}
+ap_id=${ap_id%%'"'*}
+switch() {
+  case $ap_listed in *"$2"*) return ;; esac
+  "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit
+}
+switch session.switchAgent "$ap_its_agent"
+switch session.switchModel "$ap_its_model"
+case $1 in
+  run) shift; set -- run --session "$ap_id" "$@" ;;
+  *) set -- --session "$ap_id" "$@" ;;
+esac
+exec "$ap_opencode" "$@"
+"#;
+
+/// `argv`, which starts OpenCode, as a start that resumes its latest session in
+/// the working directory, `directory`, by its ID, with `model`, `effort`, and
+/// the agent of `mode`. It fails when there is none, as `ap run` does for
+/// another harness's `agent`.
+pub fn resume(
+    argv: Vec<String>,
+    agent: &str,
+    directory: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+) -> Vec<String> {
+    let its_agent = format!(r#""agent":"{}""#, first_agent(mode));
+    let reference = reference(model, effort);
+    let its_model = (reference.as_deref())
+        .and_then(|reference| reference.split_once('/'))
+        .map(|(provider, name)| {
+            // OpenCode lists a model with no variant with this one.
+            let (name, variant) = name.split_once('#').unwrap_or((name, "default"));
+            let [name, provider, variant] = [name, provider, variant].map(json::string);
+            format!(r#""model":{{"id":{name},"providerID":{provider},"variant":{variant}}}"#)
+        })
+        .unwrap_or_default();
+    ["/bin/sh", "-c", RESUME, "sh", agent, directory]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([its_agent, its_model])
+        .chain(argv)
+        .collect()
 }

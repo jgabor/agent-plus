@@ -196,23 +196,30 @@ pub struct Kept {
     pub from_image: Vec<&'static str>,
 }
 
+/// A directory in the guest, and the names in it that hold a sign-in.
+type SignInFiles = (&'static str, &'static [&'static str]);
+
 /// Each harness's configuration directory, and the names in it that hold
 /// its sign-in, from SPEC.md's `PERSIST` table, which only `AUTH login`
-/// keeps. Claude Code's first-launch state isn't one of them.
-const LOGIN_FILES: [(&str, &[&str]); 4] = [
+/// keeps. Claude Code's first-launch state isn't one of them. OpenCode's is the
+/// directory of its data.
+const LOGIN_FILES: [SignInFiles; 5] = [
     (claude::CONFIG_DIR, claude::CREDENTIALS),
     (codex::HOME_DIRECTORY, codex::SIGNED_IN),
     antigravity::SIGN_IN_DIRECTORIES[0],
     antigravity::SIGN_IN_DIRECTORIES[1],
+    (opencode::DATA_DIR, opencode::DATABASE),
 ];
 // `LOGIN_FILES` names each of Antigravity's sign-in directories.
 const _: () = assert!(antigravity::SIGN_IN_DIRECTORIES.len() == 2);
 
-/// Whether a run of `harness` with `PERSIST sessions` holds its session
-/// history alone, because the harness opens the SQLite databases there with
-/// write-ahead logs, which can't be shared between VMs.
+/// Whether a run of `harness` holds its session history alone, because the
+/// harness opens the SQLite databases there with write-ahead logs, which can't
+/// be shared between VMs. OpenCode's one database holds the sign-in too, so it
+/// is in the share that [`Keeps::SignIn`] names, and each run of an agent with
+/// `AUTH login` has the same one.
 pub fn exclusive_sessions(harness: Harness) -> bool {
-    matches!(harness, Harness::Antigravity)
+    matches!(harness, Harness::Antigravity | Harness::OpenCode)
 }
 
 /// What a run of `harness` mounts of the agent's persisted state, in the
@@ -226,19 +233,20 @@ pub fn exclusive_sessions(harness: Harness) -> bool {
 /// state is kept there too. With `sessions` or `home`, the
 /// directory where the harness keeps its history, which is inside that
 /// one, keeps it. With `sessions` alone, Codex gets a `CODEX_SQLITE_HOME`
-/// of the run's own, which ends with it. The guest mounts the home first,
-/// so every other share shows over it.
+/// of the run's own, which ends with it. OpenCode's history is in its sign-in,
+/// so `sessions` adds nothing to `login`, which it needs. The guest mounts the
+/// home first, so every other share shows over it.
 pub fn persisted(
     harness: Harness,
     login: bool,
     sessions: bool,
     home: bool,
 ) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
-    let (sign_ins, managed, history): (&[(&str, &[&str])], &[&str], _) = match harness {
+    let (sign_ins, managed, history): (&[SignInFiles], &[&str], Option<&str>) = match harness {
         Harness::Claude => (
             &[(claude::CONFIG_DIR, claude::SIGNED_IN)],
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
-            claude::SESSIONS,
+            Some(claude::SESSIONS),
         ),
         Harness::Codex => (
             &[(codex::HOME_DIRECTORY, codex::SIGNED_IN)],
@@ -248,7 +256,7 @@ pub fn persisted(
                 codex::PLUGIN_STATE,
                 codex::SKILLS,
             ],
-            codex::SESSIONS,
+            Some(codex::SESSIONS),
         ),
         Harness::Antigravity => (
             antigravity::SIGN_IN_DIRECTORIES,
@@ -258,10 +266,13 @@ pub fn persisted(
                 antigravity::MCP_CONFIG,
                 antigravity::PLUGINS,
             ],
-            antigravity::SESSIONS,
+            Some(antigravity::SESSIONS),
         ),
-        // `ap build` refuses `AUTH login` and `PERSIST` for OpenCode.
-        Harness::OpenCode => return (Vec::new(), Vec::new()),
+        Harness::OpenCode => (
+            &[(opencode::DATA_DIR, opencode::DATABASE)],
+            &[opencode::INSTRUCTIONS, opencode::SKILLS],
+            None,
+        ),
     };
     let beneath = |root: &str| -> Vec<&'static str> {
         (managed.iter())
@@ -309,10 +320,10 @@ pub fn persisted(
     if login && harness == Harness::Claude {
         environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
     }
-    if sessions || home {
+    if let Some(path) = history.filter(|_| sessions || home) {
         kept.push(Kept {
             keeps: Keeps::Sessions,
-            path: history,
+            path,
             from_image: Vec::new(),
         });
         if harness == Harness::Codex && !home {
@@ -351,7 +362,8 @@ const WAL_HEADER: u64 = 32;
 /// each, newest first. A file that isn't a session in `directory`, as
 /// [`session`] reads it, is passed over. It follows no symlink. The share
 /// server keeps none in `history` either: it keeps a symlink the agent made
-/// as an empty regular file, which is no session.
+/// as an empty regular file, which is no session. It finds none of OpenCode's,
+/// whose [`opencode::resume`] asks OpenCode itself.
 pub fn latest_session(
     harness: Harness,
     history: &Path,
@@ -516,8 +528,8 @@ pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> O
 
 /// The arguments that resume the session `id`, from [`latest_session`],
 /// after the harness's other options and before its prompt: Claude Code's
-/// `--resume`, Codex's `resume` subcommand, Antigravity's `--resume`, and
-/// OpenCode's `--session`.
+/// `--resume`, Codex's `resume` subcommand, and Antigravity's `--resume`.
+/// OpenCode has [`opencode::resume`] in its place.
 /// `codex exec resume` takes fewer options than `codex exec`, and refuses
 /// `--add-dir`, so they all come before it. Codex 0.172.0 resumes a session
 /// by its ID, whatever started it, where `--last` passes over a headless
@@ -526,7 +538,7 @@ pub fn resume(harness: Harness, id: &str) -> Vec<String> {
     match harness {
         Harness::Claude | Harness::Antigravity => vec!["--resume".to_owned(), id.to_owned()],
         Harness::Codex => vec!["resume".to_owned(), id.to_owned()],
-        Harness::OpenCode => vec!["--session".to_owned(), id.to_owned()],
+        Harness::OpenCode => unreachable!("`latest_session` finds none of OpenCode's"),
     }
 }
 

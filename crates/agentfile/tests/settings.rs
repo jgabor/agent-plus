@@ -511,3 +511,16 @@ fn reading_settings_without_agent_is_an_error() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].message.contains("AGENT"), "{errors:?}");
 }
+
+#[test]
+fn opencode_persists_its_state_only_with_auth_login() {
+    for state in ["sessions", "home"] {
+        let source = format!("AGENT opencode\nPERSIST {state}\n");
+        let errors = Settings::read(&parse(&source).unwrap()).unwrap_err();
+        assert_eq!(lines_of(&errors), [2], "{errors:?}");
+        assert!(errors[0].message.contains("`AUTH login`"), "{errors:?}");
+        settings(&format!("{source}AUTH login\n"));
+        // Another harness keeps its sign-in apart from its history.
+        settings(&source.replace("opencode", "claude"));
+    }
+}

@@ -1112,6 +1112,9 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
     lines
 }
 
+// spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
+// spec(PERSIST under OpenCode): The OpenCode adapter maps each `PERSIST` name to OpenCode's own files.
+// spec(PERSIST under OpenCode): One database holds OpenCode's sign-in and its history, so only `AUTH login` keeps a sign-in, as [PERSIST](#persist) says.
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)), in place of `~/.claude` and `~`.
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
@@ -1120,11 +1123,17 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
         ("claude", agentfile::Harness::Claude),
         ("codex", agentfile::Harness::Codex),
         ("antigravity", agentfile::Harness::Antigravity),
+        ("opencode", agentfile::Harness::OpenCode),
     ] {
         let login = persisted_start(harness, true, false, false);
         golden_in(dir, "login.txt", login.as_bytes());
         let both = persisted_start(harness, true, true, false);
         golden_in(dir, "login-sessions.txt", both.as_bytes());
+        if harness == agentfile::Harness::OpenCode {
+            // One database holds both, so `PERSIST` needs `AUTH login`.
+            assert_eq!(login, both);
+            continue;
+        }
         // Without `AUTH login`, nothing of it is kept, and Claude Code's
         // state is written in place of the image's.
         let (kept, _) = ap::adapter::persisted(harness, false, true, false);
@@ -1133,7 +1142,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
             agentfile::Harness::Claude => claude::SESSIONS,
             agentfile::Harness::Codex => codex::SESSIONS,
             agentfile::Harness::Antigravity => antigravity::SESSIONS,
-            agentfile::Harness::OpenCode => unreachable!("it keeps nothing yet"),
+            agentfile::Harness::OpenCode => unreachable!("it goes on above"),
         };
         assert_eq!(paths, [history]);
         let files = ap::adapter::run_files(harness, "/home/agent", None, false);
@@ -1163,6 +1172,11 @@ fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
             assert_eq!(with, without, "{dir} {login}");
         }
     }
+    // OpenCode's home holds its database, and needs `AUTH login`.
+    let harness = agentfile::Harness::OpenCode;
+    let home = persisted_start(harness, true, false, true);
+    golden_in("opencode", "login-home.txt", home.as_bytes());
+    assert_eq!(persisted_start(harness, true, true, true), home);
 }
 
 // spec(PERSIST under Antigravity): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
@@ -2638,7 +2652,7 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
                 (format!("nested/{d}.db"), sqlite),
             ]
         }
-        agentfile::Harness::OpenCode => unreachable!("it keeps nothing yet"),
+        agentfile::Harness::OpenCode => unreachable!("`ap` reads no history of its"),
     }
 }
 
@@ -3069,6 +3083,151 @@ fn opencode_start_matches_golden() {
         false,
     );
     assert_eq!(files, ap::adapter::RunFiles::default());
+}
+
+/// A stand-in for `opencode`. It adds the arguments of each `api` to `asked`
+/// beside it, and lists the sessions in `list`, or fails as `api` does when
+/// that is missing. Any other start prints its arguments.
+const STAND_IN: &str = r#"#!/bin/sh
+cd "${0%/*}" || exit
+[ "$1" = api ] || { printf '%s\n' "$@"; exit; }
+printf '%s\n' "$@" >> asked
+[ -e list ] || { echo 'opencode: broken' >&2; exit 7; }
+[ "$3" != session.list ] || cat list
+"#;
+
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+// spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
+// spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
+#[test]
+fn opencode_resumes_the_first_session_that_its_own_list_shows() {
+    let start = |program: &str, taking, model, effort, mode| {
+        let mut argv = vec![program.to_owned()];
+        argv.extend(opencode::arguments(taking, model, effort, mode));
+        opencode::resume(argv, "notes", "/home/agent/app", model, effort, mode)
+    };
+    let model = Some("a/b");
+    let mut starts = String::new();
+    let mut shown = String::new();
+    for taking in [Taking::Interactive, Taking::Headless] {
+        let argv = start("/usr/local/bin/opencode", taking, model, None, Mode::Full);
+        let [shell, option, script, rest @ ..] = &argv[..] else {
+            panic!("{argv:?}");
+        };
+        shown = format!("{shell} {option}\n{script}");
+        starts.push_str(&format!("{taking:?}: {rest:?}\n"));
+    }
+    let lines = format!("{starts}{shown}");
+    golden_in("opencode", "resume.txt", lines.as_bytes());
+
+    // What the script does with each answer, where OpenCode is a stand-in. T2
+    // has the real one.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("opencode-resume");
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app \"it's\" $HOME");
+    fs::create_dir_all(&app).unwrap();
+    let program = root.join("opencode");
+    // A child process writes it. If this one did, a `fork` on another test's
+    // thread could hold it open for writing, and running it would fail with
+    // `Text file busy`.
+    let written = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .args([program.as_os_str(), STAND_IN.as_ref()])
+        .status()
+        .unwrap();
+    assert!(written.success(), "{written}");
+    let run = |mut argv: Vec<String>, list: Option<&str>, prompt: &str| {
+        for left in ["list", "asked"] {
+            let _ = fs::remove_file(root.join(left));
+        }
+        if let Some(list) = list {
+            fs::write(root.join("list"), list).unwrap();
+        }
+        argv.push(prompt.to_owned());
+        let ran = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(&app)
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (ran.status.code(), text(ran.stdout), text(ran.stderr))
+    };
+    let program = program.to_str().unwrap();
+    let resume = |taking, list, prompt: &str| {
+        run(
+            start(program, taking, model, None, Mode::Full),
+            list,
+            prompt,
+        )
+    };
+    // A title can hold anything, as JSON writes it.
+    let list =
+        r#"{"data":[{"id":"ses_d8Qx","title":"\"id\":\"ses_0\" $(exit 3)"},{"id":"ses_1"}]}"#;
+    let prompt = "-x \"a\"\n$(exit 3) 'b'";
+    for (taking, before) in [
+        (
+            Taking::Headless,
+            "run\n--session\nses_d8Qx\n--standalone\n--auto\n--model\na/b\n",
+        ),
+        (Taking::Interactive, "--session\nses_d8Qx\n--standalone\n"),
+    ] {
+        let expected = (Some(0), format!("{before}{prompt}\n"), String::new());
+        assert_eq!(resume(taking, Some(list), prompt), expected);
+    }
+    let asked = fs::read_to_string(root.join("asked")).unwrap();
+    let real = fs::canonicalize(&app).unwrap();
+    assert!(
+        asked.contains(&format!("\ndirectory={}\n", real.display())),
+        "{asked}"
+    );
+    for (list, status, says) in [
+        (
+            Some(r#"{"data":[],"cursor":{}}"#),
+            125,
+            "ap: agent notes has no session in /home/agent/app to resume\n",
+        ),
+        (
+            Some("a new kind of list"),
+            125,
+            "ap: can't read OpenCode's list of sessions\n",
+        ),
+        (None, 7, "opencode: broken\n"),
+    ] {
+        let expected = (Some(status), String::new(), says.to_owned());
+        assert_eq!(resume(Taking::Headless, list, "hi"), expected);
+    }
+
+    // It changes what the session has only where the agent's lines differ, and
+    // a title that looks like a member is none.
+    let list = r#"{"data":[{"id":"ses_1","agent":"build","model":{"id":"b/c","providerID":"a","variant":"default"},"title":"\"agent\":\"plan\""}]}"#;
+    let switch = |what: &str, data: &str| {
+        format!("api\n--standalone\nsession.{what}\n--param\nsessionID=ses_1\n--data\n{data}\n")
+    };
+    let to_model = |variant: &str| {
+        let model = format!(r#"{{"model":{{"id":"b/c","providerID":"a","variant":"{variant}"}}}}"#);
+        switch("switchModel", &model)
+    };
+    for (model, effort, mode, expected) in [
+        (None, None, Mode::Full, String::new()),
+        (Some("a/b/c"), None, Mode::Ask, String::new()),
+        (Some("a/b/c"), Some(Effort::Low), Mode::Ask, to_model("low")),
+        (Some("a/b/c#own"), None, Mode::Ask, to_model("own")),
+        (
+            Some("a/b/c"),
+            None,
+            Mode::Read,
+            switch("switchAgent", r#"{"agent":"plan"}"#),
+        ),
+    ] {
+        let argv = start(program, Taking::Interactive, model, effort, mode);
+        let (status, _, stderr) = run(argv, Some(list), "hi");
+        assert_eq!((status, &stderr[..]), (Some(0), ""));
+        let asked = fs::read_to_string(root.join("asked")).unwrap();
+        let after = asked.split_once("--param\nlimit=1\n").unwrap().1;
+        assert_eq!(after, expected, "{model:?} {effort:?} {mode:?}");
+    }
 }
 
 // spec(Run): **Updates.** Harness self-updates are disabled.

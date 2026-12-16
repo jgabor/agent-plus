@@ -21,17 +21,19 @@ const REACH: usize = 200;
 /// Names the throwaway tree. An issue or PR never has this number.
 const TREE: u64 = 0;
 
-/// A response that has its issue, and goes on with [`Response::run`].
+/// A response that has its issue, and a commit to bisect from, which
+/// [`Response::run`] does.
 pub struct Response {
     issue: u64,
+    good: String,
     slot: Hold,
 }
 
 /// Files the one issue that a response reports to. An issue that says how an
-/// earlier night ended stops this, until the owner closes it, and there is
-/// nothing to run. One with no such comment is from a run that died, so this
-/// picks it up.
-pub fn respond(root: &Path, head: &str) -> Result<Option<Response>, Problem> {
+/// earlier night ended stops this, until the owner closes it. One with no such
+/// comment is from a run that died, so this picks it up. With no commit to
+/// bisect from, it tells the issue so, and there is nothing to run.
+pub fn respond(root: &Path, head: &str, status: &str) -> Result<Option<Response>, Problem> {
     let slot = lock::response_slot(root)?;
     let gh = Gh::new(root);
     let open = gh
@@ -59,7 +61,25 @@ pub fn respond(root: &Path, head: &str) -> Result<Option<Response>, Problem> {
             issue
         }
     };
-    Ok(Some(Response { issue, slot }))
+    let outcome = match newest_passing(root, &gh, head, status) {
+        Ok(Some(good)) => return Ok(Some(Response { issue, good, slot })),
+        Ok(None) => format!(
+            "Found no passing `{status}` in the {REACH} commits before `{head}`, so nothing was bisected."
+        ),
+        Err(problem) => failed(problem),
+    };
+    tell(&gh, issue, &outcome)?;
+    Ok(None)
+}
+
+/// Tells the issue how the response ended.
+fn tell(gh: &Gh, issue: u64, outcome: &str) -> Result<(), Problem> {
+    gh.post_comment(issue, &format!("{RESPONDED}\n{outcome}"))?;
+    Ok(())
+}
+
+fn failed(Problem(message): Problem) -> String {
+    format!("Couldn't bisect or revert: {message}")
 }
 
 impl Response {
@@ -68,21 +88,13 @@ impl Response {
     /// `prepare` takes the activity lock in its own right, and waiting for it
     /// under a hold of the caller's can deadlock against a pending bench, so
     /// the caller has none.
-    pub fn run(
-        self,
-        root: &Path,
-        head: &str,
-        status: &str,
-        deadline: Deadline,
-    ) -> Result<(), Problem> {
-        let Response { issue, slot } = self;
+    pub fn run(self, root: &Path, head: &str, deadline: Deadline) -> Result<(), Problem> {
+        let Response { issue, good, slot } = self;
         let gh = Gh::new(root);
         let tree = Tree::create(root, TREE, head)?;
-        let (outcome, revert) = bisect_and_revert(root, &gh, &tree, head, status, issue, deadline)
-            .unwrap_or_else(|Problem(message)| {
-                (format!("Couldn't bisect or revert: {message}"), None)
-            });
-        gh.post_comment(issue, &format!("{RESPONDED}\n{outcome}"))?;
+        let (outcome, revert) = bisect_and_revert(root, &gh, &tree, head, &good, issue, deadline)
+            .unwrap_or_else(|problem| (failed(problem), None));
+        tell(&gh, issue, &outcome)?;
         drop((tree, slot));
         let Some(pr) = revert else {
             return Ok(());
@@ -140,16 +152,10 @@ fn bisect_and_revert(
     gh: &Gh,
     tree: &Tree,
     head: &str,
-    status: &str,
+    good: &str,
     issue: u64,
     deadline: Deadline,
 ) -> Result<(String, Option<u64>), Problem> {
-    let Some(good) = newest_passing(root, gh, head, status)? else {
-        let outcome = format!(
-            "Found no passing `{status}` in the {REACH} commits before `{head}`, so nothing was bisected."
-        );
-        return Ok((outcome, None));
-    };
     let range = format!("{good}..{head}");
     let listing = base::git_text(root, &["rev-list", "--first-parent", "--reverse", &range])?;
     let commits: Vec<&str> = listing.lines().collect();
@@ -165,7 +171,7 @@ fn bisect_and_revert(
             return Ok((outcome, None));
         }
     };
-    let pr = open_revert(root, gh, tree, head, bad, &good, issue)?;
+    let pr = open_revert(root, gh, tree, head, bad, good, issue)?;
     let outcome =
         format!("Bisected from `{good}`. The first bad commit is `{bad}`, and #{pr} reverts it.");
     Ok((outcome, Some(pr)))

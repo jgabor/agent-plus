@@ -1908,11 +1908,11 @@ does the following on `main`:
    [refresh](#refresh) prove and merge it; when it fails, the job comments how
    to run it. A later night leaves an issue that says how it ended alone.
 
-   This comes before fuzzing and mutation testing, and a night that does it
+   This comes before fuzzing and mutation testing, and a night that bisects
    skips both, because they would use up its time. The next night that mutates
    covers what this one didn't. The bisect and `prepare` stop at the report's
    share. A bisect stopped there reverts nothing, and its comment names the
-   commits that are left. A `prepare` stopped there is one that failed.
+   commits that are left. A `prepare` stopped there counts as failed.
 5. Post the report to one pinned issue. It leads with what needs the owner:
    a verdict that names each failed check, the three scores, the size of
    SPEC.md, what regressed and why, commits not in the ledger, what waits on

@@ -562,8 +562,14 @@ impl Repo {
         self.lines("calls")
     }
 
+    /// The report that the night posted. One whose gate fails can comment on
+    /// that first.
+    #[track_caller]
     fn comment(&self) -> String {
-        fs::read_to_string(self.bin.join("comment-1")).unwrap()
+        (1..)
+            .map_while(|n| fs::read_to_string(self.bin.join(format!("comment-{n}"))).ok())
+            .find(|body| body.starts_with("# Nightly report for "))
+            .expect("the night posted no report")
     }
 
     fn xtask(&self, args: &[&str]) -> Output {
@@ -1287,7 +1293,7 @@ fn a_night_whose_gate_fails_ends_its_response_and_its_roadmap_within_its_limit()
             "issue comment 12 --body-file -"
         ]
     );
-    let response = repo.comment();
+    let response = repo.read_bin("comment-1");
     assert!(
         response.starts_with("<!-- nightly response -->\nThe bisect ran out of time"),
         "{response}"
@@ -1296,7 +1302,7 @@ fn a_night_whose_gate_fails_ends_its_response_and_its_roadmap_within_its_limit()
         response.contains(&format!("from `{hangs}` to `")),
         "{response}"
     );
-    let report = repo.read_bin("comment-2");
+    let report = repo.comment();
     assert_eq!(check_state(&report, "gate"), "fail", "{report}");
     assert_eq!(check_state(&report, "fuzz"), "skip", "{report}");
     assert_eq!(check_state(&report, "mutation"), "skip", "{report}");
@@ -3608,8 +3614,8 @@ fn a_night_mutation_failed_is_tried_again_from_a_checks_line() {
     assert!(repo.bin.join("mutants-calls").exists());
 }
 
-/// A night that responds to a failing gate skips its mutation step, so the
-/// next night covers what that one didn't.
+/// A night that bisects a failing gate skips its mutation step, so the next
+/// night covers what that one didn't.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_night_mutation_was_skipped_is_tried_again() {

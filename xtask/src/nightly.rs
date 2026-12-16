@@ -125,10 +125,10 @@ pub fn run() -> Result<Verdict, Problem> {
     hold.between()?;
     let walked = paid_keys().and_then(|keys| journey::outcomes(&root, &keys));
     checks.push(("journey", state(journey_holds(&root, &walked))));
-    // Fuzzing and mutation testing use up the night, so a night that responds
-    // to a failing gate has what is left for that, and skips them.
+    // Fuzzing and mutation testing use up the night, so a night that bisects a
+    // failing gate keeps what is left for that, and skips them.
     let response = if gated == FAIL {
-        bisect::respond(&root, &commit)
+        bisect::respond(&root, &commit, STATUS)
     } else {
         Ok(None)
     };
@@ -136,7 +136,7 @@ pub fn run() -> Result<Verdict, Problem> {
         Ok(Some(response)) => {
             checks.extend([("fuzz", SKIP), ("mutation", SKIP)]);
             drop((giving_way, hold));
-            response.run(&root, &commit, STATUS, deadline)
+            response.run(&root, &commit, deadline)
         }
         other => {
             hold.between()?;

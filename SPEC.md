@@ -4261,12 +4261,15 @@ turn fails, and the run goes on.
   only the working directory.
 - With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its
   workspace without asking. With those modes, the adapter turns off OpenCode's
-  own tool for creating a git worktree, because OpenCode never asks before it.
-  OpenCode doesn't ask before it changes only its own state, such as a
-  session's title, or asks another model.
+  own tools for creating a git worktree and for moving a session to another
+  directory, because OpenCode can use them without asking. OpenCode doesn't ask
+  before it changes only its own state, such as a session's title, or asks
+  another model.
 - With `edit`, OpenCode asks before it edits its own configuration, such as an
-  `opencode.json` or a file in `.opencode`, because it runs the commands and
-  the plugins that its configuration names.
+  `opencode.json` or a file in `.opencode`, or a file in `.git`, because it
+  runs the commands and the plugins that those name. It doesn't ask before it
+  edits another file that its configuration names, such as a formatter's
+  script.
 - In the path of a `SHARE` or a `REPO`, OpenCode takes a `*` or a `?` for any
   one character.
 - The OpenCode adapter sets the mode in its file,

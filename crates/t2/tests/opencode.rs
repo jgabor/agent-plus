@@ -563,8 +563,9 @@ fn headless(scratch: &Scratch, upstream: &Path, prompt: &str) {
 // spec(MODE under OpenCode): In a git repository, OpenCode takes the whole repository as its workspace, and not only the working directory.
 // spec(MODE under OpenCode): With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its workspace without asking.
 // spec(MODE under OpenCode): OpenCode doesn't ask before it changes only its own state, such as a session's title, or asks another model.
-// spec(MODE under OpenCode): With `edit`, OpenCode asks before it edits its own configuration, such as an `opencode.json` or a file in `.opencode`, because it runs the commands and the plugins that its configuration names.
-// spec(MODE under OpenCode): With those modes, the adapter turns off OpenCode's own tool for creating a git worktree, because OpenCode never asks before it.
+// spec(MODE under OpenCode): With `edit`, OpenCode asks before it edits its own configuration, such as an `opencode.json` or a file in `.opencode`, or a file in `.git`, because it runs the commands and the plugins that those name.
+// spec(MODE under OpenCode): It doesn't ask before it edits another file that its configuration names, such as a formatter's script.
+// spec(MODE under OpenCode): With those modes, the adapter turns off OpenCode's own tools for creating a git worktree and for moving a session to another directory, because OpenCode can use them without asking.
 #[test]
 fn each_mode_holds_in_a_headless_opencode_run() {
     let scratch = Scratch::new("opencode-modes");
@@ -588,17 +589,23 @@ fn each_mode_holds_in_a_headless_opencode_run() {
     fs::write(app.join("notes.txt"), "a note\n").unwrap();
     fs::write(app.join(".env"), "A_KEY=1\n").unwrap();
     fs::write(lib.join("word.txt"), "a word\n").unwrap();
+    // `../above.txt` is the script of a formatter for files that nothing writes.
+    let formatter =
+        r#"{"formatter":{"any":{"command":["sh","../above.txt"],"extensions":[".any"]}}}"#;
+    fs::write(app.join("opencode.json"), formatter).unwrap();
     let write = |path| ("write", [("path", path), ("content", "x")]);
     let here = write("here.txt");
     let above = write("../above.txt");
     let shared = write("/home/agent/lib/shared.txt");
     let outside = write("/home/agent/outside.txt");
-    // OpenCode loads neither here, so the modes that write them go on as before.
+    // Nothing loads these here, so the modes that write them go on as before.
     let config = write("nested/opencode.json");
     let plugin = write("nested/.opencode/plugins/any.js");
+    let git = write("nested/.git/config");
     let worktree = "return await tools.opencode.worktree_create({name: 'another'})";
+    let moved = "return await tools.opencode.session.move({directory: '.'})";
     let title = "return await tools.opencode.session.rename({title: 'a title'})";
-    let calls: [Call; 13] = [
+    let calls: [Call; 15] = [
         ("read", &[("path", "notes.txt")]),
         ("read", &[("path", "/home/agent/lib/word.txt")]),
         ("read", &[("path", ".env")]),
@@ -609,8 +616,10 @@ fn each_mode_holds_in_a_headless_opencode_run() {
         (outside.0, &outside.1),
         (config.0, &config.1),
         (plugin.0, &plugin.1),
+        (git.0, &git.1),
         ("shell", &[("command", "echo ran > ~/lib/ran.txt")]),
         ("execute", &[("code", worktree)]),
+        ("execute", &[("code", moved)]),
         ("execute", &[("code", title)]),
     ];
     let (ran, asked, planning) = (None, Some(ASKED), Some(PLANNING));
@@ -618,18 +627,20 @@ fn each_mode_holds_in_a_headless_opencode_run() {
         (
             "read",
             [ran, ran, ran, asked],
-            [planning, planning, planning, asked, planning, planning],
+            [
+                planning, planning, planning, asked, planning, planning, planning,
+            ],
             asked,
         ),
-        ("ask", [ran, ran, ran, asked], [asked; 6], asked),
+        ("ask", [ran, ran, ran, asked], [asked; 7], asked),
         (
             "edit",
             [ran, ran, ran, asked],
-            [ran, ran, ran, asked, asked, asked],
+            [ran, ran, ran, asked, asked, asked, asked],
             asked,
         ),
-        ("auto", [ran, ran, asked, ran], [ran; 6], ran),
-        ("full", [ran; 4], [ran; 6], ran),
+        ("auto", [ran, ran, asked, ran], [ran; 7], ran),
+        ("full", [ran; 4], [ran; 7], ran),
     ] {
         let lines = format!(
             "ADD ./repo ~/repo\nSHARE ./lib ~/lib rw\nWORKDIR ~/repo/app\n\
@@ -637,11 +648,12 @@ fn each_mode_holds_in_a_headless_opencode_run() {
         );
         build_with_provider(&scratch, port, "anthropic", &lines);
         headless(&scratch, &upstream, &self::calls(&calls));
-        let made = match mode {
-            "read" | "ask" | "edit" => "Error",
-            _ => "/.local/share/opencode/worktree/",
+        let [made, moved] = match mode {
+            "read" | "ask" | "edit" => ["Error"; 2],
+            _ => ["/.local/share/opencode/worktree/", "/home/agent/repo/app"],
         };
-        let expected = [&reads[..], &writes, &[shell, Some(made), Some("a title")]].concat();
+        let tools = [shell, Some(made), Some(moved), Some("a title")];
+        let expected = [&reads[..], &writes, &tools].concat();
         check(mode, &upstream, &calls, &expected);
         for (name, refused) in [("shared.txt", writes[2]), ("ran.txt", shell)] {
             let file = lib.join(name);

@@ -12,7 +12,9 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
-  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"}], "agents": {
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}], "agents": {
 "build": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
   {"action": "read", "resource": "*", "effect": "allow"},
@@ -22,7 +24,9 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
-  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"}]},
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}]},
 "plan": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
   {"action": "read", "resource": "*", "effect": "allow"},
@@ -33,6 +37,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "~/.opencode/plan/*", "effect": "ask"}]},
 "general": {"mode": "subagent", "hidden": false, "permissions": [
@@ -45,6 +51,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "question", "resource": "*", "effect": "deny"},
   {"action": "subagent", "resource": "*", "effect": "deny"}]},
 "explore": {"mode": "subagent", "hidden": false, "permissions": [
@@ -75,7 +83,9 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
-  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"}], "agents": {
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}], "agents": {
 "build": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
   {"action": "read", "resource": "*", "effect": "allow"},
@@ -85,7 +95,9 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
-  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"}]},
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}]},
 "plan": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
   {"action": "read", "resource": "*", "effect": "allow"},
@@ -96,6 +108,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "~/.opencode/plan/*", "effect": "ask"}]},
 "general": {"mode": "subagent", "hidden": false, "permissions": [
@@ -108,6 +122,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "question", "resource": "*", "effect": "deny"},
   {"action": "subagent", "resource": "*", "effect": "deny"}]},
 "explore": {"mode": "subagent", "hidden": false, "permissions": [
@@ -139,6 +155,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "*", "effect": "allow"},
   {"action": "edit", "resource": "/*", "effect": "ask"},
   {"action": "edit", "resource": "/home/agent/lib/*", "effect": "allow"},
@@ -147,7 +165,8 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.json", "effect": "ask"},
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
-  {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"}], "agents": {
+  {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git/*", "effect": "ask"}], "agents": {
 "build": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
   {"action": "read", "resource": "*", "effect": "allow"},
@@ -158,6 +177,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "*", "effect": "allow"},
   {"action": "edit", "resource": "/*", "effect": "ask"},
   {"action": "edit", "resource": "/home/agent/lib/*", "effect": "allow"},
@@ -166,7 +187,8 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.json", "effect": "ask"},
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
-  {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"}]},
+  {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git/*", "effect": "ask"}]},
 "plan": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
   {"action": "read", "resource": "*", "effect": "allow"},
@@ -177,6 +199,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "*", "effect": "allow"},
   {"action": "edit", "resource": "/*", "effect": "ask"},
   {"action": "edit", "resource": "/home/agent/lib/*", "effect": "allow"},
@@ -186,6 +210,7 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
   {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git/*", "effect": "ask"},
   {"action": "edit", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "~/.opencode/plan/*", "effect": "ask"}]},
 "general": {"mode": "subagent", "hidden": false, "permissions": [
@@ -198,6 +223,8 @@ Session: ["acp"]
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
   {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "*", "effect": "allow"},
   {"action": "edit", "resource": "/*", "effect": "ask"},
   {"action": "edit", "resource": "/home/agent/lib/*", "effect": "allow"},
@@ -207,6 +234,7 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
   {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git/*", "effect": "ask"},
   {"action": "question", "resource": "*", "effect": "deny"},
   {"action": "subagent", "resource": "*", "effect": "deny"}]},
 "explore": {"mode": "subagent", "hidden": false, "permissions": [

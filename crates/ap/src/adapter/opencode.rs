@@ -120,12 +120,14 @@ const EXPLORING: [&str; 7] = [
 
 /// Where OpenCode reads its configuration, in a project and in your home. It
 /// loads a change at once, and then starts the formatters, the MCP servers, and
-/// the plugins there, so an edit of one is as good as a command.
-const CONFIGURATION: [&str; 4] = [
+/// the plugins there, so an edit of one is as good as a command. So is one of
+/// git's, whose filters OpenCode's own `git diff` runs.
+const CONFIGURATION: [&str; 5] = [
     "*opencode.json",
     "*opencode.jsonc",
     "*.opencode/*",
     "*.config/opencode/*",
+    "*.git/*",
 ];
 
 /// One of OpenCode's permission rules, or a policy, which has the same
@@ -176,8 +178,13 @@ fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
         Mode::Read | Mode::Ask | Mode::Edit => {
             rules.extend(["read", "glob", "grep", "question"].map(|one| rule(one, "*", ALLOW)));
             rules.extend(allowed("external_directory"));
-            // This writes to the repository and outside it, and never asks.
-            rules.push(rule("opencode_worktree_create", "*", DENY));
+            // OpenCode's tools that go on without asking. The first writes to
+            // the repository and outside it. The others change what the path in
+            // a rule starts from, and load the configuration there.
+            rules.extend(
+                ["opencode_worktree_create", "opencode_session_move", "cd"]
+                    .map(|one| rule(one, "*", DENY)),
+            );
         }
         // These are OpenCode's own.
         Mode::Auto => rules.extend([

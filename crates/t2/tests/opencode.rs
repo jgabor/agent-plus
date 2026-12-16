@@ -31,20 +31,23 @@ fn build(scratch: &Scratch, lines: &str) {
 }
 
 /// Builds the agent `opencode`, with `lines`, whose home has a project's
-/// `opencode.json` that makes the fake upstream on `port` its only provider.
-/// It names no `model`, because OpenCode 2.5.1 sends `--prompt` once it has
-/// its list of models, which can be before it has read that name. It then
-/// sends it to the first model it lists, which is this one either way.
+/// `opencode.json` that makes the fake upstream on `port` its model. OpenCode
+/// 2.5.1 lists its models while its plugins still load, and sends `--prompt`
+/// to the first one. Its own free models load before this provider, so they
+/// are turned off.
 fn build_with_model(scratch: &Scratch, port: u16, lines: &str) {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
     let config = format!(
-        r#"{{"enabled_providers":["fake"],"provider":{{"fake":{{"npm":"@ai-sdk/anthropic","models":{{"fake":{{}}}},"options":{{"baseURL":"https://host.ap.internal:{port}/v1","apiKey":"unused"}}}}}}}}"#
+        r#"{{"model":"fake/fake","provider":{{"fake":{{"npm":"@ai-sdk/anthropic","models":{{"fake":{{}}}},"options":{{"baseURL":"https://host.ap.internal:{port}/v1","apiKey":"unused"}}}}}}}}"#
     );
     fs::write(dir.join("opencode.json"), config).unwrap();
     build(
         scratch,
-        &format!("ADD ./opencode.json ~/opencode.json\n{UPSTREAM_LINES}{lines}"),
+        &format!(
+            "ADD ./opencode.json ~/opencode.json\nENV OPENCODE_DISABLE_FREE_MODELS 1\n\
+             {UPSTREAM_LINES}{lines}"
+        ),
     );
 }
 

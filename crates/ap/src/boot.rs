@@ -92,7 +92,8 @@ const PROGRAM_HEADER_MIN: usize = 56;
 const ARRIVAL: Duration = Duration::from_secs(5);
 /// How long the guest may take to read the answer to a computer-use request,
 /// from when the host starts to send it. The vsock device takes a short
-/// answer whole, so only a long screenshot waits for the guest to read it.
+/// answer whole, so only a long screenshot waits for a guest that may still
+/// read.
 const DELIVERY: Duration = Duration::from_secs(5);
 /// How many frames of output may wait for the user's terminal. Past this the
 /// guest waits too, so a slow reader can't fill the host's memory.
@@ -963,7 +964,7 @@ fn boot_machine(
         .map_or_else(Arc::default, |input| Arc::clone(&input.waker));
     // Only a machine with a desktop waits for its screen, and offers the
     // pixel-level tools that a computer-use request which never arrives
-    // whole would hold up.
+    // whole, or an answer that is never read, would hold up.
     let alarm = Alarm::start(Arc::clone(&waker), parts.display.is_some());
     let mut machine = Machine::new(
         vm.memory(),
@@ -3895,6 +3896,16 @@ mod tests {
         (driver.received(port), driver.shut_down(port))
     }
 
+    /// The whole answer to a request for a screenshot of `display`.
+    fn screenshot_of(display: &Gpu) -> Vec<u8> {
+        let png = display.screenshot();
+        let mut parts: Vec<ToGuest> = (png.chunks(MAX_OUTPUT))
+            .map(|part| ToGuest::Png(part.to_vec()))
+            .collect();
+        parts.push(ToGuest::Done);
+        frames(&parts)
+    }
+
     fn refusal(reason: &str) -> Vec<u8> {
         frames(&[ToGuest::Refused(reason.as_bytes().to_vec())])
     }
@@ -4042,13 +4053,8 @@ mod tests {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
-        let png = Gpu::new().screenshot();
-        let mut parts: Vec<ToGuest> = (png.chunks(MAX_OUTPUT))
-            .map(|part| ToGuest::Png(part.to_vec()))
-            .collect();
-        parts.push(ToGuest::Done);
         let answer = ask(&mut driver, COMPUTING, Computer::Screenshot);
-        assert_eq!(answer, (frames(&parts), true));
+        assert_eq!(answer, (screenshot_of(&Gpu::new()), true));
         assert_eq!(driver.alarm(), None);
     }
 
@@ -4098,12 +4104,8 @@ mod tests {
         let mut taken = 0;
         while driver.alarm().is_none() && taken < 64 {
             for index in 0..size {
-                let at = u64::from(table) + u64::from(index) * 16;
                 let buffer = buffers + u64::from(index) * 8;
-                memory.write(at, &buffer.to_le_bytes()).unwrap();
-                memory
-                    .write(at + 8, &(8_u64 | 2 << 32).to_le_bytes())
-                    .unwrap();
+                driver.descriptor_at(u64::from(table), index, (buffer, 8), WRITE, 0);
                 let slot = u64::from(available) + 4 + u64::from(index) * 2;
                 memory.write(slot, &index.to_le_bytes()).unwrap();
             }
@@ -4239,6 +4241,7 @@ mod tests {
         let mut taken = driver.received(COMPUTING);
         assert_eq!(taken.len(), room as usize);
         assert_eq!(driver.received(MORE_COMPUTING), []);
+        assert_eq!(DELIVERY, Duration::from_secs(5));
         assert_eq!(driver.alarm(), Some(started + DELIVERY));
         // Waking early changes nothing, and the first program reads on just
         // in time, so it gets its whole answer.
@@ -4249,7 +4252,9 @@ mod tests {
         driver.packet(COMPUTING, COMPUTER_PORT, OP_CREDIT_UPDATE, 0, &[]);
         driver.room = room;
         taken.extend(driver.received(COMPUTING));
-        assert!(taken.ends_with(&frames(&[ToGuest::Done])));
+        let (display, _) = driver.machine.display.as_ref().unwrap();
+        // Not `assert_eq`, which would print megabytes.
+        assert!(taken == screenshot_of(display));
         assert!(driver.shut_down(COMPUTING));
         assert!(!driver.was_reset(COMPUTING));
         // The second one's time starts once its answer does, and runs out.

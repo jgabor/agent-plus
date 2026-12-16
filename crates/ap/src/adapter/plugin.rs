@@ -660,14 +660,13 @@ fn antigravity_front(agent: &Agent, plugin: &str) -> (String, Vec<String>) {
 
 /// Whether a `SessionStart` group with `matcher` runs when a conversation
 /// starts, the only time Antigravity 1.5.30 runs one: with an empty matcher,
-/// `*`, or one that names `startup` among its `|`-separated names. Its own
-/// import of a Claude Code plugin keeps those too, and a regex that matches
-/// `startup`, such as `start.*`, which `ap` has no engine for.
+/// `*`, or one that matches Claude Code's name for that, `startup`.
 fn at_startup(matcher: &Value) -> bool {
     match matcher {
         Value::Null => true,
         Value::String(matcher) => {
-            matches!(matcher.as_str(), "" | "*") || matcher.split('|').any(|it| it == "startup")
+            matches!(matcher.as_str(), "" | "*")
+                || parts(matcher).iter().any(|part| part.covers("startup"))
         }
         _ => false,
     }
@@ -696,29 +695,15 @@ fn hook_command(command: &str, harness: Harness, format: Format) -> String {
 
 /// `matcher`, from a hook on a tool of a plugin written for another harness,
 /// with Antigravity's names for the tools that it matches in Claude Code, or
-/// `None` without any, and each part of it that `ap` knows no tool for. Claude
-/// Code 2.1.323 compares whole names when the matcher holds only names, and
-/// otherwise looks for a regular expression anywhere in a tool's name.
+/// `None` without any, and each part of it that `ap` knows no tool for.
 /// Antigravity 1.5.30 always matches the whole name.
 fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
     if matches!(matcher, "" | "*" | ".*") {
         return (Some(matcher.to_string()), Vec::new());
     }
-    let mut parts = Vec::new();
-    if (matcher.chars()).all(|c| c.is_ascii_alphanumeric() || "_-|, ".contains(c)) {
-        let names = matcher.split(['|', ',']).map(str::trim);
-        parts.extend(names.filter(|name| !name.is_empty()).map(|name| Match {
-            written: name,
-            name,
-            start: true,
-            end: true,
-        }));
-    } else {
-        matches_in(matcher, [false, false], 0, &mut parts);
-    }
     let mut tools: Vec<&str> = Vec::new();
     let mut unknown = Vec::new();
-    for part in &parts {
+    for part in parts(matcher) {
         if part.name.is_empty() {
             if part.start && part.end {
                 continue;
@@ -751,9 +736,29 @@ fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
     ((!tools.is_empty()).then(|| tools.join("|")), unknown)
 }
 
-/// One alternative of a matcher: the text it looks for in a tool's name, and
+/// The alternatives of `matcher`, from a hook of a Claude Code plugin. Claude
+/// Code 2.1.323 compares whole names when the matcher holds only names, and
+/// otherwise looks for a regular expression anywhere in the name, which is a
+/// tool's, or for `SessionStart`, what started the session.
+fn parts(matcher: &str) -> Vec<Match<'_>> {
+    let mut parts = Vec::new();
+    if (matcher.chars()).all(|c| c.is_ascii_alphanumeric() || "_-|, ".contains(c)) {
+        let names = matcher.split(['|', ',']).map(str::trim);
+        parts.extend(names.filter(|name| !name.is_empty()).map(|name| Match {
+            written: name,
+            name,
+            start: true,
+            end: true,
+        }));
+    } else {
+        matches_in(matcher, [false, false], 0, &mut parts);
+    }
+    parts
+}
+
+/// One alternative of a matcher: the text it looks for in a name, and
 /// whether the name has to start and end with it. A text that is more of a
-/// regular expression than that is in no tool's name.
+/// regular expression than that is in no name.
 struct Match<'a> {
     written: &'a str,
     name: &'a str,
@@ -762,19 +767,19 @@ struct Match<'a> {
 }
 
 impl Match<'_> {
-    fn covers(&self, tool: &str) -> bool {
+    fn covers(&self, name: &str) -> bool {
         match (self.start, self.end) {
-            (true, true) => tool == self.name,
-            (true, false) => tool.starts_with(self.name),
-            (false, true) => tool.ends_with(self.name),
-            (false, false) => tool.contains(self.name),
+            (true, true) => name == self.name,
+            (true, false) => name.starts_with(self.name),
+            (false, true) => name.ends_with(self.name),
+            (false, false) => name.contains(self.name),
         }
     }
 }
 
 /// Adds each alternative of the regular expression `text` to `found`, where
 /// `ends` says whether what is around `text` ties it to the start and the end
-/// of a tool's name. It reads groups up to 8 deep.
+/// of a name. It reads groups up to 8 deep.
 fn matches_in<'a>(text: &'a str, ends: [bool; 2], depth: usize, found: &mut Vec<Match<'a>>) {
     let each = alternatives(text).unwrap_or_else(|| vec![text]);
     if each.len() > 1 {

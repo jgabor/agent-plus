@@ -4403,6 +4403,7 @@ mod tests {
         assert!(driver.was_reset(COMPUTING));
     }
 
+    // spec(OS): `click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses any other count.
     #[test]
     fn each_tool_s_reports_go_to_its_device_in_order() {
         let pointer = |events: &[(u16, u16, i32)]| {
@@ -4414,20 +4415,22 @@ mod tests {
             (Kind::Pointer, events.collect::<Vec<_>>())
         };
         let moved = |x, y| pointer(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)]);
-        let click = Computer::Click {
-            at: at(3, 4),
-            button: Button::Middle,
-            count: 3,
-        };
-        let mut expected = vec![moved(3, 4)];
-        for _ in 0..3 {
-            expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 1)]));
-            expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 0)]));
+        for count in 1..=3 {
+            let click = Computer::Click {
+                at: at(3, 4),
+                button: Button::Middle,
+                count,
+            };
+            let mut expected = vec![moved(3, 4)];
+            for _ in 0..count {
+                expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 1)]));
+                expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 0)]));
+            }
+            assert_eq!(
+                computer_reports(&click, &Layout::default()).unwrap(),
+                expected
+            );
         }
-        assert_eq!(
-            computer_reports(&click, &Layout::default()).unwrap(),
-            expected
-        );
         let still = Computer::Scroll {
             at: at(0, 0),
             dx: 0,

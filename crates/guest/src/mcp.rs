@@ -2821,13 +2821,15 @@ mod tests {
 
         // 257 is 1 in the byte that the host is asked with.
         let host = FakeHost::default();
-        for result in results(&[-1, 0, 4, 257].map(click).concat(), &host) {
-            assert_eq!(text(&result, &["isError"]), "true");
-            assert_eq!(
-                text(&result, &["content", "0", "text"]),
-                "count is a whole number from 1 to 3"
-            );
-        }
+        let refused: Vec<(String, String)> = (results(&[-1, 0, 4, 257].map(click).concat(), &host)
+            .iter())
+        .map(|result| {
+            let reason = text(result, &["content", "0", "text"]);
+            (text(result, &["isError"]), reason)
+        })
+        .collect();
+        let refusal = ("true".into(), "count is a whole number from 1 to 3".into());
+        assert_eq!(refused, vec![refusal; 4]);
         assert_eq!(*host.0.borrow(), []);
 
         // The tool's schema tells the agent the same.

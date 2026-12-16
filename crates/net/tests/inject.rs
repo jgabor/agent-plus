@@ -91,20 +91,26 @@ fn a_head_whose_host_names_another_host_passes_unchanged() {
 fn a_value_with_a_line_break_is_never_put_in_a_header() {
     let p = placeholder();
     let head = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nx-api-key: {p}\r\n\r\n");
-    let swaps = [Swap {
-        placeholder: PLACEHOLDER,
-        value: b"one\r\nX-Injected: two",
-    }];
-    let mut out = Vec::new();
-    inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out);
-    assert_eq!(out, head.as_bytes());
+    let swaps = |value| {
+        [Swap {
+            placeholder: PLACEHOLDER,
+            value,
+        }]
+    };
+    let both = b"one\r\nX-Injected: two";
+    // A server can end a line at either byte alone.
+    for value in [&both[..], b"one\nX-Injected: two", b"one\rX-Injected: two"] {
+        let mut out = Vec::new();
+        inject(head.as_bytes(), NAME, HEADERS, &swaps(value), &mut out);
+        assert_eq!(String::from_utf8(out).unwrap(), head);
+    }
     // In `Basic` credentials, which are encoded, it is.
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     let sent = STANDARD.encode(format!("git:{p}"));
     let basic = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {sent}\r\n\r\n");
     let mut out = Vec::new();
-    inject(basic.as_bytes(), NAME, HEADERS, &swaps, &mut out);
+    inject(basic.as_bytes(), NAME, HEADERS, &swaps(both), &mut out);
     let real = STANDARD.encode("git:one\r\nX-Injected: two");
     let expected = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nAuthorization: Basic {real}\r\n\r\n");
     assert_eq!(String::from_utf8(out).unwrap(), expected);

@@ -90,6 +90,10 @@ const PROGRAM_HEADER_MIN: usize = 56;
 /// guest opens its connection. The vsock device holds a whole frame until
 /// the host reads it, so only a guest that stops sending one takes longer.
 const ARRIVAL: Duration = Duration::from_secs(5);
+/// How long the guest may take to read the answer to a computer-use request,
+/// from when the host starts to send it. The vsock device takes a short
+/// answer whole, so only a long screenshot waits for the guest to read it.
+const DELIVERY: Duration = Duration::from_secs(5);
 /// How many frames of output may wait for the user's terminal. Past this the
 /// guest waits too, so a slow reader can't fill the host's memory.
 const OUTPUT_WINDOW: usize = 16;
@@ -1144,14 +1148,14 @@ struct Machine<'vm, F, I> {
     /// The id of the last call of an agent reported.
     called: u32,
     /// What tells the time, and wakes the machine when a wait for the screen
-    /// to settle, or for a computer-use request to arrive whole, has come to
-    /// an end.
+    /// to settle, for a computer-use request to arrive whole, or for its
+    /// answer to be read, has come to an end.
     clock: Box<dyn Clock + 'vm>,
 }
 
-/// The time, and an alarm, for a wait for the screen to settle, or for a
-/// computer-use request to arrive whole, which ends on time though the guest
-/// does nothing.
+/// The time, and an alarm, for a wait for the screen to settle, for a
+/// computer-use request to arrive whole, or for its answer to be read, which
+/// ends on time though the guest does nothing.
 trait Clock {
     fn now(&self) -> Instant;
     /// Has [`Ports::woken`] run at `at`, or soon after, in place of any
@@ -1238,9 +1242,9 @@ enum Computing {
     /// The input is in its devices, and the answer waits for the screen to
     /// settle.
     Settling(Settling),
-    /// The frames of the answer, and how many of their bytes the guest has
-    /// taken.
-    Answering(Vec<u8>, usize),
+    /// The frames of the answer, how many of their bytes the guest has
+    /// taken, and the time it has to take them all by.
+    Answering(Vec<u8>, usize, Instant),
 }
 
 /// How far the host has come with a request to call an agent.
@@ -1542,11 +1546,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// it once it has all come, hands its reports to the keyboard or the
     /// pointer as they have room, waits for the screen to settle, and sends
     /// the answer, then closes the connection. One that ends before its
-    /// answer is sent, that hasn't arrived whole by its time, or that comes
-    /// before the init's request is sent or after the machine is finished, is
-    /// reset. A guest that keeps its connection open both ways gets its whole
-    /// answer. Returns whether the request is over, and otherwise keeps it in
-    /// `computing`.
+    /// answer is sent, that hasn't arrived whole by its time, whose answer the
+    /// guest hasn't taken by its time, or that comes before the init's request
+    /// is sent or after the machine is finished, is reset. Returns whether the
+    /// request is over, and otherwise keeps it in `computing`.
     fn serve_request(&mut self, connection: Connection, mut computing: Computing) -> bool {
         if !self.ready || self.run_frame.is_some() || self.finished {
             self.vsock.reset(connection);
@@ -1588,19 +1591,24 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                     Computing::Settling(Settling::after(self.clock.now()))
                 }
                 Computing::Settling(settling) => match settling.at(self.clock.now()) {
-                    Settle::Settled => answer(&[ToGuest::Done]),
-                    Settle::Unsettled => answer(&[ToGuest::Unsettled]),
+                    Settle::Settled => self.answer(&[ToGuest::Done]),
+                    Settle::Unsettled => self.answer(&[ToGuest::Unsettled]),
                     Settle::Until(at) => {
                         self.clock.wake_at(Some(at));
                         self.computing = Some((connection, Computing::Settling(settling)));
                         return false;
                     }
                 },
-                Computing::Answering(frames, sent) => {
+                Computing::Answering(frames, sent, by) => {
                     let Some(sent) = send_answer(&mut self.vsock, connection, &frames, sent) else {
                         return true;
                     };
-                    self.computing = Some((connection, Computing::Answering(frames, sent)));
+                    if self.clock.now() >= by {
+                        self.vsock.reset(connection);
+                        return true;
+                    }
+                    self.clock.wake_at(Some(by));
+                    self.computing = Some((connection, Computing::Answering(frames, sent, by)));
                     return false;
                 }
             };
@@ -1612,10 +1620,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     fn carry_out(&self, frame: &[u8]) -> Computing {
         let request = match ToHost::read(&mut &frame[..]) {
             Ok(Some(ToHost::Computer(request))) => request,
-            _ => return refused(MALFORMED),
+            _ => return self.refused(MALFORMED),
         };
         let Some((display, _)) = &self.display else {
-            return refused("this machine has no desktop");
+            return self.refused("this machine has no desktop");
         };
         match request {
             Computer::Screenshot => {
@@ -1623,17 +1631,26 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 let parts = png
                     .chunks(MAX_OUTPUT)
                     .map(|part| ToGuest::Png(part.to_vec()));
-                answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
+                self.answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
             }
             request => {
                 let layout = self.input.map_or_else(Arc::default, Input::layout);
                 match computer_reports(&request, &layout) {
                     Ok(reports) => Computing::Pressing(reports.into()),
-                    Err(Unfit::Refused(reason)) => refused(&reason),
-                    Err(Unfit::NoKey) => answer(&[ToGuest::NoKey]),
+                    Err(Unfit::Refused(reason)) => self.refused(&reason),
+                    Err(Unfit::NoKey) => self.answer(&[ToGuest::NoKey]),
                 }
             }
         }
+    }
+
+    /// An answer of these frames.
+    fn answer(&self, messages: &[ToGuest]) -> Computing {
+        Computing::Answering(frames(messages), 0, self.clock.now() + DELIVERY)
+    }
+
+    fn refused(&self, reason: &str) -> Computing {
+        self.answer(&[ToGuest::Refused(reason.as_bytes().to_vec())])
     }
 
     /// Passes on each request to call an agent, as far as it can go now:
@@ -1906,11 +1923,6 @@ fn frames(messages: &[ToGuest]) -> Vec<u8> {
     frames
 }
 
-/// An answer of these frames.
-fn answer(messages: &[ToGuest]) -> Computing {
-    Computing::Answering(frames(messages), 0)
-}
-
 /// Sends the guest what it hasn't taken of the answer `frames` on
 /// `connection`, past the `sent` bytes it has, as far as it takes it now,
 /// and closes the connection once it has all of it. A connection that the
@@ -1933,10 +1945,6 @@ fn send_answer(
         return None;
     }
     Some(sent)
-}
-
-fn refused(reason: &str) -> Computing {
-    answer(&[ToGuest::Refused(reason.as_bytes().to_vec())])
 }
 
 /// Why the host doesn't carry out a computer-use tool.
@@ -2711,6 +2719,7 @@ mod tests {
     const OP_RST: u16 = 3;
     const OP_SHUTDOWN: u16 = 4;
     const OP_RW: u16 = 5;
+    const OP_CREDIT_UPDATE: u16 = 6;
     const SHUTDOWN_RECEIVE: u32 = 1;
     const SHUTDOWN_BOTH: u32 = 3;
 
@@ -2790,6 +2799,8 @@ mod tests {
         rx_seen: u16,
         bytes: BTreeMap<u32, Vec<u8>>,
         ops: BTreeMap<u32, Vec<u16>>,
+        /// How many bytes the guest says it takes on a connection, in all.
+        room: u32,
     }
 
     impl<'a> Driver<'a> {
@@ -2842,6 +2853,7 @@ mod tests {
                 rx_seen: 0,
                 bytes: BTreeMap::new(),
                 ops: BTreeMap::new(),
+                room: 1 << 20,
             };
             for queue in 0..3 {
                 driver.set(QUEUE_SELECT, u32::from(queue));
@@ -2878,6 +2890,72 @@ mod tests {
             self.set_in(0, offset, value);
         }
 
+        /// Starts the device in `slot`, with its first queue's tables a page
+        /// apart from `table` on.
+        fn start_in(&mut self, slot: u64, table: u32) {
+            for (offset, value) in [
+                (QUEUE_SELECT, 0),
+                (QUEUE_NUM, u32::from(SIZE)),
+                (QUEUE_DESC, table),
+                (QUEUE_DRIVER, table + 0x1000),
+                (QUEUE_DEVICE, table + 0x2000),
+                (QUEUE_READY, 1),
+                (STATUS, DRIVER_OK),
+            ] {
+                self.set_in(slot, offset, value);
+            }
+        }
+
+        /// Fills the screen of a [`desktop`] with noise, whose PNG is longer
+        /// than what the vsock device holds and the guest has room for.
+        fn draw_noise(&mut self) {
+            const DISPLAY: u64 = 2;
+            const TABLE: u64 = 0x30_0000;
+            const RING: u64 = TABLE + 0x1000;
+            const REQUEST: u64 = TABLE + 0x3000;
+            const ANSWER: u64 = TABLE + 0x4000;
+            const BACKING: u64 = 0x40_0000;
+            const OK_NODATA: u32 = 0x1100;
+            let words = |words: &[u32]| -> Vec<u8> {
+                words.iter().flat_map(|word| word.to_le_bytes()).collect()
+            };
+            let mut noise = 1_u32;
+            let pixels: Vec<u32> = (0..WIDTH * HEIGHT)
+                .map(|_| {
+                    noise ^= noise << 13;
+                    noise ^= noise >> 17;
+                    noise ^= noise << 5;
+                    noise
+                })
+                .collect();
+            self.memory().write(BACKING, &words(&pixels)).unwrap();
+            self.start_in(DISPLAY, TABLE as u32);
+            self.descriptor_at(TABLE, 1, (ANSWER, 24), WRITE, 0);
+            let size = WIDTH * HEIGHT * 4;
+            let commands: [(u32, &[u32]); 5] = [
+                // Create resource 1, back it, and put it on the scanout.
+                (0x0101, &[1, 2, WIDTH, HEIGHT]),
+                (0x0106, &[1, 1, BACKING as u32, 0, size, 0]),
+                (0x0103, &[0, 0, WIDTH, HEIGHT, 0, 1]),
+                // Transfer its pixels, and flush them.
+                (0x0105, &[0, 0, WIDTH, HEIGHT, 0, 0, 1, 0]),
+                (0x0104, &[0, 0, WIDTH, HEIGHT, 1, 0]),
+            ];
+            for (sent, (kind, body)) in (0_u16..).zip(commands) {
+                let request = words(&[&[kind, 0, 0, 0, 0, 0], body].concat());
+                self.memory().write(REQUEST, &request).unwrap();
+                self.descriptor_at(TABLE, 0, (REQUEST, request.len() as u32), NEXT, 1);
+                let slot = RING + 4 + u64::from(sent) * 2;
+                self.memory().write(slot, &0_u16.to_le_bytes()).unwrap();
+                let published = (sent + 1).to_le_bytes();
+                self.memory().write(RING + 2, &published).unwrap();
+                self.set_in(DISPLAY, QUEUE_NOTIFY, 0);
+                let mut answer = [0; 4];
+                self.memory().read(ANSWER, &mut answer).unwrap();
+                assert_eq!(u32::from_le_bytes(answer), OK_NODATA, "{kind:#x}");
+            }
+        }
+
         fn descriptor(
             &self,
             queue: u16,
@@ -2887,7 +2965,20 @@ mod tests {
             flags: u16,
             next: u16,
         ) {
-            let at = table(queue) + u64::from(index) * 16;
+            self.descriptor_at(table(queue), index, (address, len), flags, next);
+        }
+
+        /// Writes the descriptor `index` of the queue whose table is at
+        /// `table`, for the buffer at an address, of a length.
+        fn descriptor_at(
+            &self,
+            table: u64,
+            index: u16,
+            (address, len): (u64, u32),
+            flags: u16,
+            next: u16,
+        ) {
+            let at = table + u64::from(index) * 16;
             let memory = self.memory();
             memory.write(at, &address.to_le_bytes()).unwrap();
             memory.write(at + 8, &len.to_le_bytes()).unwrap();
@@ -2960,7 +3051,7 @@ mod tests {
             header.extend_from_slice(&1u16.to_le_bytes());
             header.extend_from_slice(&op.to_le_bytes());
             header.extend_from_slice(&flags.to_le_bytes());
-            header.extend_from_slice(&(1u32 << 20).to_le_bytes());
+            header.extend_from_slice(&self.room.to_le_bytes());
             header.extend_from_slice(&0u32.to_le_bytes());
             self.memory().write(TX_DATA, &header).unwrap();
             self.memory().write(TX_DATA + 4096, payload).unwrap();
@@ -4001,20 +4092,9 @@ mod tests {
         assert_eq!(answer, (Vec::new(), false));
         assert!(!driver.was_reset(MORE_COMPUTING));
         // The keyboard's driver starts, with room for every event.
-        let (table, available, used, buffers): (u32, u32, u32, u64) =
-            (0x40_0000, 0x40_1000, 0x40_2000, 0x40_3000);
-        let size = 64_u16;
-        for (offset, value) in [
-            (QUEUE_SELECT, 0),
-            (QUEUE_NUM, u32::from(size)),
-            (QUEUE_DESC, table),
-            (QUEUE_DRIVER, available),
-            (QUEUE_DEVICE, used),
-            (QUEUE_READY, 1),
-            (STATUS, DRIVER_OK),
-        ] {
-            driver.set_in(3, offset, value);
-        }
+        let (table, available, buffers): (u32, u32, u64) = (0x40_0000, 0x40_1000, 0x40_3000);
+        let size = SIZE;
+        driver.start_in(3, table);
         let mut taken = 0;
         while driver.alarm().is_none() && taken < 64 {
             for index in 0..size {
@@ -4133,6 +4213,53 @@ mod tests {
         }
         // The whole one waited past its own limit, and is carried out.
         assert_eq!(driver.alarm(), Some(started + ARRIVAL + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(LAST_COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(LAST_COMPUTING));
+    }
+
+    // spec(OS): A program in the guest that hasn't read all of a pixel-level tool's answer 5 seconds after the host starts to send it may lose the rest, so an unread answer holds up the calls after it for 5 seconds at most.
+    #[test]
+    fn a_computer_use_answer_that_the_guest_stops_taking_is_reset_at_the_limit() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        driver.draw_noise();
+        let started = driver.now();
+        // Two programs ask for a screenshot, and stop reading part of the
+        // way. A third asks for a tool after them.
+        for port in [COMPUTING, MORE_COMPUTING] {
+            let request = [ToHost::Computer(Computer::Screenshot)];
+            driver.connect(port, COMPUTER_PORT);
+            driver.say(port, COMPUTER_PORT, &request);
+        }
+        let answer = ask(&mut driver, LAST_COMPUTING, Computer::PointerMove(at(1, 1)));
+        assert_eq!(answer, (Vec::new(), false));
+        let room = driver.room;
+        let mut taken = driver.received(COMPUTING);
+        assert_eq!(taken.len(), room as usize);
+        assert_eq!(driver.received(MORE_COMPUTING), []);
+        assert_eq!(driver.alarm(), Some(started + DELIVERY));
+        // Waking early changes nothing, and the first program reads on just
+        // in time, so it gets its whole answer.
+        let late = started + DELIVERY - Duration::from_nanos(1);
+        driver.hands.now.set(late);
+        driver.woken();
+        driver.room = 4 << 20;
+        driver.packet(COMPUTING, COMPUTER_PORT, OP_CREDIT_UPDATE, 0, &[]);
+        driver.room = room;
+        taken.extend(driver.received(COMPUTING));
+        assert!(taken.ends_with(&frames(&[ToGuest::Done])));
+        assert!(driver.shut_down(COMPUTING));
+        assert!(!driver.was_reset(COMPUTING));
+        // The second one's time starts once its answer does, and runs out.
+        assert_eq!(driver.received(MORE_COMPUTING).len(), room as usize);
+        assert_eq!(driver.alarm(), Some(late + DELIVERY));
+        driver.ring();
+        assert!(driver.was_reset(MORE_COMPUTING));
+        assert_eq!(driver.received(MORE_COMPUTING), []);
+        // The third is carried out.
+        assert_eq!(driver.alarm(), Some(late + DELIVERY + QUIET));
         driver.ring();
         assert_eq!(driver.received(LAST_COMPUTING), frames(&[ToGuest::Done]));
         assert!(driver.shut_down(LAST_COMPUTING));

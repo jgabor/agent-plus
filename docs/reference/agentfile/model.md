@@ -3,7 +3,7 @@ title: MODEL
 description: Set the model the harness uses.
 weight: 8
 params:
-  spec: [build, sessions, agent, model]
+  spec: [build, sessions, agent, model, harnesses]
 ---
 
 ```
@@ -60,7 +60,7 @@ Each harness reports its model in its own way:
 |---|---|
 | `claude` | The `model` of the first `system/init` event that `stream-json` writes, as the session's first turn starts |
 | `codex` | The `model` in the result of `thread/start` |
-| A harness that speaks ACP itself | The current value of its configuration option in the category `model`, in its answer to `session/new` |
+| A harness that speaks ACP itself, such as `antigravity` | The current value of its configuration option in the category `model`, once the adapter has set the session's options, before the first prompt |
 
 ### When nothing is recorded
 

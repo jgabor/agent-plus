@@ -83,7 +83,7 @@ path:
 - A destination that equals, contains, or is inside a reserved path:
   - the system directories `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`,
     `/proc`, `/run`, `/sbin`, `/sys`, and `/usr`
-  - the harness's configuration directories, such as `~/.claude` and
-    `~/.codex`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` to
-    put things there.
+  - the harness's configuration directories, such as `~/.claude`,
+    `~/.codex`, and `~/.gemini`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and
+    `PERSIST` to put things there.
   - `~/.claude.json`, where Claude Code keeps its first-launch state

@@ -5,7 +5,7 @@ weight: 2
 params:
   spec: [grants, run, ap-init, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop,
     ap-acp, ap-api, sessions, questions, prompt, mode, workdir, persist,
-    policy, guest-environment, agents-calling-agents]
+    policy, guest-environment, agents-calling-agents, harnesses]
 ---
 
 [`ap run`](../reference/cli/_index.md) starts an agent in a new Linux
@@ -86,6 +86,9 @@ The adapter tells the harness to trust the working directory, so it doesn't
 ask you whether to. A project you share can then configure the harness, and
 its hooks run. Under Codex, a hook from a share that is the working
 directory runs without asking you to review it, and outside Codex's sandbox.
+Under Antigravity, the hooks in a project's `.agents/hooks.json`, and the MCP
+servers in its `.agents/mcp_config.json`, run without asking you to trust
+them.
 
 ## Inside the VM
 

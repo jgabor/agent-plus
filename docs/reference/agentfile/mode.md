@@ -3,7 +3,7 @@ title: MODE
 description: Set how much the harness does in the VM without asking you.
 weight: 10
 params:
-  spec: [mode]
+  spec: [mode, harnesses]
 ---
 
 ```
@@ -28,19 +28,20 @@ The harness reads, and edits files in its workspace. The
 
 ## Modes
 
-| Mode | The harness | `claude` | `codex` |
-|---|---|---|---|
-| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing | `plan` | `read-only` sandbox, approval `never` |
-| `ask` | Reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` |
-| `edit` | Also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands in its sandbox, and asks before it leaves it | `acceptEdits` | `workspace-write` sandbox, approval `on-request` |
-| `auto` | Runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits, for Claude Code, or beyond the sandbox, for Codex | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` |
-| `full` | Skips permission prompts and the harness's checks, except the few actions the harness never approves on its own. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` |
+| Mode | The harness | `claude` | `codex` | `antigravity` |
+|---|---|---|---|---|
+| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing. In an interactive Antigravity run, approving a command outside its sandbox lets that command edit | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` |
+| `ask` | Reads, and asks before anything else | `default` | `read-only` sandbox, approval `on-request` | `default` |
+| `edit` | Also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex and Antigravity run commands in their sandbox, and ask before they leave it. In a session, Antigravity asks before each command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox |
+| `auto` | Runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits, for Claude Code, or beyond the sandbox, for Codex and Antigravity | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`, or `edit`'s settings where the locked version refuses `auto` with the `AUTH` method |
+| `full` | Skips permission prompts and the harness's checks, except the few actions the harness never approves on its own. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` |
 
 ## How the adapter sets the mode
 
-The adapter sets the mode on the harness's command line each time it
-starts the harness, `--resume` included. So neither a project's settings
-nor an earlier session can pick another mode.
+The adapter sets the mode each time it starts the harness, `--resume`
+included, on the harness's command line or in a settings file it writes. In
+an Antigravity session, it sets the mode with ACP's `session/set_mode`. So
+neither a project's settings nor an earlier session can pick another mode.
 
 - The harness's workspace is its working directory, and every `SHARE` and
   `REPO`. The adapter adds them on the command line, with `--add-dir` or
@@ -85,6 +86,24 @@ With Codex:
   guardian v2's classifier, with its own threshold and instructions.
 - A headless run with `auto` uses `codex exec --approve-for-me`, which
   selects the same sandbox, approval policy, and reviewer.
+
+With Antigravity:
+
+- `read`, `edit`, and `auto` rely on Antigravity's own sandbox, so the
+  guest's kernel has to support it.
+- When the locked version refuses `auto` with the `AUTH` method, `ap build`
+  warns, and the adapter uses `edit`'s settings.
+- Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it
+  is set. So with `ask`, and with `read` in a session, it can still change a
+  share there.
+- In a session with `read`, `ap` refuses each tool call that Antigravity
+  asks about, such as an edit, a command, or a read outside its workspace,
+  and that ends the turn.
+- In a headless run, a tool call that needs approval is denied, and the run
+  exits 0 with no answer.
+- The tools of `ap`'s own MCP server ask too, with `read`, `ask`, and
+  `edit`. With `auto`, they stay under Antigravity's reviewer, and with
+  `full`, they run without asking.
 
 ## Who the harness asks
 

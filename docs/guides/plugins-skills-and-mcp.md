@@ -4,7 +4,7 @@ description: Install plugins, skills, and MCP servers, and try your own.
 weight: 6
 params:
   spec: [sources, grants, build, run, mode, plugin, skill, mcp, auth,
-    network]
+    network, harnesses]
 ---
 
 An Agentfile installs plugins, skills, and MCP servers into the agent's
@@ -51,8 +51,8 @@ NETWORK -
 POLICY -
 ```
 
-`PLUGIN` reads a plugin in the Claude Code, Codex, or Agent Plugins 1.0
-format, and writes it in the format of the harness that `AGENT` names. A
+`PLUGIN` reads a plugin in the Claude Code, Codex, Antigravity, or Agent
+Plugins 1.0 format, and writes it for the harness that `AGENT` names. A
 plugin's skills, commands, subagents, hooks, and MCP servers all come
 along, where that harness has a place for them.
 
@@ -140,8 +140,8 @@ ap build ~/agents/helper
   the rules for hosts you trust, build again, and approve the wider policy.
   A host that a variable stands for, as in `https://${MCP_HOST}/mcp`, isn't
   listed, because only a run knows it.
-- **Warnings.** What the harness has no place for, such as a command or a
-  subagent under Codex, is a build warning that names it.
+- **Warnings.** What the harness has no place for, such as a command under
+  Codex or Antigravity, is a build warning that names it.
   `ap build --strict` makes each warning an error.
 - **Errors.** A broken component, such as a skill that breaks the Agent
   Skills specification, is an error that names its file. So are two
@@ -151,14 +151,15 @@ A new `PLUGIN`, `SKILL`, or `MCP` line needs no approval of its own,
 unless its source is private, or a local path outside the Agentfile's
 directory. The rules it needs do, as any wider network policy does.
 
-## Try it in the other harness
+## Try it in another harness
 
-Change `AGENT claude` to `AGENT codex`, and build again. The same lines
-install the same plugins, skills, and servers, written for Codex, and the
-warnings say what didn't carry over. Two plugins' MCP servers that share a
-name work under Claude Code, which shows each with its plugin's name, but
-are an error under Codex. So is a plugin's MCP server named `ap`, because
-the guest's own server has that name.
+Change `AGENT claude` to `AGENT codex` or `AGENT antigravity`, and build
+again. The same lines install the same plugins, skills, and servers, written
+for that harness, and the warnings say what didn't carry over. Two plugins'
+MCP servers that share a name work under Claude Code and Antigravity, which
+show each with its plugin's name, but are an error under Codex. So is a
+plugin's MCP server named `ap`, because the guest's own server has that
+name.
 
 ## Try a plugin of your own
 
@@ -197,8 +198,8 @@ its grants.
 - In a Codex agent, a plugin's hooks run without asking you to review them,
   outside Codex's sandbox, inside the VM.
 - The harness also loads the servers it finds on its own, as it does on
-  your host, such as a project's `.mcp.json`. `NETWORK` applies to them
-  too.
+  your host, such as those in a project's `.mcp.json`, or for Antigravity,
+  its `.agents/mcp_config.json`. `NETWORK` applies to them too.
 
 ## Next steps
 

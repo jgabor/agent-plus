@@ -3,7 +3,8 @@ title: ap run
 description: Start an agent in a new microVM.
 weight: 9
 params:
-  spec: [grants, run, ap-run, ap-stop, os, auth, share, persist, network]
+  spec: [grants, run, ap-run, ap-stop, os, auth, share, persist, network,
+    harnesses]
 ---
 
 `ap run` starts an agent in a new Linux microVM, and runs its harness
@@ -80,7 +81,9 @@ so Claude Code doesn't ask whether to trust it. The Codex adapter marks
 every share as trusted, so Codex loads a shared repository's own
 configuration, hooks, and rules. Codex runs a hook from the share that is
 its working directory without asking you to review it, outside Codex's own
-sandbox.
+sandbox. The Antigravity adapter marks the working directory as trusted, and
+Antigravity runs the hooks in its `.agents/hooks.json`, and the MCP servers
+in its `.agents/mcp_config.json`, without asking you to trust them.
 
 ## `--share`
 

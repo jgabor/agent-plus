@@ -11,8 +11,9 @@ Agentfile and the commands it uses. They build on
 [Your first agent](../get-started/first-agent.md), so start there if you
 haven't built an agent yet.
 
-1. [Run Claude Code or Codex on a repository](run-on-a-repository.md):
-   make one agent for your projects, and run it on any repository.
+1. [Run Claude Code, Codex, or Antigravity on a
+   repository](run-on-a-repository.md): make one agent for your projects,
+   and run it on any repository.
 2. [Review and apply an agent's changes](review-and-apply.md): see what an
    agent changed, and bring back what you want.
 3. [Write network rules](network-rules.md): start an agent closed, and
@@ -23,4 +24,4 @@ haven't built an agent yet.
    computer](desktop-and-computer-use.md): give an agent a desktop of its
    own, and watch it work there.
 6. [Add plugins, skills, and MCP servers](plugins-skills-and-mcp.md):
-   install them for either harness, and try your own.
+   install them for any harness, and try your own.

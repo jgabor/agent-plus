@@ -3,7 +3,7 @@ title: PERSIST
 description: Name the state that survives between runs.
 weight: 23
 params:
-  spec: [grants, run, repo, auth, persist]
+  spec: [grants, run, repo, auth, persist, harnesses]
 ---
 
 ```
@@ -29,10 +29,10 @@ the latest one for the working directory with `ap run --resume <agent>`.
 
 ## What each name keeps
 
-| Name | Keeps | Claude Code | Codex |
-|---|---|---|---|
-| `sessions` | The conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` |
-| `home` | The agent's whole home directory, `sessions` included, but not its shares | `/home/agent` | `/home/agent` |
+| Name | Keeps | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| `sessions` | The conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` |
+| `home` | The agent's whole home directory, `sessions` included, but not its shares | `/home/agent` | `/home/agent` | `/home/agent` |
 
 The adapter maps each name to that harness's own files, so a `PERSIST`
 line still works after you change `AGENT`.
@@ -40,19 +40,19 @@ line still works after you change `AGENT`.
 Each harness keeps its sign-in, its first-launch state, and its
 conversation history in files of its own:
 
-| State | Kept by | Claude Code | Codex |
-|---|---|---|---|
-| Sign-in | `AUTH login` | `~/.claude/.credentials.json` | `~/.codex/auth.json`, and the locks `auth.lock` and `auth.json.lock` beside it |
-| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json` | None, because `~/.codex/config.toml` holds it, and comes from the image on every run |
-| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/` | A file for each session in `~/.codex/sessions/<year>/<month>/<day>/` |
+| State | Kept by | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| Sign-in | `AUTH login` | `~/.claude/.credentials.json` | `~/.codex/auth.json`, and the locks `auth.lock` and `auth.json.lock` beside it | `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`, and `~/.config/antigravity/credential-user-scope` |
+| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json` | None, because `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks the first launch as done there, and trusts its working directory |
+| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/` | A file for each session in `~/.codex/sessions/<year>/<month>/<day>/` | A SQLite database for each conversation, `<id>.db`, in `~/.gemini/antigravity-cli/conversations/` |
 
 - With `AUTH login`, Claude Code writes these files in the directory that
   `CLAUDE_CONFIG_DIR` names, in place of `~/.claude` and `~`. `PERSIST
   home` then keeps the rest of that directory too.
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and
-  `~/.codex/history.jsonl`), and Claude Code's file snapshots for
-  rewinding.
+  `~/.codex/history.jsonl`), Claude Code's file snapshots for rewinding,
+  and Antigravity's settings.
 
 ## Where the state lives
 
@@ -89,6 +89,9 @@ pass through to your host, so a harness's own locks work across runs.
 - With `PERSIST sessions` and no `PERSIST home`, each Codex run gets its
   own `CODEX_SQLITE_HOME`, which is discarded when the run ends. So Codex's
   goals, memory state, and conversation index don't carry over.
+- With Antigravity, only one run of the agent can be active in a history at
+  a time, because VMs can't share its databases. A second run in the same
+  history fails.
 - With `PERSIST home`, only one run of the agent can be active at a time.
 
 ## A persisted home
@@ -104,6 +107,8 @@ behind for every later run.
   both the agent and a rebuild changed, the agent's version wins. A
   repository from [`REPO`](repo.md#keeping-the-agents-work) counts as one
   file here.
+- With Antigravity, the home leaves out `~/.gemini/antigravity-cli/mcp`,
+  where Antigravity lists the tools of the MCP servers it started.
 - A share isn't part of the home. Its destination always shows the share.
 
 ## Resuming
@@ -112,6 +117,8 @@ behind for every later run.
 working directory: the one whose session file changed last.
 
 - It needs `PERSIST sessions` or `PERSIST home`.
+- With Antigravity, the latest session is the latest in the history,
+  whatever directory in it the conversation ran in.
 - `PROMPT` isn't submitted again. A non-empty `-p` is, and the run is
   headless unless you add `-i`. Without `-p`, the run is interactive.
 - The session continues on the agent's current image, even after a
@@ -130,6 +137,7 @@ that you haven't applied, and the run's log.
 - with `PERSIST home`, a home with a symlink on the way to a share's
   destination or to a file the adapter manages, or a file above one,
   which fails the run, and the error names the path
+- with Antigravity, a second run in a history while one is active in it
 - `ap run --resume` with no session for the directory, or while another
   run of the agent is active in it
 

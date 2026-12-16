@@ -74,8 +74,9 @@ grep -o -w -E 'aes|ssse3|avx|avx2|adx|bmi2|pclmulqdq' /proc/cpuinfo | sort -u
 image, the kernel, and the harness. Each is downloaded once, however many
 agents use it.
 
-Claude Code is proprietary, so `ap` never ships it. `ap build` downloads it
-from Anthropic on your machine, and checks it against the agent's lockfile.
+Claude Code and Antigravity are proprietary, so `ap` never ships them.
+`ap build` downloads the one an agent needs from its vendor, on your
+machine, and checks it against the agent's lockfile.
 
 ## Next steps
 

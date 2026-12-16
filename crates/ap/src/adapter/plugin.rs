@@ -414,15 +414,15 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     // Claude Code and Codex write a tool's hook `tool_name` and `tool_input`,
     // and take a denial as `permissionDecision` or exit code 2. Antigravity
-    // 1.5.30 writes it `toolCall`, and denies a call only for its own
-    // `decision`, as the hooks guide it carries says.
+    // 1.5.30 writes it `toolCall`, and denies a call only for an answer in
+    // its own form, as the hooks guide it carries says.
     if harness == Harness::Antigravity {
         let grouped = |(event, _): &&(&str, _)| plugin::ANTIGRAVITY_GROUPED.contains(event);
         for (event, _) in events.iter().filter(grouped) {
             warn(format!(
                 "{shown} has its own form for a hook's tool call and answer, so the plugin \
                  `{name}`'s `{event}` hooks still run, but one written only for another harness \
-                 finds no call to check, and its answer is ignored"
+                 can't read or deny the call"
             ));
         }
     }

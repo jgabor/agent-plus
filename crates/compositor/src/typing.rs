@@ -17,7 +17,9 @@ pub const MOST: usize = 1024;
 /// in [`ROWS`], and [`KEY_102ND`]. An app can act on any other key by its
 /// code, as Chromium reloads a page on F5.
 fn keys() -> impl Iterator<Item = u16> {
-    ROWS.into_iter().flatten().chain([KEY_102ND])
+    (ROWS.into_iter())
+        .flat_map(|(first, plain, _)| (first..).take(plain.len()))
+        .chain([KEY_102ND])
 }
 
 /// A part of a text, and the keymap whose keys type it.

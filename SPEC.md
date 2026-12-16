@@ -1853,7 +1853,7 @@ an unread answer holds up the calls after it for 5 seconds at most.
 When `key` or `type` presses keys for a keysym, those keys give it in the
 desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a
 keysym that no key gives that way is refused. `key` also takes a keysym's
-number, such as `0x100002b`, and `U` with a code point in hexadecimal, such as
+number or a character's code point in hexadecimal, such as `0x100002b` or
 `U2212`, as XKB names a keysym that its list has no name for. `ctrl`, `alt`,
 `shift`, and `super` press the key that gives `Control_L`, `Alt_L`, `Shift_L`,
 or `Super_L` alone in that layout, or else `Control_R`, `Alt_R`, `Shift_R`, or

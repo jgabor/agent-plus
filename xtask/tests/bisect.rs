@@ -50,6 +50,7 @@ case "$1 $2" in
       *) cat "$d/pr.json" ;;
     esac ;;
   "api -X") ;;
+  "api repos/modelcontextprotocol/"*) exit 1 ;;
   "api repos/"*/comments) ;;
   "api repos/"*)
     sha="$(echo "$2" | cut -d/ -f5)"

@@ -1892,7 +1892,13 @@ does the following on `main`:
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the check of each harness's channel, T3, the journey, fuzzing,
    and mutation testing. T2 and journey step 8 test the harnesses at their
-   pins, and the channel check tests the newest release of each.
+   pins, and the channel check tests the newest release of each. The `mcp`
+   check reads the releases and the dated folders under `schema/` of the MCP
+   project's repository. It fails when a version there, release candidates
+   included, is newer than every version that the guest's MCP server lists,
+   and the job's log names the version and links its changelog. When the
+   repository can't be reached, the log says so, and the check is skipped. One
+   that answers without those releases or folders fails it.
 4. Post the report to one pinned issue. It leads with what needs the owner:
    a verdict that names each failed check, the three scores, the size of
    SPEC.md, what regressed and why, commits not in the ledger, what waits on
@@ -1921,7 +1927,9 @@ does the following on `main`:
    checks in each state, which names each check that didn't pass. A section
    with nothing in it is left out. A PR or an issue is named as a link whose
    text is its title, at most once under a heading.
-5. Post status `xtask/nightly` on the tested commit.
+5. Post status `xtask/nightly` on the tested commit. A failure of `mcp` alone
+   leaves it green, because no commit caused a new MCP version, and the next
+   bisect starts from the newest green commit.
 6. If a floor failed, file an issue, bisect from the newest commit with a
    passing `xtask/nightly` to this one, and open a revert PR for the first bad
    commit. The revert is an exact inverse, apart from keeping the reverted

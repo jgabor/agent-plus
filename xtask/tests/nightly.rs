@@ -25,7 +25,7 @@ const REPORT_ISSUE: &str =
     "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true}]";
 const WAITING: &str = "[{\"number\":30,\"title\":\"Promises that end in a colon\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":31,\"title\":\"Something else\",\"labels\":[{\"name\":\"auto:pr\"}],\"isPinned\":false}]";
 const WAITING_FOR_EITHER: &str = "[{\"number\":30,\"title\":\"Ready\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false},{\"number\":32,\"title\":\"Stuck\",\"labels\":[{\"name\":\"answer-needed\"}],\"isPinned\":false}]";
-const CHECKS_PASSED: &str = "\nChecks: 3 passed, 7 skipped (`t2`, `release`, `harnesses`, `t3`, `fuzz`, `mutation`, `sandbox`)\n";
+const CHECKS_PASSED: &str = "\nChecks: 3 passed, 8 skipped (`t2`, `release`, `harnesses`, `mcp`, `t3`, `fuzz`, `mutation`, `sandbox`)\n";
 
 /// The fake `boat`, first on `PATH` in every test, so that no test reaches
 /// boat.dev. It records each call in `boat-calls`, with its `BOAT_NO_UPDATE`,
@@ -124,6 +124,10 @@ case "$1 $2" in
     printf '%s' "$4" > "$(dirname "$0")/created-title"
     printf '%s' "$6" > "$(dirname "$0")/created-body"
     echo "https://github.com/o/r/issues/77" ;;
+  "api repos/modelcontextprotocol/"*)
+    cat "$(dirname "$0")/mcp-$(basename "${2%%\?*}")" 2>/dev/null && exit
+    if [ -e "$(dirname "$0")/mcp-releases" ]; then echo "gh: Not Found (HTTP 404)" >&2; else echo "error connecting to api.github.com" >&2; fi
+    exit 1 ;;
   "api repos/"*) echo '{"statuses":[]}' ;;
   "api -X")
     case "$4" in search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;; esac ;;
@@ -152,7 +156,7 @@ fn check_state(comment: &str, name: &str) -> &'static str {
         .filter(|w| ["passed", "failed", "skipped"].contains(&w[1].trim_end_matches(',')))
         .filter_map(|w| w[0].parse::<usize>().ok())
         .sum();
-    assert_eq!(counted, 10, "{comment}");
+    assert_eq!(counted, 11, "{comment}");
     let name = format!("`{name}`");
     for (word, state) in [("failed", "fail"), ("skipped", "skip")] {
         let names = line
@@ -935,7 +939,7 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
     let posted: Vec<&str> = calls
         .iter()
         .map(String::as_str)
-        .filter(|call| !call.contains("--json"))
+        .filter(|call| !call.contains("--json") && !call.contains("modelcontextprotocol"))
         .collect();
     assert_eq!(posted.len(), 4, "{calls:?}");
     assert!(
@@ -961,6 +965,12 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
         stdout(&output).ends_with("nightly: pass\n"),
         "{}",
         stdout(&output)
+    );
+    // The fake GitHub has no MCP project, which the night says and allows.
+    assert!(
+        stderr(&output).contains("nightly: couldn't reach the MCP project's repository, so its versions weren't checked: "),
+        "{}",
+        stderr(&output)
     );
     // Without the script that sets one up, no sandbox is built.
     assert_eq!(repo.boat_calls(), Vec::<String>::new());
@@ -1766,6 +1776,85 @@ fn a_channel_check_that_locks_nothing_fails() {
         comment.contains("\n- `codex:latest` gave no version\n"),
         "{comment}"
     );
+}
+
+/// The MCP project's releases and dated folders, as GitHub gave them on
+/// 2026-12-16 to the nightly's two calls.
+const MCP_RELEASES: &str = "2026-07-28\n2026-07-28-RC\n2025-11-25\n2025-11-25-RC\n2025-06-18\n2025-03-26\n2024-11-05-final\n2024-11-05\n2024-10-07\n";
+const MCP_FOLDERS: &str = "2024-11-05\n2025-03-26\n2025-06-18\n2025-11-25\n2026-07-28\ndraft\n";
+
+/// A repository whose guest lists these MCP versions, on a night when the MCP
+/// project's repository answers.
+fn mcp_repo(name: &str, versions: &str) -> Repo {
+    let source = format!("const VERSIONS: [&str; 2] = [{versions}];\n");
+    let files = [
+        ("crates/guest/Cargo.toml", &*common::manifest("guest")),
+        ("crates/guest/src/lib.rs", "//! The guest.\n"),
+        ("crates/guest/src/mcp.rs", &source),
+    ];
+    let repo = Repo::with(name, "fn main() {}\n", &files);
+    fs::write(repo.bin.join("mcp-releases"), MCP_RELEASES).unwrap();
+    fs::write(repo.bin.join("mcp-schema"), MCP_FOLDERS).unwrap();
+    repo
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_mcp_version_fails_the_night_and_blames_no_commit() {
+    let repo = mcp_repo("mcp-new", "\"2025-11-25\", \"2025-06-18\"");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let output = repo.xtask(&["nightly"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("\nfail mcp\n"), "{out}");
+    assert!(
+        err.contains("mcp: MCP published 2026-07-28, newer than any version in `crates/guest/src/mcp.rs`. What changed: https://modelcontextprotocol.io/specification/2026-07-28/changelog\n"),
+        "{err}"
+    );
+    let comment = repo.comment();
+    assert!(comment.contains("**Failed: mcp.**"), "{comment}");
+    assert_eq!(check_state(&comment, "mcp"), "fail");
+    // The commit's status stays green, so that a later bisect can start from
+    // it, and the job answers no failed gate.
+    let calls = repo.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains(&format!("statuses/{head} -f state=success"))),
+        "{calls:?}"
+    );
+    let created: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.contains(" create "))
+        .collect();
+    assert_eq!(created.len(), 1, "{calls:?}");
+    assert!(created[0].contains("--title Nightly report "), "{calls:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guest_that_lists_the_newest_mcp_version_passes() {
+    let repo = mcp_repo("mcp-listed", "\"2026-07-28\", \"2025-11-25\"");
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(check_state(&repo.comment(), "mcp"), "pass");
+}
+
+/// A folder that moved isn't a repository that can't be reached. Skipped, the
+/// check would never notice another version.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_mcp_repository_without_its_dated_folders_fails() {
+    let repo = mcp_repo("mcp-moved", "\"2026-07-28\", \"2025-11-25\"");
+    fs::remove_file(repo.bin.join("mcp-schema")).unwrap();
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Not Found (HTTP 404)"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(check_state(&repo.comment(), "mcp"), "fail");
 }
 
 /// A frame of `boat exec` in which the command printed `data` on `stream`.

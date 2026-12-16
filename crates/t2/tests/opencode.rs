@@ -439,18 +439,111 @@ fn opencode_sends_the_key_for_a_gemini_model_in_google_s_header_alone() {
     }
 }
 
+/// A minute, in milliseconds.
+const MINUTE: u64 = 60_000;
+
+/// Where `CLOCK_PLUGIN` reads the time, in milliseconds since 1970.
+const CLOCK: &str = "/tmp/clock";
+
+/// Stops the clock of OpenCode's server at the time in the file `clock`, which
+/// `build_blocked` names, once that is there. The agent isn't root, so nothing
+/// in the guest can set the guest's own clock. OpenCode 2.5.1 reads how long it
+/// has retried from this one.
+const CLOCK_PLUGIN: &str = r#"import { readFileSync } from "node:fs"
+const now = Date.now
+Date.now = () => {
+  try {
+    return Number(readFileSync(clock, "utf8"))
+  } catch {
+    return now()
+  }
+}
+export default { id: "clock", setup: () => {} }
+"#;
+
+/// Builds the agent `opencode`, whose model is blocked, with `CLOCK_PLUGIN`.
+fn build_blocked(scratch: &Scratch) {
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let plugin = format!("const clock = \"{CLOCK}\"\n{CLOCK_PLUGIN}");
+    fs::write(dir.join("clock.js"), plugin).unwrap();
+    build(
+        scratch,
+        "ADD ./clock.js ~/.opencode/plugins/clock.js\nNETWORK -\n",
+    );
+}
+
+/// Stops the clock of the server of the run `name` at `time`. This can end a
+/// headless run before `ap exec` ends, so it ignores how that ends. Each
+/// caller waits for what the new time does.
+fn set_clock(scratch: &Scratch, name: &str, time: u64) {
+    // A rename, so that the server never reads half of a time.
+    let script = format!("echo {time} > {CLOCK}.new && mv {CLOCK}.new {CLOCK}");
+    scratch.ap(&["exec", name, "sh", "-c", &script]);
+}
+
+/// The first of what the server of the run `name` lists for `what`.
+fn first_of(scratch: &Scratch, name: &str, what: &str) -> Option<Value> {
+    let answer = ask_server(scratch, name, "~", what);
+    Some(answer.get("data")?.as_array()?.first()?.clone())
+}
+
+/// What lists the one session of a run.
+const SESSIONS: &str = "api session.list";
+
+/// The newest turn of the run `name`, once there is one and `done` accepts it.
+fn turn(
+    scratch: &Scratch,
+    run: &mut Interactive,
+    name: &str,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let mut turn = None;
+    run.wait_until(what, WITHIN, |_| {
+        turn = first_of(scratch, name, SESSIONS).and_then(|session| {
+            let id = field(&session, "id");
+            let turns = format!("api get '/api/session/{id}/message?type=assistant&order=desc'");
+            first_of(scratch, name, &turns)
+        });
+        turn.as_ref().is_some_and(&done)
+    });
+    turn.unwrap()
+}
+
+/// The name of `run`, and its first turn, once OpenCode shows `retrying` and
+/// so its server is up, and tries its model again.
+fn retrying(scratch: &Scratch, run: &mut Interactive, retrying: &str) -> (String, Value) {
+    let name = listed(scratch, run);
+    let what = "OpenCode to try its model again";
+    run.wait_until(what, WITHIN, |shown| plain_text(shown).contains(retrying));
+    let first = turn(scratch, run, &name, what, |turn| retries_at(turn).is_some());
+    (name, first)
+}
+
+/// When OpenCode tries the model of `turn` again, if it does.
+fn retries_at(turn: &Value) -> Option<u64> {
+    millis(turn.get("retry")?, "at")
+}
+
+/// The time that `value` has as `name`.
+fn millis(value: &Value, name: &str) -> Option<u64> {
+    match value.get(name)? {
+        Value::Number(number) => number.parse().ok(),
+        _ => None,
+    }
+}
+
 // spec(MODEL under OpenCode): Under OpenCode, with no `MODEL` and no provider signed in, the default is a free model of OpenCode's own `opencode` provider, at `opencode.ai`, which needs no sign-in.
+// spec(MODEL under OpenCode): But a headless run has only one turn, so it ends then, with status 1.
 #[test]
 fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     let scratch = Scratch::new("opencode-free");
-    build(&scratch, "NETWORK -\n");
+    build_blocked(&scratch);
     let mut command = scratch.run("opencode");
     command.args(["-p", "hello there"]);
     let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
-    run.wait_until("OpenCode to try its model again", WITHIN, |shown| {
-        shown.contains("retrying")
-    });
+    let (name, retried) = retrying(&scratch, &mut run, "retrying");
     let mut model = None;
     run.wait_until("OpenCode's default model", WITHIN, |_| {
         let answer = ask_server(&scratch, &name, "~", "api model.default");
@@ -470,10 +563,52 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
             assert_eq!(cost.get(kind), Some(&free), "{model:?}");
         }
     }
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    set_clock(&scratch, &name, retries_at(&retried).unwrap() + 60 * MINUTE);
+    run.wait_until("the run to end with status 1", WITHIN, |_| {
+        let listed = String::from_utf8(scratch.ap(&["ps", "-a"]).stdout).unwrap();
+        (listed.lines()).any(|row| row.starts_with(&name) && row.ends_with("exited 1"))
+    });
     run.wait_until("`ap` to name the host it blocked", WITHIN, |shown| {
         shown.contains("NETWORK +opencode.ai")
+    });
+}
+
+// spec(MODEL under OpenCode): That is no harness host, so under `NETWORK -`, unless a rule allows it, OpenCode retries each turn for up to an hour, and then the turn fails, and the run goes on.
+#[test]
+fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
+    let scratch = Scratch::new("opencode-retries");
+    build_blocked(&scratch);
+    let mut command = scratch.run("opencode");
+    command.args(["-i", "-p", "hello there"]);
+    let mut run = Interactive::start(command);
+    let (name, first) = retrying(&scratch, &mut run, "Retrying in");
+
+    // The session started before the first try failed, so this is less than an
+    // hour after that failure, however slow the machine is. The turn's own
+    // time won't do, because each try moves it.
+    let session = first_of(&scratch, &name, SESSIONS).unwrap();
+    let started = millis(session.get("time").unwrap(), "created").unwrap();
+    let within = started + 59 * MINUTE;
+    set_clock(&scratch, &name, within);
+    let what = "OpenCode to go on trying within the hour";
+    turn(&scratch, &mut run, &name, what, |turn| {
+        retries_at(turn).is_some_and(|at| at >= within)
+    });
+
+    // OpenCode set this time after the first failure, so an hour past it is
+    // more than an hour after that failure.
+    set_clock(&scratch, &name, retries_at(&first).unwrap() + 60 * MINUTE);
+    let failed = turn(&scratch, &mut run, &name, "the turn to fail", |turn| {
+        turn.get("error").is_some()
+    });
+    assert_eq!(field(&failed, "id"), field(&first, "id"));
+    assert_eq!(retries_at(&failed), None, "{failed:?}");
+    let error = field(failed.get("error").unwrap(), "message");
+    assert!(error.contains("opencode.ai"), "{failed:?}");
+
+    run.send(b"hello again\r");
+    turn(&scratch, &mut run, &name, "the next turn", |turn| {
+        field(turn, "id") != field(&first, "id") && retries_at(turn).is_some()
     });
 }
 

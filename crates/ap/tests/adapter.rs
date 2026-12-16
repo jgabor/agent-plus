@@ -1844,6 +1844,7 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
 
 // spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
 // spec(NETWORK under OpenCode): OpenCode's other calls, such as to `models.opencode.ai` for its catalog of models, get no harness host, and a turn works without them.
+// spec(MODEL under OpenCode): That is no harness host, so under `NETWORK -`, unless a rule allows it, OpenCode retries each turn for up to an hour, and then the turn fails, and the run goes on.
 #[test]
 fn under_opencode_the_worked_example_s_harness_rows_follow_the_provider() {
     let decide = |provider, host: &str| {
@@ -1871,6 +1872,7 @@ fn under_opencode_the_worked_example_s_harness_rows_follow_the_provider() {
             "deny by default"
         );
     }
+    // Real OpenCode retries a turn whose model this denies in T2.
     for provider in [None, Some("google")] {
         for host in [
             "opencode.ai",
@@ -3046,8 +3048,10 @@ fn antigravity_interactive_start_matches_golden() {
 
 // spec(Run under OpenCode): OpenCode asks to trust no directory, so the OpenCode adapter marks none.
 // spec(Run under OpenCode): The adapter prepares no first-launch state for OpenCode (see [PERSIST across harnesses](#persist-across-harnesses)).
+// spec(MODEL under OpenCode): But a headless run has only one turn, so it ends then, with status 1.
 #[test]
 fn opencode_start_matches_golden() {
+    // `opencode run` takes one turn. Real OpenCode ends it with status 1 in T2.
     let start = format!(
         "binary: {}\ninteractive: {:?}\nprompt: {:?}\nheadless: {:?}\nsession: {:?}\nenv: {:?}\n",
         opencode::BINARY,

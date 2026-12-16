@@ -4244,7 +4244,8 @@ Under OpenCode, with no `MODEL` and no provider signed in, the default is a
 free model of OpenCode's own `opencode` provider, at `opencode.ai`, which
 needs no sign-in. That is no harness host, so under `NETWORK -`, unless a
 rule allows it, OpenCode retries each turn for up to an hour, and then the
-turn fails, and the run goes on.
+turn fails, and the run goes on. But a headless run has only one turn, so it
+ends then, with status 1.
 
 #### EFFORT under OpenCode
 

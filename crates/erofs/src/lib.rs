@@ -437,7 +437,7 @@ fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
 /// regular file, or when the image holds what [`write`] doesn't write: a
 /// malformed image, or an inode that isn't compact with plain data. It reads
 /// only the directories on the way and the file, whatever else `image`
-/// holds.
+/// holds. An offset that `image` refuses to seek to is an error.
 pub fn read_file<R: Read + Seek>(image: &mut R, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
     read(image, path, S_IFREG)
 }

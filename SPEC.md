@@ -4596,8 +4596,9 @@ The only channel for `antigravity` is `latest`.
   run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
 - A plugin's MCP server rendered for Antigravity with `${PLUGIN_ROOT}` or
   `${PLUGIN_DATA}` in its `command`, `url`, or `headers`, where Antigravity
-  expands neither, produces a build warning that names it, and gets the text
-  as it is.
+  expands neither, or with any other `${` that isn't `${VAR}` or
+  `${VAR:-default}`, such as `${user_config.key}`, produces a build warning
+  that names it, and gets the text as it is.
 
 #### SKILL under Antigravity
 

@@ -605,6 +605,16 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) ->
     changed.then(|| format!("{}{after}", json::text(&root, Layout::Indented)).into_bytes())
 }
 
+/// The variable that a `${...}` with `inner` between its braces names, and
+/// its default, if it has one, when it is one that [`expand_mcp`] expands.
+pub(super) fn reference(inner: &str) -> Option<(&str, Option<&str>)> {
+    let (name, default) = match inner.split_once(":-") {
+        Some((name, default)) => (name, Some(default)),
+        None => (inner, None),
+    };
+    agentfile::is_variable_name(name).then_some((name, default))
+}
+
 /// Replaces `${VAR}` and `${VAR:-default}` references in `text`, except those
 /// in `left`, in a single pass using `lookup`, returning whether `text`
 /// changed.
@@ -628,15 +638,15 @@ fn expand_string<'a>(
             break;
         };
         let inner = &after_open[..close];
-        let replacement = match inner.split_once(":-") {
+        let replacement = match reference(inner) {
             _ if left.contains(&&rest[start..start + close + 3]) => None,
-            Some((name, default)) if agentfile::is_variable_name(name) => Some(
+            Some((name, Some(default))) => Some(
                 lookup(name)
                     .filter(|val| !val.is_empty())
                     .unwrap_or(default),
             ),
-            None if agentfile::is_variable_name(inner) => Some(lookup(inner).unwrap_or("")),
-            _ => None,
+            Some((name, None)) => Some(lookup(name).unwrap_or("")),
+            None => None,
         };
         if let Some(value) = replacement {
             out.push_str(value);

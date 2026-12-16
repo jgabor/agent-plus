@@ -1143,7 +1143,7 @@ fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport
 /// `parse_plugin_mcp_config` in `codex-rs/codex-mcp/src/plugin_config.rs`
 /// reads it at tag `rust-v0.171.0`. Antigravity expands those two only in a
 /// stdio server's `args`, `env`, and `cwd`, and `ap run` expands any other
-/// with [`antigravity::expand_mcp`].
+/// that [`antigravity::reference`] reads.
 fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Option<String> {
     let antigravity = harness == Harness::Antigravity;
     // Each value, with whether the harness sets the plugin's variables in
@@ -1178,7 +1178,13 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
             let variable = &rest[start..end];
             let expanded = match AGENT_PLUGINS_VARIABLES.contains(&variable) {
                 true => set,
-                false => antigravity,
+                false => {
+                    antigravity
+                        && (variable.strip_prefix("${"))
+                            .and_then(|it| it.strip_suffix('}'))
+                            .and_then(antigravity::reference)
+                            .is_some()
+                }
             };
             if !expanded {
                 return Some(variable.to_string());

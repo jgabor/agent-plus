@@ -8286,7 +8286,7 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
 // spec(PLUGIN under Antigravity): In a hook's command, which Antigravity runs in the plugin's folder, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT` become `.`, as Antigravity's own import of a Claude Code plugin writes them, and `${CLAUDE_PLUGIN_DATA}` and `$CLAUDE_PLUGIN_DATA` become `${PLUGIN_DATA}`.
 // spec(PLUGIN under Antigravity): A stdio server's command that names a file in the plugin becomes the file's path in the guest, below `~/.gemini/config/plugins/<plugin>/`, because Antigravity expands no variable in a command.
 // spec(PLUGIN under Antigravity): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Antigravity too, and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts with `./` becomes a path below `${PLUGIN_ROOT}`.
-// spec(PLUGIN under Antigravity): A plugin's MCP server rendered for Antigravity with `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` in its `command`, `url`, or `headers`, where Antigravity expands neither, produces a build warning that names it, and gets the text as it is.
+// spec(PLUGIN under Antigravity): A plugin's MCP server rendered for Antigravity with `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` in its `command`, `url`, or `headers`, where Antigravity expands neither, or with any other `${` that isn't `${VAR}` or `${VAR:-default}`, such as `${user_config.key}`, produces a build warning that names it, and gets the text as it is.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): `ap build --strict` makes that an error.
 #[test]
@@ -8335,6 +8335,8 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
                 "args": ["--db=${CLAUDE_PLUGIN_DATA}/db"], "env": {"KEY": "${KEY}"}},
             "docs": {"type": "http", "url": "https://example.com/mcp",
                 "headers": {"X-Key": "${KEY}", "X-Data": "${CLAUDE_PLUGIN_DATA}"}},
+            "wiki": {"type": "http", "url": "https://example.com/${KEY:-wiki}",
+                "headers": {"Authorization": "Bearer ${user_config.token}"}},
             "events": {"type": "sse", "url": "https://example.com/sse"}}}"#,
     )
     .unwrap();
@@ -8366,6 +8368,8 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
 
     let warnings = [
         "Antigravity expands no `${PLUGIN_DATA}` where the plugin `tools`'s MCP server `docs` has it, \
+         so the server gets it as it is",
+        "Antigravity expands no `${user_config.token}` where the plugin `tools`'s MCP server `wiki` has it, \
          so the server gets it as it is",
         "Antigravity has no `sse` transport, so `ap` leaves out the plugin `tools`'s MCP server \
          `events`",

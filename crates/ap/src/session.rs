@@ -182,6 +182,7 @@ fn started(name: &str, policy: &Policy, shares: &[Share]) -> Vec<u8> {
 fn policy_text(policy: &Policy) -> String {
     let grants = Grants {
         harness: None,
+        provider: None,
         paths: Vec::new(),
         variables: Vec::new(),
         secrets: Vec::new(),

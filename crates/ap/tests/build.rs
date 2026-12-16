@@ -2856,31 +2856,22 @@ fn an_opencode_file_without_the_digest_its_release_lists_is_not_stored() {
     assert!(settling.cached().is_empty(), "{:?}", settling.cached());
 }
 
-/// The adapter doesn't write these for OpenCode yet. Each fails the build,
-/// because an agent that silently ran without one, such as without its
-/// `SKILL`, would lack what its Agentfile gives it.
-/// A `POLICY` that allows no agent needs nothing from the adapter, so it
-/// builds, as `opencode_resolves_downloads_locks_and_ships_as_it_is` shows.
+/// The adapter doesn't write a `PLUGIN` for OpenCode yet. It fails the build,
+/// because an agent that silently ran without one would lack what its
+/// Agentfile gives it.
 #[test]
-fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
+fn a_plugin_is_not_built_for_opencode_yet_and_fails_on_its_line() {
     let scratch = Scratch::new("opencode-not-built");
-    let lines = [
-        "PLUGIN ./tools",
-        "SKILL ./skill",
-        "MCP ./servers",
-        "POLICY +reviewer",
-    ];
-    let agentfile = format!("AGENT opencode:2.5.1\nOS minimal\n{}\n", lines.join("\n"));
-    let dir = scratch.project("notes", &agentfile);
+    let dir = scratch.project(
+        "notes",
+        "AGENT opencode:2.5.1\nOS minimal\nMCP ./servers\nPLUGIN ./tools\nPOLICY +reviewer\n",
+    );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
-    let expected: String = (lines.iter().zip(3..))
-        .map(|(line, number)| {
-            let name = line.split(' ').next().unwrap();
-            format!("Agentfile:{number}: `{name}` is not built yet for OpenCode\n")
-        })
-        .collect();
-    assert_eq!(stderr(&output), expected);
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:4: `PLUGIN` is not built yet for OpenCode\n"
+    );
 }
 
 // spec(MODEL under OpenCode): A `MODEL` with no `/`, or with nothing before its first `/`, or between that `/` and a `#` or the end, is a build error under OpenCode, and the error names the line.
@@ -6194,6 +6185,17 @@ fn configured(scratch: &Scratch, name: &str, path: &str) -> Option<String> {
 const CLAUDE_MCP: &str = "/etc/ap/mcp.json";
 const CODEX_MCP: &str = "/etc/codex/config.toml";
 const ANTIGRAVITY_MCP: &str = "/home/agent/.gemini/config/mcp_config.json";
+const OPENCODE_MCP: &str = "/etc/opencode/opencode.json";
+
+/// The server `name` in `file`, a harness's JSON, whose servers are at the
+/// end of `keys`.
+fn json_server(file: &str, keys: &[&str], name: &str) -> extensions::json::Value {
+    let parsed = extensions::json::parse(file).expect("not JSON");
+    (keys.iter().chain([&name]))
+        .try_fold(&parsed, |value, key| value.get(key))
+        .unwrap_or_else(|| panic!("{name}: {file}"))
+        .clone()
+}
 
 /// A Claude Code `.mcp.json` with one stdio server, `notes`, whose command
 /// is the script beside it.
@@ -6307,6 +6309,11 @@ fn an_mcp_line_with_a_url_registers_a_remote_server() {
             CODEX_MCP,
             "[mcp_servers.\"docs\"]\nurl = \"https://mcp.example.com/mcp\"\n",
         ),
+        (
+            "opencode:2.5.1",
+            OPENCODE_MCP,
+            "\"docs\": {\n        \"type\": \"remote\",\n        \"url\": \"https://mcp.example.com/mcp\",",
+        ),
     ] {
         let scratch = Scratch::new(&format!("mcp-url-{}", &harness[..5]));
         let dir = scratch.project(
@@ -6359,6 +6366,7 @@ fn an_agent_without_mcp_lines_has_no_mcp_file() {
         ("claude", CLAUDE_MCP),
         ("codex:0.171.0", CODEX_MCP),
         ("antigravity:1.5.30", ANTIGRAVITY_MCP),
+        ("opencode:2.5.1", OPENCODE_MCP),
     ] {
         let scratch = Scratch::new(&format!("mcp-none-{}", &harness[..5]));
         let dir = scratch.project("notes", &format!("AGENT {harness}\nOS minimal\n"));
@@ -6540,6 +6548,15 @@ fn a_transport_antigravity_doesnt_have_is_a_warning() {
     leaves_out_sse_and_ws(&scratch, &dir, ANTIGRAVITY_MCP);
 }
 
+// spec(MCP under OpenCode): OpenCode has neither `sse` nor `ws`, so under OpenCode, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
+// spec(MCP): `ap build --strict` makes that an error.
+#[test]
+fn a_transport_opencode_doesnt_have_is_a_warning() {
+    let scratch = Scratch::new("mcp-sse-opencode");
+    let dir = transports(&scratch, "opencode:2.5.1");
+    leaves_out_sse_and_ws(&scratch, &dir, OPENCODE_MCP);
+}
+
 // spec(MCP): A server whose transport the harness doesn't have, `sse` or `ws` on Codex, produces a build warning that names it, and isn't registered.
 // spec(MCP): `ap build --strict` makes that an error.
 #[test]
@@ -6649,12 +6666,14 @@ const FILES_MCP: &str = r#"{"mcpServers": {
 // spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on every harness, as it names a plugin's directory in Claude Code.
 // spec(MCP): An argument that is a relative path to a file in the source's directory names that file, as in `"args": ["./dist/index.js"]`.
 // spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
+// spec(MCP under OpenCode): Under OpenCode, `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${PLUGIN_DATA}`, and a relative `cwd` name the directories that [MCP](#mcp) says, because `ap` writes each directory's path in the guest in their place.
 #[test]
 fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() {
     for (harness, path) in [
         ("claude", CLAUDE_MCP),
         ("codex:0.171.0", CODEX_MCP),
         ("antigravity:1.5.30", ANTIGRAVITY_MCP),
+        ("opencode:2.5.1", OPENCODE_MCP),
     ] {
         let scratch = Scratch::new(&format!("mcp-files-{}", &harness[..5]));
         let dir = scratch.project(
@@ -6762,9 +6781,15 @@ fn below(dir: &str, at: &str) -> String {
 
 // spec(MCP): A stdio server's relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a directory in the source's directory, and the server starts there on every harness.
 // spec(MCP under Claude Code): Claude Code ignores a `cwd` in its configuration, so the adapter starts a stdio server with a `cwd` through `/bin/sh`, which changes to the directory first.
+// spec(MCP under OpenCode): Under OpenCode, `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${PLUGIN_DATA}`, and a relative `cwd` name the directories that [MCP](#mcp) says, because `ap` writes each directory's path in the guest in their place.
 #[test]
 fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
-    for harness in ["claude", "codex:0.171.0", "antigravity:1.5.30"] {
+    for harness in [
+        "claude",
+        "codex:0.171.0",
+        "antigravity:1.5.30",
+        "opencode:2.5.1",
+    ] {
         let scratch = Scratch::new(&format!("mcp-cwd-{}", &harness[..5]));
         let dir = scratch.project(
             "notes",
@@ -6783,14 +6808,15 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
-        if harness.starts_with("antigravity") {
-            let file = configured(&scratch, "notes", ANTIGRAVITY_MCP).expect("no MCP file");
-            let parsed = extensions::json::parse(&file).expect("not JSON");
+        let native: Option<(&str, &[&str])> = match &harness[..5] {
+            "antig" => Some((ANTIGRAVITY_MCP, &["mcpServers"])),
+            "openc" => Some((OPENCODE_MCP, &["mcp", "servers"])),
+            _ => None,
+        };
+        if let Some((path, keys)) = native {
+            let file = configured(&scratch, "notes", path).expect("no MCP file");
             for (name, at, _) in CWD_STARTS {
-                let server = (parsed
-                    .get("mcpServers")
-                    .and_then(|servers| servers.get(name)))
-                .unwrap_or_else(|| panic!("{name}: {file}"));
+                let server = json_server(&file, keys, name);
                 assert_eq!(
                     server.get("cwd").and_then(extensions::json::Value::as_str),
                     Some(below(&mcp_dir(1), at).as_str()),
@@ -6902,9 +6928,15 @@ const MORE_MCP: &str = r#"{
 // spec(MCP): It is in the agent's home, so `PERSIST home` keeps what the servers write there, through a rebuild too.
 // spec(MCP): `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that directory on every harness, and the adapter sets `PLUGIN_DATA` to it in the server's environment.
 // spec(MCP): `ap build` makes a `cwd` in it too.
+// spec(MCP under OpenCode): Under OpenCode, `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`, `${PLUGIN_DATA}`, and a relative `cwd` name the directories that [MCP](#mcp) says, because `ap` writes each directory's path in the guest in their place.
 #[test]
 fn an_mcp_server_gets_a_plugin_data_directory() {
-    for harness in ["claude", "codex:0.171.0", "antigravity:1.5.30"] {
+    for harness in [
+        "claude",
+        "codex:0.171.0",
+        "antigravity:1.5.30",
+        "opencode:2.5.1",
+    ] {
         let scratch = Scratch::new(&format!("mcp-data-{}", &harness[..5]));
         // `./servers` is on the second line it can take, and `./more` on
         // the first.
@@ -7005,6 +7037,26 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             }
             continue;
         }
+        if harness.starts_with("opencode") {
+            let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
+            let member = |name: &str, key: &str| {
+                let server = json_server(&file, &["mcp", "servers"], name);
+                let value = server.get(key).unwrap_or_else(|| panic!("{key}: {file}"));
+                extensions::json::text(value, extensions::json::Layout::Spaced)
+            };
+            let more = format!("[\"{}/server.sh\"]", mcp_dir(1));
+            assert_eq!(member("more", "command"), more);
+            let more = format!("{{\"PLUGIN_DATA\": \"{MORE_DATA}\"}}");
+            assert_eq!(member("more", "environment"), more);
+            let command = format!("[\"{}/server.sh\", \"--data\", \"{notes}\"]", mcp_dir(2));
+            assert_eq!(member("notes", "command"), command);
+            assert_eq!(member("notes", "cwd"), format!("\"{index}\""));
+            let env = format!(
+                "{{\"NOTES_DIR\": \"{SERVERS_DATA}\", \"PLUGIN_DATA\": \"{SERVERS_DATA}\"}}"
+            );
+            assert_eq!(member("notes", "environment"), env);
+            continue;
+        }
         let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
         let table = |name: &str| {
             let table = format!("[mcp_servers.\"{name}\"]\n");
@@ -7062,6 +7114,63 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+// spec(MCP under OpenCode): A server with a `${VAR:-default}` produces a build warning that names it, and gets the text as it is, because OpenCode has no default.
+// spec(MCP under OpenCode): `ap build --strict` makes that an error.
+#[test]
+fn a_variable_with_a_default_is_a_warning_on_opencode() {
+    let scratch = Scratch::new("mcp-default-opencode");
+    let dir = scratch.project(
+        "notes",
+        "AGENT opencode:2.5.1\nOS minimal\nENV NOTES_ROOT /notes\nMCP ./servers\n",
+    );
+    let source = dir.join("servers");
+    mcp_source(&source, "mcp.json", NOTES_PLUGINS_MCP);
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
+    assert!(file.contains("\"{env:NOTES_ROOT}\""), "{file}");
+
+    let manifest = NOTES_PLUGINS_MCP.replace("${NOTES_ROOT}", "${NOTES_ROOT:-/srv}");
+    mcp_source(&source, "mcp.json", &manifest);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: warning: "), "{message}");
+    assert!(message.contains("`notes`"), "{message}");
+    let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
+    assert!(file.contains("\"${NOTES_ROOT:-/srv}\""), "{file}");
+
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+}
+
+// spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
+#[test]
+fn an_opencode_agent_gets_its_skill_and_aps_own_server() {
+    let scratch = Scratch::new("opencode-extensions");
+    let dir = scratch.project(
+        "notes",
+        "AGENT opencode:2.5.1\nOS minimal\nSKILL ./lint\nPOLICY +reviewer\n",
+    );
+    fs::create_dir_all(dir.join("lint")).unwrap();
+    let skill = "---\nname: lint\ndescription: Lints the code.\n---\n\nRun the linter.\n";
+    fs::write(dir.join("lint/SKILL.md"), skill).unwrap();
+    let out = scratch.build(&dir, &[]);
+    let built = ("built".to_string(), "SKILL ./lint".to_string());
+    assert!(layer_lines(&out).contains(&built), "{out}");
+    let image = layer_image(&scratch, "notes", "SKILL ./lint");
+    let found = under(&image, "/home/agent/.config/opencode/skills/");
+    assert!(found.contains_key("lint/SKILL.md"), "{found:?}");
+    let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
+    let own = json_server(&file, &["mcp", "servers"], "ap");
+    let url = own.get("url").and_then(extensions::json::Value::as_str);
+    assert_eq!(url, Some("http://127.0.0.1:999/mcp"), "{file}");
 }
 
 /// Adds `text` to the end of the file at `path`, which it makes if needed.

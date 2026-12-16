@@ -2646,17 +2646,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             ),
         ));
     }
-    if harness == Harness::OpenCode {
-        written.push((
-            ap::adapter::opencode::CONFIG,
-            ap::adapter::opencode::config(
-                settings.model.as_deref(),
-                settings.effort,
-                settings.mode,
-                &directories,
-            ),
-        ));
-    }
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     // A `PLUGIN` line installs one plugin, or one for each name it picks
@@ -2764,6 +2753,19 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(Option::flatten)
             .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))
     };
+    if harness == Harness::OpenCode {
+        let image = configured(ap::adapter::opencode::CONFIG)?;
+        written.push((
+            ap::adapter::opencode::CONFIG,
+            ap::adapter::opencode::config(
+                settings.model.as_deref(),
+                settings.effort,
+                settings.mode,
+                &directories,
+                image.as_deref(),
+            ),
+        ));
+    }
     // Antigravity expands almost no `${VAR}` in its MCP files, so expand each
     // here against the guest's environment and place it at every run's start
     // (over any persisted home via `from_image`).

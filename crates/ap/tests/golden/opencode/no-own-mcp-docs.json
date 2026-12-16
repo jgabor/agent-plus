@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "servers": {
+      "docs": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "oauth": false,
+        "codemode": false
+      }
+    }
+  }
+}

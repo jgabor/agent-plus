@@ -46,9 +46,11 @@
 //! result, and then a message. When a line of the prompt's text blocks starts
 //! with `calls: `, the rest of that line is a JSON array of the calls it makes
 //! instead, all at once, each with the `name` and the `input` of a tool. So a
-//! subagent makes the calls that its own prompt names. It streams the answer
-//! as server-sent events when the request asks for a stream, and sends it
-//! whole when it doesn't.
+//! subagent makes the calls that its own prompt names. With `calls once
+//! offered: ` in its place, it first runs `sleep 1` in OpenCode's `shell` tool
+//! until a request offers each of those tools. It streams the answer as
+//! server-sent events when the request asks for a stream, and sends it whole
+//! when it doesn't.
 //!
 //! Each line it gets, and each request's target, is noted in
 //! `<directory>/seen` as one line, `plain <line>`, `address <line>`, or
@@ -405,16 +407,24 @@ const TEXT: &str = "done";
 /// model on the Messages API makes.
 const CALLS: &str = "calls: ";
 
+/// What it starts with instead when the model makes the calls only once it is
+/// offered each tool, because OpenCode offers an MCP server's tools in the first
+/// request after the server has started.
+const CALLS_ONCE_OFFERED: &str = "calls once offered: ";
+
+/// How many calls the fake model may make before it stops waiting for a tool.
+const PATIENCE: usize = 600;
+
 /// The calls that the first of `messages` to name any asks for, after
-/// [`CALLS`], each as a tool's name and its input.
-fn named_calls(messages: &[Value]) -> Option<Vec<(String, String)>> {
+/// `prefix`, each as a tool's name and its input.
+fn named_calls(messages: &[Value], prefix: &str) -> Option<Vec<(String, String)>> {
     let calls = (messages.iter())
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
         .filter_map(|message| message.get("content")?.as_array())
         .flatten()
         .filter_map(|block| block.get("text")?.as_str())
         .flat_map(str::lines)
-        .find_map(|line| json::parse(line.strip_prefix(CALLS)?))?;
+        .find_map(|line| json::parse(line.strip_prefix(prefix)?))?;
     (calls.as_array()?.iter())
         .map(|call| {
             let name = call.get("name")?.as_str()?.to_owned();
@@ -426,27 +436,50 @@ fn named_calls(messages: &[Value]) -> Option<Vec<(String, String)>> {
 /// The fake model's answer on Anthropic's Messages API to a request with
 /// this body: the calls that its prompt names, from [`named_calls`], or a call
 /// of Claude Code's `Bash` tool that runs `command`, until the body holds a
-/// tool's result, and then a message. A request that names calls and offers
-/// no tool, as OpenCode's for a session's title, gets the message at once. It
-/// is a stream of server-sent events when the body asks for one, and whole
-/// otherwise.
+/// tool's result, and then a message. With [`CALLS_ONCE_OFFERED`], it waits for
+/// the tools first. A request that names calls and offers no tool, as OpenCode's
+/// for a session's title, gets the message at once. It is a stream of
+/// server-sent events when the body asks for one, and whole otherwise.
 fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     let request = std::str::from_utf8(body).ok().and_then(json::parse);
     let member = |name| request.as_ref().and_then(|request| request.get(name));
     let array = |name| member(name).and_then(Value::as_array).unwrap_or_default();
     let messages = array("messages");
-    let result = (messages.iter())
+    let text = |value: &Value, name| Some(value.get(name)?.as_str()?.to_owned());
+    let blocks: Vec<&Value> = (messages.iter())
         .filter_map(|message| message.get("content")?.as_array())
         .flatten()
-        .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"));
-    let calls = match (result, named_calls(messages)) {
-        (true, _) => Vec::new(),
-        (false, Some(_)) if array("tools").is_empty() => Vec::new(),
-        (false, Some(calls)) => calls,
-        (false, None) => {
-            let input = format!(r#"{{"command":{}}}"#, json::string(command));
-            vec![("Bash".to_owned(), input)]
+        .collect();
+    let result = (blocks.iter()).any(|block| text(block, "type").as_deref() == Some("tool_result"));
+    // The names of the tools that the model called, and of those it is offered.
+    let called: Vec<String> = (blocks.iter())
+        .filter(|block| text(block, "type").as_deref() == Some("tool_use"))
+        .filter_map(|block| text(block, "name"))
+        .collect();
+    let offered: Vec<String> = (array("tools").iter())
+        .filter_map(|tool| text(tool, "name"))
+        .collect();
+    let shell = |tool: &str, command| {
+        let input = format!(r#"{{"command":{}}}"#, json::string(command));
+        vec![(tool.to_owned(), input)]
+    };
+    let awaited = named_calls(messages, CALLS_ONCE_OFFERED);
+    let named = named_calls(messages, CALLS);
+    let calls = match (awaited, named) {
+        (Some(_), _) | (_, Some(_)) if offered.is_empty() => Vec::new(),
+        (Some(calls), _) => {
+            let each_in = |names: &[String]| calls.iter().all(|(name, _)| names.contains(name));
+            if each_in(&called) || called.len() >= PATIENCE {
+                Vec::new()
+            } else if each_in(&offered) {
+                calls
+            } else {
+                shell("shell", "sleep 1")
+            }
         }
+        _ if result => Vec::new(),
+        (None, Some(calls)) => calls,
+        (None, None) => shell("Bash", command),
     };
     let stop = match calls.is_empty() {
         true => "end_turn",
@@ -454,7 +487,7 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     };
     // Each content block whole, as it starts in a stream, and the one delta
     // that completes it there.
-    let mut blocks: Vec<[String; 3]> = (calls.iter().zip(1..))
+    let mut blocks: Vec<[String; 3]> = (calls.iter().zip(called.len() + 1..))
         .map(|((name, input), number)| {
             let name = json::string(name);
             let tool = format!(r#""type":"tool_use","id":"toolu_{number}","name":{name}"#);

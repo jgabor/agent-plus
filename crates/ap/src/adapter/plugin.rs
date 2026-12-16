@@ -989,7 +989,7 @@ fn for_claude(server: &Server, format: Format) -> Server {
 /// says, from the plugin, or else where Codex runs, so one with none gets
 /// `.`, which starts it in the plugin, as Codex starts one in `mcp.json`.
 fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, String> {
-    if let Some(missing) = codex::missing_transport(&server.transport) {
+    if let Some(missing) = super::missing_transport(Harness::Codex, &server.transport) {
         return Err(format!("Codex has no `{missing}` transport"));
     }
     let mut transport = renamed(
@@ -1033,7 +1033,7 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
 /// with no `cwd` starts in the plugin, as Codex starts it, and an Agent
 /// Plugins or Codex server's `./` `cwd` is in the plugin, as Codex reads it.
 fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server, String> {
-    if let Some(missing) = antigravity::missing_transport(&server.transport) {
+    if let Some(missing) = super::missing_transport(Harness::Antigravity, &server.transport) {
         return Err(format!("Antigravity has no `{missing}` transport"));
     }
     let mut transport = renamed(
@@ -1160,7 +1160,7 @@ fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport
 /// `parse_plugin_mcp_config` in `codex-rs/codex-mcp/src/plugin_config.rs`
 /// reads it at tag `rust-v0.171.0`. Antigravity expands those two only in a
 /// stdio server's `args`, `env`, and `cwd`, and `ap run` expands any other
-/// that [`antigravity::reference`] reads.
+/// that [`super::reference`] reads.
 fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Option<String> {
     let antigravity = harness == Harness::Antigravity;
     // Each value, with whether the harness sets the plugin's variables in
@@ -1199,7 +1199,7 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
                     antigravity
                         && (variable.strip_prefix("${"))
                             .and_then(|it| it.strip_suffix('}'))
-                            .and_then(antigravity::reference)
+                            .and_then(super::reference)
                             .is_some()
                 }
             };

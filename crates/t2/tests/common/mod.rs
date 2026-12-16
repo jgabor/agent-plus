@@ -266,7 +266,9 @@ impl Drop for Interactive {
 
 /// An MCP server over stdio, in `sh`, because `OS minimal` has no Node. It
 /// answers `initialize` with the client's protocol version, lists one tool,
-/// `note`, and answers any other request with an empty result.
+/// `note`, whose answer is the server's variable `NOTE`, and answers any other
+/// request with an empty result. It doesn't know `server/discover`, which
+/// OpenCode asks a server first.
 pub const MCP_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
@@ -277,6 +279,10 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"notes","version":"0"}}}\n' "$id" "$version" ;;
     *'"method":"tools/list"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"note","description":"Takes a note.","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$NOTE" ;;
+    *'"method":"server/discover"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id" ;;
     *)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
   esac
@@ -285,7 +291,7 @@ done
 
 /// Puts beside the Agentfile of the agent `name` a skill, `tidy-notes`, at
 /// `./skills/tidy-notes`, and at `./mcp` a `.mcp.json`, which `ap build`
-/// reads for either harness. Its one server, `notes`, is a shell script
+/// reads for any harness. Its one server, `notes`, is a shell script
 /// beside it. Returns the lines that install them.
 pub fn extensions(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;

@@ -1027,8 +1027,9 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
 }
 
 /// Removes what the tree of a share of kept state holds beneath `path` with
-/// no record: what a server that stopped between changing the tree and
-/// recording it left there. It leaves what `ours` refuses alone.
+/// no record, or after its `DELETE`: what a server that stopped between
+/// changing the tree and recording it left there. It leaves what `ours`
+/// refuses alone.
 fn prune(
     tree: BorrowedFd,
     path: &[u8],

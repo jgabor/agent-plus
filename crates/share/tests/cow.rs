@@ -1054,7 +1054,7 @@ fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
 // A server that stops part way through a removal, as a kill stops `ap
 // run`'s, leaves either a `DELETE` record or the copy that the last record
 // names, so `ap diff` and `ap apply` never look for a copy that is gone.
-// spec(SHARE): If a run is killed while the agent deletes a file or directory, its pending changes have the deletion either made or not made.
+// spec(SHARE): If a run is killed while the agent deletes a file or an empty directory, its pending changes have the deletion either made or not made.
 #[test]
 fn a_server_stopped_inside_a_removal_leaves_the_copy_or_the_deletion() {
     let removals = [

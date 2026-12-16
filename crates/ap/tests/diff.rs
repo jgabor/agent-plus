@@ -990,10 +990,7 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
 fn a_file_of_yours_larger_than_the_limit_is_shown_as_binary_unread() {
     let scratch = Scratch::new("yours-too-large");
     let text = b"line\n".repeat(4000);
-    for (path, data, len) in [
-        ("big", &b""[..], 8 << 30),
-        ("log", &text, (512 << 20) + 1),
-    ] {
+    for (path, data, len) in [("big", &b""[..], 8 << 30), ("log", &text, (512 << 20) + 1)] {
         yours(&scratch.share, path, data);
         let file = fs::OpenOptions::new()
             .write(true)

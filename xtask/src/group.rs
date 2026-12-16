@@ -185,6 +185,25 @@ mod tests {
         assert_eq!(said, "", "a shell ran on after its watcher's stop began");
     }
 
+    /// Waits until the process `pid` is in `state`. The limit only guards
+    /// against a hang.
+    #[cfg(target_os = "linux")]
+    fn reaches(pid: u32, state: char) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while limit::state(pid) != Some(state) {
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} is in {:?}, and never reached {state:?}",
+                limit::state(pid)
+            );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Set when the test below runs again to play its `xtask`.
     #[cfg(target_os = "linux")]
     const XTASK: &str = "XTASK_GROUP_TEST_XTASK";
@@ -205,20 +224,13 @@ mod tests {
             started.read_line(&mut String::new()).unwrap();
             // At a step's limit, the watcher waits for its input, past where
             // it sets its traps. Its shell sleeps only in that wait.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while limit::state(watcher.group()) != Some('S') {
-                assert!(Instant::now() < deadline, "the watcher never waited");
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "polls for the condition it waits for"
-                )]
-                thread::sleep(Duration::from_millis(1));
-            }
+            reaches(watcher.group(), 'S');
             eprintln!("{}", watcher.group());
             signal(watcher.group(), "-STOP");
+            // One in uninterruptible sleep, `D`, stops only as it wakes, so
+            // this waits past where `limit::stopped` does.
             for pid in [watcher.group(), member.id()] {
-                limit::stopped(pid);
-                assert_eq!(limit::state(pid), Some('T'), "the group didn't stop");
+                reaches(pid, 'T');
             }
             process::exit(0);
         }

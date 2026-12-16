@@ -513,14 +513,48 @@ fn a_provider_whose_key_is_in_another_variable_widens() {
     let claude = ("claude", "NETWORK +\nAUTH key\n");
     assert_eq!(widened_with(claude, model), []);
     assert_eq!(widened_with(claude, other), key);
-    // A new `AUTH key` is a grant of its own, whatever it reads.
+    // A new `AUTH key` names the variable too, though the approved grants
+    // named its provider for the hosts.
     let without = ("opencode", "MODEL model/a\nNETWORK +\n");
-    assert_eq!(widened_with(without, other), [Widening::Auth(Auth::Key)]);
+    assert_eq!(widened_with(without, other), key);
+    let hosts = ("opencode", "MODEL other/a\nNETWORK -\n");
+    assert_eq!(
+        widened_with(hosts, ("opencode", "MODEL other/a\nNETWORK -\nAUTH key\n")),
+        key
+    );
+    // Any other method reads no provider's key.
+    let token = ("claude", "NETWORK +\nAUTH token\n");
+    assert_eq!(widened_with(model, token), [Widening::Auth(Auth::Token)]);
     // An approval written by hand may not say which key it was for.
     let approved: Grants = "AUTH key\nNETWORK +\nPOLICY -\n".parse().unwrap();
     let instructions = parse("AGENT opencode\nMODEL other/a\nNETWORK +\nAUTH key\n").unwrap();
     let now = Grants::read(&instructions, resolve).unwrap();
     assert_eq!(now.widening(&approved, adapter), key);
+}
+
+// spec(Grants under OpenCode): So does a change of `AGENT` to or from OpenCode that makes `AUTH key` read another variable, and the build names that variable.
+#[test]
+fn a_change_from_opencode_to_a_harness_with_another_key_widens() {
+    for default in ["+", "-"] {
+        let lines = format!("NETWORK {default}\nAUTH key\n");
+        let model = format!("MODEL model/a\n{lines}");
+        let other = format!("MODEL other/a\n{lines}");
+        let key = |now: (&str, &str), old: (&str, &str)| {
+            let mut wider = widened_with(old, now);
+            wider.retain(|one| !matches!(one, Widening::Harness { .. }));
+            wider
+        };
+        let reads = |name: &str| [Widening::Key(name.to_owned())];
+        let (claude, codex) = (("claude", &lines[..]), ("codex", &lines[..]));
+        assert_eq!(key(codex, ("opencode", &model)), reads("CODEX_KEY"));
+        assert_eq!(key(claude, ("opencode", &other)), reads("MODEL_KEY"));
+        assert_eq!(key(("opencode", &model), codex), reads("MODEL_KEY"));
+        // Both read the same key.
+        assert_eq!(key(claude, ("opencode", &model)), []);
+        assert_eq!(key(("opencode", &model), claude), []);
+        // Without OpenCode, the line works the same after the change.
+        assert_eq!(key(codex, claude), []);
+    }
 }
 
 #[test]

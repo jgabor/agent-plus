@@ -795,7 +795,11 @@ fn one_harness_may_use_what_the_other_keeps() {
 // spec(ENV): | With [`AUTH key`](#auth), the host variable the key comes from | Error, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides |
 #[test]
 fn an_env_value_cannot_read_the_key_auth_key_hides() {
-    for (agent, key) in [("claude", claude::KEY), ("codex", codex::KEY)] {
+    for (agent, key, model) in [
+        ("claude", claude::KEY, ""),
+        ("codex", codex::KEY, ""),
+        ("opencode", "OPENROUTER_API_KEY", "MODEL openrouter/a\n"),
+    ] {
         for value in [
             format!("${key}"),
             format!("${{{key}}}"),
@@ -807,7 +811,7 @@ fn an_env_value_cannot_read_the_key_auth_key_hides() {
                 (format!("AUTH key\n{env}\n"), 4, 3),
                 (format!("{env}\nAUTH key\n"), 3, 4),
             ] {
-                let source = format!("AGENT {agent}\nOS minimal\n{lines}");
+                let source = format!("AGENT {agent}\nOS minimal\n{lines}{model}");
                 let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
                 let lines: Vec<usize> = errors.iter().map(|error| error.line).collect();
                 assert_eq!(lines, [env_line], "{source:?}: {errors:?}");
@@ -832,11 +836,12 @@ fn an_env_value_cannot_read_the_key_auth_key_hides() {
             // `AUTH token` works only with Claude Code.
             allowed.push(format!("AUTH token\nENV LEAK ${key}\n"));
         } else {
-            // Codex reads `OPENAI_API_KEY` to sign in, but `AUTH key` doesn't.
+            // Codex reads `OPENAI_API_KEY` to sign in, but `AUTH key` doesn't,
+            // and it is another provider's key for OpenCode here.
             allowed.push("AUTH key\nENV LEAK $OPENAI_API_KEY\n".to_string());
         }
         for lines in allowed {
-            let source = format!("AGENT {agent}\nOS minimal\n{lines}");
+            let source = format!("AGENT {agent}\nOS minimal\n{lines}{model}");
             let parsed = agentfile::parse_for(&source, ap::adapter::reserved);
             assert!(parsed.is_ok(), "{source:?}: {parsed:?}");
         }

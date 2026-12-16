@@ -320,6 +320,7 @@ fn a_source_that_newly_needs_your_git_credentials_widens() {
     );
 }
 
+// spec(Grants): With `AUTH key`, the grants name the harness under `NETWORK +` too, because the harness decides which key `ap` reads.
 #[test]
 fn the_harness_is_a_grant_under_network_deny_and_with_auth_key() {
     assert_eq!(grants_of("NETWORK +").harness, None);
@@ -348,6 +349,7 @@ fn the_harness_is_a_grant_under_network_deny_and_with_auth_key() {
 }
 
 // spec(NETWORK under OpenCode): Under OpenCode, the harness hosts follow from `AGENT` and from the provider that `MODEL` names, so the grants you approve name the harness and the provider, not their hosts.
+// spec(Grants under OpenCode): With `AUTH key` under OpenCode, the grants name the provider that `MODEL` names, beside the harness.
 #[test]
 fn the_grants_name_opencode_s_provider_and_not_its_hosts() {
     let opencode = |lines: &str| {

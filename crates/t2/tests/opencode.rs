@@ -144,9 +144,6 @@ fn an_opencode_run_gives_its_model_the_prompt_the_system_text_and_the_effort() {
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     let out = String::from_utf8_lossy(&ran.stdout);
     assert!(out.contains(ANSWER), "{ran:?}");
-    // `ap` names each host it blocked, so the turn went without the catalog.
-    let error = String::from_utf8_lossy(&ran.stderr);
-    assert!(error.contains("NETWORK +models.opencode.ai"), "{ran:?}");
     let taken = turns(&upstream, prompt, "Be careful.");
     assert!(!taken.is_empty(), "{:?}", requests(&upstream));
     assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
@@ -160,6 +157,14 @@ fn an_opencode_run_gives_its_model_the_prompt_the_system_text_and_the_effort() {
     });
     let taken = turns(&upstream, prompt, "Be careful.");
     assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+    // No rule opens the catalog's host, so both turns went without it. OpenCode
+    // asks for it when it likes, and this run stays open until it has.
+    let name = listed(&scratch, &mut run);
+    run.wait_until("`ap` to refuse OpenCode its catalog", WITHIN, |_| {
+        let logs = scratch.ap(&["logs", &name]);
+        (String::from_utf8_lossy(&logs.stderr).lines())
+            .any(|line| line.contains("deny") && line.contains("models.opencode.ai"))
+    });
 }
 
 // spec(EFFORT under OpenCode): A variant that the model doesn't have is OpenCode's error, at run time.

@@ -274,8 +274,8 @@ pub enum Widening {
     Sealed(String),
     /// `AUTH key` or `AUTH token`, added or changed from the other one.
     Auth(Auth),
-    /// The variable that an approved `AUTH key` now reads, because `MODEL`
-    /// names a provider whose key is in another one.
+    /// The variable that `AUTH key` now reads and didn't before, where the
+    /// provider that `MODEL` names decides it, or did.
     Key(String),
     /// The repository of a source that newly needs your git credentials.
     Credentials(String),
@@ -382,13 +382,19 @@ impl Grants {
             }
         }
         if let Some(auth) = self.auth {
-            let old = old_kept.as_ref().map(|old| old.key);
-            if approved.auth != Some(auth) {
-                wider.push(Widening::Auth(auth));
-            } else if let (Auth::Key, Some(_), Some(now)) = (auth, &self.provider, &now_kept)
-                && old != Some(now.key)
-            {
-                wider.push(Widening::Key(now.key.to_owned()));
+            // Where a provider decides the key, before or now, the harness
+            // alone doesn't say which one `AUTH key` reads.
+            let decided = self.provider.is_some() || approved.provider.is_some();
+            let key = |grants: &Grants, kept: &Option<Reserved<'a>>| {
+                let kept = kept.as_ref().filter(|_| grants.auth == Some(Auth::Key));
+                kept.filter(|_| decided).map(|kept| kept.key)
+            };
+            match key(self, &now_kept) {
+                Some(now) if key(approved, &old_kept) != Some(now) => {
+                    wider.push(Widening::Key(now.to_owned()));
+                }
+                _ if approved.auth != Some(auth) => wider.push(Widening::Auth(auth)),
+                _ => {}
             }
         }
         wider.extend(

@@ -1959,8 +1959,12 @@ fn listed(image: &[u8]) -> String {
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, the harness's skills directory is `~/.gemini/config/skills`.
 // spec(SKILL under Antigravity): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
+// spec(SKILL under OpenCode): OpenCode reads it after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins over one with the same name in those.
+// spec(SKILL under OpenCode): A skill with that name in a project's `.opencode/skills` still wins over it.
 #[test]
 fn each_adapter_puts_a_skill_in_its_skills_directory() {
+    // For OpenCode, this is the adapter's share: the skill is in this one
+    // directory, under its own name. Real OpenCode proves the order in T2.
     golden("skill.txt", &skill_layer(agentfile::Harness::Claude));
     golden_in(
         "codex",
@@ -2488,8 +2492,14 @@ fn opencode_gets_each_variable_in_its_own_form() {
 }
 
 // spec(MCP under OpenCode): Under OpenCode, the file that the adapter writes the servers into is `/etc/opencode/opencode.json`, and the servers go under its `mcp.servers`.
+// spec(MCP under OpenCode): OpenCode also loads the servers in a project's `opencode.json` and `.opencode` directory.
+// spec(MCP under OpenCode): Where one has the name of a server in the adapter's file, OpenCode takes the adapter's, because it reads that file last.
 #[test]
 fn opencode_gets_the_images_servers_at_every_start() {
+    // This is the adapter's share: every start writes each server under its own
+    // name in the file that OpenCode reads last, and nothing else about
+    // servers. Real OpenCode proves what follows from that in T2.
+    assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
     let image = opencode::mcp(&mcp_servers());
     let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
     for mode in MODES {

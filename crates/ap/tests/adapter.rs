@@ -3085,33 +3085,36 @@ fn opencode_start_matches_golden() {
     assert_eq!(files, ap::adapter::RunFiles::default());
 }
 
-/// A stand-in for `opencode`. It answers `api` with what is in `list` beside
-/// it, or fails as `api` does when that is missing, and then keeps its
-/// arguments in `asked`. Any other start prints its arguments.
+/// A stand-in for `opencode`. It adds the arguments of each `api` to `asked`
+/// beside it, and lists the sessions in `list`, or fails as `api` does when
+/// that is missing. Any other start prints its arguments.
 const STAND_IN: &str = r#"#!/bin/sh
 cd "${0%/*}" || exit
 [ "$1" = api ] || { printf '%s\n' "$@"; exit; }
-printf '%s\n' "$@" > asked
+printf '%s\n' "$@" >> asked
 [ -e list ] || { echo 'opencode: broken' >&2; exit 7; }
-cat list
+[ "$3" != session.list ] || cat list
 "#;
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 // spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
 // spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
+// spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
 #[test]
 fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     use std::os::unix::fs::PermissionsExt;
-    let start = |program: &str, taking| {
+    let start = |program: &str, taking, model, effort, mode| {
         let mut argv = vec![program.to_owned()];
-        argv.extend(opencode::arguments(taking, Some("a/b"), None, Mode::Full));
-        opencode::resume(argv, "notes", "/home/agent/app")
+        argv.extend(opencode::arguments(taking, model, effort, mode));
+        opencode::resume(argv, "notes", "/home/agent/app", model, effort, mode)
     };
+    let model = Some("a/b");
     let mut starts = String::new();
     let mut shown = String::new();
     for taking in [Taking::Interactive, Taking::Headless] {
-        let argv = start("/usr/local/bin/opencode", taking);
+        let argv = start("/usr/local/bin/opencode", taking, model, None, Mode::Full);
         let [shell, option, script, rest @ ..] = &argv[..] else {
             panic!("{argv:?}");
         };
@@ -3130,12 +3133,13 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     let program = root.join("opencode");
     fs::write(&program, STAND_IN).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    let resume = |taking, list: Option<&str>, prompt: &str| {
-        let _ = fs::remove_file(root.join("list"));
+    let run = |mut argv: Vec<String>, list: Option<&str>, prompt: &str| {
+        for left in ["list", "asked"] {
+            let _ = fs::remove_file(root.join(left));
+        }
         if let Some(list) = list {
             fs::write(root.join("list"), list).unwrap();
         }
-        let mut argv = start(program.to_str().unwrap(), taking);
         argv.push(prompt.to_owned());
         let ran = std::process::Command::new(&argv[0])
             .args(&argv[1..])
@@ -3144,6 +3148,14 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
             .unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (ran.status.code(), text(ran.stdout), text(ran.stderr))
+    };
+    let program = program.to_str().unwrap();
+    let resume = |taking, list, prompt: &str| {
+        run(
+            start(program, taking, model, None, Mode::Full),
+            list,
+            prompt,
+        )
     };
     // A title can hold anything, as JSON writes it.
     let list =
@@ -3180,6 +3192,36 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     ] {
         let expected = (Some(status), String::new(), says.to_owned());
         assert_eq!(resume(Taking::Headless, list, "hi"), expected);
+    }
+
+    // It changes what the session has only where the agent's lines differ, and
+    // a title that looks like a member is none.
+    let list = r#"{"data":[{"id":"ses_1","agent":"build","model":{"id":"b/c","providerID":"a","variant":"default"},"title":"\"agent\":\"plan\""}]}"#;
+    let switch = |what: &str, data: &str| {
+        format!("api\n--standalone\nsession.{what}\n--param\nsessionID=ses_1\n--data\n{data}\n")
+    };
+    let to_model = |variant: &str| {
+        let model = format!(r#"{{"model":{{"id":"b/c","providerID":"a","variant":"{variant}"}}}}"#);
+        switch("switchModel", &model)
+    };
+    for (model, effort, mode, expected) in [
+        (None, None, Mode::Full, String::new()),
+        (Some("a/b/c"), None, Mode::Ask, String::new()),
+        (Some("a/b/c"), Some(Effort::Low), Mode::Ask, to_model("low")),
+        (Some("a/b/c#own"), None, Mode::Ask, to_model("own")),
+        (
+            Some("a/b/c"),
+            None,
+            Mode::Read,
+            switch("switchAgent", r#"{"agent":"plan"}"#),
+        ),
+    ] {
+        let argv = start(program, Taking::Interactive, model, effort, mode);
+        let (status, _, stderr) = run(argv, Some(list), "hi");
+        assert_eq!((status, &stderr[..]), (Some(0), ""));
+        let asked = fs::read_to_string(root.join("asked")).unwrap();
+        let after = asked.split_once("--param\nlimit=1\n").unwrap().1;
+        assert_eq!(after, expected, "{model:?} {effort:?} {mode:?}");
     }
 }
 

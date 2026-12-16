@@ -643,7 +643,7 @@ fn the_agent_can_write_beside_a_share_and_persisted_state_in_its_home() {
     // OpenCode's state is two directories below the home, and so is the share.
     scratch.build(
         "writes",
-        &fake_opencode("AUTH login\nSHARE ./notes ~/work/deep/notes\n"),
+        &fake_opencode("AUTH login\nSHARE ./notes ~/work/deep/notes\nWORKDIR ~\n"),
     );
     let beside = [
         ".local/state/written",
@@ -652,7 +652,8 @@ fn the_agent_can_write_beside_a_share_and_persisted_state_in_its_home() {
         "work/deep/written",
     ];
     let prompt = beside.map(|path| format!("put {path} text")).join("\n");
-    scratch.run(&["writes", "-p", &prompt]);
+    let report = scratch.run(&["writes", "-p", &prompt]);
+    assert_eq!(string(&report, &["directory"]), "/home/agent");
 }
 
 /// Puts `./src` beside the Agentfile of agent `name`: a directory and a file

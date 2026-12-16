@@ -1260,3 +1260,40 @@ fn a_rule_you_allow_always_holds_in_the_next_opencode_run() {
     assert!(ran.exists());
     assert!(!project.join("other.txt").exists());
 }
+
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
+// spec(MODEL): `MODEL` sets the model the harness uses.
+// spec(PERSIST): A session continues on the agent's current image, even after a rebuild.
+#[test]
+fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
+    let scratch = Scratch::new("opencode-rebuilt");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let build = |lines: &str| {
+        let lines = format!("AUTH login\nPERSIST sessions\n{lines}");
+        build_with_provider(&scratch, port, "anthropic", &lines);
+    };
+    build("MODEL anthropic/fake\nMODE read\n");
+    headless(&scratch, &upstream, "first words");
+    let first = turns(&upstream, "first words", "");
+    let fake = ("fake".to_owned(), None);
+    assert!(
+        !first.is_empty() && first.iter().all(|one| *one == fake),
+        "{first:?}"
+    );
+
+    build("MODEL anthropic/claude-haiku-5-5\nEFFORT low\nMODE full\n");
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["--resume", "-i", "-p", "second words"]);
+    let mut run = Interactive::start(command);
+    run.wait_until("the prompt to reach the model", WITHIN, |_| {
+        !turns(&upstream, "second words", "first words").is_empty()
+    });
+    let second = turns(&upstream, "second words", "");
+    let turn = ("claude-haiku-5-5".to_owned(), Some("low".to_owned()));
+    assert!(second.iter().all(|one| *one == turn), "{second:?}");
+    let name = listed(&scratch, &mut run);
+    let session = first_of(&scratch, &name, SESSIONS).unwrap();
+    assert_eq!(field(&session, "agent"), "build", "{session:?}");
+    stop(&scratch, &name);
+}

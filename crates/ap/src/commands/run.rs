@@ -2878,7 +2878,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         resumed.as_deref(),
     );
     let argv = match args.resume && harness == Harness::OpenCode {
-        true => ap::adapter::opencode::resume(argv, &name, &directory),
+        true => ap::adapter::opencode::resume(
+            argv,
+            &name,
+            &directory,
+            settings.model.as_deref(),
+            settings.effort,
+            settings.mode,
+        ),
         false => argv,
     };
     let mut argv: Vec<Vec<u8>> = argv.into_iter().map(String::into_bytes).collect();

@@ -1,8 +1,8 @@
-Interactive: ["sh", "notes", "/home/agent/app", "/usr/local/bin/opencode", "--standalone"]
-Headless: ["sh", "notes", "/home/agent/app", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
+Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "/usr/local/bin/opencode", "--standalone"]
+Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
 /bin/sh -c
-agent=$1 directory=$2 opencode=$3
-shift 3
+agent=$1 directory=$2 its_agent=$3 its_model=$4 opencode=$5
+shift 5
 listed=$("$opencode" api --standalone session.list \
   --param directory="$(pwd -P)" --param parentID=null \
   --param archived=false --param order=desc --param limit=1) || exit
@@ -17,6 +17,12 @@ case $listed in
 esac
 id=${listed#*'"id":"'}
 id=${id%%'"'*}
+switch() {
+  case $listed in *"$2"*) return ;; esac
+  "$opencode" api --standalone "$1" --param sessionID="$id" --data "{$2}" || exit
+}
+switch session.switchAgent "$its_agent"
+switch session.switchModel "$its_model"
 case $1 in
   run) shift; set -- run --session "$id" "$@" ;;
   *) set -- --session "$id" "$@" ;;

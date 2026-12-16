@@ -293,6 +293,14 @@ fn agents(mode: Mode, rules: &[Rule]) -> [(&'static str, &'static str, Vec<Rule>
     ]
 }
 
+/// The one of [`agents`] that OpenCode starts with in `mode`.
+fn first_agent(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Read => "plan",
+        Mode::Ask | Mode::Edit | Mode::Auto | Mode::Full => "build",
+    }
+}
+
 /// What [`CONFIG`] holds for a run whose workspace has `directories` besides
 /// its working directory: no updates, `model` with `effort`, and `mode`.
 ///
@@ -314,10 +322,7 @@ pub fn config(
     let named = model
         .as_deref()
         .map(|model| ("model".to_owned(), text(model)));
-    let start = match mode {
-        Mode::Read => "plan",
-        Mode::Ask | Mode::Edit | Mode::Auto | Mode::Full => "build",
-    };
+    let start = first_agent(mode);
     let rules = rules(mode, directories);
     let agents = agents(mode, &rules).map(|(name, kind, rules)| {
         let model = named.clone().filter(|_| name == "build" || name == start);
@@ -374,18 +379,20 @@ pub fn prompt(prompt: &[u8]) -> Vec<u8> {
 }
 
 /// What [`resume`] runs in the working directory. Its arguments are the
-/// agent's name, the directory as `ap` names it, and then OpenCode with its
-/// own.
+/// agent's name, the directory as `ap` names it, the members that the session
+/// gets for its agent and its model, as OpenCode lists them, and then OpenCode
+/// with its own. A member that is empty leaves the session as it was.
 ///
 /// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
 /// for a `--session` that isn't there. `opencode session list` lists a whole
 /// project's. So this asks for what `--continue` takes: the last session that
 /// OpenCode updated in this directory, and no archived one, because OpenCode
-/// archives sessions of its own in the home. The answer is JSON on one line,
-/// where an `"id":"` that isn't a member's name has a `\` before its quotes.
-/// Status 125 is the one that `ap run` fails with.
-const RESUME: &str = r#"agent=$1 directory=$2 opencode=$3
-shift 3
+/// archives sessions of its own in the home. A session keeps its agent and its
+/// model, whatever [`CONFIG`] says. The answer is JSON on one line, where text
+/// such as a title has a `\` before each quote, so what looks like a member is
+/// one. Status 125 is the one that `ap run` fails with.
+const RESUME: &str = r#"agent=$1 directory=$2 its_agent=$3 its_model=$4 opencode=$5
+shift 5
 listed=$("$opencode" api --standalone session.list \
   --param directory="$(pwd -P)" --param parentID=null \
   --param archived=false --param order=desc --param limit=1) || exit
@@ -400,6 +407,12 @@ case $listed in
 esac
 id=${listed#*'"id":"'}
 id=${id%%'"'*}
+switch() {
+  case $listed in *"$2"*) return ;; esac
+  "$opencode" api --standalone "$1" --param sessionID="$id" --data "{$2}" || exit
+}
+switch session.switchAgent "$its_agent"
+switch session.switchModel "$its_model"
 case $1 in
   run) shift; set -- run --session "$id" "$@" ;;
   *) set -- --session "$id" "$@" ;;
@@ -408,12 +421,32 @@ exec "$opencode" "$@"
 "#;
 
 /// `argv`, which starts OpenCode, as a start that resumes its latest session in
-/// the working directory, `directory`, by its ID. It fails when there is none,
-/// as `ap run` does for another harness's `agent`.
-pub fn resume(argv: Vec<String>, agent: &str, directory: &str) -> Vec<String> {
+/// the working directory, `directory`, by its ID, with `model`, `effort`, and
+/// the agent of `mode`. It fails when there is none, as `ap run` does for
+/// another harness's `agent`.
+pub fn resume(
+    argv: Vec<String>,
+    agent: &str,
+    directory: &str,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+) -> Vec<String> {
+    let its_agent = format!(r#""agent":"{}""#, first_agent(mode));
+    let reference = reference(model, effort);
+    let its_model = (reference.as_deref())
+        .and_then(|reference| reference.split_once('/'))
+        .map(|(provider, name)| {
+            // OpenCode lists a model with no variant with this one.
+            let (name, variant) = name.split_once('#').unwrap_or((name, "default"));
+            let [name, provider, variant] = [name, provider, variant].map(json::string);
+            format!(r#""model":{{"id":{name},"providerID":{provider},"variant":{variant}}}"#)
+        })
+        .unwrap_or_default();
     ["/bin/sh", "-c", RESUME, "sh", agent, directory]
         .map(str::to_owned)
         .into_iter()
+        .chain([its_agent, its_model])
         .chain(argv)
         .collect()
 }

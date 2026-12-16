@@ -343,16 +343,27 @@ fn each_modifier_is_the_key_that_holds_it_in_each_layout() {
     }
 }
 
+// The keymap is the guest's, so what it gives doesn't change with the
+// `xkeyboard-config` installed here.
 #[test]
-fn the_default_layout_is_libxkbcommon_s_us_english() {
-    let us = keymap("us", "", "");
-    // Each name that `key` takes is a key on it.
+fn the_default_layout_is_the_us_keymap_as_libxkbcommon_reads_it() {
+    let us = common::compiled(include_str!("../../vmm/src/us.xkb"));
+    // Each of these names is a key on it.
     let given = given(&us, 0);
     for named in NAMED {
         let keysym = xkb::keysym_from_name(named, xkb::KEYSYM_NO_FLAGS);
         assert!(given.contains(&keysym.raw()), "{named}");
     }
     check_layout("the default", &Layout::default(), &us, 0);
+}
+
+#[test]
+fn each_name_that_vmm_lists_is_libxkbcommon_s() {
+    for line in include_str!("../../vmm/src/keysyms.txt").lines() {
+        let (name, number) = line.split_once(' ').unwrap();
+        let keysym = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS).raw();
+        assert_eq!(u32::from_str_radix(number, 16), Ok(keysym), "{name}");
+    }
 }
 
 /// What `text` types, as libxkbcommon has it, with each part's keys pressed

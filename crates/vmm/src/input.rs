@@ -8,7 +8,9 @@
 //! answered from what the device is, so nothing it writes there is kept
 //! beyond which query it asks.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::LazyLock;
 
 use crate::gpu::{HEIGHT, WIDTH};
 use crate::memory::GuestMemory;
@@ -301,100 +303,13 @@ const MODIFIERS: [(&str, [&str; 2]); 4] = [
     ("shift", ["Shift_L", "Shift_R"]),
     ("super", ["Super_L", "Super_R"]),
 ];
-/// The keys of a US keyboard's four rows of characters: the first key's
-/// code, what its keys type, and what they type with Shift. The guest's
-/// default layout is US English.
-pub const ROWS: [(u16, &str, &str); 4] = [
-    (2, "1234567890-=", "!@#$%^&*()_+"),
-    (16, "qwertyuiop[]", "QWERTYUIOP{}"),
-    (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
-    (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
-];
-/// The XKB keysym names of the characters that aren't letters or digits.
-const CHARACTER_NAMES: [(&str, char); 33] = [
-    ("space", ' '),
-    ("exclam", '!'),
-    ("quotedbl", '"'),
-    ("numbersign", '#'),
-    ("dollar", '$'),
-    ("percent", '%'),
-    ("ampersand", '&'),
-    ("apostrophe", '\''),
-    ("parenleft", '('),
-    ("parenright", ')'),
-    ("asterisk", '*'),
-    ("plus", '+'),
-    ("comma", ','),
-    ("minus", '-'),
-    ("period", '.'),
-    ("slash", '/'),
-    ("colon", ':'),
-    ("semicolon", ';'),
-    ("less", '<'),
-    ("equal", '='),
-    ("greater", '>'),
-    ("question", '?'),
-    ("at", '@'),
-    ("bracketleft", '['),
-    ("backslash", '\\'),
-    ("bracketright", ']'),
-    ("asciicircum", '^'),
-    ("underscore", '_'),
-    ("grave", '`'),
-    ("braceleft", '{'),
-    ("bar", '|'),
-    ("braceright", '}'),
-    ("asciitilde", '~'),
-];
-/// The XKB keysym names of the US layout's other keys, their keysyms, and
-/// their codes.
-const KEY_NAMES: [(&str, u32, u16); 45] = [
-    ("space", 0x20, 57),
-    ("Return", 0xff0d, KEY_ENTER),
-    ("Tab", 0xff09, KEY_TAB),
-    ("Escape", 0xff1b, 1),
-    ("BackSpace", 0xff08, 14),
-    ("Delete", 0xffff, 111),
-    ("Insert", 0xff63, 110),
-    ("Home", 0xff50, 102),
-    ("End", 0xff57, 107),
-    ("Prior", 0xff55, 104),
-    ("Page_Up", 0xff55, 104),
-    ("Next", 0xff56, 109),
-    ("Page_Down", 0xff56, 109),
-    ("Left", 0xff51, 105),
-    ("Up", 0xff52, 103),
-    ("Right", 0xff53, 106),
-    ("Down", 0xff54, 108),
-    ("F1", 0xffbe, 59),
-    ("F2", 0xffbf, 60),
-    ("F3", 0xffc0, 61),
-    ("F4", 0xffc1, 62),
-    ("F5", 0xffc2, 63),
-    ("F6", 0xffc3, 64),
-    ("F7", 0xffc4, 65),
-    ("F8", 0xffc5, 66),
-    ("F9", 0xffc6, 67),
-    ("F10", 0xffc7, 68),
-    ("F11", 0xffc8, 87),
-    ("F12", 0xffc9, 88),
-    ("Caps_Lock", 0xffe5, 58),
-    ("Num_Lock", 0xff7f, 69),
-    ("Scroll_Lock", 0xff14, 70),
-    ("Print", 0xff61, 99),
-    ("Pause", 0xff13, 119),
-    ("Menu", 0xff67, 127),
-    ("KP_Enter", 0xff8d, 96),
-    ("Shift_L", SHIFT_L, KEY_LEFTSHIFT),
-    ("Shift_R", 0xffe2, 54),
-    ("Control_L", 0xffe3, KEY_LEFTCTRL),
-    ("Control_R", 0xffe4, 97),
-    ("Alt_L", 0xffe9, KEY_LEFTALT),
-    ("Alt_R", 0xffea, 100),
-    ("Super_L", 0xffeb, KEY_LEFTMETA),
-    ("Super_R", 0xffec, 126),
-    ("ISO_Level3_Shift", ISO_LEVEL3_SHIFT, 84),
-];
+/// Each XKB keysym name, and its keysym in hexadecimal after a space, a line
+/// each, in the names' byte order. They are every name in libxkbcommon
+/// 1.13.3's `xkbcommon-keysyms.h`, without `XKB_KEY_`.
+const KEYSYMS: &str = include_str!("keysyms.txt");
+/// The keymap that the guest's desktop starts with, as libxkbcommon writes
+/// it: the US layout of a `pc105` keyboard in Debian 13's `xkb-data`.
+const US: &str = include_str!("us.xkb");
 /// The keysym that Shift's key gives alone.
 const SHIFT_L: u32 = 0xffe1;
 /// The keysym that AltGr's key gives alone.
@@ -420,45 +335,48 @@ const HELD: [&[&str]; 5] = [
 fn character_keysym(character: char) -> Option<u32> {
     match character {
         ' '..='~' => Some(u32::from(character)),
-        '\n' => named("Return"),
-        '\t' => named("Tab"),
+        '\n' => keysym("Return"),
+        '\t' => keysym("Tab"),
         _ => None,
     }
 }
 
-/// The keysym that the XKB name `name` names: a letter or a digit as
-/// itself, or a name of [`CHARACTER_NAMES`] or [`KEY_NAMES`].
-fn named(name: &str) -> Option<u32> {
-    let mut characters = name.chars();
-    if let (Some(character), None) = (characters.next(), characters.next())
-        && character.is_ascii_alphanumeric()
-    {
-        return Some(u32::from(character));
-    }
-    let character = CHARACTER_NAMES.iter().find(|(known, _)| *known == name);
-    let key = KEY_NAMES.iter().find(|(known, ..)| *known == name);
-    (character.map(|(_, character)| u32::from(*character)))
-        .or_else(|| key.map(|(_, keysym, _)| *keysym))
-}
-
-/// The keysym that a keymap's XKB text gives as `word`: a number, such as
-/// `0x61`, or a name that [`named`] knows. `NoSymbol` and `VoidSymbol` give
-/// none.
-fn keysym(word: &str) -> Option<u32> {
-    let keysym = match word.strip_prefix("0x") {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => named(word),
-    };
+/// The keysym that XKB text or a caller gives as `name`, as libxkbcommon
+/// reads it: a name of [`KEYSYMS`], `U` and a character's code point in
+/// hexadecimal, such as `U20AC`, or the keysym itself, such as `0x100002b`.
+/// libxkbcommon names a keysym in one of the last two ways when its list has
+/// no name for it. `NoSymbol` and `VoidSymbol` give none.
+fn keysym(name: &str) -> Option<u32> {
+    let hexadecimal = |digits| u32::from_str_radix(digits, 16).ok();
+    let keysym = listed(name).or_else(|| match name.split_at_checked(1)? {
+        ("U", digits) => match hexadecimal(digits)? {
+            latin @ (0x20..=0x7e | 0xa0..=0xff) => Some(latin),
+            other @ 0x100..=0x10_ffff => Some(0x100_0000 | other),
+            _ => None,
+        },
+        _ => hexadecimal(name.strip_prefix("0x")?),
+    });
     keysym.filter(|keysym| !matches!(keysym, 0 | 0xff_ffff))
 }
 
-/// Whether `word` is a keypad keysym, from `KP_Space` to `KP_Equal`, as a
-/// number or by its name, which starts with `KP_`.
-fn keypad(word: &str) -> bool {
-    let number = word
-        .strip_prefix("0x")
-        .map(|hex| u32::from_str_radix(hex, 16));
-    word.starts_with("KP_") || matches!(number, Some(Ok(0xff80..=0xffbd)))
+/// The keysym that [`KEYSYMS`] gives `name`, found by halving what is left
+/// of the list at the line in its middle.
+fn listed(name: &str) -> Option<u32> {
+    let mut rest = KEYSYMS;
+    while !rest.is_empty() {
+        let (before, after) = rest.split_at(rest.len() / 2);
+        let start = before.rfind('\n').map_or(0, |at| at + 1);
+        let end = after
+            .find('\n')
+            .map_or(rest.len(), |at| before.len() + at + 1);
+        let (known, keysym) = rest[start..end].trim_end().split_once(' ')?;
+        rest = match name.cmp(known) {
+            Ordering::Equal => return u32::from_str_radix(keysym, 16).ok(),
+            Ordering::Less => &rest[..start],
+            Ordering::Greater => &rest[end..],
+        };
+    }
+    None
 }
 
 fn key(code: u16, value: i32) -> Event {
@@ -480,16 +398,9 @@ pub struct Layout {
 impl Default for Layout {
     /// The guest's default layout, US English.
     fn default() -> Self {
-        let mut keys = BTreeMap::new();
-        for (first, plain, shifted) in ROWS {
-            for (at, (plain, shifted)) in plain.chars().zip(shifted.chars()).enumerate() {
-                let code = first + at as u16;
-                keys.insert(u32::from(plain), vec![code]);
-                keys.insert(u32::from(shifted), vec![KEY_LEFTSHIFT, code]);
-            }
-        }
-        keys.extend(KEY_NAMES.map(|(_, keysym, code)| (keysym, vec![code])));
-        Self { keys }
+        static DEFAULT: LazyLock<Layout> =
+            LazyLock::new(|| Layout::from_keymap(US, 0).expect("the US keymap has keys"));
+        DEFAULT.clone()
     }
 }
 
@@ -595,7 +506,7 @@ impl Layout {
                     // `numpad:pc` change it.
                     let on_keypad = (levels.iter().take(2))
                         .filter_map(|level| level.iter().find(|word| **word != "{"))
-                        .any(|word| keypad(word));
+                        .any(|word| matches!(keysym(word), Some(0xff80..=0xffbd)));
                     let keypad = match levels.len() {
                         2 => Some("KEYPAD"),
                         3 | 4 => Some("FOUR_LEVEL_KEYPAD"),
@@ -608,8 +519,7 @@ impl Layout {
                     Some(keypad.cloned().unwrap_or_else(automatic))
                 }
             };
-            // A level of more than one keysym, of none, or of one with a
-            // name that `named` doesn't know, gives none here.
+            // A level of more than one keysym, or of none, gives none here.
             let levels: Vec<Option<u32>> = (levels.into_iter())
                 .map(|level| match level {
                     [word] => keysym(word),
@@ -671,10 +581,8 @@ impl Layout {
     /// `Shift_L`, or `Super_L` alone in this layout, or else `Control_R`,
     /// `Alt_R`, `Shift_R`, or `Super_R`. Any other is the XKB name of a
     /// keysym that a key gives in this layout, which presses the keys it is
-    /// held with first. The keysyms with a name are those of printable
-    /// ASCII, and of the US layout's other keys. A key that two names press
-    /// is pressed once. Fails with the reason, and no events, for a name
-    /// with no key.
+    /// held with first. A key that two names press is pressed once. Fails
+    /// with the reason, and no events, for a name with no key.
     pub fn key_events(&self, keys: &str) -> Result<Vec<Event>, String> {
         let alone = |keysym| match self.keys(keysym)? {
             alone @ [_] => Some(alone),
@@ -683,8 +591,8 @@ impl Layout {
         let mut codes: Vec<u16> = Vec::new();
         for name in keys.split('+') {
             let pressed = match MODIFIERS.iter().find(|(known, _)| *known == name) {
-                Some((_, sides)) => sides.iter().find_map(|side| alone(named(side)?)),
-                None => named(name).and_then(|keysym| self.keys(keysym)),
+                Some((_, sides)) => sides.iter().find_map(|side| alone(keysym(side)?)),
+                None => keysym(name).and_then(|keysym| self.keys(keysym)),
             };
             let pressed = pressed.ok_or_else(|| format!("no key is named {name:?}"))?;
             for code in pressed {
@@ -1089,39 +997,60 @@ mod tests {
     }
 
     #[test]
-    fn each_character_s_keysym_name_names_its_keysym() {
-        for (name, character) in CHARACTER_NAMES {
-            assert_eq!(named(name), Some(u32::from(character)), "{name}");
+    fn each_name_of_the_list_names_its_keysym() {
+        for line in KEYSYMS.lines() {
+            let (name, number) = line.split_once(' ').unwrap();
+            assert_eq!(listed(name), u32::from_str_radix(number, 16).ok(), "{name}");
         }
-        assert_eq!(named("a"), Some(0x61));
-        assert_eq!(named("A"), Some(0x41));
-        assert_eq!(named("7"), Some(0x37));
-        assert_eq!(named("Return"), Some(0xff0d));
-        assert_eq!(named("Page_Up"), named("Prior"));
+        assert_eq!(listed("Page_Up"), listed("Prior"));
         // Characters go by their names, as in XKB.
         for name in [
-            "!", "+", " ", "aa", "", "return", "RETURN", "F13", "é", "0x61",
+            "!", "+", " ", "aa", "", "return", "RETURN", "F36", "é", "~", "a 0061", "0061",
         ] {
-            assert_eq!(named(name), None, "{name:?}");
+            assert_eq!(listed(name), None, "{name:?}");
         }
     }
 
     #[test]
-    fn a_keymap_s_keysyms_are_numbers_or_names() {
-        assert_eq!(keysym("0x61"), Some(0x61));
-        assert_eq!(keysym("0xffe1"), Some(0xffe1));
-        assert_eq!(keysym("0x100203a"), Some(0x100203a));
-        assert_eq!(keysym("Shift_L"), Some(0xffe1));
-        for word in [
+    fn a_keysym_goes_by_its_name_its_code_point_or_its_number() {
+        for (name, number) in [
+            ("a", 0x61),
+            ("7", 0x37),
+            ("Shift_L", 0xffe1),
+            ("odiaeresis", 0xf6),
+            ("KP_1", 0xffb1),
+            ("XF86AudioMute", 0x1008_ff12),
+            // A name that starts with `U` isn't a code point.
+            ("Udiaeresis", 0xdc),
+            // A character of Latin-1 is its own keysym.
+            ("U0041", 0x41),
+            ("U00E4", 0xe4),
+            ("U20AC", 0x100_20ac),
+            ("U1F600", 0x101_f600),
+            ("0x61", 0x61),
+            ("0xffe1", 0xffe1),
+            ("0x0100002b", 0x100_002b),
+        ] {
+            assert_eq!(keysym(name), Some(number), "{name}");
+        }
+        for name in [
             "NoSymbol",
+            "VoidSymbol",
             "0x0",
             "0xffffff",
             "0x",
             "0xg",
             "61",
-            "ydiaeresis",
+            "nosuchkeysym",
+            "U0",
+            "U7F",
+            "U9F",
+            "U110000",
+            "Ug",
+            "é",
+            "",
         ] {
-            assert_eq!(keysym(word), None, "{word:?}");
+            assert_eq!(keysym(name), None, "{name:?}");
         }
     }
 
@@ -1336,14 +1265,14 @@ xkb_symbols "test" {
             (SHIFT_L, vec![SHIFT]),
             // A level of two keysyms, or of none, gives none.
             (0xff, vec![ALT_GR, 44]),
-            // A name that `named` doesn't know, as Shift's level here, gives
-            // none.
             (u32::from(' '), vec![57]),
+            (0xa0, vec![SHIFT, 57]),
             // Of two keys, the one with the lower code.
             (ISO_LEVEL3_SHIFT, vec![ALT_GR]),
             // On a keypad key that names no type, Shift picks the first
             // level, and one of two levels has only its first.
             (0xff95, vec![71]),
+            (0xff9f, vec![83]),
             (u32::from('~'), vec![ALT_GR, 71]),
             (u32::from('`'), vec![SHIFT, ALT_GR, 71]),
         ];

@@ -1102,7 +1102,6 @@ fn stop(scratch: &Scratch, name: &str) {
 // spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
 // spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
-// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
 // spec(PERSIST): A non-empty `-p` is submitted, and the run is headless unless you add `-i`.
 // spec(PERSIST): Without one, the run is interactive.
 // spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
@@ -1262,7 +1261,6 @@ fn a_rule_you_allow_always_holds_in_the_next_opencode_run() {
 }
 
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
-// spec(MODEL): `MODEL` sets the model the harness uses.
 // spec(PERSIST): A session continues on the agent's current image, even after a rebuild.
 #[test]
 fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {

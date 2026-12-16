@@ -390,34 +390,36 @@ pub fn prompt(prompt: &[u8]) -> Vec<u8> {
 /// archives sessions of its own in the home. A session keeps its agent and its
 /// model, whatever [`CONFIG`] says. The answer is JSON on one line, where text
 /// such as a title has a `\` before each quote, so what looks like a member is
-/// one. Status 125 is the one that `ap run` fails with.
-const RESUME: &str = r#"agent=$1 directory=$2 its_agent=$3 its_model=$4 opencode=$5
+/// one, and OpenCode gives a session no metadata that names an agent or a model.
+/// The variables have a prefix, because a shell hands on a change to one that
+/// `ENV` set. Status 125 is the one that `ap run` fails with.
+const RESUME: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_opencode=$5
 shift 5
-listed=$("$opencode" api --standalone session.list \
+ap_listed=$("$ap_opencode" api --standalone session.list \
   --param directory="$(pwd -P)" --param parentID=null \
   --param archived=false --param order=desc --param limit=1) || exit
-case $listed in
+case $ap_listed in
   '{"data":[{"id":"ses_'*) ;;
   '{"data":[]'*)
-    echo "ap: agent $agent has no session in $directory to resume" >&2
+    echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
     exit 125 ;;
   *)
     echo "ap: can't read OpenCode's list of sessions" >&2
     exit 125 ;;
 esac
-id=${listed#*'"id":"'}
-id=${id%%'"'*}
+ap_id=${ap_listed#*'"id":"'}
+ap_id=${ap_id%%'"'*}
 switch() {
-  case $listed in *"$2"*) return ;; esac
-  "$opencode" api --standalone "$1" --param sessionID="$id" --data "{$2}" || exit
+  case $ap_listed in *"$2"*) return ;; esac
+  "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit
 }
-switch session.switchAgent "$its_agent"
-switch session.switchModel "$its_model"
+switch session.switchAgent "$ap_its_agent"
+switch session.switchModel "$ap_its_model"
 case $1 in
-  run) shift; set -- run --session "$id" "$@" ;;
-  *) set -- --session "$id" "$@" ;;
+  run) shift; set -- run --session "$ap_id" "$@" ;;
+  *) set -- --session "$ap_id" "$@" ;;
 esac
-exec "$opencode" "$@"
+exec "$ap_opencode" "$@"
 "#;
 
 /// `argv`, which starts OpenCode, as a start that resumes its latest session in

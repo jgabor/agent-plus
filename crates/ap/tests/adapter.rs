@@ -3097,14 +3097,12 @@ printf '%s\n' "$@" >> asked
 "#;
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
-// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
 // spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
 // spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
 #[test]
 fn opencode_resumes_the_first_session_that_its_own_list_shows() {
-    use std::os::unix::fs::PermissionsExt;
     let start = |program: &str, taking, model, effort, mode| {
         let mut argv = vec![program.to_owned()];
         argv.extend(opencode::arguments(taking, model, effort, mode));
@@ -3131,8 +3129,15 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     let app = root.join("app \"it's\" $HOME");
     fs::create_dir_all(&app).unwrap();
     let program = root.join("opencode");
-    fs::write(&program, STAND_IN).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    // A child process writes it. If this one did, a `fork` on another test's
+    // thread could hold it open for writing, and running it would fail with
+    // `Text file busy`.
+    let written = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .args([program.as_os_str(), STAND_IN.as_ref()])
+        .status()
+        .unwrap();
+    assert!(written.success(), "{written}");
     let run = |mut argv: Vec<String>, list: Option<&str>, prompt: &str| {
         for left in ["list", "asked"] {
             let _ = fs::remove_file(root.join(left));

@@ -4438,9 +4438,9 @@ the other hosts that OpenCode's own sign-in to that provider needs.
   VMs.
 - Under OpenCode, the latest session for `ap run --resume` is the one that
   OpenCode's own session list shows first for the run's working directory,
-  which is the session that OpenCode updated last.
-  Under OpenCode, `ap run --resume` passes over an archived session, as
-  OpenCode's own `--continue` does.
+  which is the session that OpenCode updated last. Under OpenCode,
+  `ap run --resume` passes over an archived session, as OpenCode's own
+  `--continue` does.
 - Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and
   `EFFORT`, and to the OpenCode agent that its `MODE` starts with. With no
   `MODEL`, the session keeps the model it had.

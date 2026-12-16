@@ -5471,7 +5471,8 @@ impl Opened {
         Opened(events)
     }
 
-    /// Whether the file `name` was opened since the last call.
+    /// Whether a file whose name starts with `name` was opened since the last
+    /// call.
     fn opened(&mut self, name: &str) -> bool {
         let mut events = vec![0; 64 << 10];
         let read = match self.0.read(&mut events) {
@@ -5479,8 +5480,6 @@ impl Opened {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
             Err(error) => panic!("{error}"),
         };
-        // A name in an event ends with a NUL.
-        let name = format!("{name}\0");
         (events[..read].windows(name.len())).any(|bytes| bytes == name.as_bytes())
     }
 }
@@ -5488,6 +5487,10 @@ impl Opened {
 // spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
 // spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
 // spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
+// spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
+// spec(MODE under OpenCode): OpenCode saves a rule in its database when you answer a request with `allow_always`.
+// spec(MODE under OpenCode): `AUTH login` keeps that database, so with it, the rule holds in later runs too.
+// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
 // spec(PERSIST under OpenCode): The OpenCode adapter maps each `PERSIST` name to OpenCode's own files.
 // spec(PERSIST under OpenCode): Under OpenCode, one database holds the history of every directory, so two host directories that both appear as `~/<name>` in the guest share it.
 // spec(PERSIST under OpenCode): Under OpenCode, only one run of the agent can be active at a time with `AUTH login` too, as [PERSIST](#persist) says for `PERSIST home`, because OpenCode's database keeps a write-ahead log, which can't be shared between VMs.
@@ -5515,7 +5518,7 @@ fn auth_login_keeps_opencode_s_one_database_and_one_run_at_a_time_has_it() {
     };
 
     // None of these bytes is SQLite's, so whatever reads them as a database
-    // fails.
+    // fails. T2 has OpenCode's own sign-in, sessions, and saved rule there.
     let (run, name, _) = start(&one);
     let write = r"cd ~/.local/share/opencode && mkdir log &&
         printf 'not a database\000' > opencode.db && printf 'not a log\000' > opencode.db-wal &&
@@ -5523,13 +5526,16 @@ fn auth_login_keeps_opencode_s_one_database_and_one_run_at_a_time_has_it() {
     printed(&scratch.exec(&name, &["sh", "-c", write], b""), "");
 
     // A second run fails, even in another directory, and names the first.
-    let second = scratch.ap(&["run", "signed", "--share", &two, "-p", PROMPT]);
-    assert_eq!(second.status.code(), Some(FAILED), "{second:?}");
-    let said = String::from_utf8_lossy(&second.stderr);
-    let names = format!(
-        "run {name} of agent signed is active, and only one run of an agent with `AUTH login` under OpenCode can be active at a time"
-    );
-    assert!(said.contains(&names), "{said}");
+    let refused = |name: &str, args: &[&str]| {
+        let second = scratch.ap(&[&["run", "signed", "-p", PROMPT], args].concat());
+        assert_eq!(second.status.code(), Some(FAILED), "{second:?}");
+        let said = String::from_utf8_lossy(&second.stderr);
+        let names = format!(
+            "run {name} of agent signed is active, and only one run of an agent with `AUTH login` under OpenCode can be active at a time"
+        );
+        assert!(said.contains(&names), "{said}");
+    };
+    refused(&name, &["--share", &two]);
     stop(run, &name);
 
     // The store has the database, its log, and its index, as the guest wrote
@@ -5563,7 +5569,11 @@ fn auth_login_keeps_opencode_s_one_database_and_one_run_at_a_time_has_it() {
             "not a database\0",
         );
         assert!(watch.opened("opencode.db"), "{lines}");
+        if lines != sleeping {
+            refused(&name, &["--share", &two, "--resume"]);
+        }
         stop(run, &name);
+        assert!(!watch.opened("opencode.db"), "{lines}");
         as_written();
     }
 }

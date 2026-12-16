@@ -3030,12 +3030,12 @@ fn bind_ports<L>(
     Ok(bound.into_iter().flatten().collect())
 }
 
-/// Opens the file whose `flock` marks the runs active in `state`, a history
-/// or a home, from [`ap::store::state_lock`], and takes that lock: shared,
-/// so runs in one directory can be active together, or `alone` and without
-/// waiting, which gives `None` while another run holds it. A run that
+/// Opens the file whose `flock` marks the runs active in `state`, a history,
+/// a home, or OpenCode's sign-in, from [`ap::store::state_lock`], and takes
+/// that lock: shared, so runs in one directory can be active together, or
+/// `alone` and without waiting, which gives `None` while another run holds it. A run that
 /// resumes holds its history's alone, and shares it once it has read the
-/// history. A run holds its home's alone. The lock lasts as long as the
+/// history. A run holds its home's or its sign-in's alone. The lock lasts as long as the
 /// file is open, and a process that `ap run` starts doesn't inherit it.
 fn hold_state(state: &Path, alone: bool) -> io::Result<Option<File>> {
     let file = File::options()

@@ -150,11 +150,12 @@ impl Ran {
     }
 
     /// Checks that the tool's call was denied, which ends the run with no
-    /// answer.
+    /// answer. The denial itself can still reach the model before `agy` ends
+    /// the turn, so what `agy` says is the proof, and not the requests.
     fn assert_denied(&self, what: &str) {
         assert_eq!(self.code, Some(0), "{what}: {self:?}");
-        assert!(!self.answered(), "{what}: {self:?}");
         assert_eq!(self.stdout.trim(), "", "{what}: {self:?}");
+        assert!(self.stderr.contains("auto-denied"), "{what}: {self:?}");
     }
 }
 

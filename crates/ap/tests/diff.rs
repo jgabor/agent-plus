@@ -441,6 +441,63 @@ fn a_binary_file_a_mode_change_and_a_symlink_each_get_one_line() {
     );
 }
 
+// spec(SHARE): A special file of yours that the agent removed or replaced gets one line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
+    use std::os::unix::fs::FileTypeExt;
+    let scratch = Scratch::new("special");
+    fs::create_dir(scratch.share.join("run")).unwrap();
+    let names = ["pipe", "run/dev.sock", "to-dir", "to-file", "to-link"];
+    for name in names {
+        let path = scratch.share.join(name);
+        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let kind = match name {
+            "run/dev.sock" => libc::S_IFSOCK,
+            _ => libc::S_IFIFO,
+        };
+        // SAFETY: `path` is NUL-terminated, and outlives the call.
+        assert_eq!(unsafe { libc::mknod(path.as_ptr(), kind | 0o600, 0) }, 0);
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    for name in names.into_iter().chain(["run"]) {
+        record(&pending, &base(&scratch.share, name));
+        record(&pending, &format!("DELETE \"{name}\""));
+    }
+    fs::create_dir(pending.join("tree/to-dir")).unwrap();
+    record(&pending, "DIR \"to-dir\" 755");
+    write(&pending, "to-file", 0o644, b"");
+    fs::write(pending.join("tree/to-link"), "").unwrap();
+    record(&pending, "SYMLINK \"to-link\" \"to-file\"");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "delete special file pipe\n",
+            "delete special file run/dev.sock\n",
+            "delete special file to-dir\n",
+            "delete special file to-file\n",
+            "diff --git a/to-file b/to-file\n",
+            "new file mode 100644\n",
+            "delete special file to-link\n",
+            "symlink to-link -> to-file\n",
+        )
+    );
+    // Each one it names is one that `ap apply` removes.
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    for name in names {
+        let left = fs::symlink_metadata(scratch.share.join(name)).map(|m| m.file_type());
+        assert!(
+            !left.is_ok_and(|kind| kind.is_fifo() || kind.is_socket()),
+            "{name}"
+        );
+    }
+}
+
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.

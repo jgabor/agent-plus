@@ -546,8 +546,8 @@ fn check_computer_layout() {
             "key 16 1 q",
             "key 16 0 q",
             "key 84 0 0xfe03",
-            "key 39 1 0xf6",
-            "key 39 0 0xf6",
+            "key 39 1 ö",
+            "key 39 0 ö",
             // `Escape` comes last, so the click comes after every key.
             "key 1 1 0xff1b",
             "key 1 0 0xff1b",

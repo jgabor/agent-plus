@@ -8332,7 +8332,6 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
 // spec(PLUGIN under Antigravity): Of two subagents whose files have one name, the second is left out with a build warning that names it.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
 // spec(PLUGIN under Antigravity): A hook on an event that takes no matcher, such as `SessionStart` or `Stop`, gets the handlers of each group it keeps.
-// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher isn't empty, `*`, or one that names `startup` among its `|`-separated names is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `type` isn't `command` is left out with a build warning that names it, because Antigravity runs only `command` handlers.
 // spec(PLUGIN under Antigravity): A hook left with no handlers is left out too.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in its MCP servers.
@@ -8745,6 +8744,91 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         format!("[{{\"hooks\": [{handlers}]}}]")
     );
     assert_eq!(text("Stop"), format!("[{handlers}]"));
+}
+
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher, read the same way, doesn't match `startup` is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
+// spec(PLUGIN under Antigravity): A matcher that is empty, `*`, `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`, which has a group inside a part, doesn't.
+#[test]
+fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup() {
+    let scratch = Scratch::new("plugin-session-start-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let kept = [
+        "",
+        "*",
+        "startup",
+        "resume|startup",
+        // A list of whole names.
+        "startup,resume",
+        "startup, clear",
+        "resume | startup",
+        // A regular expression.
+        "^startup$",
+        ".*",
+        "start.*",
+        "^start",
+        "^(startup|resume)$",
+        "^resume$|(?:clear|startup)",
+    ];
+    let left_out = [
+        "resume",
+        "resume, clear",
+        "start",
+        "Startup",
+        ",",
+        "^start$",
+        "^(resume|clear)$",
+        "start(up)?",
+    ];
+    let groups: Vec<String> = (left_out.iter().chain(&kept))
+        .map(|matcher| {
+            format!(
+                "{{\"matcher\": \"{matcher}\", \"hooks\": [{{\"type\": \"command\", \
+                 \"command\": \"echo '{matcher}'\", \"timeout\": 9}}]}}"
+            )
+        })
+        .collect();
+    let hooks = dir.join("tools/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(
+        hooks.join("hooks.json"),
+        format!(
+            "{{\"hooks\": {{\"SessionStart\": [{}]}}}}",
+            groups.join(", ")
+        ),
+    )
+    .unwrap();
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected: String = (left_out.iter())
+        .map(|matcher| {
+            format!(
+                "Agentfile:3: warning: Antigravity runs `SessionStart` hooks only when a \
+                 conversation starts, so `ap` leaves out the plugin `tools`'s `SessionStart` \
+                 hooks for `{matcher}`\n"
+            )
+        })
+        .collect();
+    assert_eq!(stderr(&output), expected);
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let handlers: Vec<String> = (kept.iter())
+        .map(|matcher| {
+            format!(
+                "{{\"type\": \"command\", \"command\": \"echo '{matcher}'\", \"timeout\": 9}}"
+            )
+        })
+        .collect();
+    assert_eq!(
+        file_text(&found, "hooks.json"),
+        format!(
+            "{{\n  \"tools\": {{\n    \"SessionStart\": [{}]\n  }}\n}}\n",
+            handlers.join(", ")
+        )
+    );
 }
 
 // spec(PLUGIN under Antigravity): One with text in its `if`, such as `Bash(git push *)`, is left out with a build warning that names it too, because Antigravity ignores an `if` and would run the handler on every call.

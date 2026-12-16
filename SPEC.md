@@ -4564,10 +4564,11 @@ The only channel for `antigravity` is `latest`.
   `Web(Fetch|Search)`, is left out with a build warning that names it, and a
   group whose matcher has no other part is left out too.
 - In a plugin rendered for Antigravity, a `SessionStart` group whose
-  matcher isn't empty, `*`, or one that names `startup` among its
-  `|`-separated names is left out with a build warning that names it,
-  because Antigravity runs a `SessionStart` hook only when a conversation
-  starts.
+  matcher, read the same way, doesn't match `startup` is left out with a
+  build warning that names it, because Antigravity runs a `SessionStart` hook
+  only when a conversation starts. A matcher that is empty, `*`,
+  `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`,
+  which has a group inside a part, doesn't.
 - In a plugin rendered for Antigravity, a hook handler whose `type` isn't
   `command` is left out with a build warning that names it, because
   Antigravity runs only `command` handlers. One with text in its `if`, such

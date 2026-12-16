@@ -43,8 +43,8 @@
 //!
 //! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
 //! call of Claude Code's `Bash` tool while the request holds no tool's
-//! result, and then a message. When a line of the prompt starts with
-//! `calls: `, the rest of that line is a JSON array of the calls it makes
+//! result, and then a message. When a line of the prompt's text blocks starts
+//! with `calls: `, the rest of that line is a JSON array of the calls it makes
 //! instead, all at once, each with the `name` and the `input` of a tool. So a
 //! subagent makes the calls that its own prompt names. It streams the answer
 //! as server-sent events when the request asks for a stream, and sends it

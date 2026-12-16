@@ -3417,6 +3417,26 @@ fn antigravity_reads_the_level_a_model_name_ends_in() {
     }
 }
 
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level.
+#[test]
+fn antigravity_gets_the_level_that_the_model_name_ends_in_too() {
+    // Real Antigravity asks the model at that level in T2. This checks the
+    // adapter's part: a run and a session both get the name and the level.
+    let (model, effort) = ("gemini-3.8-flash-medium", Effort::Medium);
+    let mode = Mode::Full;
+    let arguments = antigravity::arguments("1.5.30", Some(model), Some(effort), mode, None);
+    assert_eq!(arguments[..4], ["--model", model, "--effort", "medium"]);
+    let driver = antigravity::session_driver("1.5.30", Some(model), Some(effort), mode, None);
+    let options: Vec<_> = (driver.config_options.iter())
+        .map(|option| (option.key.clone(), option.value.as_str()))
+        .collect();
+    let key = |name: &str| guest::protocol::ConfigKey::Category(name.to_owned());
+    assert_eq!(
+        options,
+        [(key("model"), model), (key("thought_level"), "medium")]
+    );
+}
+
 // spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
 // spec(MODE under Antigravity): Antigravity's `read`, `edit`, and `auto` modes rely on Antigravity's own sandbox, so the guest kernel has to support that sandbox.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.

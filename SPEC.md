@@ -3358,8 +3358,11 @@ every host that the new harness adds, the build doesn't ask. These hosts are an
 exfiltration path: code in the agent can send data to them with a key it
 brought itself. With `AUTH key`, the proxy allows only requests that carry the
 key's placeholder on the key's hosts. On a key's host, each header on the
-adapter's allowlist that a request carries must hold the key's placeholder. The
-other harness hosts stay an exfiltration path.
+adapter's allowlist that a request carries must hold the key's placeholder.
+There, an `Authorization` header holds only the placeholder, alone or after
+`Bearer`, or only `Basic` credentials that decode to text that holds it. Any
+other header on the allowlist holds only the placeholder. The other harness
+hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.

@@ -2233,6 +2233,51 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     assert!(seen[0].contains(&swapped), "{seen:?}");
 }
 
+// spec(NETWORK): There, an `Authorization` header holds only the placeholder, alone or after `Bearer`, or only `Basic` credentials that decode to text that holds it.
+// spec(NETWORK): Any other header on the allowlist holds only the placeholder.
+#[test]
+fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let mut guest = Guest::injecting(&rules, vec![root], port, key_for(NAME));
+    let authority = guest.authority.clone();
+    let mut sent = |header: &str| {
+        let request = format!("GET /models HTTP/1.1\r\nHost: {NAME}\r\n{header}\r\n\r\n");
+        let handle = guest.connect();
+        let mut tls = Guest::tls(&authority);
+        guest.exchange(handle, Some(&mut tls), request.as_bytes())
+    };
+
+    let alone = [
+        format!("Authorization: Bearer {PLACEHOLDER}"),
+        format!("Authorization: Basic {BASIC_PLACEHOLDER}"),
+        format!("X-Api-Key: {PLACEHOLDER}"),
+    ];
+    for header in &alone {
+        let answer = sent(header);
+        assert!(answer.is_ok(), "{header}: {answer:?}");
+    }
+
+    // `api.anthropic.com` splits `Authorization` at each comma, and takes a
+    // token from either side.
+    let passed: Vec<_> = [
+        format!("Authorization: Bearer other {PLACEHOLDER}"),
+        format!("Authorization: Bearer other, Basic x{PLACEHOLDER}"),
+        format!("Authorization: Basic {BASIC_PLACEHOLDER} , Bearer other"),
+        format!("X-Api-Key: other,{PLACEHOLDER}"),
+        format!("X-Api-Key: other {PLACEHOLDER}"),
+    ]
+    .into_iter()
+    .filter(|header| sent(header).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first requests reached the destination.
+    let seen = settled(&seen);
+    assert_eq!(seen.len(), alone.len(), "{seen:?}");
+}
+
 // spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).
 // spec(AUTH under OpenCode): So with `AUTH key`, the proxy refuses such a model's requests, because they carry the placeholder in no header on that list (see [NETWORK](#network)).
 #[test]

@@ -34,9 +34,9 @@ impl fmt::Debug for Swap<'_> {
 /// credentials, so no line break is ever put in a header. A head that would
 /// grow past [`LONGEST`] is added unchanged too.
 ///
-/// Returns whether `head` carries a header that `headers` names, and it
-/// replaced a placeholder in each one. A key's host requires both, by
-/// NETWORK in SPEC.md.
+/// Returns whether `head` carries a header that `headers` names, and each one
+/// held a placeholder that it replaced, and no other key. A key's host
+/// requires both, by NETWORK in SPEC.md.
 pub fn inject(
     head: &[u8],
     name: &str,
@@ -66,8 +66,8 @@ pub fn inject(
 /// placeholders would otherwise grow without bound.
 pub const LONGEST: usize = 1024 * 1024;
 
-/// Rewrites `head` into `out`, and returns whether it replaced a placeholder
-/// in each header on the list, and the head has one.
+/// Rewrites `head` into `out`, and returns whether the head has a header on
+/// the list, and each one held only a placeholder that it replaced.
 fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> bool {
     let mut lines = head.split_inclusive(|&byte| byte == b'\n');
     // The request line.
@@ -85,14 +85,15 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> 
         };
         let (field, value) = line.split_at(colon + 1);
         out.extend_from_slice(field);
-        let basic = field[..colon]
-            .eq_ignore_ascii_case(b"authorization")
-            .then(|| basic(value, swaps))
-            .flatten();
-        let (value, swapped) = basic.unwrap_or_else(|| replaced(value, swaps));
+        let authorization = field[..colon].eq_ignore_ascii_case(b"authorization");
+        let basic = authorization.then(|| basic(value, swaps)).flatten();
+        let (value, only) = basic.unwrap_or_else(|| {
+            let bearer = authorization.then(|| credentials(value, b"bearer"));
+            replaced(value, bearer.flatten().unwrap_or(value), swaps)
+        });
         out.extend_from_slice(&value);
         any = true;
-        each &= swapped;
+        each &= only;
     }
     any && each
 }
@@ -116,9 +117,11 @@ fn hosts_name(head: &[u8], name: &str) -> bool {
 }
 
 /// `value`, with each placeholder replaced, unless a value would put a
-/// line break in it, and whether one was.
-fn replaced(value: &[u8], swaps: &[Swap]) -> (Vec<u8>, bool) {
+/// line break in it, and whether one was that is the whole of `key`, the
+/// part of `value` that a server reads as a key.
+fn replaced(value: &[u8], key: &[u8], swaps: &[Swap]) -> (Vec<u8>, bool) {
     let mut out = value.to_vec();
+    let mut only = false;
     for swap in swaps {
         let breaks = swap
             .value
@@ -126,46 +129,43 @@ fn replaced(value: &[u8], swaps: &[Swap]) -> (Vec<u8>, bool) {
             .any(|&byte| matches!(byte, b'\r' | b'\n' | 0));
         if !breaks && !swap.placeholder.is_empty() {
             out = replace(&out, swap.placeholder, swap.value);
+            only |= key.trim_ascii() == swap.placeholder;
         }
     }
-    let swapped = out != value;
-    (out, swapped)
+    (out, only)
+}
+
+/// What follows `scheme` and its spaces in an `Authorization` header's
+/// `value`, if it starts with that scheme, in any case.
+fn credentials<'a>(value: &'a [u8], scheme: &[u8]) -> Option<&'a [u8]> {
+    let (named, rest) = value.trim_ascii_start().split_at_checked(scheme.len())?;
+    let spaces = rest.iter().take_while(|&&byte| byte == b' ').count();
+    (named.eq_ignore_ascii_case(scheme) && spaces > 0).then(|| &rest[spaces..])
 }
 
 /// An `Authorization` header's `value`, after its colon, with the
-/// placeholders replaced in its credentials, and whether one was, if it is
-/// `Basic`, and its credentials decode.
+/// placeholders replaced in its credentials, and whether one was and nothing
+/// follows them, if it is `Basic`, and its credentials decode.
 fn basic(value: &[u8], swaps: &[Swap]) -> Option<(Vec<u8>, bool)> {
-    let start = value
-        .iter()
-        .position(|byte| !matches!(byte, b' ' | b'\t'))?;
-    let named = value.get(start..start + 5)?;
-    if !named.eq_ignore_ascii_case(b"basic") {
-        return None;
-    }
-    let scheme = &value[start + 5..];
-    let spaces = scheme.iter().take_while(|&&byte| byte == b' ').count();
-    if spaces == 0 {
-        return None;
-    }
-    let token = &scheme[spaces..];
+    let token = credentials(value, b"basic")?;
+    let before = value.len() - token.len();
     let length = token
         .iter()
         .take_while(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
         .count();
     let (token, rest) = token.split_at(length);
-    let credentials = STANDARD.decode(token).ok()?;
-    let mut swapped = credentials.clone();
+    let decoded = STANDARD.decode(token).ok()?;
+    let mut swapped = decoded.clone();
     for swap in swaps {
         if !swap.placeholder.is_empty() {
             swapped = replace(&swapped, swap.placeholder, swap.value);
         }
     }
-    let before = value.len() - scheme.len() + spaces;
     let mut out = value[..before].to_vec();
     out.extend_from_slice(STANDARD.encode(&swapped).as_bytes());
     out.extend_from_slice(rest);
-    Some((out, swapped != credentials))
+    let only = swapped != decoded && rest.trim_ascii().is_empty();
+    Some((out, only))
 }
 
 /// `bytes`, with each `from` replaced by `to`.

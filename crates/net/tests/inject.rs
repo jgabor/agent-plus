@@ -158,6 +158,48 @@ fn it_says_whether_each_header_on_the_allowlist_held_a_placeholder() {
 }
 
 #[test]
+fn it_says_whether_a_header_held_a_placeholder_and_nothing_else() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    let p = placeholder();
+    let held = |header: &str| {
+        let head = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n{header}\r\n\r\n");
+        injecting(&head, VALUE)
+    };
+    let basic = STANDARD.encode(format!("git:{p}"));
+    for header in [
+        format!("Authorization: {p}"),
+        format!("Authorization:Bearer {p}"),
+        format!("authorization: \tbearer  {p} \t"),
+        format!("Authorization: Basic {basic} "),
+        format!("x-api-key:{p}"),
+    ] {
+        assert!(held(&header).1, "{header}");
+    }
+    // Each still gets the value, as a hidden secret's host takes it.
+    for header in [
+        format!("Authorization: Bearer mine {p}"),
+        format!("Authorization: Bearer {p} mine"),
+        format!("Authorization: Bearer {p},Bearer mine"),
+        format!("Authorization: Bearer {p}{p}"),
+        format!("Authorization: Bearer{p}"),
+        format!("Authorization: mine {p}"),
+        format!("Authorization: Basic {p}!"),
+        format!("x-api-key: mine,{p}"),
+        format!("x-api-key: mine {p}"),
+        format!("x-api-key: Bearer {p}"),
+        format!("x-api-key: {p}mine"),
+    ] {
+        let (head, held) = held(&header);
+        assert!(!held, "{header}");
+        assert!(head.contains("sk-real-value"), "{head}");
+    }
+    assert!(!held(&format!("Authorization: Basic {basic} , Bearer mine")).1);
+    assert!(!held(&format!("Authorization: Basic {basic} mine")).1);
+}
+
+#[test]
 fn the_injecting_check_rewrites_each_head_and_passes_bodies_unread() {
     let p = placeholder();
     let first = format!(

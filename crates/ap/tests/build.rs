@@ -2825,7 +2825,11 @@ fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
     assert_eq!(output.status.code(), Some(1));
     let expected: String = (lines.iter().zip(3..))
         .map(|(line, number)| {
-            let name = line.split(' ').next().unwrap();
+            // `AUTH key` is built, so only `login` fails its line.
+            let name = match line.split(' ').next().unwrap() {
+                "AUTH" => line,
+                name => name,
+            };
             format!("Agentfile:{number}: `{name}` is not built yet for OpenCode\n")
         })
         .collect();
@@ -2835,8 +2839,11 @@ fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
 // spec(MODEL under OpenCode): A `MODEL` with no `/`, or with nothing before its first `/`, or between that `/` and a `#` or the end, is a build error under OpenCode, and the error names the line.
 // spec(EFFORT under OpenCode): A variant belongs to a model, so `EFFORT` with no `MODEL` is a build error under OpenCode, and the error says that `EFFORT` needs `MODEL`.
 // spec(EFFORT under OpenCode): `EFFORT` with a `MODEL` that already names a variant, after a `#`, is a build error under OpenCode too, and the error names both lines.
+// spec(AUTH under OpenCode): Under OpenCode, `AUTH key` with no `MODEL` is a build error, and the error says that `AUTH key` needs `MODEL` to know the provider.
+// spec(AUTH under OpenCode): Under OpenCode, `AUTH key` with a provider outside the table is a build error.
+// spec(AUTH under OpenCode): The error says to write a `SECRET` line for the provider's key, bound to its host, and a `NETWORK` rule for that host, in its place.
 #[test]
-fn a_model_or_an_effort_that_opencode_cant_take_fails_the_build_on_its_line() {
+fn a_model_an_effort_or_a_key_that_opencode_cant_take_fails_the_build_on_its_line() {
     let scratch = Scratch::new("opencode-model-errors");
     for (name, lines, expected) in [
         (
@@ -2853,6 +2860,16 @@ fn a_model_or_an_effort_that_opencode_cant_take_fails_the_build_on_its_line() {
             "variant",
             "MODEL anthropic/claude-haiku-5-5#low\nEFFORT high",
             "Agentfile:4: `MODEL` on line 3 already names the variant `low`, so `EFFORT` can't set one. Remove one of them\n",
+        ),
+        (
+            "no-model",
+            "AUTH key",
+            "Agentfile:3: `AUTH key` needs `MODEL` under OpenCode, to know the provider whose key it reads\n",
+        ),
+        (
+            "unknown-provider",
+            "MODEL google/gemini-4-flash\nAUTH key",
+            "Agentfile:4: `AUTH key` doesn't know the key of `google`, the provider that `MODEL` on line 3 names. In its place, write a `SECRET` line for that key, bound to the provider's host, and a `NETWORK` rule for that host, such as `SECRET <name> @<host>` and `NETWORK +<host>`\n",
         ),
     ] {
         let agentfile = format!("AGENT opencode:2.5.1\nOS minimal\n{lines}\n");

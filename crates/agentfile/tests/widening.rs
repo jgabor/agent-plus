@@ -7,14 +7,18 @@ use agentfile::{
 };
 
 /// Stands in for the adapters in `ap`, which own the real harness hosts.
-fn adapter(harness: Harness) -> Reserved<'static> {
-    let hosts: &'static [&'static str] = match harness {
-        Harness::Claude => &["model.test"],
-        Harness::Codex => &["model.test", "sign-in.codex.test"],
-        Harness::Antigravity => &["generativelanguage.googleapis.com"],
-        Harness::OpenCode => &[],
+fn adapter(harness: Harness, provider: Option<&str>) -> Reserved<'static> {
+    let (key, hosts): (_, &'static [&'static str]) = match (harness, provider) {
+        (Harness::Claude, _) => ("MODEL_KEY", &["model.test"]),
+        (Harness::Codex, _) => ("CODEX_KEY", &["model.test", "sign-in.codex.test"]),
+        (Harness::Antigravity, _) => ("GEMINI_KEY", &["generativelanguage.googleapis.com"]),
+        (Harness::OpenCode, Some("model")) => ("MODEL_KEY", &["model.test"]),
+        (Harness::OpenCode, Some("other")) => ("OTHER_KEY", &["other.test", "sign-in.other.test"]),
+        (Harness::OpenCode, Some("other-go")) => ("OTHER_KEY", &["other.test"]),
+        (Harness::OpenCode, _) => ("", &[]),
     };
     Reserved {
+        key,
         hosts,
         ..Reserved::default()
     }
@@ -309,6 +313,7 @@ fn another_harness_under_network_deny_widens_by_its_new_hosts() {
         widened_with(("claude", "NETWORK -\n"), ("codex", "NETWORK -\n")),
         [Widening::Harness {
             harness: Harness::Codex,
+            provider: None,
             hosts: vec!["sign-in.codex.test".to_string()],
         }]
     );
@@ -339,6 +344,7 @@ fn codex_with(approved: &str) -> Vec<Widening> {
 fn sign_in() -> Vec<Widening> {
     vec![Widening::Harness {
         harness: Harness::Codex,
+        provider: None,
         hosts: vec!["sign-in.codex.test".to_string()],
     }]
 }
@@ -351,6 +357,7 @@ fn another_harness_leaves_out_a_host_that_approved_rules_allow() {
         widened_with(("claude", "NETWORK -\n"), ("antigravity", "NETWORK -\n")),
         [Widening::Harness {
             harness: Harness::Antigravity,
+            provider: None,
             hosts: vec!["generativelanguage.googleapis.com".to_string()],
         }]
     );
@@ -437,6 +444,7 @@ fn an_approval_that_names_no_harness_under_network_deny_widens_by_every_host() {
         now.widening(&approved, adapter),
         [Widening::Harness {
             harness: Harness::Codex,
+            provider: None,
             hosts: vec!["model.test".to_string(), "sign-in.codex.test".to_string()],
         }]
     );
@@ -444,6 +452,75 @@ fn an_approval_that_names_no_harness_under_network_deny_widens_by_every_host() {
         now.widening(&approved, adapter)[0].to_string(),
         "AGENT codex, which may reach model.test and sign-in.codex.test"
     );
+}
+
+// spec(NETWORK under OpenCode): A build that changes `MODEL`'s provider under `NETWORK -` asks again, and names the hosts the new provider adds, as a change of harness does.
+#[test]
+fn another_provider_under_network_deny_widens_by_its_new_hosts() {
+    let model = ("opencode", "MODEL model/a\nNETWORK -\n");
+    let other = ("opencode", "MODEL other/a\nNETWORK -\n");
+    let other_go = ("opencode", "MODEL other-go/a\nNETWORK -\n");
+    let none = ("opencode", "NETWORK -\n");
+    let hosts = ["other.test", "sign-in.other.test"].map(str::to_owned);
+    let widening = Widening::Harness {
+        harness: Harness::OpenCode,
+        provider: Some("other".to_owned()),
+        hosts: hosts.to_vec(),
+    };
+    assert_eq!(widened_with(model, other), [widening.clone()]);
+    assert_eq!(widened_with(none, other), [widening.clone()]);
+    assert_eq!(
+        widening.to_string(),
+        "AGENT opencode other, which may reach other.test and sign-in.other.test"
+    );
+    // It names only the hosts that the approved grants don't reach.
+    assert_eq!(
+        widened_with(other_go, other)[0].to_string(),
+        "AGENT opencode other, which may reach sign-in.other.test"
+    );
+    // Another model of the same provider, a provider with fewer hosts, one
+    // with no host, and the same host from another harness add nothing.
+    let same = ("opencode", "MODEL other/b\nNETWORK -\n");
+    for now in [
+        same,
+        other_go,
+        none,
+        ("opencode", "MODEL new/a\nNETWORK -\n"),
+    ] {
+        assert_eq!(widened_with(other, now), [], "{now:?}");
+    }
+    assert_eq!(widened_with(("claude", "NETWORK -\n"), model), []);
+}
+
+// spec(Grants under OpenCode): With `AUTH key` under OpenCode, a `MODEL` whose provider's key is in another variable widens a grant.
+#[test]
+fn a_provider_whose_key_is_in_another_variable_widens() {
+    let model = ("opencode", "MODEL model/a\nNETWORK +\nAUTH key\n");
+    let other = ("opencode", "MODEL other/a\nNETWORK +\nAUTH key\n");
+    let other_go = ("opencode", "MODEL other-go/a\nNETWORK +\nAUTH key\n");
+    let key = Widening::Key("OTHER_KEY".to_owned());
+    assert_eq!(widened_with(model, other), [key.clone()]);
+    assert_eq!(key.to_string(), "AUTH key, which reads OTHER_KEY");
+    // Under `NETWORK -`, the key widens beside the hosts.
+    let old = model.1.replace("NETWORK +", "NETWORK -");
+    let now = other.1.replace("NETWORK +", "NETWORK -");
+    let wider = widened_with(("opencode", &old), ("opencode", &now));
+    assert!(matches!(wider[0], Widening::Harness { .. }), "{wider:?}");
+    assert_eq!(wider[1..], [key.clone()]);
+    // Two providers can share a variable, and so can another harness.
+    assert_eq!(widened_with(other, other_go), []);
+    assert_eq!(widened_with(other_go, other), []);
+    let claude = ("claude", "NETWORK +\nAUTH key\n");
+    assert_eq!(widened_with(claude, model), []);
+    assert_eq!(widened_with(claude, other), [key.clone()]);
+    // A new `AUTH key` is a grant of its own, whatever it reads.
+    let without = ("opencode", "MODEL model/a\nNETWORK +\n");
+    assert_eq!(widened_with(without, other), [Widening::Auth(Auth::Key)]);
+    // An approval written by hand may not say which key it was for.
+    let approved: Grants = "AUTH key\nNETWORK +\nPOLICY -\n".parse().unwrap();
+    let instructions = parse("AGENT opencode\nMODEL other/a\nNETWORK +\nAUTH key\n").unwrap();
+    let now = Grants::read(&instructions, resolve).unwrap();
+    assert_eq!(now.widening(&approved, adapter), [key]);
 }
 
 #[test]

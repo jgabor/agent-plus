@@ -19,7 +19,7 @@ use extensions::json::{Layout, Value};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Agent, Format, LeftOut, Part, Plugin};
 
-use super::{antigravity, claude, codex, reserved};
+use super::{antigravity, claude, codex};
 
 /// The places Claude Code reads a plugin's components from by default,
 /// relative to the plugin, as
@@ -298,7 +298,7 @@ pub struct Rendering {
 /// Renders `plugin`, read in another harness's format, for `harness`, or
 /// says why its name can't be the name of a plugin in `harness`'s format.
 pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String> {
-    let shown = reserved(harness).harness;
+    let shown = super::name(harness);
     let name = &plugin.name;
     let mut rendering = Rendering::default();
     for left_out in &plugin.left_out {
@@ -934,7 +934,7 @@ fn left_out_warning(harness: Harness, name: &str, left_out: &LeftOut) -> String 
     };
     let why = match left_out.part {
         Part::Hooks => "Codex loads no hooks from a root `plugin.json`".to_string(),
-        _ => format!("`ap` renders none for {}", reserved(harness).harness),
+        _ => format!("`ap` renders none for {}", super::name(harness)),
     };
     format!("`ap` leaves out the plugin `{name}`'s {what} in {at}, because {why}")
 }

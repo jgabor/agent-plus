@@ -2293,16 +2293,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // does. A key is hidden, and every request to its hosts must carry its
     // placeholder. A token is visible.
     let mut placeholder_given = None;
-    let harness = Settings::read(&instructions)
-        .map_err(unreadable)?
-        .agent
-        .harness;
+    let settings = Settings::read(&instructions).map_err(unreadable)?;
+    let harness = settings.agent.harness;
     let login = secrets.auth == Some(Auth::Login);
     match secrets.auth {
         None | Some(Auth::Login) => {}
         Some(auth) => {
             let method = if auth == Auth::Key { "key" } else { "token" };
-            let sign_in = ap::adapter::sign_in(harness, auth)
+            let sign_in = ap::adapter::sign_in(harness, settings.provider(), auth)
                 .ok_or_else(|| fail(format!("agent {name} can't run: `AUTH {method}`")))?;
             let variable = sign_in.variable;
             let value =
@@ -2455,7 +2453,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             Some(path)
         }
     };
-    let settings = Settings::read(&instructions).map_err(unreadable)?;
     // SPEC.md's POLICY: from the `POLICY` approved for the agent's image.
     let policy = Policy::read(&instructions).map_err(unreadable)?;
     let calls = policy.allows_any();
@@ -2491,7 +2488,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     Network::read(&merged).map_err(unreadable)?;
     // The build checked the rules against the harness's own hosts, and so
     // does the run, with the rules it adds.
-    let errors = agentfile::reserved(&merged, &ap::adapter::reserved(harness));
+    let reserved = ap::adapter::reserved(harness, settings.provider());
+    let errors = agentfile::reserved(&merged, &reserved);
     if !errors.is_empty() {
         return Err(unreadable(errors));
     }
@@ -2602,7 +2600,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let version = (record.layers.iter())
         .find_map(|layer| ap::lock::labeled_version(&layer.instruction, harness))
         .ok_or_else(|| {
-            let shown = ap::adapter::reserved(harness).harness;
+            let shown = ap::adapter::name(harness);
             fail(format!("agent {name} has no {shown} layer"))
         })?;
     // The adapter's variables come after `ENV`'s, so they win.
@@ -2610,7 +2608,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
         Harness::Codex => ap::adapter::codex::environment(),
         Harness::Antigravity => ap::adapter::antigravity::environment(),
-        Harness::OpenCode => ap::adapter::opencode::environment(settings.model.as_deref()),
+        Harness::OpenCode => ap::adapter::opencode::environment(settings.provider()),
     };
     for (key, value) in adapter {
         env.insert(key.into_bytes(), value.into_bytes());
@@ -2899,8 +2897,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let driver = args
         .session
         .then(|| ap::adapter::driver(&settings, version, secrets.auth));
-    let hosts = ap::adapter::reserved(settings.agent.harness).hosts;
-    let network = ap::network::arguments(hosts, &merged);
+    let network = ap::network::arguments(reserved.hosts, &merged);
     let injection = Injection {
         headers: (ap::adapter::headers(settings.agent.harness).iter())
             .map(|header| header.to_string())

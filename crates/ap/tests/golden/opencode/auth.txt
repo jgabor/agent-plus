@@ -1,0 +1,20 @@
+anthropic:
+AUTH login: none
+AUTH key: ANTHROPIC_API_KEY hidden @api.anthropic.com
+AUTH token: none
+openai:
+AUTH login: none
+AUTH key: OPENAI_API_KEY hidden @api.openai.com
+AUTH token: none
+openrouter:
+AUTH login: none
+AUTH key: OPENROUTER_API_KEY hidden @openrouter.ai
+AUTH token: none
+opencode:
+AUTH login: none
+AUTH key: OPENCODE_API_KEY hidden @opencode.ai
+AUTH token: none
+opencode-go:
+AUTH login: none
+AUTH key: OPENCODE_API_KEY hidden @opencode.ai
+AUTH token: none

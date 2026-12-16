@@ -6,7 +6,7 @@
 //! reader, one grant per line:
 //!
 //! ```text
-//! AGENT claude
+//! AGENT opencode anthropic
 //! PATH /home/me/notes
 //! PATH /home/me/project/out rw
 //! VARIABLE USER
@@ -25,9 +25,10 @@
 //! bidirectional controls, and whitespace other than a space, so a grant
 //! shows as it is.
 //!
-//! Under `NETWORK -`, `AGENT` names the harness, whose hosts stay allowed.
-//! It is the Agentfile's own line, without the version. The adapter knows
-//! the hosts, so they aren't listed.
+//! `AGENT` names the harness, whose hosts stay allowed under `NETWORK -`, and
+//! whose key `AUTH key` reads. It is the Agentfile's own line, without the
+//! version, and with the provider that `MODEL` names when that decides the
+//! hosts and the key. The adapter knows both, so they aren't listed.
 //!
 //! `CREDENTIALS` names the repository of a source that needs your git
 //! credentials. Only a fetch finds that, so [`Grants::read`] lists none, and
@@ -68,9 +69,13 @@ pub struct PathGrant {
 /// duplicates, so two lists with the same grants are equal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grants {
-    /// The harness, under `NETWORK -`, where its hosts stay allowed. Under
-    /// `NETWORK +` every host is allowed, so it is `None`.
+    /// The harness, under `NETWORK -`, where its hosts stay allowed, and with
+    /// `AUTH key`, which reads its key. Otherwise no grant follows from it, so
+    /// it is `None`.
     pub harness: Option<Harness>,
+    /// The provider that decides the hosts and the key of `harness`, as
+    /// [`Settings::provider`] gives it.
+    pub provider: Option<String>,
     pub paths: Vec<PathGrant>,
     /// The host environment variables that `ENV` values read.
     pub variables: Vec<String>,
@@ -165,12 +170,17 @@ impl Grants {
             })
             .collect();
         let auth = secrets.auth.filter(|auth| *auth != Auth::Login);
-        let harness = match network.default {
-            Sign::Deny => Some(Settings::read(instructions)?.agent.harness),
-            Sign::Allow => None,
+        let (harness, provider) = match (network.default, auth) {
+            (Sign::Deny, _) | (_, Some(Auth::Key)) => {
+                let settings = Settings::read(instructions)?;
+                let provider = settings.provider().map(str::to_owned);
+                (Some(settings.agent.harness), provider)
+            }
+            (Sign::Allow, _) => (None, None),
         };
         Ok(Grants {
             harness,
+            provider,
             paths,
             variables,
             secrets: secrets.secrets,
@@ -238,10 +248,12 @@ impl Grants {
 /// approved, by the list under SPEC.md's Grants section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Widening {
-    /// A harness whose hosts stay allowed under `NETWORK -`, with the hosts
-    /// that the approved grants didn't allow on every connection.
+    /// A harness whose hosts stay allowed under `NETWORK -`, with the
+    /// provider that decides them, if one does, and the hosts that the
+    /// approved grants didn't allow on every connection.
     Harness {
         harness: Harness,
+        provider: Option<String>,
         hosts: Vec<String>,
     },
     /// A host path you haven't approved, including an approved path whose
@@ -262,6 +274,9 @@ pub enum Widening {
     Sealed(String),
     /// `AUTH key` or `AUTH token`, added or changed from the other one.
     Auth(Auth),
+    /// The variable that an approved `AUTH key` now reads, because `MODEL`
+    /// names a provider whose key is in another one.
+    Key(String),
     /// The repository of a source that newly needs your git credentials.
     Credentials(String),
     /// A new `NETWORK +` rule.
@@ -280,23 +295,25 @@ pub enum Widening {
 impl Grants {
     /// Lists how these grants are wider than `approved`, in the order the
     /// text form prints them. It is empty when they only narrow, or are the
-    /// same. `adapter` says what the adapter keeps for a harness, which
-    /// gives its hosts.
+    /// same. `adapter` says what the adapter keeps for a harness and a
+    /// provider, as [`crate::parse_for`] gives them, which gives its hosts and
+    /// its key.
     pub fn widening<'a>(
         &self,
         approved: &Grants,
-        adapter: impl Fn(Harness) -> Reserved<'a>,
+        adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
     ) -> Vec<Widening> {
         let mut wider = Vec::new();
+        let kept = |grants: &Grants| {
+            (grants.harness).map(|harness| adapter(harness, grants.provider.as_deref()))
+        };
+        let (now_kept, old_kept) = (kept(self), kept(approved));
         // Under an approved `NETWORK +`, every harness host was allowed.
-        if let Some(harness) = self.harness
+        if let (Some(harness), Some(kept)) = (self.harness, &now_kept)
+            && self.network.default == Sign::Deny
             && approved.network.default == Sign::Deny
-            && approved.harness != Some(harness)
         {
-            let old = approved
-                .harness
-                .map(|old| adapter(old).hosts)
-                .unwrap_or(&[]);
+            let old = old_kept.as_ref().map_or(&[][..], |old| old.hosts);
             // A host that the approved grants allow on every connection
             // stays allowed whatever the harness is. The proxy reads what
             // goes to a secret's bound host, and denies some of it.
@@ -305,12 +322,16 @@ impl Grants {
                     .any(|secret| (secret.hosts.iter()).any(|it| network::normal(it) == host))
             };
             let allowed = |host: &str| approved.network.allows(host) && !bound(host);
-            let hosts: Vec<String> = (adapter(harness).hosts.iter())
+            let hosts: Vec<String> = (kept.hosts.iter())
                 .filter(|host| !old.contains(host) && !allowed(host))
                 .map(|host| host.to_string())
                 .collect();
             if !hosts.is_empty() {
-                wider.push(Widening::Harness { harness, hosts });
+                wider.push(Widening::Harness {
+                    harness,
+                    provider: self.provider.clone(),
+                    hosts,
+                });
             }
         }
         for path in &self.paths {
@@ -360,10 +381,15 @@ impl Grants {
                 );
             }
         }
-        if let Some(auth) = self.auth
-            && approved.auth != Some(auth)
-        {
-            wider.push(Widening::Auth(auth));
+        if let Some(auth) = self.auth {
+            let old = old_kept.as_ref().map(|old| old.key);
+            if approved.auth != Some(auth) {
+                wider.push(Widening::Auth(auth));
+            } else if let (Auth::Key, Some(_), Some(now)) = (auth, &self.provider, &now_kept)
+                && old != Some(now.key)
+            {
+                wider.push(Widening::Key(now.key.to_owned()));
+            }
         }
         wider.extend(
             (self.credentials.iter())
@@ -410,7 +436,11 @@ impl Grants {
 impl fmt::Display for Widening {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Widening::Harness { harness, hosts } => {
+            Widening::Harness {
+                harness,
+                provider,
+                hosts,
+            } => {
                 let hosts: Vec<String> = hosts.iter().map(|host| printed(host)).collect();
                 let list = match hosts.as_slice() {
                     [one] => one.clone(),
@@ -418,11 +448,11 @@ impl fmt::Display for Widening {
                     [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
                     [] => String::new(),
                 };
-                write!(
-                    f,
-                    "AGENT {}, which may reach {list}",
-                    harness_name(*harness)
-                )
+                write!(f, "AGENT {}", harness_name(*harness))?;
+                if let Some(provider) = provider {
+                    write!(f, " {}", printed(provider))?;
+                }
+                write!(f, ", which may reach {list}")
             }
             Widening::Path(path) if path.write => write!(f, "PATH {} rw", printed(&path.path)),
             Widening::Path(path) => write!(f, "PATH {}", printed(&path.path)),
@@ -460,6 +490,7 @@ impl fmt::Display for Widening {
                     Auth::Login => "login",
                 }
             ),
+            Widening::Key(variable) => write!(f, "AUTH key, which reads {}", printed(variable)),
             Widening::Credentials(repository) => write!(f, "CREDENTIALS {}", printed(repository)),
             Widening::Allow(rule) => write!(f, "NETWORK {}", printed(&rule_text(rule))),
             Widening::Unblock(rule) => {
@@ -482,7 +513,9 @@ impl fmt::Display for Grants {
             writeln!(f)
         };
         if let Some(harness) = self.harness {
-            line("AGENT", &[harness_name(harness)])?;
+            let mut arguments = vec![harness_name(harness)];
+            arguments.extend(self.provider.as_deref());
+            line("AGENT", &arguments)?;
         }
         for path in &self.paths {
             match path.write {
@@ -534,6 +567,7 @@ impl FromStr for Grants {
         let mut errors = Vec::new();
         let mut grants = Grants {
             harness: None,
+            provider: None,
             paths: Vec::new(),
             variables: Vec::new(),
             secrets: Vec::new(),
@@ -608,10 +642,23 @@ impl Grants {
                 if self.harness.is_some() {
                     return Err("the grants already have an `AGENT` line".to_string());
                 }
-                match arguments {
-                    [agent] => self.harness = Some(settings::agent(agent)?.harness),
-                    _ => return Err("`AGENT` takes one harness".to_string()),
-                }
+                let Some((agent, provider)) = arguments.split_first() else {
+                    return Err("`AGENT` needs a harness".to_string());
+                };
+                let harness = settings::agent(agent)?.harness;
+                self.provider = match provider {
+                    [] => None,
+                    [provider] if harness == Harness::OpenCode && !provider.is_empty() => {
+                        Some(provider.clone())
+                    }
+                    _ => {
+                        return Err(
+                            "`AGENT` takes one harness, and for `opencode`, the provider that `MODEL` names"
+                                .to_string(),
+                        );
+                    }
+                };
+                self.harness = Some(harness);
             }
             "PATH" => {
                 let (path, write) = match arguments {

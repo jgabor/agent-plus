@@ -1274,6 +1274,7 @@ fn an_agentfile_can_t_name_a_secret_s_command() {
 fn auth_key_and_token_need_their_variable_before_the_vm_starts() {
     let scratch = Scratch::new("auth");
     let codex = RUNNABLE.replace("claude:0.0.0", "codex:0.169.0");
+    let opencode = RUNNABLE.replace("claude:0.0.0", "opencode:2.5.1");
     for (name, agentfile, variable) in [
         (
             "keyed",
@@ -1286,6 +1287,11 @@ fn auth_key_and_token_need_their_variable_before_the_vm_starts() {
             "CLAUDE_CODE_OAUTH_TOKEN",
         ),
         ("codex-keyed", format!("{codex}AUTH key\n"), "CODEX_API_KEY"),
+        (
+            "opencode-keyed",
+            format!("{opencode}MODEL openrouter/z-ai/glm-5\nAUTH key\n"),
+            "OPENROUTER_API_KEY",
+        ),
     ] {
         scratch.build(name, &agentfile);
         let missing = scratch.ap(&["run", name, "-p", "hi"], &[]);

@@ -936,6 +936,7 @@ fn reserved_errors(lines: &str) -> Vec<Error> {
         sign_in: &["HARNESS_KEY", "HARNESS_TOKEN"],
         key: "HARNESS_KEY",
         hosts: &["api.harness.example"],
+        ..Reserved::default()
     };
     reserved(&instructions, &lists)
 }
@@ -1044,7 +1045,7 @@ fn names_and_hosts_no_list_holds_pass() {
 
 #[test]
 fn parse_for_checks_the_agents_own_harness() {
-    let adapter = |harness| match harness {
+    let adapter = |harness, _: Option<&str>| match harness {
         Harness::Codex => Reserved {
             harness: "Codex",
             set: vec!["KEPT_BY_CODEX"],
@@ -1059,6 +1060,56 @@ fn parse_for_checks_the_agents_own_harness() {
     let claude = source.replace("AGENT codex", "AGENT claude");
     let parsed = parse_for(&claude, adapter);
     assert!(parsed.is_ok(), "{parsed:?}");
+}
+
+/// The errors in `lines`, after an `AGENT opencode` line, with an adapter
+/// that knows the key of the provider `known` alone.
+fn opencode_errors(lines: &str) -> Vec<Error> {
+    let adapter = |_, _: Option<&str>| Reserved {
+        harness: "OpenCode",
+        providers: vec!["known"],
+        ..Reserved::default()
+    };
+    let source = format!("AGENT opencode\nOS minimal\nNETWORK +\n{lines}");
+    parse_for(&source, adapter).err().unwrap_or_default()
+}
+
+// spec(AUTH under OpenCode): Under OpenCode, `AUTH key` with no `MODEL` is a build error, and the error says that `AUTH key` needs `MODEL` to know the provider.
+#[test]
+fn auth_key_needs_a_model_where_the_provider_decides_the_key() {
+    assert_eq!(
+        opencode_errors("AUTH key\n"),
+        [Error {
+            line: 4,
+            message:
+                "`AUTH key` needs `MODEL` under OpenCode, to know the provider whose key it reads"
+                    .to_string(),
+        }]
+    );
+    for lines in ["AUTH key\nMODEL known/a\n", "AUTH login\n", ""] {
+        assert_eq!(opencode_errors(lines), [], "{lines:?}");
+    }
+}
+
+// spec(AUTH under OpenCode): Under OpenCode, `AUTH key` with a provider outside the table is a build error.
+// spec(AUTH under OpenCode): The error says to write a `SECRET` line for the provider's key, bound to its host, and a `NETWORK` rule for that host, in its place.
+#[test]
+fn auth_key_refuses_a_provider_whose_key_it_does_not_know() {
+    let errors = opencode_errors("MODEL other/a/b\nAUTH key\n");
+    assert_eq!(lines_of(&errors), [5], "{errors:?}");
+    for part in [
+        "`other`",
+        "`MODEL` on line 4",
+        "In its place",
+        "`SECRET <name> @<host>`",
+        "`NETWORK +<host>`",
+    ] {
+        assert!(errors[0].message.contains(part), "{part}: {errors:?}");
+    }
+    assert_eq!(opencode_errors("MODEL other/a\n"), []);
+    // A `MODEL` that names no provider has its own error, and no second one.
+    let errors = opencode_errors("MODEL haiku\nAUTH key\n");
+    assert_eq!(lines_of(&errors), [4], "{errors:?}");
 }
 
 // spec(NETWORK): **Harness hosts are never decrypted for a rule.** A rule set that would need it, such as a URL rule for a harness host or `-console.anthropic.com` under `+anthropic.com`, is a build error, because those connections can carry your subscription sign-in.

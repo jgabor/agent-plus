@@ -34,9 +34,10 @@ use super::Taking;
 pub const BINARY: &str = "opencode";
 
 /// The instructions that the adapter doesn't write for OpenCode yet, which
-/// `ap build` refuses, so that none is silently left out. It also refuses a
-/// `POLICY` that allows an agent, because only `ap`'s own MCP server calls one.
-pub const NOT_BUILT: [&str; 5] = ["PLUGIN", "SKILL", "MCP", "AUTH", "PERSIST"];
+/// `ap build` refuses, so that none is silently left out. It also refuses
+/// `AUTH login`, and a `POLICY` that allows an agent, because only `ap`'s own
+/// MCP server calls one.
+pub const NOT_BUILT: [&str; 4] = ["PLUGIN", "SKILL", "MCP", "PERSIST"];
 
 /// Where OpenCode reads your instructions for every project.
 pub const INSTRUCTIONS: &str = "/home/agent/.config/opencode/AGENTS.md";
@@ -64,17 +65,71 @@ const FREE_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
 /// The variables the adapter sets, besides the certificate variables.
 pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS];
 
+/// A provider whose key `AUTH key` knows, from SPEC.md's table of them.
+pub struct Provider {
+    /// The provider, as `MODEL` names it.
+    pub name: &'static str,
+    /// The variable that OpenCode reads the key from, which `ap` reads on your
+    /// host.
+    pub key: &'static str,
+    /// The provider's own hosts: the one that its key is bound to, and then
+    /// the others that OpenCode's sign-in to it needs.
+    pub hosts: &'static [&'static str],
+}
+
+impl Provider {
+    /// The host that the key is bound to.
+    pub fn key_hosts(&self) -> &'static [&'static str] {
+        &self.hosts[..1]
+    }
+}
+
+/// Every [`Provider`]. OpenCode 2.5.1 names each one's variable in its catalog
+/// of models, and `opencode auth list` shows a key that it reads there.
+pub static PROVIDERS: [Provider; 5] = [
+    Provider {
+        name: "anthropic",
+        key: "ANTHROPIC_API_KEY",
+        hosts: &["api.anthropic.com"],
+    },
+    Provider {
+        name: "openai",
+        key: "OPENAI_API_KEY",
+        hosts: &["api.openai.com", "auth.openai.com", "chatgpt.com"],
+    },
+    Provider {
+        name: "openrouter",
+        key: "OPENROUTER_API_KEY",
+        hosts: &["openrouter.ai"],
+    },
+    Provider {
+        name: "opencode",
+        key: "OPENCODE_API_KEY",
+        hosts: &["opencode.ai"],
+    },
+    Provider {
+        name: "opencode-go",
+        key: "OPENCODE_API_KEY",
+        hosts: &["opencode.ai"],
+    },
+];
+
+/// The one of [`PROVIDERS`] that `MODEL` names as `name`, if it is one.
+pub fn provider(name: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|provider| provider.name == name)
+}
+
 /// The request headers that the proxy may put a hidden secret's value in,
 /// from SPEC.md's SECRET section.
 pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key"];
 
-/// The variables a run of OpenCode with `model` gets: [`DISABLE_AUTOUPDATE`],
-/// and [`DISABLE_FREE_MODELS`] when `model` is another provider's. OpenCode
-/// 2.5.1 sends an interactive run's prompt to the first model it lists when
-/// `model` isn't listed yet, and it lists its free models first.
-pub fn environment(model: Option<&str>) -> Vec<(String, String)> {
-    let provider = model.and_then(|model| model.split_once('/'));
-    let others = provider.is_some_and(|(provider, _)| !FREE_PROVIDERS.contains(&provider));
+/// The variables a run of OpenCode gets when `MODEL` names `provider`:
+/// [`DISABLE_AUTOUPDATE`], and [`DISABLE_FREE_MODELS`] when that is another
+/// provider. OpenCode 2.5.1 sends an interactive run's prompt to the first
+/// model it lists when `MODEL`'s isn't listed yet, and it lists its free models
+/// first.
+pub fn environment(provider: Option<&str>) -> Vec<(String, String)> {
+    let others = provider.is_some_and(|provider| !FREE_PROVIDERS.contains(&provider));
     let free = others.then_some(DISABLE_FREE_MODELS);
     (std::iter::once(DISABLE_AUTOUPDATE).chain(free))
         .map(|name| (name.to_owned(), "1".to_owned()))

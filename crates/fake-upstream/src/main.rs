@@ -43,8 +43,12 @@
 //!
 //! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
 //! call of Claude Code's `Bash` tool while the request holds no tool's
-//! result, and then a message. It streams the answer as server-sent events
-//! when the request asks for a stream, and sends it whole when it doesn't.
+//! result, and then a message. When a line of the prompt's text blocks starts
+//! with `calls: `, the rest of that line is a JSON array of the calls it makes
+//! instead, all at once, each with the `name` and the `input` of a tool. So a
+//! subagent makes the calls that its own prompt names. It streams the answer
+//! as server-sent events when the request asks for a stream, and sends it
+//! whole when it doesn't.
 //!
 //! Each line it gets, and each request's target, is noted in
 //! `<directory>/seen` as one line, `plain <line>`, `address <line>`, or
@@ -68,7 +72,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use ap::network::Authority;
-use extensions::json::{self, Value};
+use extensions::json::{self, Layout, Value};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 /// The name the guest reaches your host by.
@@ -397,75 +401,116 @@ fn model_answer(item: &str) -> Vec<u8> {
 /// The text of the fake model's last answer on the Messages and Gemini APIs.
 const TEXT: &str = "done";
 
+/// What a line of a prompt starts with when it names the calls that the fake
+/// model on the Messages API makes.
+const CALLS: &str = "calls: ";
+
+/// The calls that the first of `messages` to name any asks for, after
+/// [`CALLS`], each as a tool's name and its input.
+fn named_calls(messages: &[Value]) -> Option<Vec<(String, String)>> {
+    let calls = (messages.iter())
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .filter_map(|message| message.get("content")?.as_array())
+        .flatten()
+        .filter_map(|block| block.get("text")?.as_str())
+        .flat_map(str::lines)
+        .find_map(|line| json::parse(line.strip_prefix(CALLS)?))?;
+    (calls.as_array()?.iter())
+        .map(|call| {
+            let name = call.get("name")?.as_str()?.to_owned();
+            Some((name, json::text(call.get("input")?, Layout::Compact)))
+        })
+        .collect()
+}
+
 /// The fake model's answer on Anthropic's Messages API to a request with
-/// this body: a call of Claude Code's `Bash` tool that runs `command`, until
-/// the body holds a tool's result, and then a message. It is a stream of
-/// server-sent events when the body asks for one, and whole otherwise.
+/// this body: the calls that its prompt names, from [`named_calls`], or a call
+/// of Claude Code's `Bash` tool that runs `command`, until the body holds a
+/// tool's result, and then a message. A request that names calls and offers
+/// no tool, as OpenCode's for a session's title, gets the message at once. It
+/// is a stream of server-sent events when the body asks for one, and whole
+/// otherwise.
 fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     let request = std::str::from_utf8(body).ok().and_then(json::parse);
     let member = |name| request.as_ref().and_then(|request| request.get(name));
-    let messages = member("messages")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let array = |name| member(name).and_then(Value::as_array).unwrap_or_default();
+    let messages = array("messages");
     let result = (messages.iter())
         .filter_map(|message| message.get("content")?.as_array())
         .flatten()
         .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"));
-    // The content block whole, as it starts in a stream, the one delta that
-    // completes it there, and why the message stops.
-    let (block, start, delta, stop) = match result {
-        false => {
-            let tool = r#""type":"tool_use","id":"toolu_1","name":"Bash""#;
+    let calls = match (result, named_calls(messages)) {
+        (true, _) => Vec::new(),
+        (false, Some(_)) if array("tools").is_empty() => Vec::new(),
+        (false, Some(calls)) => calls,
+        (false, None) => {
             let input = format!(r#"{{"command":{}}}"#, json::string(command));
-            (
+            vec![("Bash".to_owned(), input)]
+        }
+    };
+    let stop = match calls.is_empty() {
+        true => "end_turn",
+        false => "tool_use",
+    };
+    // Each content block whole, as it starts in a stream, and the one delta
+    // that completes it there.
+    let mut blocks: Vec<[String; 3]> = (calls.iter().zip(1..))
+        .map(|((name, input), number)| {
+            let name = json::string(name);
+            let tool = format!(r#""type":"tool_use","id":"toolu_{number}","name":{name}"#);
+            [
                 format!(r#"{{{tool},"input":{input}}}"#),
                 format!(r#"{{{tool},"input":{{}}}}"#),
                 format!(
                     r#"{{"type":"input_json_delta","partial_json":{}}}"#,
-                    json::string(&input)
+                    json::string(input)
                 ),
-                "tool_use",
-            )
-        }
-        true => {
-            let text = json::string(TEXT);
-            (
-                format!(r#"{{"type":"text","text":{text}}}"#),
-                r#"{"type":"text","text":""}"#.to_owned(),
-                format!(r#"{{"type":"text_delta","text":{text}}}"#),
-                "end_turn",
-            )
-        }
-    };
+            ]
+        })
+        .collect();
+    if blocks.is_empty() {
+        let text = json::string(TEXT);
+        blocks.push([
+            format!(r#"{{"type":"text","text":{text}}}"#),
+            r#"{"type":"text","text":""}"#.to_owned(),
+            format!(r#"{{"type":"text_delta","text":{text}}}"#),
+        ]);
+    }
     let message = |content: &str, stop: &str| {
         format!(
             r#"{{"id":"msg_1","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":1}}}}"#
         )
     };
     if member("stream") != Some(&Value::Bool(true)) {
+        let whole: Vec<&str> = blocks.iter().map(|[whole, ..]| whole.as_str()).collect();
         return ok(
             "application/json",
-            &message(&block, &format!(r#""{stop}""#)),
+            &message(&whole.join(","), &format!(r#""{stop}""#)),
         );
     }
     let message = message("", "null");
-    event_stream(&[
-        (
-            "message_start",
-            format!(r#"{{"type":"message_start","message":{message}}}"#),
-        ),
-        (
-            "content_block_start",
-            format!(r#"{{"type":"content_block_start","index":0,"content_block":{start}}}"#),
-        ),
-        (
-            "content_block_delta",
-            format!(r#"{{"type":"content_block_delta","index":0,"delta":{delta}}}"#),
-        ),
-        (
-            "content_block_stop",
-            r#"{"type":"content_block_stop","index":0}"#.to_owned(),
-        ),
+    let mut events = vec![(
+        "message_start",
+        format!(r#"{{"type":"message_start","message":{message}}}"#),
+    )];
+    for (index, [_, start, delta]) in blocks.iter().enumerate() {
+        let at = format!(r#""index":{index}"#);
+        events.extend([
+            (
+                "content_block_start",
+                format!(r#"{{"type":"content_block_start",{at},"content_block":{start}}}"#),
+            ),
+            (
+                "content_block_delta",
+                format!(r#"{{"type":"content_block_delta",{at},"delta":{delta}}}"#),
+            ),
+            (
+                "content_block_stop",
+                format!(r#"{{"type":"content_block_stop",{at}}}"#),
+            ),
+        ]);
+    }
+    events.extend([
         (
             "message_delta",
             format!(
@@ -473,7 +518,8 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
             ),
         ),
         ("message_stop", r#"{"type":"message_stop"}"#.to_owned()),
-    ])
+    ]);
+    event_stream(&events)
 }
 
 /// The fake model's answer on Google's Gemini API to a request with this body:

@@ -14,11 +14,17 @@
 //! [`prompt`] writes one argument.
 //!
 //! Each start writes [`CONFIG`], which OpenCode reads after a project's
-//! configuration, so each key there wins. A project can still name an agent of
-//! its own to start with, whose model wins, so a headless run gets the model as
+//! configuration, so each key there wins. A headless run gets the model as
 //! `--model` too. The other starts have no such option.
+//!
+//! OpenCode appends the permission rules of each file to those of its agents,
+//! and the last one that matches wins: first every file's top level, and then
+//! every file's rules for one agent. So the rules for an agent hold only when
+//! [`CONFIG`] names that agent, and those at the top level are for the agents
+//! that a project adds, whose own rules come later. A policy can only deny, and
+//! no project's policy wins over one in [`CONFIG`].
 
-use agentfile::Effort;
+use agentfile::{Effort, Mode};
 use extensions::json::{self, Layout, Value};
 
 use super::Taking;
@@ -30,7 +36,7 @@ pub const BINARY: &str = "opencode";
 /// The instructions that the adapter doesn't write for OpenCode yet, which
 /// `ap build` refuses, so that none is silently left out. It also refuses a
 /// `POLICY` that allows an agent, because only `ap`'s own MCP server calls one.
-pub const NOT_BUILT: [&str; 6] = ["MODE", "PLUGIN", "SKILL", "MCP", "AUTH", "PERSIST"];
+pub const NOT_BUILT: [&str; 5] = ["PLUGIN", "SKILL", "MCP", "AUTH", "PERSIST"];
 
 /// Where OpenCode reads your instructions for every project.
 pub const INSTRUCTIONS: &str = "/home/agent/.config/opencode/AGENTS.md";
@@ -93,30 +99,194 @@ fn reference(model: Option<&str>, effort: Option<Effort>) -> Option<String> {
     })
 }
 
-/// What [`CONFIG`] holds: no updates, and `model` with `effort`, at the top
-/// level and for `build`, the agent that OpenCode starts with, because a
-/// project can give an agent a model, which wins over the top level's. An
-/// agent here comes back if a project turned it off, without its own rules,
-/// and `plan` would then edit files, so no other agent is here.
-pub fn config(model: Option<&str>, effort: Option<Effort>) -> Vec<u8> {
-    let object = |key: &str, value| Value::Object(vec![(key.to_owned(), value)]);
-    let mut members = vec![("update".to_owned(), Value::String("disable".to_owned()))];
-    if let Some(model) = reference(model, effort).map(Value::String) {
-        let build = object("build", object("model", model.clone()));
-        members.push(("model".to_owned(), model));
-        members.push(("agents".to_owned(), build));
-    }
-    format!(
-        "{}\n",
-        json::text(&Value::Object(members), Layout::Indented)
-    )
-    .into_bytes()
+/// What a permission rule does with a tool call.
+const ALLOW: &str = "allow";
+const ASK: &str = "ask";
+const DENY: &str = "deny";
+
+/// Where `plan` writes the plans that you ask it for.
+const PLANS: &str = "~/.opencode/plan/*";
+
+/// The actions that `explore` may take. OpenCode denies it any other.
+const EXPLORING: [&str; 7] = [
+    "shell",
+    "grep",
+    "glob",
+    "webfetch",
+    "websearch",
+    "read",
+    "external_directory",
+];
+
+/// Where OpenCode reads its configuration, in a project and in your home. It
+/// loads a change at once, and then starts the formatters, the MCP servers, and
+/// the plugins there, so an edit of one is as good as a command. So is one of
+/// git's, whose filters OpenCode's own `git diff` runs, and `.git` can be a
+/// file that names another directory for them.
+const CONFIGURATION: [&str; 6] = [
+    "*opencode.json",
+    "*opencode.jsonc",
+    "*.opencode/*",
+    "*.config/opencode/*",
+    "*.git",
+    "*.git/*",
+];
+
+/// One of OpenCode's permission rules, or a policy, which has the same
+/// members: an action, the resources that it covers, and its effect. `*`
+/// stands for any text, with any `/` in it.
+#[derive(Clone)]
+struct Rule(&'static str, String, &'static str);
+
+/// The [`Rule`] for `action` on `resource`.
+fn rule(action: &'static str, resource: &str, effect: &'static str) -> Rule {
+    Rule(action, resource.to_owned(), effect)
 }
 
-/// The arguments that start OpenCode taking its prompts as `taking` says,
-/// with `model` and `effort`, which only a headless start takes there.
-pub fn arguments(taking: Taking, model: Option<&str>, effort: Option<Effort>) -> Vec<String> {
+/// `rules` as OpenCode's configuration writes them.
+fn written(rules: &[Rule]) -> Value {
+    let member = |name: &str, value: &str| (name.to_owned(), Value::String(value.to_owned()));
+    let rule = |Rule(action, resource, effect): &Rule| {
+        Value::Object(vec![
+            member("action", action),
+            member("resource", resource),
+            member("effect", effect),
+        ])
+    };
+    Value::Array(rules.iter().map(rule).collect())
+}
+
+/// What `mode` does with an action that none of its other rules names.
+fn otherwise(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Read | Mode::Ask | Mode::Edit => ASK,
+        Mode::Auto | Mode::Full => ALLOW,
+    }
+}
+
+/// The rules of `mode`, from SPEC.md's table of modes, for a run whose
+/// workspace has `directories` besides its working directory. OpenCode names
+/// a file by its path from the working directory. One outside OpenCode's own
+/// workspace has its whole path instead, and needs `external_directory` too.
+/// No rule can hold a `*` or a `?` that stands for itself, so each `*` in a
+/// directory is a `?`, which stands for any one character.
+fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
+    let shared: Vec<String> = (directories.iter())
+        .map(|directory| format!("{}/*", directory.trim_end_matches('/').replace('*', "?")))
+        .collect();
+    let allowed = |action| (shared.iter()).map(move |files| rule(action, files, ALLOW));
+    let mut rules = vec![rule("*", "*", otherwise(mode))];
+    match mode {
+        Mode::Read | Mode::Ask | Mode::Edit => {
+            rules.extend(["read", "glob", "grep", "question"].map(|one| rule(one, "*", ALLOW)));
+            rules.extend(allowed("external_directory"));
+            // OpenCode's tools that go on without asking. The first writes to
+            // the repository and outside it. The others change what the path in
+            // a rule starts from, and a move loads the configuration there.
+            rules.extend(
+                ["opencode_worktree_create", "opencode_session_move", "cd"]
+                    .map(|one| rule(one, "*", DENY)),
+            );
+        }
+        // These are OpenCode's own.
+        Mode::Auto => rules.extend([
+            rule("read", "*.env", ASK),
+            rule("read", "*.env.*", ASK),
+            rule("read", "*.env.example", ALLOW),
+        ]),
+        Mode::Full => {}
+    }
+    if mode == Mode::Edit {
+        rules.extend([rule("edit", "*", ALLOW), rule("edit", "/*", ASK)]);
+        rules.extend(allowed("edit"));
+        rules.extend(CONFIGURATION.map(|files| rule("edit", files, ASK)));
+    }
+    rules
+}
+
+/// Each of OpenCode's own agents that you or a model can pick, with its kind
+/// and its rules: the `rules` of `mode`, and then the limits that OpenCode
+/// gives the agent, which those would lift.
+fn agents(mode: Mode, rules: &[Rule]) -> [(&'static str, &'static str, Vec<Rule>); 4] {
+    let limited = |limits: &[Rule]| [rules, limits].concat();
+    let plan = [
+        rule("edit", "*", DENY),
+        rule("edit", PLANS, otherwise(mode)),
+    ];
+    let general = [rule("question", "*", DENY), rule("subagent", "*", DENY)];
+    let mut explore = vec![rule("*", "*", DENY)];
+    explore.extend(EXPLORING.map(|action| rule(action, "*", otherwise(mode))));
+    explore.extend((rules.iter().filter(|rule| EXPLORING.contains(&rule.0))).cloned());
+    [
+        ("build", "primary", rules.to_vec()),
+        ("plan", "primary", limited(&plan)),
+        ("general", "subagent", limited(&general)),
+        ("explore", "subagent", explore),
+    ]
+}
+
+/// What [`CONFIG`] holds for a run whose workspace has `directories` besides
+/// its working directory: no updates, `model` with `effort`, and `mode`.
+///
+/// Each of [`agents`] is here with all that decides what it may do, because a
+/// project can give it rules, and can turn it off, and then it comes back with
+/// only what is here. Its kind and `hidden` are here because OpenCode starts
+/// with another agent, which can be a project's, when `default_agent` names a
+/// hidden one or a subagent. The model is here for `build`, and for the agent
+/// that OpenCode starts with, because an agent's model wins over the top
+/// level's.
+pub fn config(
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+    directories: &[&str],
+) -> Vec<u8> {
+    let text = |text: &str| Value::String(text.to_owned());
+    let model = reference(model, effort);
+    let named = model
+        .as_deref()
+        .map(|model| ("model".to_owned(), text(model)));
+    let start = match mode {
+        Mode::Read => "plan",
+        Mode::Ask | Mode::Edit | Mode::Auto | Mode::Full => "build",
+    };
+    let rules = rules(mode, directories);
+    let agents = agents(mode, &rules).map(|(name, kind, rules)| {
+        let model = named.clone().filter(|_| name == "build" || name == start);
+        let mut members = Vec::from_iter(model);
+        members.extend([
+            ("mode".to_owned(), text(kind)),
+            ("hidden".to_owned(), Value::Bool(false)),
+            ("permissions".to_owned(), written(&rules)),
+        ]);
+        (name.to_owned(), Value::Object(members))
+    });
+    let mut members = vec![("update".to_owned(), text("disable"))];
+    members.extend(named);
+    if mode == Mode::Read {
+        let edits = written(&[rule("tool.use", "edit:*", DENY)]);
+        members.push(("policies".to_owned(), edits));
+    }
+    members.extend([
+        ("default_agent".to_owned(), text(start)),
+        ("permissions".to_owned(), written(&rules)),
+        ("agents".to_owned(), Value::Object(agents.into())),
+    ]);
+    format!("{}\n", json::text(&Value::Object(members), Layout::Spaced)).into_bytes()
+}
+
+/// The arguments that start OpenCode taking its prompts as `taking` says, with
+/// `model`, `effort`, and `mode`, which only a headless start takes there. The
+/// mode is in [`CONFIG`] for every start, but `--auto`, which approves each
+/// request that no rule denies, is a headless one's alone.
+pub fn arguments(
+    taking: Taking,
+    model: Option<&str>,
+    effort: Option<Effort>,
+    mode: Mode,
+) -> Vec<String> {
     let arguments: &[&str] = match taking {
+        Taking::Headless if mode == Mode::Full => &["run", "--standalone", "--auto"],
         Taking::Headless => &["run", "--standalone"],
         Taking::Interactive => &["--standalone"],
         Taking::Session => &["acp"],

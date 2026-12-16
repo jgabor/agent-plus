@@ -4220,7 +4220,8 @@ before its first `/`, with nothing after a `#`, or with a second `#`, because
 OpenCode would leave it out and use its default model.
 
 `MODEL` wins over the model that a project's `opencode.json` names, at its top
-level or for `build`, the agent that OpenCode starts with. With a `MODEL`, a
+level or for `build`, the agent that OpenCode starts with. With `MODE read`,
+OpenCode starts with `plan`, so `MODEL` wins for `plan` too. With a `MODEL`, a
 project can't turn `build` off. Any other agent that a project gives a model
 keeps it, but a headless run always starts with `MODEL`.
 
@@ -4255,13 +4256,34 @@ turn fails, and the run goes on.
 #### MODE under OpenCode
 
 - The OpenCode adapter adds the harness's workspace as rules in its file, in
-  the same way as [MODE](#mode) says for the command line.
+  the same way as [MODE](#mode) says for the command line. In a git
+  repository, OpenCode takes the whole repository as its workspace, and not
+  only the working directory.
+- With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its
+  workspace without asking. With those modes, the adapter turns off OpenCode's
+  own tools for creating a git worktree and for moving a session to another
+  directory, because OpenCode can use them without asking. OpenCode doesn't ask
+  before it changes only its own state, such as a session's title, or asks
+  another model.
+- With `edit`, OpenCode asks before it edits its own configuration, such as an
+  `opencode.json` or a file in `.opencode`, and before it edits `.git` or a
+  file in it, because it runs the commands and the plugins that those name. It
+  doesn't ask before it edits another file in its workspace that its
+  configuration names, such as a formatter's script.
+- In the path of a `SHARE` or a `REPO`, OpenCode takes a `*` or a `?` for any
+  one character.
 - The OpenCode adapter sets the mode in its file,
   `/etc/opencode/opencode.json`, which wins over a project's configuration,
   every time it starts OpenCode. It writes the mode's permission rules at the
   top level and for each of OpenCode's own agents, `build`, `plan`, `general`,
   and `explore`, and picks the agent with `default_agent`. A policy denies
   what no rule can allow, so with `read`, no project's rule allows an edit.
+- A project can't turn off or hide any of OpenCode's own agents `build`,
+  `plan`, `general`, and `explore`, or change which of them are subagents. One
+  that it turned off comes back without OpenCode's own prompt and description
+  for it. In every mode, the edit tools of `plan` change nothing but its plans
+  in `~/.opencode/plan`, `explore` has no edit tools, and neither `general`
+  nor `explore` starts a subagent.
 - A project's own agent, which its `opencode.json` or `.opencode/agents`
   defines, carries permission rules of its own, and OpenCode applies them
   after the adapter's. So a subagent that a project defines can run with a

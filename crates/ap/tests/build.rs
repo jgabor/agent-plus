@@ -2805,14 +2805,13 @@ fn an_opencode_file_without_the_digest_its_release_lists_is_not_stored() {
 
 /// The adapter doesn't write these for OpenCode yet. Each fails the build,
 /// because an agent that silently ran without one, such as without its
-/// `MODE read`, would do what its Agentfile forbids.
+/// `SKILL`, would lack what its Agentfile gives it.
 /// A `POLICY` that allows no agent needs nothing from the adapter, so it
 /// builds, as `opencode_resolves_downloads_locks_and_ships_as_it_is` shows.
 #[test]
 fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
     let scratch = Scratch::new("opencode-not-built");
     let lines = [
-        "MODE read",
         "PLUGIN ./tools",
         "SKILL ./skill",
         "MCP ./servers",

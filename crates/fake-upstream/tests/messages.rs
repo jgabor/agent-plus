@@ -231,14 +231,14 @@ fn streamed(kind: &str, answer: &str) -> Value {
     message
 }
 
-/// Fails unless `message` is a Message object, whose content is `block`
-/// alone, and which stopped for `stop`.
-fn check(message: &Value, block: &Value, stop: &str) {
+/// Fails unless `message` is a Message object, whose content is `blocks`,
+/// and which stopped for `stop`.
+fn check(message: &Value, blocks: &[Value], stop: &str) {
     assert_eq!(message["type"], "message", "{message}");
     assert_eq!(message["role"], "assistant", "{message}");
     assert!(message["id"].is_string(), "{message}");
     assert!(message["model"].is_string(), "{message}");
-    assert_eq!(message["content"], json!([block]), "{message}");
+    assert_eq!(message["content"], json!(blocks), "{message}");
     assert_eq!(message["stop_reason"], stop, "{message}");
     assert_eq!(message["stop_sequence"], Value::Null, "{message}");
     assert!(message["usage"]["input_tokens"].is_u64(), "{message}");
@@ -269,16 +269,16 @@ fn the_fake_model_answers_on_anthropics_messages_api() {
     // With no tool's result, the model calls the tool, whole and streamed.
     let (kind, answer) = ask(false, false);
     let message = whole(&kind, &answer);
-    check(&message, &bash(&message, COMMAND), "tool_use");
+    check(&message, &[bash(&message, COMMAND)], "tool_use");
     // The command goes into JSON twice, so its quotes are escaped twice.
     let other = r#"printf '%s\n' "another \"command\"""#;
     fs::write(directory.join("command"), other).unwrap();
     let (kind, answer) = ask(true, false);
     let message = streamed(&kind, &answer);
-    check(&message, &bash(&message, other), "tool_use");
+    check(&message, &[bash(&message, other)], "tool_use");
 
     // Once the request holds the tool's result, the model sends a message.
-    let text = json!({"type": "text", "text": "done"});
+    let text = [json!({"type": "text", "text": "done"})];
     let (kind, answer) = ask(false, true);
     check(&whole(&kind, &answer), &text, "end_turn");
     let (kind, answer) = ask(true, true);
@@ -300,6 +300,46 @@ fn the_fake_model_answers_on_anthropics_messages_api() {
             "{kept}"
         );
     }
+    drop(upstream);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The fake model makes the calls that a line of its prompt names, all in one
+/// message, unless the request offers it no tool.
+#[test]
+fn the_fake_model_makes_the_calls_that_its_prompt_names() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let directory = tmp.join(format!("calls-{}", process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    let upstream = Upstream::start(&directory);
+    let calls = [
+        json!({"name": "read", "input": {"path": "a \"b\".txt"}}),
+        json!({"name": "shell", "input": {"command": "true"}}),
+    ];
+    let prompt = format!("Make these.\ncalls: {}\nThanks.", json!(calls));
+    let ask = |stream, tools: Value| {
+        let body = json!({
+            "model": "claude-haiku-5-5",
+            "max_tokens": 32000,
+            "stream": stream,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+            "tools": tools,
+        });
+        post(&upstream, &directory, "/v1/messages", &body.to_string())
+    };
+    let blocks: Vec<Value> = (calls.iter().zip(["toolu_1", "toolu_2"]))
+        .map(|(call, id)| {
+            json!({"type": "tool_use", "id": id, "name": call["name"], "input": call["input"]})
+        })
+        .collect();
+    let tools = json!([{"name": "read", "input_schema": {"type": "object"}}]);
+    let (kind, answer) = ask(false, tools.clone());
+    check(&whole(&kind, &answer), &blocks, "tool_use");
+    let (kind, answer) = ask(true, tools);
+    check(&streamed(&kind, &answer), &blocks, "tool_use");
+    let (kind, answer) = ask(false, json!([]));
+    let text = [json!({"type": "text", "text": "done"})];
+    check(&whole(&kind, &answer), &text, "end_turn");
     drop(upstream);
     fs::remove_dir_all(&directory).unwrap();
 }

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
 use ap::adapter::{Taking, antigravity, claude, codex, opencode};
+use extensions::json;
 
 const EFFORTS: [Effort; 5] = [
     Effort::Low,
@@ -2887,10 +2888,10 @@ fn opencode_start_matches_golden() {
     let start = format!(
         "binary: {}\ninteractive: {:?}\nprompt: {:?}\nheadless: {:?}\nsession: {:?}\nenv: {:?}\n",
         opencode::BINARY,
-        opencode::arguments(Taking::Interactive, None, None),
+        opencode::arguments(Taking::Interactive, None, None, Mode::Auto),
         String::from_utf8(opencode::prompt(b"-x say \"hi\"\nhere")).unwrap(),
-        opencode::arguments(Taking::Headless, None, None),
-        opencode::arguments(Taking::Session, None, None),
+        opencode::arguments(Taking::Headless, None, None, Mode::Auto),
+        opencode::arguments(Taking::Session, None, None, Mode::Auto),
         opencode::environment(None),
     );
     golden_in("opencode", "start.txt", start.as_bytes());
@@ -2964,15 +2965,106 @@ fn system_goes_to_opencode_agents_md() {
     assert_eq!(opencode::files(&[]), []);
 }
 
-/// The adapter's file for OpenCode, and the arguments each start gets, with
-/// `model` and `effort`.
+/// `config`, the adapter's file for OpenCode, with each permission rule and
+/// policy on a line of its own, and each agent.
+fn opencode_lines(config: Vec<u8>) -> String {
+    (String::from_utf8(config).unwrap())
+        .replace(" {\"action\"", "\n  {\"action\"")
+        .replace("[{\"action\"", "[\n  {\"action\"")
+        .replace("\"agents\": {", "\"agents\": {\n")
+        .replace("]}, ", "]},\n")
+}
+
+/// The adapter's file for OpenCode, without its permission rules, and the
+/// arguments each start gets, with `model` and `effort`.
 fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
     let mut lines = format!("{model:?} {:?}\n", effort.map(effort_name));
     for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
-        let arguments = opencode::arguments(taking, model, effort);
+        let arguments = opencode::arguments(taking, model, effort, Mode::Auto);
         lines.push_str(&format!("{taking:?}: {arguments:?}\n"));
     }
-    lines + &String::from_utf8(opencode::config(model, effort)).unwrap()
+    let config = opencode_lines(opencode::config(model, effort, Mode::Auto, &[]));
+    for line in config.lines().filter(|line| !line.starts_with("  ")) {
+        lines.push_str(&format!("{line}\n"));
+    }
+    lines
+}
+
+// spec(MODE across harnesses): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE across harnesses): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE across harnesses): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE across harnesses): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE across harnesses): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE under OpenCode): The OpenCode adapter adds the harness's workspace as rules in its file, in the same way as [MODE](#mode) says for the command line.
+// spec(MODE under OpenCode): In a git repository, OpenCode takes the whole repository as its workspace, and not only the working directory.
+// spec(MODE under OpenCode): With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its workspace without asking.
+// spec(MODE under OpenCode): OpenCode doesn't ask before it changes only its own state, such as a session's title, or asks another model.
+// spec(MODE under OpenCode): With `edit`, OpenCode asks before it edits its own configuration, such as an `opencode.json` or a file in `.opencode`, and before it edits `.git` or a file in it, because it runs the commands and the plugins that those name.
+// spec(MODE under OpenCode): It doesn't ask before it edits another file in its workspace that its configuration names, such as a formatter's script.
+// spec(MODE under OpenCode): With those modes, the adapter turns off OpenCode's own tools for creating a git worktree and for moving a session to another directory, because OpenCode can use them without asking.
+// spec(MODE under OpenCode): The OpenCode adapter sets the mode in its file, `/etc/opencode/opencode.json`, which wins over a project's configuration, every time it starts OpenCode.
+// spec(MODE under OpenCode): It writes the mode's permission rules at the top level and for each of OpenCode's own agents, `build`, `plan`, `general`, and `explore`, and picks the agent with `default_agent`.
+// spec(MODE under OpenCode): A policy denies what no rule can allow, so with `read`, no project's rule allows an edit.
+// spec(MODE under OpenCode): A project can't turn off or hide any of OpenCode's own agents `build`, `plan`, `general`, and `explore`, or change which of them are subagents.
+// spec(MODE under OpenCode): One that it turned off comes back without OpenCode's own prompt and description for it.
+// spec(MODE under OpenCode): In every mode, the edit tools of `plan` change nothing but its plans in `~/.opencode/plan`, `explore` has no edit tools, and neither `general` nor `explore` starts a subagent.
+// spec(MODE under OpenCode): A project's own agent, which its `opencode.json` or `.opencode/agents` defines, carries permission rules of its own, and OpenCode applies them after the adapter's.
+// spec(MODE under OpenCode): So a subagent that a project defines can run with a looser mode than the agent's.
+// spec(MODE under OpenCode): With `read`, `ask`, and `edit`, starting a subagent asks first.
+// spec(MODE under OpenCode): Under OpenCode, a command that you approve with `read`, `ask`, or `edit` runs with everything that the agent can reach, because OpenCode has no sandbox.
+// spec(MODE under OpenCode): In a headless OpenCode run, the adapter passes `--auto` only with `full`.
+// spec(MODE under OpenCode): With any other mode, OpenCode refuses a request that asks, tells the model so, and goes on.
+#[test]
+fn each_opencode_mode_is_set_in_its_file() {
+    // This is the adapter's share: the rules that it writes, and the arguments
+    // that it passes. Real OpenCode proves what follows from them in T2.
+    assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
+    // A `SHARE` of a directory, one of a file, and a `REPO`.
+    let shared = [
+        ("/home/agent/lib", true),
+        ("/srv/data/list.txt", false),
+        ("/home/agent/git/notes", true),
+    ];
+    let directories = ap::adapter::workspace(shared);
+    let mut lines = String::new();
+    for mode in MODES {
+        lines.push_str(&format!("{}\n", mode_name(mode)));
+        for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
+            let arguments = opencode::arguments(taking, None, None, mode);
+            lines.push_str(&format!("{taking:?}: {arguments:?}\n"));
+        }
+        lines.push_str(&opencode_lines(opencode::config(
+            None,
+            None,
+            mode,
+            &directories,
+        )));
+    }
+    golden_in("opencode", "mode.txt", lines.as_bytes());
+}
+
+// spec(MODE under OpenCode): In the path of a `SHARE` or a `REPO`, OpenCode takes a `*` or a `?` for any one character.
+#[test]
+fn no_opencode_rule_covers_more_than_a_shares_own_path() {
+    let config = opencode::config(None, None, Mode::Edit, &["/home/agent/a*b?"]);
+    let config = String::from_utf8(config).unwrap();
+    assert!(config.contains(r#""/home/agent/a?b?/*""#), "{config}");
+    assert!(!config.contains("a*"), "{config}");
+}
+
+// spec(MODEL under OpenCode): With `MODE read`, OpenCode starts with `plan`, so `MODEL` wins for `plan` too.
+#[test]
+fn opencode_read_gives_plan_the_model() {
+    for mode in MODES {
+        let config = opencode::config(Some("anthropic/any"), None, mode, &[]);
+        let config = json::parse(&String::from_utf8(config).unwrap()).unwrap();
+        let agents = config.get("agents").unwrap();
+        for agent in ["build", "plan", "general", "explore"] {
+            let model = agents.get(agent).unwrap().get("model");
+            let given = agent == "build" || (agent == "plan" && mode == Mode::Read);
+            assert_eq!(model.is_some(), given, "{agent} {mode:?}");
+        }
+    }
 }
 
 // spec(MODEL): Without `MODEL`, the harness uses its default model.
@@ -2991,9 +3083,9 @@ fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
 fn opencode_model_passes_unchanged() {
     // This is the adapter's share: with no `MODEL` it names no model, it changes
     // no name that it doesn't know, and it names a model for no agent but
-    // `build`. Real OpenCode proves what follows from that in T2.
+    // `build`, which each mode but `read` starts with. Real OpenCode proves
+    // what follows from that in T2.
     assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
-    golden_in("opencode", "opencode.json", &opencode::config(None, None));
     let lines: String = [
         None,
         Some("anthropic/claude-haiku-5-5"),

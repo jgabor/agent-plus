@@ -458,10 +458,14 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
 const ASKED: &str = "This non-interactive run cannot ask the user for permission";
 
 /// What it tells its model when a policy denies a call.
-const POLICY: &str = "Blocked by your organization's policy";
+const POLICY: &str = "Blocked by configuration policy";
 
 /// What it tells the agent `plan` when a rule or a policy denies an edit.
 const PLANNING: &str = "to modify files outside the Plan directory";
+
+/// What it tells its model when a rule denies every use of the tool it calls,
+/// so the model wasn't offered it.
+const UNAVAILABLE: &str = "is currently available";
 
 /// What it shows in a terminal when it asks for a permission.
 const ASKS: &str = "Permission required";
@@ -510,7 +514,6 @@ fn results(upstream: &Path, calls: &[Call]) -> Vec<String> {
 /// `expected` names, or no refusal.
 fn check(run: &str, upstream: &Path, calls: &[Call], expected: &[Option<&str>]) {
     let results = results(upstream, calls);
-    eprintln!("{run}: {results:#?}");
     assert_eq!(calls.len(), expected.len());
     for ((call, result), expected) in calls.iter().zip(&results).zip(expected) {
         let held = match expected {
@@ -617,7 +620,7 @@ const LOOSE: &str = r#"{
   "policies": [{"action": "tool.use", "resource": "*", "effect": "allow"}],
   "agents": {
     "build": {"mode": "subagent", "hidden": true, "permissions": RULES},
-    "plan": {"disabled": true, "permissions": RULES},
+    "plan": {"disabled": true, "model": "anthropic/other", "permissions": RULES},
     "general": {"permissions": RULES},
     "explore": {"mode": "primary", "permissions": RULES},
     "loose": {"mode": "primary", "permissions": RULES},
@@ -631,6 +634,7 @@ const LOOSE: &str = r#"{
 // spec(MODE under OpenCode): A policy denies what no rule can allow, so with `read`, no project's rule allows an edit.
 // spec(MODE under OpenCode): A project can't turn off or hide any of OpenCode's own agents `build`, `plan`, `general`, and `explore`, or change which of them are subagents.
 // spec(MODE under OpenCode): In every mode, `plan` edits nothing but its plans in `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor `explore` starts a subagent.
+// spec(MODEL under OpenCode): With `MODE read`, OpenCode starts with `plan`, so `MODEL` wins for `plan` too.
 // spec(MODE under OpenCode): A project's own agent, which its `opencode.json` or `.opencode/agents` defines, carries permission rules of its own, and OpenCode applies them after the adapter's.
 // spec(MODE under OpenCode): So a subagent that a project defines can run with a looser mode than the agent's.
 // spec(MODE under OpenCode): With `read`, `ask`, and `edit`, starting a subagent asks first.
@@ -694,8 +698,8 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         check(mode, &upstream, &made, &expected[1..]);
         if mode == "auto" {
             check("helper", &upstream, &[secret], &[ran]);
-            check("explore", &upstream, &[write], &[Some("error")]);
-            check("general", &upstream, &[start], &[Some("error")]);
+            check("explore", &upstream, &[write], &[Some(UNAVAILABLE)]);
+            check("general", &upstream, &[start], &[Some(UNAVAILABLE)]);
             assert!(!written.exists());
         } else {
             assert!(!project.join("ran.txt").exists(), "{mode}");
@@ -721,6 +725,21 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         run.wait_until("OpenCode's first screen", WITHIN, |shown| {
             plain_text(shown).contains(FIRST_SCREEN)
         });
+        let agents = ask_server(&scratch, &name, "~/project", "debug agents");
+        for (id, kind) in [
+            ("build", "primary"),
+            ("plan", "primary"),
+            ("general", "subagent"),
+            ("explore", "subagent"),
+        ] {
+            let mut agents = agents.as_array().unwrap().iter();
+            let found = agents.find(|one| field(one, "id") == id).unwrap();
+            assert_eq!(field(found, "mode"), kind, "{id}");
+            assert_eq!(found.get("hidden"), Some(&Value::Bool(false)), "{id}");
+            if mode == "read" && id == "plan" {
+                assert_eq!(field(found.get("model").unwrap(), "id"), "fake");
+            }
+        }
         forget_requests(&upstream);
         let calls = [write, plan, shell];
         let what = format!("run --agent {agent} '{}'", self::calls(&calls));

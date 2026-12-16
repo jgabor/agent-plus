@@ -346,6 +346,33 @@ pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str 
     "PLUGIN ./plugin\n"
 }
 
+/// Puts beside the Agentfile of the agent `name` an Antigravity plugin,
+/// `native`, at `./native`, with a `SessionStart` hook whose command names its
+/// script and its data directory as Antigravity's hooks guide does, and has
+/// no `type`. The script writes three lines to [`NATIVE_HOOKED`]: where it
+/// runs, its `PLUGIN_ROOT`, and the data directory. Returns the line that
+/// installs it.
+pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch.root.join(name).join("native");
+    for folder in [".antigravity-plugin", "scripts"] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let manifest = r#"{"name":"native"}"#;
+    fs::write(dir.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
+    let hooks = r#"{"note":{"SessionStart":[{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}]}}"#;
+    fs::write(dir.join("hooks.json"), hooks).unwrap();
+    let script = dir.join("scripts/start.sh");
+    let text =
+        format!("#!/bin/sh\nprintf '%s\\n' \"$(pwd)\" \"$PLUGIN_ROOT\" \"$1\" > {NATIVE_HOOKED}\n");
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    "PLUGIN ./native\n"
+}
+
+/// The file in the guest that the hook of [`native_hook`] writes.
+pub const NATIVE_HOOKED: &str = "/tmp/native-hooked";
+
 /// Waits until `ap ps` lists the run that `run` started, and returns its
 /// name. Fails if `ap run` exits first, or the run never starts.
 pub fn listed(scratch: &Scratch, run: &mut Interactive) -> String {

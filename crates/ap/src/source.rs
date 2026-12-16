@@ -363,12 +363,16 @@ impl Work {
                     .args(["-c", "credential.helper="])
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    // A git older than 2.32 doesn't know the one above, and
+                    // reads your global configuration from here.
+                    .env_remove("XDG_CONFIG_HOME")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
                     .env(
                         "GIT_SSH_COMMAND",
                         format!("{ssh} -o IdentityAgent=none -o PubkeyAuthentication=no"),
                     )
-                    // An empty home, so no `.netrc` gives git a password.
+                    // An empty home, so no `.netrc` gives git a password, and
+                    // an older git finds no configuration there either.
                     .env("HOME", self.dir.join("home"));
             }
             Credentials::Yours => {
@@ -1415,6 +1419,27 @@ mod tests {
             name: name.to_vec(),
             id,
         }
+    }
+
+    /// A fetch without credentials drops `XDG_CONFIG_HOME`, and one with
+    /// yours keeps it.
+    #[test]
+    fn git_finds_your_configuration_directory_only_with_your_credentials() {
+        let dir = std::env::temp_dir().join(format!("ap-source-xdg-{}", std::process::id()));
+        let work = Work::new(&dir).unwrap();
+        // `None` is inherited, and `Some(None)` is removed.
+        let set = |credentials| {
+            let command = work.git(credentials);
+            let mut envs = command.get_envs();
+            envs.find(|(name, _)| *name == "XDG_CONFIG_HOME")
+                .map(|(_, value)| value.map(OsStr::to_owned))
+        };
+        let (off, yours) = (set(Credentials::Off), set(Credentials::Yours));
+        drop(work);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(off, Some(None));
+        assert_eq!(yours, None);
     }
 
     /// A tree whose first entry is a tree that git won't check out, and

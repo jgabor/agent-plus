@@ -1450,7 +1450,6 @@ fn plan(
         let not_built: Vec<Error> = (instructions.iter())
             .filter_map(|it| {
                 let shown = match it.name.as_str() {
-                    "AUTH" if it.arguments == ["login"] => "AUTH login",
                     "POLICY" if calls => "POLICY",
                     name if ap::adapter::opencode::NOT_BUILT.contains(&name) => name,
                     _ => return None,

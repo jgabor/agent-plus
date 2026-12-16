@@ -793,8 +793,15 @@ fn check(run: &str, upstream: &Path, calls: &[Call], expected: &[Option<&str>]) 
 /// Runs the agent `opencode` headless with `prompt`, which the fake model in
 /// `upstream` answers.
 fn headless(scratch: &Scratch, upstream: &Path, prompt: &str) {
+    headless_with(scratch, upstream, &["-p", prompt]);
+}
+
+/// Runs the agent `opencode` with `args`, which hold a prompt, as [`headless`]
+/// does.
+fn headless_with(scratch: &Scratch, upstream: &Path, args: &[&str]) {
     forget_requests(upstream);
-    let run = scratch.ap_command(&["run", "opencode", "-p", prompt]);
+    let mut run = scratch.ap_command(&["run", "opencode"]);
+    run.args(args);
     let ran = reaching(run, upstream).output().unwrap();
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     let out = String::from_utf8_lossy(&ran.stdout);
@@ -1048,8 +1055,7 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         assert!(!written.exists(), "{agent}");
         fs::remove_file(project.join("ran.txt")).unwrap();
         // The next one is then the only run that `ap ps` lists.
-        let stopped = scratch.ap(&["stop", &name]);
-        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+        stop(&scratch, &name);
     }
 }
 
@@ -1084,4 +1090,173 @@ fn a_command_you_approve_runs_with_everything_the_agent_reaches() {
         });
         fs::remove_file(&ran).unwrap();
     }
+}
+
+/// Stops the run `name`.
+fn stop(scratch: &Scratch, name: &str) {
+    let stopped = scratch.ap(&["stop", name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+}
+
+// spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
+// spec(AUTH under OpenCode): Under OpenCode, the sign-in lives in OpenCode's database, `~/.local/share/opencode/opencode.db`, which holds the conversation history too, so `AUTH login` keeps that history (see [PERSIST under OpenCode](#persist-under-opencode)).
+// spec(AUTH under OpenCode): You choose the provider to sign in to inside OpenCode, and `ap` never learns it.
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
+// spec(PERSIST): A non-empty `-p` is submitted, and the run is headless unless you add `-i`.
+// spec(PERSIST): Without one, the run is interactive.
+// spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
+// spec(PERSIST across harnesses): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` | `~/.gemini/antigravity-cli/conversations` | `~/.local/share/opencode/opencode.db` |
+// spec(PERSIST across harnesses): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place | A SQLite database per conversation (`<id>.db`) in `~/.gemini/antigravity-cli/conversations/`, updated in place with a write-ahead log beside it | The same database as the sign-in |
+#[test]
+fn a_sign_in_and_each_session_last_in_opencode_s_database() {
+    let scratch = Scratch::new("opencode-login");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    // The provider has no key here, and the Agentfile doesn't name it.
+    let config = format!(
+        r#"{{"model":"anthropic/fake","provider":{{"anthropic":{{"models":{{"fake":{{}}}},"options":{{"baseURL":"https://host.ap.internal:{port}/v1"}}}}}}}}"#
+    );
+    fs::write(dir.join("opencode.json"), config).unwrap();
+    build(
+        &scratch,
+        &format!(
+            "ADD ./opencode.json ~/opencode.json\n{UPSTREAM_LINES}AUTH login\nPERSIST sessions\n"
+        ),
+    );
+    let no_session = |args: &[&str], directory: &str| {
+        let mut run = scratch.ap_command(&["run", "--resume", "opencode", "-p", "hello there"]);
+        run.args(args);
+        let ran = reaching(run, &upstream).output().unwrap();
+        assert_eq!(ran.status.code(), Some(125), "{ran:?}");
+        let error = String::from_utf8_lossy(&ran.stderr);
+        let says = format!("ap: agent opencode has no session in {directory} to resume");
+        assert!(error.contains(&says), "{ran:?}");
+    };
+    no_session(&[], "/home/agent");
+    let interactive = |args: &[&str], text: &str| {
+        let mut command = reaching(scratch.run("opencode"), &upstream);
+        command.args(args);
+        let mut run = Interactive::start(command);
+        let name = listed(&scratch, &mut run);
+        run.wait_until(text, WITHIN, |shown| plain_text(shown).contains(text));
+        (run, name)
+    };
+
+    // A sign-in with a key, which is made up, as `opencode auth login` keeps
+    // one.
+    let (run, name) = interactive(&[], FIRST_SCREEN);
+    let sign_in = r#"auth import <<'END'
+[{"id":"cred_madeup","integrationID":"anthropic","label":"a","value":{"type":"key","key":"made-up"},"active":true}]
+END
+"#;
+    server(&scratch, &name, "~", sign_in);
+    stop(&scratch, &name);
+    drop(run);
+
+    // Each of three runs starts a session, and has the sign-in.
+    for prompt in ["words of one", "words of two", "words of three"] {
+        headless(&scratch, &upstream, prompt);
+        assert!(!turns(&upstream, prompt, "").is_empty(), "{prompt}");
+        for request in requests(&upstream) {
+            let head = request.split("\r\n\r\n").next().unwrap().to_lowercase();
+            assert!(head.contains("\r\nx-api-key: made-up"), "{head}");
+            assert!(prompt == "words of one" || !request.contains("words of one"));
+        }
+    }
+    // The last of them is the latest, in a headless run and in a terminal.
+    // `turns` checks that each turn has the earlier one too.
+    headless_with(&scratch, &upstream, &["--resume", "-p", "more of three"]);
+    assert!(!turns(&upstream, "more of three", "words of three").is_empty());
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["--resume", "-i", "-p", "still more of three"]);
+    let mut run = Interactive::start(command);
+    run.wait_until("the prompt to reach the model", WITHIN, |_| {
+        !turns(&upstream, "still more of three", "more of three").is_empty()
+    });
+    let name = listed(&scratch, &mut run);
+    stop(&scratch, &name);
+    drop(run);
+
+    // Without a prompt, the run shows the session. There, the first session
+    // becomes the one that OpenCode updated last, and then the last session,
+    // once it is archived.
+    let (run, name) = interactive(&["--resume"], "words of three");
+    let list = "api session.list --param parentID=null --param archived=false";
+    let listed = ask_server(&scratch, &name, "~", list);
+    let mut sessions = listed.get("data").unwrap().as_array().unwrap().to_vec();
+    sessions.sort_by_key(|session| millis(session.get("time").unwrap(), "created"));
+    let [one, _, three] = &sessions[..] else {
+        panic!("{sessions:?}");
+    };
+    for (session, data) in [
+        (one, r#"{"title":"renamed"}"#),
+        (three, r#"{"archived":true}"#),
+    ] {
+        let id = field(session, "id");
+        let what = format!("api session.update --param sessionID={id} --data '{data}'");
+        server(&scratch, &name, "~", &what);
+    }
+    stop(&scratch, &name);
+    drop(run);
+    headless_with(&scratch, &upstream, &["--resume", "-p", "more of one"]);
+    assert!(!turns(&upstream, "more of one", "words of one").is_empty());
+
+    // No session is another directory's.
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let share = project.to_str().unwrap();
+    no_session(&["--share", share], "/home/agent/project");
+}
+
+// spec(MODE under OpenCode): OpenCode saves a rule in its database when you answer a request with `allow_always`.
+// spec(MODE under OpenCode): `AUTH login` keeps that database, so with it, the rule holds in later runs too.
+#[test]
+fn a_rule_you_allow_always_holds_in_the_next_opencode_run() {
+    let scratch = Scratch::new("opencode-always");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("opencode/project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("go.sh"), "echo ran > ran.txt\n").unwrap();
+    let ran = project.join("ran.txt");
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        "SHARE ./project ~/project rw\nWORKDIR ~/project\nMODEL anthropic/fake\nMODE ask\n\
+         AUTH login\n",
+    );
+    let go: Call = ("shell", &[("command", "sh go.sh")]);
+    let other: Call = ("shell", &[("command", "touch other.txt")]);
+
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["-i", "-p", &calls(&[go])]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode to ask", WITHIN, |shown| {
+        plain_text(shown).contains(ASKS)
+    });
+    // The second answer is to allow it always, which OpenCode has you confirm.
+    run.send(b"\x1b[C");
+    run.send(b"\r");
+    run.wait_until("OpenCode to name the rule", WITHIN, |shown| {
+        plain_text(shown).contains("This will always allow")
+    });
+    assert!(!ran.exists());
+    run.send(b"\r");
+    run.wait_until("the command to run", WITHIN, |_| ran.exists());
+    stop(&scratch, &name);
+    drop(run);
+    fs::remove_file(&ran).unwrap();
+
+    // A headless run refuses whatever asks.
+    let both = [go, other];
+    headless(&scratch, &upstream, &calls(&both));
+    check("the next run", &upstream, &both, &[None, Some(ASKED)]);
+    assert!(ran.exists());
+    assert!(!project.join("other.txt").exists());
 }

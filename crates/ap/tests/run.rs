@@ -836,6 +836,16 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     scratch.build("home", &format!("{RUNNABLE}PERSIST home\n"));
     past_checks(&scratch.ap(&["run", "home", "-p", "hi"], &[]));
     let state = scratch.home.join(".local/share/ap/state");
+    // Each is yours alone, from the store's own directory for state down.
+    let yours_alone = |kept: &Path| {
+        assert!(kept.is_dir(), "{kept:?}");
+        let mut dir = kept;
+        while dir != state.parent().unwrap() {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{dir:?}");
+            dir = dir.parent().unwrap();
+        }
+    };
     for kept in [
         "kept/sessions/claude/agent",
         "signed/sessions/claude/agent",
@@ -843,43 +853,37 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
         "home/home",
         "home/sessions/claude/agent",
     ] {
-        let kept = state.join(kept);
-        assert!(kept.is_dir(), "{kept:?}");
-        // It is yours alone, from the store's own directory for state down.
-        let mut dir = kept.as_path();
-        while dir != state.parent().unwrap() {
-            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700, "{dir:?}");
-            dir = dir.parent().unwrap();
-        }
+        yours_alone(&state.join(kept));
     }
     // The run's own directory beside the sign-in went with the run.
     let runs = fs::read_dir(state.join("signed/runs")).unwrap();
     assert_eq!(runs.count(), 0);
 
-    // Antigravity keeps its sign-in across two directories under `login/antigravity/`.
-    let agy = "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\n";
-    scratch.build(
-        "agy-signed",
-        &format!("{agy}AUTH login\nPERSIST sessions\n"),
-    );
-    past_checks(&scratch.ap(&["run", "agy-signed", "-p", "hi"], &[]));
-    for kept in [
-        "agy-signed/sessions/antigravity/agent",
-        "agy-signed/login/antigravity/gemini-antigravity-cli",
-        "agy-signed/login/antigravity/config-antigravity",
+    // Antigravity keeps its sign-in across two directories under
+    // `login/antigravity/`. OpenCode keeps its history with its sign-in.
+    let opencode = "AGENT opencode:2.5.1\nOS minimal\nNETWORK -\n";
+    let antigravity = "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\n";
+    for (name, agent, all) in [
+        (
+            "agy-signed",
+            antigravity,
+            &[
+                "login/antigravity/config-antigravity",
+                "login/antigravity/gemini-antigravity-cli",
+                "sessions/antigravity/agent",
+            ][..],
+        ),
+        ("oc-signed", opencode, &["login/opencode"]),
     ] {
-        let kept = state.join(kept);
-        assert!(kept.is_dir(), "{kept:?}");
-        let mut dir = kept.as_path();
-        while dir != state.parent().unwrap() {
-            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700, "{dir:?}");
-            dir = dir.parent().unwrap();
+        scratch.build(name, &format!("{agent}AUTH login\nPERSIST sessions\n"));
+        past_checks(&scratch.ap(&["run", name, "-p", "hi"], &[]));
+        for kept in all {
+            yours_alone(&state.join(name).join(kept));
         }
+        let runs = fs::read_dir(state.join(name).join("runs")).unwrap();
+        assert_eq!(runs.count(), 0);
     }
-    let runs = fs::read_dir(state.join("agy-signed/runs")).unwrap();
-    assert_eq!(runs.count(), 0);
+    assert!(!state.join("oc-signed/sessions").exists());
 }
 
 // spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
@@ -1000,6 +1004,18 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
     )
     .unwrap();
     past_checks(&scratch.ap(&["run", "--resume", "agy-kept", "-p", "hi"], &[]));
+
+    // OpenCode finds its session in the guest, so `ap` asks for none here.
+    let opencode = "AGENT opencode:2.5.1\nOS minimal\nNETWORK -\nAUTH login\n";
+    scratch.build("oc", opencode);
+    refused(
+        &scratch.ap(&["run", "--resume", "oc", "-p", "hi"], &[]),
+        "`ap run --resume` needs `PERSIST sessions` or `PERSIST home`",
+    );
+    for persist in ["sessions", "home"] {
+        scratch.build("oc", &format!("{opencode}PERSIST {persist}\n"));
+        past_checks(&scratch.ap(&["run", "--resume", "oc", "-p", "hi"], &[]));
+    }
 
     scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
     let none = "agent kept has no session in /home/agent to resume";

@@ -65,8 +65,8 @@ pub fn sessions(
 }
 
 /// The file whose `flock` marks the runs that are active in the state at
-/// `state`, a directory from [`sessions`] or [`home`]: beside it, so the
-/// guest, which sees only what is in it, can't take that lock.
+/// `state`, a directory from [`sessions`], [`home`], or [`login`]: beside
+/// it, so the guest, which sees only what is in it, can't take that lock.
 pub fn state_lock(state: &Path) -> PathBuf {
     state.with_extension("lock")
 }

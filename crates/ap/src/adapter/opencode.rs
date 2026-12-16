@@ -23,6 +23,11 @@
 //! [`CONFIG`] names that agent, and those at the top level are for the agents
 //! that a project adds, whose own rules come later. A policy can only deny, and
 //! no project's policy wins over one in [`CONFIG`].
+//!
+//! OpenCode keeps every sign-in and every session in one SQLite database, the
+//! first of [`DATABASE`], with a write-ahead log, which can't be shared between
+//! VMs. `ap` never opens it. [`resume`] has OpenCode say in the guest which
+//! session is the latest.
 
 use agentfile::{Effort, Mode};
 use extensions::json::{self, Layout, Value};
@@ -34,10 +39,9 @@ use super::Taking;
 pub const BINARY: &str = "opencode";
 
 /// The instructions that the adapter doesn't write for OpenCode yet, which
-/// `ap build` refuses, so that none is silently left out. It also refuses
-/// `AUTH login`, and a `POLICY` that allows an agent, because only `ap`'s own
-/// MCP server calls one.
-pub const NOT_BUILT: [&str; 4] = ["PLUGIN", "SKILL", "MCP", "PERSIST"];
+/// `ap build` refuses, so that none is silently left out. It also refuses a
+/// `POLICY` that allows an agent, because only `ap`'s own MCP server calls one.
+pub const NOT_BUILT: [&str; 3] = ["PLUGIN", "SKILL", "MCP"];
 
 /// Where OpenCode reads your instructions for every project.
 pub const INSTRUCTIONS: &str = "/home/agent/.config/opencode/AGENTS.md";
@@ -52,6 +56,15 @@ pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
+
+/// The directory of OpenCode's data, which holds [`DATABASE`], and its logs and
+/// worktrees, which end with a run.
+pub const DATA_DIR: &str = "/home/agent/.local/share/opencode";
+
+/// OpenCode's database, which holds its sign-ins and its sessions, and the
+/// write-ahead log and the index of it that SQLite keeps beside it. They are
+/// names in [`DATA_DIR`].
+pub const DATABASE: &[&str] = &["opencode.db", "opencode.db-wal", "opencode.db-shm"];
 
 /// The variable that turns OpenCode's updater off.
 pub const DISABLE_AUTOUPDATE: &str = "OPENCODE_DISABLE_AUTOUPDATE";
@@ -358,4 +371,49 @@ pub fn arguments(
 /// The argument that gives an interactive OpenCode `prompt` as its first.
 pub fn prompt(prompt: &[u8]) -> Vec<u8> {
     [b"--prompt=", prompt].concat()
+}
+
+/// What [`resume`] runs in the working directory. Its arguments are the
+/// agent's name, the directory as `ap` names it, and then OpenCode with its
+/// own.
+///
+/// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
+/// for a `--session` that isn't there. `opencode session list` lists a whole
+/// project's. So this asks for what `--continue` takes: the last session that
+/// OpenCode updated in this directory, and no archived one, because OpenCode
+/// archives sessions of its own in the home. The answer is JSON on one line,
+/// where an `"id":"` that isn't a member's name has a `\` before its quotes.
+/// Status 125 is the one that `ap run` fails with.
+const RESUME: &str = r#"agent=$1 directory=$2 opencode=$3
+shift 3
+listed=$("$opencode" api --standalone session.list \
+  --param directory="$(pwd -P)" --param parentID=null \
+  --param archived=false --param order=desc --param limit=1) || exit
+case $listed in
+  '{"data":[{"id":"ses_'*) ;;
+  '{"data":[]'*)
+    echo "ap: agent $agent has no session in $directory to resume" >&2
+    exit 125 ;;
+  *)
+    echo "ap: can't read OpenCode's list of sessions" >&2
+    exit 125 ;;
+esac
+id=${listed#*'"id":"'}
+id=${id%%'"'*}
+case $1 in
+  run) shift; set -- run --session "$id" "$@" ;;
+  *) set -- --session "$id" "$@" ;;
+esac
+exec "$opencode" "$@"
+"#;
+
+/// `argv`, which starts OpenCode, as a start that resumes its latest session in
+/// the working directory, `directory`, by its ID. It fails when there is none,
+/// as `ap run` does for another harness's `agent`.
+pub fn resume(argv: Vec<String>, agent: &str, directory: &str) -> Vec<String> {
+    ["/bin/sh", "-c", RESUME, "sh", agent, directory]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(argv)
+        .collect()
 }

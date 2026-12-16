@@ -113,6 +113,7 @@ impl Settings {
         }
         if (agent.as_ref()).is_some_and(|agent| agent.harness == Harness::OpenCode) {
             errors.extend(check_opencode(instructions, model.as_deref(), effort));
+            errors.extend(check_opencode_persist(instructions));
         }
         if !instructions
             .iter()
@@ -168,6 +169,26 @@ fn check_opencode(
         line: line(name)?,
         message,
     })
+}
+
+/// The error of each `PERSIST` line in `instructions` under OpenCode with no
+/// `AUTH login`. Keeping the database would keep a sign-in that no line asked
+/// for, because OpenCode leaves its bytes there after it signs out.
+fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
+    let login = (instructions.iter()).any(|it| it.name == "AUTH" && it.arguments == ["login"]);
+    (instructions.iter())
+        .filter(|it| it.name == "PERSIST" && !login)
+        .filter_map(|it| match it.arguments.first()?.as_str() {
+            state @ ("sessions" | "home") => Some(Error {
+                line: it.line,
+                message: format!(
+                    "`PERSIST {state}` needs `AUTH login` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH login`"
+                ),
+            }),
+            // An error of its own.
+            _ => None,
+        })
+        .collect()
 }
 
 /// The harness that `instructions` name, with the provider that

@@ -2868,8 +2868,6 @@ fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
         "PLUGIN ./tools",
         "SKILL ./skill",
         "MCP ./servers",
-        "AUTH login",
-        "PERSIST sessions",
         "POLICY +reviewer",
     ];
     let agentfile = format!("AGENT opencode:2.5.1\nOS minimal\n{}\n", lines.join("\n"));
@@ -2878,11 +2876,7 @@ fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
     assert_eq!(output.status.code(), Some(1));
     let expected: String = (lines.iter().zip(3..))
         .map(|(line, number)| {
-            // `AUTH key` is built, so only `login` fails its line.
-            let name = match line.split(' ').next().unwrap() {
-                "AUTH" => line,
-                name => name,
-            };
+            let name = line.split(' ').next().unwrap();
             format!("Agentfile:{number}: `{name}` is not built yet for OpenCode\n")
         })
         .collect();
@@ -2895,8 +2889,9 @@ fn an_instruction_not_built_for_opencode_yet_fails_on_its_line() {
 // spec(AUTH under OpenCode): Under OpenCode, `AUTH key` with no `MODEL` is a build error, and the error says that `AUTH key` needs `MODEL` to know the provider.
 // spec(AUTH under OpenCode): Under OpenCode, `AUTH key` with a provider outside the table is a build error.
 // spec(AUTH under OpenCode): The error says to write a `SECRET` line for the provider's key, bound to its host, and a `NETWORK` rule for that host, in its place.
+// spec(PERSIST under OpenCode): Under OpenCode, `PERSIST sessions` or `PERSIST home` without `AUTH login` is a build error, and the error says to add `AUTH login`.
 #[test]
-fn a_model_an_effort_or_a_key_that_opencode_cant_take_fails_the_build_on_its_line() {
+fn a_line_that_opencode_cant_take_fails_the_build_on_it() {
     let scratch = Scratch::new("opencode-model-errors");
     for (name, lines, expected) in [
         (
@@ -2928,6 +2923,16 @@ fn a_model_an_effort_or_a_key_that_opencode_cant_take_fails_the_build_on_its_lin
             "unknown-provider",
             "MODEL google/gemini-4-flash\nAUTH key",
             "Agentfile:4: `AUTH key` doesn't know the key of `google`, the provider that `MODEL` on line 3 names. In its place, write a `SECRET` line for that key, bound to the provider's host, and a `NETWORK` rule for that host, such as `SECRET <name> @<host>` and `NETWORK +<host>`\n",
+        ),
+        (
+            "sessions",
+            "PERSIST sessions",
+            "Agentfile:3: `PERSIST sessions` needs `AUTH login` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH login`\n",
+        ),
+        (
+            "home-with-key",
+            "MODEL anthropic/claude-haiku-5-5\nAUTH key\nPERSIST home",
+            "Agentfile:5: `PERSIST home` needs `AUTH login` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH login`\n",
         ),
     ] {
         let agentfile = format!("AGENT opencode:2.5.1\nOS minimal\n{lines}\n");

@@ -2144,15 +2144,7 @@ impl KeptHome {
         let failed =
             |error: io::Error| Error::Failed(format!("can't keep the agent's home: {error}"));
         let Some(lock) = hold_state(host, true).map_err(failed)? else {
-            let runs = ::store::Runs::new(root);
-            let active = super::rm::runs_where(&runs, agent, |run| runs.active(run));
-            let other = match active.ok().and_then(|active| active.into_iter().next()) {
-                Some(run) => format!("run {run} of agent {agent}"),
-                None => format!("another run of agent {agent}"),
-            };
-            return Err(Error::Failed(format!(
-                "{other} is active, and only one run of an agent with `PERSIST home` can be active at a time"
-            )));
+            return Err(only_one(root, agent, "`PERSIST home`"));
         };
         let home = KeptHome {
             host: host.to_owned(),
@@ -2172,6 +2164,20 @@ impl KeptHome {
         let paths: Vec<&[u8]> = paths.iter().map(Vec::as_slice).collect();
         share::records::forget(&self.host, &paths)
     }
+}
+
+/// The error of a second run of `agent`, whose `line` lets one be active at a
+/// time, with the name of the run that is.
+fn only_one(root: &Path, agent: &str, line: &str) -> Error {
+    let runs = ::store::Runs::new(root);
+    let active = super::rm::runs_where(&runs, agent, |run| runs.active(run));
+    let other = match active.ok().and_then(|active| active.into_iter().next()) {
+        Some(run) => format!("run {run} of agent {agent}"),
+        None => format!("another run of agent {agent}"),
+    };
+    Error::Failed(format!(
+        "{other} is active, and only one run of an agent with {line} can be active at a time"
+    ))
 }
 
 /// How many random bytes a placeholder has. It holds them in hex.
@@ -2683,7 +2689,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let mut history = None;
     let mut kept_home = None;
     for kept in persisted {
-        let harness = ap::lock::name(harness);
+        let named = ap::lock::name(harness);
         let overlay = matches!(kept.keeps, Keeps::Home(_));
         let (what, host, mode) = match kept.keeps {
             Keeps::SignIn(names) => {
@@ -2691,7 +2697,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                     (names.iter()).map(|name| CString::new(*name).map_err(io::Error::other));
                 let names = names.collect::<io::Result<_>>();
                 let mode = names.and_then(|names| share::Names::new(names, ()));
-                let mut host = ap::store::login(&root, &name, harness);
+                let mut host = ap::store::login(&root, &name, named);
                 if sign_in_shares > 1 {
                     let sub = kept
                         .path
@@ -2705,10 +2711,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                         Ok(sub)
                     });
                 }
+                // OpenCode's one database holds its sign-in and its history.
+                if harness == Harness::OpenCode {
+                    history = host.as_ref().ok().cloned();
+                }
                 ("sign-in", host, mode.map(share::Mode::Names))
             }
             Keeps::Sessions => {
-                let host = ap::store::sessions(&root, &name, harness, started_in.as_deref());
+                let host = ap::store::sessions(&root, &name, named, started_in.as_deref());
                 let host = host.inspect(|host| history = Some(host.clone()));
                 ("sessions", host, Ok(share::Mode::State))
             }
@@ -2810,8 +2820,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .map_err(held)?;
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
     // working directory, which no other run is active in. Under Antigravity,
-    // only one run can be active in a session history at a time.
+    // only one run can be active in a session history at a time, and under
+    // OpenCode, only one with the sign-in. OpenCode finds its session in the
+    // guest.
     let resumed = match (args.resume, &history, &active) {
+        (_, _, Some(None)) if harness == Harness::OpenCode => {
+            return Err(only_one(&root, &name, "`AUTH login` under OpenCode"));
+        }
+        (_, _, _) if harness == Harness::OpenCode => None,
         (false, _, Some(None)) => {
             return Err(fail(format!(
                 "another run of agent {name} is active in {directory}, and only one run of an \
@@ -2857,6 +2873,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(|(path, directory)| (path.as_str(), *directory)),
         resumed.as_deref(),
     );
+    let argv = match args.resume && harness == Harness::OpenCode {
+        true => ap::adapter::opencode::resume(argv, &name, &directory),
+        false => argv,
+    };
     let mut argv: Vec<Vec<u8>> = argv.into_iter().map(String::into_bytes).collect();
     // A resumed session gets no `PROMPT`, as `interactive` says. A session's
     // prompts are ACP's.

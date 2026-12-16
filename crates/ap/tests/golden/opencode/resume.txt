@@ -1,0 +1,24 @@
+Interactive: ["sh", "notes", "/home/agent/app", "/usr/local/bin/opencode", "--standalone"]
+Headless: ["sh", "notes", "/home/agent/app", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
+/bin/sh -c
+agent=$1 directory=$2 opencode=$3
+shift 3
+listed=$("$opencode" api --standalone session.list \
+  --param directory="$(pwd -P)" --param parentID=null \
+  --param archived=false --param order=desc --param limit=1) || exit
+case $listed in
+  '{"data":[{"id":"ses_'*) ;;
+  '{"data":[]'*)
+    echo "ap: agent $agent has no session in $directory to resume" >&2
+    exit 125 ;;
+  *)
+    echo "ap: can't read OpenCode's list of sessions" >&2
+    exit 125 ;;
+esac
+id=${listed#*'"id":"'}
+id=${id%%'"'*}
+case $1 in
+  run) shift; set -- run --session "$id" "$@" ;;
+  *) set -- --session "$id" "$@" ;;
+esac
+exec "$opencode" "$@"

@@ -1417,6 +1417,27 @@ mod tests {
         }
     }
 
+    /// A `git` older than 2.32 doesn't know `GIT_CONFIG_GLOBAL`, and reads
+    /// your global configuration from `XDG_CONFIG_HOME`.
+    #[test]
+    fn git_finds_your_configuration_directory_only_with_your_credentials() {
+        let dir = std::env::temp_dir().join(format!("ap-source-xdg-{}", std::process::id()));
+        let work = Work::new(&dir).unwrap();
+        // `None` is inherited, and `Some(None)` is removed.
+        let set = |credentials| {
+            let command = work.git(credentials);
+            let mut envs = command.get_envs();
+            envs.find(|(name, _)| *name == "XDG_CONFIG_HOME")
+                .map(|(_, value)| value.map(OsStr::to_owned))
+        };
+        let (off, yours) = (set(Credentials::Off), set(Credentials::Yours));
+        drop(work);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(off, Some(None));
+        assert_eq!(yours, None);
+    }
+
     /// A tree whose first entry is a tree that git won't check out, and
     /// whose others are four empty files, in a layer of four blocks. The
     /// layer takes a block for each of the five entries before it reads

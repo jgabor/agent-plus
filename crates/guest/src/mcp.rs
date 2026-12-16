@@ -153,7 +153,7 @@ const COMPUTER_TOOLS: &str = concat!(
     r#""x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"#,
     r#""button":{"type":"string","enum":["left","middle","right"],"default":"left"},"#,
     r#""count":{"type":"integer","minimum":1,"maximum":3,"default":1,"#,
-    r#""description":"2 for a double click"}},"#,
+    r#""description":"2 for a double click, 3 for a triple click"}},"#,
     r#""required":["x","y"],"additionalProperties":false}},"#,
     r#"{"name":"drag","description":"Presses the left button at x and y, moves "#,
     r#"to to_x and to_y, and releases it. Coordinates are screen pixels, counted "#,

@@ -1785,8 +1785,12 @@ const MCP_FOLDERS: &str = "2024-11-05\n2025-03-26\n2025-06-18\n2025-11-25\n2026-
 /// project's repository answers.
 fn mcp_repo(name: &str, versions: &str) -> Repo {
     let source = format!("const VERSIONS: [&str; 2] = [{versions}];\n");
-    let guest = ("crates/guest/src/mcp.rs", source.as_str());
-    let repo = Repo::with(name, "fn main() {}\n", &[guest]);
+    let files = [
+        ("crates/guest/Cargo.toml", &*common::manifest("guest")),
+        ("crates/guest/src/lib.rs", ""),
+        ("crates/guest/src/mcp.rs", &source),
+    ];
+    let repo = Repo::with(name, "fn main() {}\n", &files);
     fs::write(repo.bin.join("mcp-releases"), MCP_RELEASES).unwrap();
     fs::write(repo.bin.join("mcp-schema"), MCP_FOLDERS).unwrap();
     repo

@@ -2233,6 +2233,7 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     assert!(seen[0].contains(&swapped), "{seen:?}");
 }
 
+// spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).
 // spec(AUTH under OpenCode): So with `AUTH key`, the proxy refuses such a model's requests, because they carry the placeholder in no header on that list (see [NETWORK](#network)).
 #[test]
 fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header_alone() {
@@ -2254,6 +2255,8 @@ fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header
         let mut tls = Guest::tls(&authority);
         guest.exchange(handle, Some(&mut tls), request.as_bytes())
     };
+    // The header that real OpenCode sends such a model's key in, as T2 proves,
+    // isn't on the adapter's list.
     let answer = sent("X-Goog-Api-Key");
     assert!(answer.is_err(), "{answer:?}");
     let answer = sent("X-Api-Key");

@@ -1838,6 +1838,7 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
 }
 
 // spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
+// spec(NETWORK under OpenCode): OpenCode's other calls, such as to `models.opencode.ai` for its catalog of models, get no harness host, and a turn works without them.
 #[test]
 fn under_opencode_the_worked_example_s_harness_rows_follow_the_provider() {
     let decide = |provider, host: &str| {
@@ -1859,6 +1860,7 @@ fn under_opencode_the_worked_example_s_harness_rows_follow_the_provider() {
                 );
             }
         }
+        // Real OpenCode takes a turn without its catalog in T2.
         assert_eq!(
             decide(Some(named.name), "models.opencode.ai"),
             "deny by default"

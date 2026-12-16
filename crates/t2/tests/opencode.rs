@@ -598,11 +598,7 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
     let error = field(failed.get("error").unwrap(), "message");
     assert!(error.contains("opencode.ai"), "{failed:?}");
 
-    run.send(b"hello again");
-    run.wait_until("the next prompt", WITHIN, |shown| {
-        plain_text(shown).contains("hello again")
-    });
-    run.send(b"\r");
+    run.send(b"hello again\r");
     turn(&scratch, &mut run, &name, "the next turn", |turn| {
         field(turn, "id") != field(&first, "id") && retries_at(turn).is_some()
     });

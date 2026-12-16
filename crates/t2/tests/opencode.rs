@@ -445,14 +445,15 @@ const MINUTE: u64 = 60_000;
 /// Where `CLOCK_PLUGIN` reads the time, in milliseconds since 1970.
 const CLOCK: &str = "/tmp/clock";
 
-/// Stops the clock of OpenCode's server at the time in `/tmp/clock`, once that
-/// is there. The agent isn't root, so nothing in the guest can set the guest's
-/// own clock. OpenCode 2.5.1 reads how long it has retried from this one.
+/// Stops the clock of OpenCode's server at the time in the file `clock`, which
+/// `build_blocked` names, once that is there. The agent isn't root, so nothing
+/// in the guest can set the guest's own clock. OpenCode 2.5.1 reads how long it
+/// has retried from this one.
 const CLOCK_PLUGIN: &str = r#"import { readFileSync } from "node:fs"
 const now = Date.now
 Date.now = () => {
   try {
-    return Number(readFileSync("/tmp/clock", "utf8"))
+    return Number(readFileSync(clock, "utf8"))
   } catch {
     return now()
   }
@@ -464,7 +465,8 @@ export default { id: "clock", setup: () => {} }
 fn build_blocked(scratch: &Scratch) {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("clock.js"), CLOCK_PLUGIN).unwrap();
+    let plugin = format!("const clock = \"{CLOCK}\"\n{CLOCK_PLUGIN}");
+    fs::write(dir.join("clock.js"), plugin).unwrap();
     build(
         scratch,
         "ADD ./clock.js ~/.opencode/plugins/clock.js\nNETWORK -\n",
@@ -564,7 +566,7 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     set_clock(&scratch, &name, retries_at(&retried).unwrap() + 60 * MINUTE);
     run.wait_until("the run to end with status 1", WITHIN, |_| {
         let listed = String::from_utf8(scratch.ap(&["ps", "-a"]).stdout).unwrap();
-        (listed.lines()).any(|row| row.starts_with(&name) && row.contains("exited 1"))
+        (listed.lines()).any(|row| row.starts_with(&name) && row.ends_with("exited 1"))
     });
     run.wait_until("`ap` to name the host it blocked", WITHIN, |shown| {
         shown.contains("NETWORK +opencode.ai")

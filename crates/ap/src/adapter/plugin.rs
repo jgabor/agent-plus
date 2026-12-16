@@ -273,20 +273,19 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             continue;
         }
         let mut group = hook.group.clone();
-        if harness == Harness::Antigravity {
-            if event == "SessionStart"
-                && let Some(matcher) = group.get("matcher").filter(|it| !at_startup(it))
-            {
-                let matcher = match matcher {
-                    Value::String(matcher) => matcher.clone(),
-                    other => extensions::json::text(other, Layout::Compact),
-                };
-                warn(format!(
-                    "{shown} runs `SessionStart` hooks only when a conversation starts, so `ap` \
-                     leaves out the plugin `{name}`'s `SessionStart` hooks for `{matcher}`"
-                ));
-                continue;
-            }
+        if harness == Harness::Antigravity
+            && event == "SessionStart"
+            && let Some(matcher) = group.get("matcher").filter(|it| !at_startup(it))
+        {
+            let matcher = match matcher {
+                Value::String(matcher) => matcher.clone(),
+                other => extensions::json::text(other, Layout::Compact),
+            };
+            warn(format!(
+                "{shown} runs `SessionStart` hooks only when a conversation starts, so `ap` \
+                 leaves out the plugin `{name}`'s `SessionStart` hooks for `{matcher}`"
+            ));
+            continue;
         }
         for handler in handlers(&mut group).into_iter().flatten() {
             let Value::Object(fields) = handler else {

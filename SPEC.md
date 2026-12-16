@@ -4260,7 +4260,12 @@ turn fails, and the run goes on.
   repository, OpenCode takes the whole repository as its workspace, and not
   only the working directory.
 - With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its
-  workspace without asking.
+  workspace without asking. With those modes, the adapter turns off OpenCode's
+  own tool for creating a git worktree, because OpenCode never asks before it.
+  OpenCode doesn't ask before it changes only its own state, such as a
+  session's title.
+- In the path of a `SHARE` or a `REPO`, OpenCode takes a `*` or a `?` for any
+  one character.
 - The OpenCode adapter sets the mode in its file,
   `/etc/opencode/opencode.json`, which wins over a project's configuration,
   every time it starts OpenCode. It writes the mode's permission rules at the
@@ -4269,9 +4274,10 @@ turn fails, and the run goes on.
   what no rule can allow, so with `read`, no project's rule allows an edit.
 - A project can't turn off or hide any of OpenCode's own agents `build`,
   `plan`, `general`, and `explore`, or change which of them are subagents. One
-  that it turned off comes back without OpenCode's own prompt for it. In every
-  mode, `plan` edits nothing but its plans in `~/.opencode/plan`, `explore`
-  edits nothing, and neither `general` nor `explore` starts a subagent.
+  that it turned off comes back without OpenCode's own prompt and description
+  for it. In every mode, `plan` edits nothing but its plans in
+  `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor
+  `explore` starts a subagent.
 - A project's own agent, which its `opencode.json` or `.opencode/agents`
   defines, carries permission rules of its own, and OpenCode applies them
   after the adapter's. So a subagent that a project defines can run with a

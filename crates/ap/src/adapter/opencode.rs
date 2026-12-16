@@ -154,9 +154,11 @@ fn otherwise(mode: Mode) -> &'static str {
 /// workspace has `directories` besides its working directory. OpenCode names
 /// a file by its path from the working directory. One outside OpenCode's own
 /// workspace has its whole path instead, and needs `external_directory` too.
+/// No rule can hold a `*` or a `?` that stands for itself, so each `*` in a
+/// directory is a `?`, which stands for any one character.
 fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
     let shared: Vec<String> = (directories.iter())
-        .map(|directory| format!("{}/*", directory.trim_end_matches('/')))
+        .map(|directory| format!("{}/*", directory.trim_end_matches('/').replace('*', "?")))
         .collect();
     let allowed = |action| (shared.iter()).map(move |files| rule(action, files, ALLOW));
     let mut rules = vec![rule("*", "*", otherwise(mode))];
@@ -164,6 +166,8 @@ fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
         Mode::Read | Mode::Ask | Mode::Edit => {
             rules.extend(["read", "glob", "grep", "question"].map(|one| rule(one, "*", ALLOW)));
             rules.extend(allowed("external_directory"));
+            // This writes to the repository and outside it, and never asks.
+            rules.push(rule("opencode_worktree_create", "*", DENY));
         }
         // These are OpenCode's own.
         Mode::Auto => rules.extend([

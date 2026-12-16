@@ -2228,7 +2228,7 @@ fn level_conflict(instructions: &[Instruction], settings: &Settings) -> Option<E
     let (model, effort) = (settings.model.as_deref()?, settings.effort?);
     let level = match settings.agent.harness {
         Harness::Antigravity => ap::adapter::antigravity::other_level(model, effort)?,
-        Harness::Claude | Harness::Codex => return None,
+        Harness::Claude | Harness::Codex | Harness::OpenCode => return None,
     };
     let model_line = line_of(instructions, "MODEL")?;
     let line = line_of(instructions, "EFFORT")?;

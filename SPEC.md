@@ -1026,9 +1026,10 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   Ending `ap attach` closes its window and leaves the run running.
 - The window of `ap run --gui` and the window of each `ap attach --gui` can
   be open at once. Each shows the same screen, and your pointer and keys in
-  each reach the desktop. While several windows are open, the desktop uses the
-  keyboard layout of the one that last opened, got your keyboard, or was
-  clicked.
+  each reach the desktop. With more than one window, the desktop uses the
+  keyboard layout of the window that last opened, got your keyboard, was
+  clicked, or changed its layout while it had your keyboard, even once that
+  window closes.
 
 ### ap logs
 

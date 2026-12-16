@@ -687,8 +687,9 @@ pub trait Desktop: Send + 'static {
     /// one.
     fn send(&self, device: Kind, events: &[InputEvent]);
     /// Gives the keyboard your layout's keymap, as XKB text of at most
-    /// [`MAX_KEYMAP`] bytes, or its default layout for an empty one. The
-    /// layout of it that your session selected always follows.
+    /// [`MAX_KEYMAP`] bytes, or its default layout for an empty one. A
+    /// keymap starts at its first layout, and one that the keyboard has
+    /// already changes nothing.
     fn keymap(&self, keymap: &[u8]);
     /// Selects the layout at `index`, from 0, of the keymap the keyboard
     /// last got, as your session selected it.
@@ -863,6 +864,8 @@ struct State {
     /// The keymap the window's keyboard last got, as the desktop takes it,
     /// which is empty for one it doesn't take.
     keymap: Option<Vec<u8>>,
+    /// Why the desktop doesn't take it, until you hear it.
+    refused: Option<String>,
     /// The layout of the keymap that your session last selected, by its
     /// index from 0. A keymap starts at its first.
     layout: u32,
@@ -913,14 +916,19 @@ impl State {
     /// your layout, and a later one only while the window has your
     /// keyboard, because another window may have it.
     fn keymap(&mut self, keymap: Result<Vec<u8>, String>) {
-        let keymap = keymap.unwrap_or_else(|why| {
-            self.unsent.push(Unsent::Refused(why));
-            Vec::new()
-        });
+        let (keymap, refused) = match keymap {
+            Ok(keymap) => (keymap, None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
         let first = self.keymap.replace(keymap).is_none();
+        self.refused = refused;
         self.layout = 0;
-        if first || self.focused {
+        if self.focused {
             self.use_layout();
+        } else if first {
+            // Your session says which layout you selected only once the
+            // window has your keyboard.
+            self.use_keymap();
         }
     }
 
@@ -932,7 +940,8 @@ impl State {
         }
         self.layout = index;
         if self.focused {
-            self.unsent.push(Unsent::Layout(index));
+            // With its keymap, because the desktop may have another's.
+            self.use_layout();
         }
     }
 
@@ -945,10 +954,17 @@ impl State {
     /// Has the desktop use your keymap, and the layout of it you selected,
     /// in place of those of any other window.
     fn use_layout(&mut self) {
-        if let Some(keymap) = &self.keymap {
-            self.unsent.push(Unsent::Keymap(keymap.clone()));
+        if self.keymap.is_some() {
+            self.use_keymap();
             self.unsent.push(Unsent::Layout(self.layout));
         }
+    }
+
+    /// Has the desktop use your keymap, in place of that of any other
+    /// window, and tells you once if it doesn't take it.
+    fn use_keymap(&mut self) {
+        self.unsent.extend(self.refused.take().map(Unsent::Refused));
+        self.unsent.extend(self.keymap.clone().map(Unsent::Keymap));
     }
 
     /// Sends `desktop` what it has yet to hear.
@@ -1710,10 +1726,7 @@ mod tests {
         let mut state = State::default();
         state.keymap(read_keymap(&file, keymap.len() as u32));
         state.pass_on(&kept);
-        assert_eq!(
-            *kept.0.lock().unwrap(),
-            ["keymap xkb_keymap {};", "layout 0"]
-        );
+        assert_eq!(*kept.0.lock().unwrap(), ["keymap xkb_keymap {};"]);
     }
 
     #[test]
@@ -1734,9 +1747,20 @@ mod tests {
         state.select_layout(1);
         state.pass_on(&kept);
         state.pass_on(&kept);
-        let first = ["keymap one", "layout 0", "keymap one", "layout 0"];
-        let then = ["layout 1", "keymap two", "layout 0", "layout 1"];
-        assert_eq!(*kept.0.lock().unwrap(), [first, then].concat());
+        // Each layout goes with its keymap, because another window may have
+        // sent the desktop its own since.
+        let told = [
+            "keymap one",
+            "keymap one",
+            "layout 0",
+            "keymap one",
+            "layout 1",
+            "keymap two",
+            "layout 0",
+            "keymap two",
+            "layout 1",
+        ];
+        assert_eq!(*kept.0.lock().unwrap(), told);
     }
 
     #[test]
@@ -1753,6 +1777,17 @@ mod tests {
         state.focus();
         state.pass_on(&kept);
         assert_eq!(*kept.0.lock().unwrap(), ["keymap two", "layout 1"]);
+        // So does why the desktop doesn't take one, which you hear once.
+        kept.0.lock().unwrap().clear();
+        state.focused = false;
+        state.keymap(Err("too large".to_owned()));
+        state.pass_on(&kept);
+        assert!(kept.0.lock().unwrap().is_empty());
+        state.focus();
+        state.use_layout();
+        state.pass_on(&kept);
+        let told = ["too large", "keymap ", "layout 0", "keymap ", "layout 0"];
+        assert_eq!(*kept.0.lock().unwrap(), told);
     }
 
     // spec(Run): If your layout's keymap is larger than 256 KiB, `ap` says so, and the desktop uses its default layout.
@@ -1781,7 +1816,6 @@ mod tests {
                 "your keyboard layout's keymap is 257 KiB, more than the 256 KiB the desktop \
                  takes, so the desktop uses its default layout",
                 "keymap ",
-                "layout 0",
             ]
         );
     }

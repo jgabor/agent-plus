@@ -2804,6 +2804,45 @@ mod tests {
         );
     }
 
+    // spec(OS): `click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses any other count.
+    #[test]
+    fn click_takes_a_count_of_1_2_or_3_and_refuses_any_other() {
+        let host = FakeHost::default();
+        let click = |count: i64| call(1, "click", &format!(r#"{{"x":1,"y":2,"count":{count}}}"#));
+        results(&[1, 2, 3].map(click).concat(), &host);
+        let asked = [1, 2, 3].map(|count| {
+            Tool::Host(Computer::Click {
+                at: Point { x: 1, y: 2 },
+                button: Button::Left,
+                count,
+            })
+        });
+        assert_eq!(*host.0.borrow(), asked);
+
+        // 257 is 1 in the byte that the host is asked with.
+        let host = FakeHost::default();
+        for result in results(&[-1, 0, 4, 257].map(click).concat(), &host) {
+            assert_eq!(text(&result, &["isError"]), "true");
+            assert_eq!(
+                text(&result, &["content", "0", "text"]),
+                "count is a whole number from 1 to 3"
+            );
+        }
+        assert_eq!(*host.0.borrow(), []);
+
+        // The tool's schema tells the agent the same.
+        let tools = json::parse(&format!("[{COMPUTER_TOOLS}]")).unwrap();
+        let click = (tools.as_array().unwrap().iter())
+            .find(|tool| text(tool, &["name"]) == "click")
+            .unwrap();
+        let said = |field| text(click, &["inputSchema", "properties", "count", field]);
+        assert_eq!((said("minimum"), said("maximum")), ("1".into(), "3".into()));
+        assert_eq!(
+            said("description"),
+            "2 for a double click, 3 for a triple click"
+        );
+    }
+
     // spec(OS): `move` takes `width` and `height` together, or neither.
     // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
     // spec(OS): Steps that don't fit this are a bad argument, and none of them runs.
@@ -2851,11 +2890,6 @@ mod tests {
                 "click",
                 r#"{"x":1,"y":1,"button":"fourth"}"#,
                 "button is left, middle, or right",
-            ),
-            (
-                "click",
-                r#"{"x":1,"y":1,"count":0}"#,
-                "count is a whole number from 1 to 3",
             ),
             (
                 "scroll",

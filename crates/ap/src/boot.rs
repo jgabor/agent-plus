@@ -4507,6 +4507,7 @@ mod tests {
         assert_eq!(*input.layout(), Layout::default());
     }
 
+    // spec(OS): `click` takes a `count` of 1, 2, or 3, where 3 is a triple click, and refuses any other count.
     #[test]
     fn a_tool_with_a_point_outside_the_screen_or_a_bad_count_does_nothing() {
         let outside = [at(1280, 0), at(0, 800), at(u16::MAX, u16::MAX)];

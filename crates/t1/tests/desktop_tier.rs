@@ -464,12 +464,6 @@ fn the_desktop_uses_the_layout_of_the_window_you_type_in() {
     let mut said = said.map(Result::unwrap);
     let mut next = || said.next().unwrap();
 
-    let event = |kind, code, value| Event {
-        kind,
-        code,
-        value,
-        time: 0,
-    };
     let types = |next: &mut dyn FnMut() -> String, display: &Headless, code, types| {
         display.input(vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)]);
         for value in [1, 0] {
@@ -617,15 +611,19 @@ fn shows_client(display: &Headless, id: u32, height: u32) {
     }
 }
 
-/// Clicks in the client's window on `display`, and types `a`, and checks
-/// that the client `said` it got both.
-fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) {
-    let event = |kind, code, value| Event {
+/// An event of an input device on the host.
+fn event(kind: u16, code: u16, value: i32) -> Event {
+    Event {
         kind,
         code,
         value,
         time: 0,
-    };
+    }
+}
+
+/// Clicks in the client's window on `display`, and types `a`, and checks
+/// that the client `said` it got both.
+fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) {
     let report = event(EV_SYN, SYN_REPORT, 0);
     display.input(vec![
         event(EV_ABS, ABS_X, 640),

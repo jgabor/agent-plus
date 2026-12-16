@@ -14,7 +14,8 @@
 //! does the layout of it that your session selects, so that those positions
 //! type what they type for you. Another window, on a session with another
 //! layout, may have sent its own since, so both go again each time the
-//! window gets your keyboard or a click. Its title is the caller's alone.
+//! window gets your keyboard or a click, or you select another layout. Its
+//! title is the caller's alone.
 //!
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs

@@ -2473,7 +2473,7 @@ fn size(window: &Window) -> (i32, i32) {
 }
 
 /// The title and the app ID that `window` set, each `None` until it sets
-/// one. An X11 window's class stands for its app ID.
+/// one, and neither with a NUL. An X11 window's class stands for its app ID.
 fn names(window: &Window) -> (Option<String>, Option<String>) {
     if let Some(x11) = window.x11_surface() {
         return (Some(before_nul(x11.title())), Some(before_nul(x11.class())));
@@ -2491,7 +2491,8 @@ fn names(window: &Window) -> (Option<String>, Option<String>) {
 
 /// `text` up to its first NUL. An X11 app can end its title with one, and
 /// can put more strings after its class, each after a NUL.
-fn before_nul(text: String) -> String {
+fn before_nul(mut text: String) -> String {
+    text.truncate(text.find('\0').unwrap_or(text.len()));
     text
 }
 

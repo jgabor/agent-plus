@@ -40,21 +40,36 @@ esac
 start opencode
 in_home "$run"
 
+# The VM has the memory for two OpenCodes, but not for two that start at once,
+# which ends the run. So `opencode acp` waits for the first screen.
+tries=0
+until grep -aq 'Ask anything' opencode.screen; do
+  if [ "$tries" -ge 600 ]; then
+    echo "opencode didn't show its first screen within 600 seconds:" >&2
+    cat opencode.screen >&2
+    exit 1
+  fi
+  sleep 1
+  tries=$((tries + 1))
+done
+
 # `opencode acp` ends with its input, so that stays open until the answer
-# arrives.
+# arrives, or until it ends without one.
 : >opencode.acp
-# The input side reads the output file that `opencode acp` writes, on purpose.
-# shellcheck disable=SC2094
-{
-  printf '%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
-  tries=0
-  while [ "$tries" -lt 600 ] && ! grep -q '"id":1' opencode.acp; do
-    sleep 1
-    tries=$((tries + 1))
-  done
-} | timeout -k 10 620 ap exec "$run" opencode acp >opencode.acp 2>opencode.err ||
-  true
+mkfifo opencode.in
+timeout -k 10 600 ap exec "$run" opencode acp <opencode.in >opencode.acp \
+  2>opencode.err &
+acp=$!
+holders="$holders $acp"
+exec 5>opencode.in
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' \
+  >&5
+while kill -0 "$acp" 2>/dev/null && ! grep -q '"id":1' opencode.acp; do
+  sleep 1
+done
+exec 5>&-
+wait "$acp" || true
 if ! grep '"id":1' opencode.acp | grep -q '"protocolVersion":1[,}]'; then
   echo "opencode acp didn't answer initialize with protocol version 1:" >&2
   cat opencode.acp opencode.err >&2

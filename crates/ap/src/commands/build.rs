@@ -371,7 +371,7 @@ pub enum Reach {
     /// file is read only up to [`lint::MAX_FILE`] bytes; a `SKILL.md` past
     /// that size produces no contract finding, and is still kept in
     /// [`Reading::texts`].
-    Approved(Option<Grants>),
+    Approved(Option<Box<Grants>>),
 }
 
 impl Reach {
@@ -2834,7 +2834,7 @@ mod tests {
 
     /// The grants in their text form, `listed`, as you approved them.
     fn approved(listed: &str) -> Reach {
-        Reach::Approved(Some(Grants::from_str(listed).unwrap()))
+        Reach::Approved(Some(Box::new(Grants::from_str(listed).unwrap())))
     }
 
     fn not_checked(line: usize, why: &str) -> Finding {

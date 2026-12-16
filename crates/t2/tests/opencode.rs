@@ -413,9 +413,9 @@ fn opencode_sends_the_key_for_a_gemini_model_in_google_s_header_alone() {
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
         let read = scratch.ap(&["exec", &name, "printenv", "OPENCODE_API_KEY"]);
-        let placeholder = String::from_utf8(read.stdout).unwrap();
+        let placeholder = String::from_utf8_lossy(&read.stdout);
         let placeholder = placeholder.trim();
-        assert_eq!(placeholder.len(), 32, "{placeholder}");
+        assert_eq!(placeholder.len(), 32, "{read:?}: {}", run.shown());
         // A Gemini model's name is in the path, and a Claude model's is in the
         // body.
         let id = model.split_once('/').unwrap().1;

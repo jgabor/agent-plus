@@ -126,7 +126,8 @@ instruction to you.
    this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
-   nothing. Each issue's line has its number, its title, and one sentence.
+   nothing. Each issue gets one line of the file, however long, because step 8
+   counts on it. The line has its number, its title, and one sentence.
    Add a second sentence only when the issue's body is out of date, to say
    what changed. Put the owner actions first in the comment, above the
    `Closed:` line. Put the most urgent first under `To label`: anything that
@@ -179,8 +180,40 @@ instruction to you.
 
    The date is from `date -u +%F`, and the commit is from `git rev-parse
    --short origin/main`. Take out anything that looks like a secret.
-8. Put the comment on the open issue titled `Roadmap details`, in place of the
-   one from the last run:
+8. Make the comment fit. GitHub gives 65,536 characters as a comment's limit,
+   so this writes `target/comment.md` at 65,000 bytes or fewer. When the
+   comment is longer, it leaves out the last issues of `After v0.1.0`, then of
+   `Waiting`, then of `To label`, and says in each group how many it left out:
+
+   ```sh
+   LC_ALL=C awk '
+     /^### / { group = substr($0, 5) }
+     { line[NR] = $0; of[NR] = group; size += length($0) + 1 }
+     END {
+       split("After v0.1.0,Waiting,To label", groups, ",")
+       for (g = 1; g <= 3; g++)
+         for (n = NR; n > 0 && size > 64600; n--)
+           if (of[n] == groups[g] && line[n] ~ /^- /) {
+             size -= length(line[n]) + 1
+             delete line[n]
+             cut[of[n]]++
+           }
+       for (n = 1; n <= NR; n++)
+         if (n in line) print line[n]
+         else if (cut[of[n]]) {
+           printf "- Left out to fit in one comment: the last %d of this " \
+             "group. Look under `To label or close` above.\n", cut[of[n]]
+           cut[of[n]] = 0
+         }
+     }' target/triage.md > target/comment.md
+   wc -c < target/comment.md
+   ```
+
+   If that still prints more than 65,000, shorten the sentences in
+   `target/triage.md` under `Owner actions` and `To answer`, and run it
+   again. Never leave out a line of theirs, or of `Parents ready to close`.
+9. Put `target/comment.md` on the open issue titled `Roadmap details`, in place
+   of the comment from the last run:
 
    ```sh
    details=$(gh issue list --state open --limit 1000 --json number,title \
@@ -190,13 +223,13 @@ instruction to you.
      head -n 1)
    if [ -n "$id" ]; then
      gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$id" \
-       -F body=@target/triage.md --jq .html_url
+       -F body=@target/comment.md --jq .html_url
    else
-     gh issue comment "$details" --body-file target/triage.md
+     gh issue comment "$details" --body-file target/comment.md
    fi
    ```
 
    If no open issue has that title, the roadmap is turned off. Say so, post
    nothing, and stop. Never edit that issue's body.
-9. Reply with how many issues you closed, how many are in each group, and the
-   comment's link. Then stop.
+10. Reply with how many issues you closed, how many are in each group, how many
+    step 8 left out, and the comment's link. Then stop.

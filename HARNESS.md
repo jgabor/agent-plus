@@ -1191,6 +1191,12 @@ come first, above all of these. The comment also lists the open parents whose
 sub-issues are all closed, labeled or not, because closing a parent is the
 owner's.
 
+The comment stays at 65,000 bytes or fewer, because GitHub gives 65,536
+characters as its limit. When it would be longer, it leaves out the last issues
+of the "after v0.1.0" group, then of the waiting ones, then of the ones to
+label, and says in each group how many it left out. It never leaves out an
+owner action, a question, or a parent ready to close.
+
 Triage also runs `to11y rate_limit_status` for every `(harness, profile)`
 target that `dispatcher.md`, `worker.md`, and `planner.md` name (`antigravity`
 with `t3-4ffd12`, `antigravity` with `t3-ac0a3d`, and `claude-code`). Under the

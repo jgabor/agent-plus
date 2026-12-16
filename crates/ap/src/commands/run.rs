@@ -69,6 +69,10 @@
 //! harness's latest session in the run's working directory, as
 //! [`ap::adapter::latest_session`] says, and starts the harness with that
 //! session's ID, and with the prompt from `-p` or none, never `PROMPT`.
+//! OpenCode keeps its history in the database that holds its sign-in, so each
+//! run with `AUTH login` holds that lock alone, beside the sign-in, and
+//! `--resume` has OpenCode find the session in the guest, as
+//! [`ap::adapter::opencode::resume`] says.
 //!
 //! Each `PORT` is bound on your host's `127.0.0.1` before any VM starts, and
 //! recorded in the run's record for `ap ps`. Every connection to it is

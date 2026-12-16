@@ -104,6 +104,9 @@ impl Settings {
                 Some(Ok(Setting::Compression(value))) => compression = value,
             }
         }
+        if (agent.as_ref()).is_some_and(|agent| agent.harness == Harness::OpenCode) {
+            errors.extend(check_opencode(instructions, model.as_deref(), effort));
+        }
         if !instructions
             .iter()
             .any(|instruction| instruction.name == "AGENT")
@@ -128,6 +131,55 @@ impl Settings {
             }
         }
     }
+}
+
+/// The error of `model` and `effort`, which `instructions` set, under
+/// OpenCode, if they have one.
+fn check_opencode(
+    instructions: &[Instruction],
+    model: Option<&str>,
+    effort: Option<Effort>,
+) -> Option<Error> {
+    let line = |name: &str| Some(instructions.iter().find(|it| it.name == name)?.line);
+    let (name, message) = match (model.map(opencode_variant), effort) {
+        (Some(Err(message)), _) => ("MODEL", message),
+        (None, Some(_)) => (
+            "EFFORT",
+            "`EFFORT` needs `MODEL` under OpenCode, because an effort is a variant of one model"
+                .to_string(),
+        ),
+        (Some(Ok(Some(variant))), Some(_)) => (
+            "EFFORT",
+            format!(
+                "`MODEL` on line {} already names the variant `{variant}`, so `EFFORT` can't set one. Remove one of them",
+                line("MODEL")?
+            ),
+        ),
+        _ => return None,
+    };
+    Some(Error {
+        line: line(name)?,
+        message,
+    })
+}
+
+/// The variant that `model` names under OpenCode, if it names one. OpenCode
+/// leaves a model that it can't read out of its configuration without a word,
+/// so such a model is an error here.
+fn opencode_variant(model: &str) -> Result<Option<&str>, String> {
+    let reads = |part: &str| !part.is_empty() && !part.contains('#');
+    if let Some((provider, rest)) = model.split_once('/') {
+        let (name, variant) = match rest.split_once('#') {
+            Some((name, variant)) => (name, Some(variant)),
+            None => (rest, None),
+        };
+        if reads(provider) && reads(name) && variant.is_none_or(reads) {
+            return Ok(variant);
+        }
+    }
+    Err(format!(
+        "OpenCode's `MODEL` is `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`, with an optional `#<variant>` after it, but found `{model}`"
+    ))
 }
 
 enum Setting {

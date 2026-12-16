@@ -4215,7 +4215,23 @@ Under OpenCode, `<model>` names a provider and a model, as
 the part before the first `/`, so `openrouter/anthropic/claude-haiku-5-5`
 names the `openrouter` provider. A `MODEL` with no `/`, or with nothing
 before its first `/`, or between that `/` and a `#` or the end, is a build
-error under OpenCode, and the error names the line.
+error under OpenCode, and the error names the line. So is one with a `#`
+before its first `/`, with nothing after a `#`, or with a second `#`, because
+OpenCode would leave it out and use its default model.
+
+`MODEL` wins over the model that a project's `opencode.json` names, at its top
+level or for `build`, the agent that OpenCode starts with. With a `MODEL`, a
+project can't turn `build` off. Any other agent that a project gives a model
+keeps it, but a headless run always starts with `MODEL`.
+
+With a `MODEL` of any provider but `opencode` and `opencode-go`, the adapter
+turns OpenCode's free models off, because an interactive OpenCode could
+otherwise send its first prompt to one of them, when the provider that `MODEL`
+names loads late.
+
+In a headless run, a `MODEL` that OpenCode doesn't offer is OpenCode's error,
+at run time. An interactive OpenCode shows no error for it, and uses another
+model.
 
 Under OpenCode, with no `MODEL` and no provider signed in, the default is a
 free model of OpenCode's own `opencode` provider, at `opencode.ai`, which
@@ -4233,7 +4249,8 @@ turn fails, and the run goes on.
   the error names both lines.
 - OpenCode takes every level as the name of a variant, so no level is a
   build warning under OpenCode. A variant that the model doesn't have is
-  OpenCode's error, at run time.
+  OpenCode's error, at run time. An interactive OpenCode shows no error for
+  it, and uses the model with no variant.
 
 #### MODE under OpenCode
 
@@ -4413,6 +4430,7 @@ provider, not their hosts.
 | Variable | Set in |
 |---|---|
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
+| `OPENCODE_DISABLE_FREE_MODELS` | A run of `opencode` with a `MODEL` of any provider but `opencode` and `opencode-go` |
 | The variable of `MODEL`'s provider (see [AUTH under OpenCode](#auth-under-opencode)) | A run of `opencode` with `AUTH key` |
 
 ### Antigravity

@@ -33,9 +33,9 @@
 //! `PLUGIN` with a local source is a layer that puts its plugins, each in
 //! the harness's own format, where the adapter keeps them, as `ap::add`
 //! says, and the harness configuration turns them on for a harness that
-//! reads that from a file. Two components with one name, from any `PLUGIN`,
-//! `SKILL`, or `MCP` lines, fail. A `REPO` with a local
-//! source, an `MCP` or `PLUGIN` with a remote one, and the instructions
+//! reads that from a file. Two components that the harness shows by one
+//! name, from any `PLUGIN`, `SKILL`, or `MCP` lines, fail. A `REPO` with a
+//! local source, an `MCP` or `PLUGIN` with a remote one, and the instructions
 //! that need any other fetch, fail. The build lists the hosts in the URLs
 //! of the servers the harness registers, each with a rule for it if
 //! `NETWORK` denies it.
@@ -72,6 +72,7 @@ use ap::output;
 use ap::paths::HostPath;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
+use extensions::plugin::Kind;
 use graviola::hashing::sha2::Sha256Context;
 use net::Blocked;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
@@ -1538,9 +1539,9 @@ fn plan(
             content: Content::Repo(repo, cache.to_path_buf()),
         });
     }
-    // Each name that two components may not share, with the line it comes
-    // from, which is checked once every line is read.
-    let mut names: Vec<(Space, String, usize, &str)> = Vec::new();
+    // The name the harness shows for each component, which no two may share,
+    // and which is checked once every line is read.
+    let mut names: Vec<Named> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
     let nested = ap::adapter::nested_skills(settings.agent.harness);
     let mut left_out = None;
@@ -1659,7 +1660,13 @@ fn plan(
             if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &name) {
                 warnings.push(fail(skill.line, warning));
             }
-            names.push((Space::Skill, name, skill.line, "a skill"));
+            names.push(Named {
+                space: Space::Skill,
+                name,
+                line: skill.line,
+                what: "a skill",
+                plugin: None,
+            });
         }
         placed.push(Planned {
             line: skill.line,
@@ -1757,17 +1764,13 @@ fn plan(
             }
         };
         for server in found {
-            if server.name == guest::mcp::NAME {
-                errors.push(fail(
-                    line,
-                    format!(
-                        "the MCP server `{}` has the name of `ap`'s own MCP server",
-                        server.name
-                    ),
-                ));
-                continue;
-            }
-            names.push((Space::Server, server.name.clone(), line, "an MCP server"));
+            names.push(Named {
+                space: Space::Server,
+                name: server.name.clone(),
+                line,
+                what: "an MCP server",
+                plugin: None,
+            });
             match ap::adapter::unregistered(harness, &server) {
                 Some(warning) => warnings.push(fail(line, warning)),
                 None => {
@@ -1839,40 +1842,35 @@ fn plan(
         resolved.skills(line, harness, &layer.texts);
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
-            // Claude Code shows a plugin's server as `plugin:<plugin>:<name>`,
-            // Antigravity as `<plugin>_<name>`, and Codex by its name alone,
-            // as it shows `ap`'s own.
-            let own = (one.servers.iter()).any(|server| server.name == guest::mcp::NAME);
-            if harness == Harness::Codex && own {
-                errors.push(fail(
+            let skills = (one.skills.iter()).map(|skill| (Kind::Skill, &skill.name));
+            let commands = (one.commands.iter()).map(|command| (Kind::Command, &command.name));
+            let agents = (one.agents.iter()).map(|agent| (Kind::Agent, &agent.name));
+            let servers = (one.servers.iter()).map(|server| (Kind::Server, &server.name));
+            for (kind, name) in skills.chain(commands).chain(agents).chain(servers) {
+                let (space, what) = match kind {
+                    Kind::Skill => (Space::Skill, "a skill"),
+                    Kind::Command => (Space::Skill, "a command"),
+                    Kind::Agent => (Space::Agent, "a subagent"),
+                    Kind::Server => (Space::Server, "an MCP server"),
+                };
+                names.push(Named {
+                    space,
+                    name: ap::adapter::shown(harness, &one.name, kind, name),
                     line,
-                    format!(
-                        "the MCP server `{}` in the plugin `{}` has the name of `ap`'s own MCP \
-                         server",
-                        guest::mcp::NAME,
-                        one.name
-                    ),
-                ));
-            }
-            let skills = (one.skills.iter()).map(|skill| (Space::Skill, &skill.name, "a skill"));
-            let commands =
-                (one.commands.iter()).map(|command| (Space::Skill, &command.name, "a command"));
-            let agents = (one.agents.iter()).map(|agent| (Space::Agent, &agent.name, "a subagent"));
-            // Antigravity shows a plugin's server as `<plugin>_<name>`.
-            let shown: Vec<String> = (one.servers.iter())
-                .map(|server| match harness {
-                    Harness::Antigravity => format!("{}_{}", one.name, server.name),
-                    _ => server.name.clone(),
-                })
-                .collect();
-            let servers = (shown.iter()).map(|name| (Space::Server, name, "an MCP server"));
-            for (space, name, what) in skills.chain(commands).chain(agents).chain(servers) {
-                names.push((space, name.clone(), line, what));
+                    what,
+                    plugin: Some(one.name.clone()),
+                });
             }
             let started = (one.servers.iter())
                 .filter(|server| ap::adapter::unregistered(harness, server).is_none());
             hosts.extend(started.filter_map(|server| reached(&server.transport)));
-            names.push((Space::Plugin, one.name.clone(), line, "a plugin"));
+            names.push(Named {
+                space: Space::Plugin,
+                name: one.name.clone(),
+                line,
+                what: "a plugin",
+                plugin: None,
+            });
             plugins.push(one.name);
         }
         placed.push(Planned {
@@ -1885,21 +1883,33 @@ fn plan(
     }
     // The first of two components with one name is the one on the earlier
     // line.
-    names.sort_by_key(|(_, _, line, _)| *line);
-    let mut named: Vec<(Space, String, usize, &str)> = Vec::new();
-    for (space, name, line, what) in names {
+    names.sort_by_key(|one| one.line);
+    for (index, one) in names.iter().enumerate() {
+        let (name, what) = (&one.name, one.what);
+        if one.space == Space::Server && name == guest::mcp::NAME {
+            let of = (one.plugin.as_ref())
+                .map(|plugin| format!(" in the plugin `{plugin}`"))
+                .unwrap_or_default();
+            errors.push(fail(
+                one.line,
+                format!("the MCP server `{name}`{of} has the name of `ap`'s own MCP server"),
+            ));
+            continue;
+        }
         let earlier =
-            (named.iter()).find(|(other, earlier, ..)| *other == space && *earlier == name);
-        match earlier {
-            Some((_, _, first, kind)) if *kind == what => errors.push(fail(
-                line,
-                format!("{what} named `{name}` comes from line {first} too"),
-            )),
-            Some((_, _, first, kind)) => errors.push(fail(
-                line,
-                format!("{what} named `{name}` comes from line {first} too, as {kind}"),
-            )),
-            None => named.push((space, name, line, what)),
+            (names[..index].iter()).find(|other| other.space == one.space && other.name == *name);
+        if let Some(Named {
+            line, what: kind, ..
+        }) = earlier
+        {
+            let kind = match *kind == what {
+                true => String::new(),
+                false => format!(", as {kind}"),
+            };
+            errors.push(fail(
+                one.line,
+                format!("{what} named `{name}` comes from line {line} too{kind}"),
+            ));
         }
     }
     placed.sort_by_key(|layer| layer.line);
@@ -2032,15 +2042,26 @@ fn reached(transport: &Transport) -> Option<Blocked> {
     }
 }
 
-/// The names that two components may not share, as SPEC.md's `PLUGIN`
-/// says. A skill and a command share them, because Claude Code runs both as
-/// `/<plugin>:<name>`.
+/// What a name is for. Two components of one `Space` may not share a name,
+/// as SPEC.md's `PLUGIN` says. A skill and a command are of one, because
+/// Claude Code runs both as `/<plugin>:<name>`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Space {
     Skill,
     Agent,
     Server,
     Plugin,
+}
+
+/// A component by the name the harness shows for it, or a plugin by its own.
+struct Named {
+    space: Space,
+    name: String,
+    line: usize,
+    /// What it is, with its article, such as `a skill`.
+    what: &'static str,
+    /// The plugin that a component comes from, if one.
+    plugin: Option<String>,
 }
 
 /// What [`plan`] returns.
@@ -3257,10 +3278,10 @@ mod tests {
 
     /// Under `Reach::Approved(_)`, a `SKILL.md` longer than `lint::MAX_FILE`
     /// whose name matches another skill (in the same local or remote `SKILL`
-    /// directory, across two `SKILL` lines, or across `SKILL` and `PLUGIN`
-    /// lines) emits no duplicate-name error in `Reading::findings`, keeps
-    /// warnings from other lines, and still passes the oversized skill text to
-    /// `Reading::texts`, while `Reach::All` still reports the errors.
+    /// directory, across two `SKILL` lines, or in one Codex plugin) emits no
+    /// duplicate-name error in `Reading::findings`, keeps warnings from other
+    /// lines, and still passes the oversized skill text to `Reading::texts`,
+    /// while `Reach::All` still reports the errors.
     #[test]
     fn oversized_duplicate_skill_emits_no_error_and_keeps_other_warnings_when_bounded() {
         let root = scratch("oversized-dup");
@@ -3341,8 +3362,8 @@ mod tests {
             all.findings[0]
         );
 
-        // 3. Across two `SKILL` lines (local + local and remote + local) and across
-        //    `SKILL` and `PLUGIN` lines in both directions + warning on another line.
+        // 3. Across two `SKILL` lines (local + local and remote + local), beside
+        //    an oversized skill of a plugin + warning on another line.
         write_agent_files(
             &root,
             &[
@@ -3353,13 +3374,6 @@ mod tests {
                     b"{\"name\":\"p-big\"}\n",
                 ),
                 ("p-big/skills/deploy/SKILL.md", &big("deploy")),
-                ("s-deploy/deploy/SKILL.md", &small("deploy")),
-                ("s-check/check/SKILL.md", &big("check")),
-                (
-                    "p-small/.claude-plugin/plugin.json",
-                    b"{\"name\":\"p-small\"}\n",
-                ),
-                ("p-small/skills/check/SKILL.md", &small("check")),
             ],
         );
         let commit_one = cached_repo(&root, &[("dup/SKILL.md", big("dup"))]);
@@ -3371,17 +3385,14 @@ SKILL ./s-big
 SKILL ./s-small
 SKILL skillful/one@main
 PLUGIN ./p-big
-SKILL ./s-deploy
-SKILL ./s-check
-PLUGIN ./p-small
 SKILL ./warn
 ";
         let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
         let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
         assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
-        assert_eq!(bounded.findings[0].line, 9);
+        assert_eq!(bounded.findings[0].line, 6);
         assert_eq!(bounded.findings[0].level, Level::Warning);
-        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy"), (7, "check")] {
+        for (line, name) in [(2, "dup"), (4, "dup"), (5, "deploy")] {
             assert!(
                 bounded
                     .texts
@@ -3398,12 +3409,12 @@ SKILL ./warn
             "{:?}",
             all.findings
         );
-        assert_eq!(all.findings.len(), 4, "{:?}", all.findings);
+        assert_eq!(all.findings.len(), 2, "{:?}", all.findings);
 
         // 4. Translated `PLUGIN` with nested skills (`rendering.nested = true`
         //    under `AGENT codex`) and nested `SKILL` (local and remote): an
-        //    oversized skill emits no duplicate error, keeps plugin warnings,
-        //    and stays in `Reading::texts`.
+        //    oversized skill, inside another or not, emits no duplicate error,
+        //    keeps plugin warnings, and stays in `Reading::texts`.
         write_agent_files(
             &root,
             &[
@@ -3417,7 +3428,9 @@ SKILL ./warn
                 ),
                 ("p-codex/skills/outer/SKILL.md", &small("outer")),
                 ("p-codex/skills/outer/sub/inner/SKILL.md", &big("inner")),
-                ("s-inner/inner/SKILL.md", &small("inner")),
+                ("p-codex/skills/inner/SKILL.md", &small("inner")),
+                ("p-codex/skills/outer/sub/other/SKILL.md", &small("other")),
+                ("p-codex/skills/other/SKILL.md", &big("other")),
                 ("codex-local/parent/SKILL.md", &big("parent")),
                 ("codex-local/parent/sub/child/SKILL.md", &small("child")),
             ],
@@ -3434,7 +3447,6 @@ SKILL ./warn
         let agentfile = "\
 AGENT codex:0.171.0
 PLUGIN ./p-codex
-SKILL ./s-inner
 SKILL ./codex-local
 SKILL skillful/codex-nested@main
 ";
@@ -3451,7 +3463,7 @@ SKILL skillful/codex-nested@main
             "{:?}",
             bounded.findings
         );
-        for (line, name) in [(2, "inner"), (4, "parent"), (5, "parent")] {
+        for (line, name) in [(2, "inner"), (2, "other"), (3, "parent"), (4, "parent")] {
             assert!(
                 bounded
                     .texts
@@ -3468,21 +3480,18 @@ SKILL skillful/codex-nested@main
             "{:?}",
             all.findings
         );
-        assert_eq!(all.findings.len(), 2, "{:?}", all.findings);
-        assert!(
-            all.findings.iter().any(|f| f.line == 3
-                && f.message
-                    .contains("a skill named `inner` comes from line 2 too")),
-            "{:?}",
-            all.findings
-        );
-        assert!(
-            all.findings.iter().any(|f| f.line == 5
-                && f.message
-                    .contains("a skill named `parent` comes from line 4 too")),
-            "{:?}",
-            all.findings
-        );
+        assert_eq!(all.findings.len(), 3, "{:?}", all.findings);
+        for (line, message) in [
+            (2, "a skill named `p-codex:inner` comes from line 2 too"),
+            (2, "a skill named `p-codex:other` comes from line 2 too"),
+            (4, "a skill named `parent` comes from line 3 too"),
+        ] {
+            assert!(
+                (all.findings.iter()).any(|f| f.line == line && f.message == message),
+                "{message}: {:?}",
+                all.findings
+            );
+        }
     }
 
     #[test]

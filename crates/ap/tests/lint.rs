@@ -1100,7 +1100,7 @@ fn oversized_skills_emit_no_contract_finding_in_lint_while_build_reports_them() 
 AGENT claude
 SKILL ./both
 SKILL skillful/dup-remote@main
-PLUGIN ./tools
+SKILL ./tools
 SKILL ./deploy
 SKILL ./synced
 ";
@@ -1112,8 +1112,7 @@ SKILL ./synced
         ),
         ("both/a/dup/SKILL.md", &big("dup")),
         ("both/b/dup/SKILL.md", &small("dup")),
-        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
-        ("tools/skills/deploy/SKILL.md", &big("deploy")),
+        ("tools/deploy/SKILL.md", &big("deploy")),
         ("deploy/deploy/SKILL.md", &small("deploy")),
         ("synced/synced/SKILL.md", &big("synced")),
     ]);

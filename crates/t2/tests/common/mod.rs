@@ -350,8 +350,9 @@ pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str 
 /// `native`, at `./native`, with a `SessionStart` hook whose command names its
 /// script and its data directory as Antigravity's hooks guide does, and has
 /// no `type`. The script writes three lines to [`NATIVE_HOOKED`]: where it
-/// runs, its `PLUGIN_ROOT`, and the data directory. Returns the line that
-/// installs it.
+/// runs, its `PLUGIN_ROOT`, and the data directory. It renames the file into
+/// place whole, because the harness of the run itself runs the hook too, beside
+/// the one a test starts. Returns the line that installs it.
 pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch.root.join(name).join("native");
@@ -363,8 +364,10 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     let hooks = r#"{"note":{"SessionStart":[{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}]}}"#;
     fs::write(dir.join("hooks.json"), hooks).unwrap();
     let script = dir.join("scripts/start.sh");
-    let text =
-        format!("#!/bin/sh\nprintf '%s\\n' \"$(pwd)\" \"$PLUGIN_ROOT\" \"$1\" > {NATIVE_HOOKED}\n");
+    let text = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$(pwd)\" \"$PLUGIN_ROOT\" \"$1\" > {NATIVE_HOOKED}.$$\n\
+         mv {NATIVE_HOOKED}.$$ {NATIVE_HOOKED}\n"
+    );
     fs::write(&script, text).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     "PLUGIN ./native\n"

@@ -8048,7 +8048,9 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
         let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
         let tools = dir.join("tools");
         antigravity_plugin(&tools, "tools");
+        // Codex takes neither of these.
         fs::remove_dir_all(tools.join("agents")).unwrap();
+        fs::remove_file(tools.join("mcp_config.json")).unwrap();
         fs::write(
             tools.join("hooks.json"),
             r#"{"lint": {

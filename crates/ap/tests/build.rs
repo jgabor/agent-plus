@@ -1007,6 +1007,7 @@ fn an_antigravity_effort_unlike_the_level_in_the_model_name_fails_the_build() {
     }
     let output = scratch.ap(&dir, &["acp", "levels"]);
     assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert_eq!(stderr(&output), "ap: no agent named levels\n");
 
     // The lines can come in either order.
     scratch.write_agentfile(

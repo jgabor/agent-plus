@@ -496,8 +496,8 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 }
 
 // spec(EFFORT): `EFFORT` works with or without `MODEL`.
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`.
-// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a hyphen and a level, in any case, such as `gemini-3.8-flash-medium`.
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
@@ -971,7 +971,7 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
 }
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
-// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level.
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 #[test]
 fn antigravity_session_records_reported_model_in_lockfile() {
     let scratch = Scratch::new("antigravity-model-lock");
@@ -1021,9 +1021,14 @@ fn antigravity_session_records_reported_model_in_lockfile() {
 
     // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt, also
     // when the model's name ends in the same level.
-    for (name, named, effort, level) in [
-        ("agy-effort", "gemini-3.8-flash", "low", "LOW"),
-        ("agy-level", "gemini-3.8-flash-medium", "medium", "MEDIUM"),
+    for (name, named, effort, [level, other]) in [
+        ("agy-effort", "gemini-3.8-flash", "low", ["LOW", "MEDIUM"]),
+        (
+            "agy-level",
+            "gemini-3.8-flash-medium",
+            "medium",
+            ["MEDIUM", "LOW"],
+        ),
     ] {
         build_antigravity(
             &scratch,
@@ -1047,8 +1052,9 @@ fn antigravity_session_records_reported_model_in_lockfile() {
             "{name}: expected gemini-3.8-flash request: {reqs}"
         );
         assert!(
-            reqs.contains(&format!("\"thinkingLevel\":\"{level}\"")),
-            "{name}: expected {level} thinking level: {reqs}"
+            reqs.contains(&format!("\"thinkingLevel\":\"{level}\""))
+                && !reqs.contains(&format!("\"thinkingLevel\":\"{other}\"")),
+            "{name}: expected only {level} thinking level: {reqs}"
         );
 
         client.hang_up();

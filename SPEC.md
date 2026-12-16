@@ -4486,10 +4486,11 @@ The only channel for `antigravity` is `latest`.
 
 #### EFFORT under Antigravity
 
-- Under Antigravity, some model names end in a level, such as
-  `gemini-3.8-flash-medium`. `EFFORT` with such a `MODEL` and a different
-  level is a build error under Antigravity, and the error names both lines.
-  When the two levels are the same, every run and session uses that level.
+- Under Antigravity, some model names end in a hyphen and a level, in any
+  case, such as `gemini-3.8-flash-medium`. `EFFORT` with such a `MODEL` and a
+  different level is a build error under Antigravity, and the error names both
+  lines. When the two levels are the same, every run and session uses that
+  level, if the model has it.
 
 #### MODE under Antigravity
 

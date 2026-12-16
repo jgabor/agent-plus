@@ -3392,7 +3392,7 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
     golden_in("antigravity", "workspace.txt", text.as_bytes());
 }
 
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a hyphen and a level, in any case, such as `gemini-3.8-flash-medium`.
 #[test]
 fn antigravity_reads_the_level_a_model_name_ends_in() {
     for effort in EFFORTS {
@@ -3417,24 +3417,15 @@ fn antigravity_reads_the_level_a_model_name_ends_in() {
     }
 }
 
-// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level.
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 #[test]
-fn antigravity_gets_the_level_that_the_model_name_ends_in_too() {
+fn an_antigravity_run_gets_the_level_that_the_model_name_ends_in_too() {
     // Real Antigravity asks the model at that level in T2. This checks the
-    // adapter's part: a run and a session both get the name and the level.
+    // adapter's part for a run, and the session's golden file checks it for a
+    // session.
     let (model, effort) = ("gemini-3.8-flash-medium", Effort::Medium);
-    let mode = Mode::Full;
-    let arguments = antigravity::arguments("1.5.30", Some(model), Some(effort), mode, None);
+    let arguments = antigravity::arguments("1.5.30", Some(model), Some(effort), Mode::Full, None);
     assert_eq!(arguments[..4], ["--model", model, "--effort", "medium"]);
-    let driver = antigravity::session_driver("1.5.30", Some(model), Some(effort), mode, None);
-    let options: Vec<_> = (driver.config_options.iter())
-        .map(|option| (option.key.clone(), option.value.as_str()))
-        .collect();
-    let key = |name: &str| guest::protocol::ConfigKey::Category(name.to_owned());
-    assert_eq!(
-        options,
-        [(key("model"), model), (key("thought_level"), "medium")]
-    );
 }
 
 // spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
@@ -3533,6 +3524,7 @@ fn antigravity_session_start_and_driver_match_golden() {
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 #[test]
 fn antigravity_session_model_report_and_read_refusal_match_golden() {
     use agentfile::{Agent, Harness, Os, Settings};

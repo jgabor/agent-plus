@@ -288,6 +288,76 @@ fn every_level_parses_with_any_model() {
     }
 }
 
+/// The errors in the settings of `lines`, after `AGENT opencode` on line 1.
+fn opencode_errors(lines: &str) -> Vec<Error> {
+    let instructions = parse(&format!("AGENT opencode\n{lines}")).unwrap();
+    Settings::read(&instructions).err().unwrap_or_default()
+}
+
+// spec(MODEL under OpenCode): Under OpenCode, `<model>` names a provider and a model, as `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`.
+// spec(MODEL under OpenCode): A `MODEL` with no `/`, or with nothing before its first `/`, or between that `/` and a `#` or the end, is a build error under OpenCode, and the error names the line.
+// spec(MODEL under OpenCode): So is one with a `#` before its first `/`, with nothing after a `#`, or with a second `#`, because OpenCode would leave it out and use its default model.
+#[test]
+fn model_under_opencode_names_a_provider_and_a_model() {
+    for model in [
+        "anthropic/claude-haiku-5-5",
+        "openrouter/anthropic/claude-haiku-5-5",
+        "anthropic/claude-haiku-5-5#high",
+        "openrouter/anthropic/claude-haiku-5-5#my-own",
+    ] {
+        let settings = settings(&format!("AGENT opencode\nMODEL {model}\n"));
+        assert_eq!(settings.model.as_deref(), Some(model));
+    }
+    for model in [
+        "claude-haiku-5-5",
+        "/claude-haiku-5-5",
+        "anthropic/",
+        "anthropic/#high",
+        "/",
+        "anthropic#high",
+        "an#thropic/claude-haiku-5-5",
+        "anthropic/claude-haiku-5-5#",
+        "anthropic/claude-haiku-5-5#high#low",
+    ] {
+        let errors = opencode_errors(&format!("OS minimal\nMODEL {model}\n"));
+        assert_eq!(lines_of(&errors), [3], "{model}: {errors:?}");
+        let message = &errors[0].message;
+        assert!(message.contains("`<provider>/<model>`"), "{message}");
+        assert!(message.contains(&format!("`{model}`")), "{message}");
+    }
+}
+
+// spec(EFFORT under OpenCode): A variant belongs to a model, so `EFFORT` with no `MODEL` is a build error under OpenCode, and the error says that `EFFORT` needs `MODEL`.
+#[test]
+fn effort_under_opencode_needs_a_model() {
+    let errors = opencode_errors("OS minimal\nEFFORT high\n");
+    assert_eq!(lines_of(&errors), [3], "{errors:?}");
+    let message = &errors[0].message;
+    assert!(message.contains("`EFFORT` needs `MODEL`"), "{message}");
+}
+
+// spec(EFFORT under OpenCode): `EFFORT` with a `MODEL` that already names a variant, after a `#`, is a build error under OpenCode too, and the error names both lines.
+#[test]
+fn effort_under_opencode_refuses_a_model_with_a_variant() {
+    for (lines, effort, model) in [
+        ("EFFORT high\nMODEL anthropic/claude-haiku-5-5#low\n", 2, 3),
+        ("MODEL anthropic/claude-haiku-5-5#low\nEFFORT high\n", 3, 2),
+    ] {
+        let errors = opencode_errors(lines);
+        assert_eq!(lines_of(&errors), [effort], "{errors:?}");
+        let message = &errors[0].message;
+        assert!(message.contains(&format!("line {model}")), "{message}");
+    }
+}
+
+#[test]
+fn every_level_reads_with_a_model_under_opencode() {
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        let lines = format!("MODEL anthropic/claude-haiku-5-5\nEFFORT {level}\n");
+        assert_eq!(opencode_errors(&lines), [], "{level}");
+    }
+}
+
 #[test]
 fn mode_takes_one_of_five_words() {
     for (word, mode) in [

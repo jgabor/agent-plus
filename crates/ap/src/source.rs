@@ -363,6 +363,9 @@ impl Work {
                     .args(["-c", "credential.helper="])
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    // A git older than 2.32 doesn't know the one above, and
+                    // reads your global configuration from here.
+                    .env_remove("XDG_CONFIG_HOME")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
                     .env(
                         "GIT_SSH_COMMAND",
@@ -1417,8 +1420,8 @@ mod tests {
         }
     }
 
-    /// A `git` older than 2.32 doesn't know `GIT_CONFIG_GLOBAL`, and reads
-    /// your global configuration from `XDG_CONFIG_HOME`.
+    /// A fetch without credentials drops `XDG_CONFIG_HOME`, and one with
+    /// yours keeps it.
     #[test]
     fn git_finds_your_configuration_directory_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-xdg-{}", std::process::id()));

@@ -393,7 +393,9 @@ fn run_channels(root: &Path, scripts: &[(&str, PathBuf)]) -> Result<Verdict, Pro
 
 /// Whether the guest's MCP server lists the newest version that the MCP project
 /// has published, release candidates included. A repository that can't be
-/// reached says nothing about the guest, so the check is skipped.
+/// reached says nothing about the guest, so the check is skipped. One that
+/// answers without what the check reads fails it, or the check would stay
+/// quiet from then on.
 fn mcp(root: &Path) -> &'static str {
     let gh = Gh::new(root);
     let names = |path: &str, name: &str| {
@@ -404,6 +406,7 @@ fn mcp(root: &Path) -> &'static str {
         .and_then(|tags| Ok((tags, names("contents/schema", ".[].name")?)))
     {
         Ok(published) => published,
+        Err(problem) if problem.0.contains("(HTTP 404)") => return state(Err(problem)),
         Err(Problem(message)) => {
             eprintln!(
                 "nightly: couldn't reach the MCP project's repository, so its versions weren't checked: {message}"

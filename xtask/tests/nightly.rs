@@ -125,7 +125,9 @@ case "$1 $2" in
     printf '%s' "$6" > "$(dirname "$0")/created-body"
     echo "https://github.com/o/r/issues/77" ;;
   "api repos/modelcontextprotocol/"*)
-    cat "$(dirname "$0")/mcp-$(basename "${2%%\?*}")" 2>/dev/null || { echo "error connecting to api.github.com" >&2; exit 1; } ;;
+    cat "$(dirname "$0")/mcp-$(basename "${2%%\?*}")" 2>/dev/null && exit
+    if [ -e "$(dirname "$0")/mcp-releases" ]; then echo "gh: Not Found (HTTP 404)" >&2; else echo "error connecting to api.github.com" >&2; fi
+    exit 1 ;;
   "api repos/"*) echo '{"statuses":[]}' ;;
   "api -X")
     case "$4" in search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;; esac ;;
@@ -937,7 +939,7 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
     let posted: Vec<&str> = calls
         .iter()
         .map(String::as_str)
-        .filter(|call| !call.contains("--json") && !call.contains("--jq"))
+        .filter(|call| !call.contains("--json") && !call.contains("modelcontextprotocol"))
         .collect();
     assert_eq!(posted.len(), 4, "{calls:?}");
     assert!(
@@ -1836,6 +1838,23 @@ fn a_guest_that_lists_the_newest_mcp_version_passes() {
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(check_state(&repo.comment(), "mcp"), "pass");
+}
+
+/// A folder that moved isn't a repository that can't be reached. Skipped, the
+/// check would never notice another version.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_mcp_repository_without_its_dated_folders_fails() {
+    let repo = mcp_repo("mcp-moved", "\"2026-07-28\", \"2025-11-25\"");
+    fs::remove_file(repo.bin.join("mcp-schema")).unwrap();
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Not Found (HTTP 404)"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(check_state(&repo.comment(), "mcp"), "fail");
 }
 
 /// A frame of `boat exec` in which the command printed `data` on `stream`.

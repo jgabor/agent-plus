@@ -88,9 +88,8 @@ edit those issues.
    |---|---|
    | `bench` | `xtask/src/bench.rs` |
    | `gate` | `xtask/src/gate.rs` |
-   | `t2`, `release`, `t3` | `xtask/src/nightly.rs` |
+   | `t2`, `release`, `mcp`, `t3` | `xtask/src/nightly.rs` |
    | `harnesses` | `harness/journey/08-harnesses.sh` |
-   | `mcp` | `crates/guest/src/mcp.rs` |
    | `journey` | `xtask/src/journey.rs` |
    | `fuzz` | `xtask/src/fuzz.rs` |
    | `mutation` | `xtask/src/mutation.rs` |

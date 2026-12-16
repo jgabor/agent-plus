@@ -1897,7 +1897,8 @@ does the following on `main`:
    project's repository. It fails when a version there, release candidates
    included, is newer than every version that the guest's MCP server lists,
    and the job's log names the version and links its changelog. When the
-   repository can't be reached, the log says so, and the check is skipped.
+   repository can't be reached, the log says so, and the check is skipped. One
+   that answers without those releases or folders fails it.
 4. Post the report to one pinned issue. It leads with what needs the owner:
    a verdict that names each failed check, the three scores, the size of
    SPEC.md, what regressed and why, commits not in the ledger, what waits on

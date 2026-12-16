@@ -5,9 +5,11 @@
 //! hours when it offers a tool) in [`MCP_CONFIG`], and the user settings that
 //! mark onboarding complete, trust the run's working directory, and pick the
 //! Gemini API provider under `AUTH key`. Because Antigravity 1.5.30 reads no
-//! other MCP file and expands no `${VAR}` there, the adapter expands `${VAR}`
-//! and `${VAR:-default}` against the guest environment via [`expand_mcp`] at
-//! every run's start and bind-mounts [`MCP_CONFIG`] over any persisted home. At
+//! other MCP file but a plugin's and expands no `${VAR}` there, the adapter
+//! expands `${VAR}` and `${VAR:-default}` against the guest environment via
+//! [`expand_mcp`] at every run's start and bind-mounts [`MCP_CONFIG`] over any
+//! persisted home. It does the same to each plugin's [`plugin_mcp_config`],
+//! where Antigravity expands only the plugin's own two directories. At
 //! every interactive or headless run's start, it also writes [`MODE_SETTINGS`]
 //! and passes it with `--settings`, together with `--model`, `--effort`,
 //! `--mode`, `--sandbox`, `--dangerously-skip-permissions`, and `--add-dir`,
@@ -464,6 +466,11 @@ pub fn plugin_dir(name: &str) -> String {
     name.to_owned()
 }
 
+/// Where Antigravity reads the MCP servers of the plugin named `name`.
+pub fn plugin_mcp_config(name: &str) -> String {
+    format!("{PLUGINS}/{}/mcp_config.json", plugin_dir(name))
+}
+
 /// The transport of `transport`, if Antigravity doesn't have it. Antigravity
 /// 1.5.30 has stdio and Streamable HTTP only.
 pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
@@ -537,14 +544,17 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
     format!("{}\n", json::text(&root, Layout::Indented)).into_bytes()
 }
 
-/// Expands `${VAR}` and `${VAR:-default}` references in [`MCP_CONFIG`] against
-/// `env`, returning the updated JSON when any value changed, or `None` when
-/// nothing changed or `contents` isn't a valid `mcp_config.json` object.
+/// Expands `${VAR}` and `${VAR:-default}` references in [`MCP_CONFIG`], or in
+/// a plugin's [`plugin_mcp_config`], against `env`, returning the updated JSON
+/// when any value changed, or `None` when nothing changed or `contents` isn't
+/// a valid `mcp_config.json` object. Each reference in `left`, such as
+/// `${PLUGIN_ROOT}`, stays as written.
 ///
-/// Antigravity 1.5.30 expands no `${VAR}` in `mcp_config.json`, so `ap run`
+/// Antigravity 1.5.30 expands no `${VAR}` in [`MCP_CONFIG`], and only
+/// [`super::plugin::AGENT_PLUGINS_VARIABLES`] in a plugin's, so `ap run`
 /// runs this once the guest environment (including `ENV` values and hidden
 /// `SECRET` placeholders) is assembled, before starting the guest.
-pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
+pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(contents).ok()?;
     let mut root = json::parse(text)?;
     let after = &text[text.trim_ascii_end().len()..];
@@ -571,20 +581,20 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>
         };
         for (key, value) in fields.iter_mut() {
             match (key.as_str(), value) {
-                ("command" | "cwd" | "serverUrl", Value::String(text)) => {
-                    changed |= expand_string(text, lookup);
+                ("command" | "cwd" | "serverUrl" | "url", Value::String(text)) => {
+                    changed |= expand_string(text, lookup, left);
                 }
                 ("args", Value::Array(items)) => {
                     for item in items.iter_mut() {
                         if let Value::String(text) = item {
-                            changed |= expand_string(text, lookup);
+                            changed |= expand_string(text, lookup, left);
                         }
                     }
                 }
                 ("env" | "headers", Value::Object(pairs)) => {
                     for (_, pair_value) in pairs.iter_mut() {
                         if let Value::String(text) = pair_value {
-                            changed |= expand_string(text, lookup);
+                            changed |= expand_string(text, lookup, left);
                         }
                     }
                 }
@@ -595,9 +605,24 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>
     changed.then(|| format!("{}{after}", json::text(&root, Layout::Indented)).into_bytes())
 }
 
-/// Replaces `${VAR}` and `${VAR:-default}` references in `text` in a single
-/// pass using `lookup`, returning whether `text` changed.
-fn expand_string<'a>(text: &mut String, lookup: impl Fn(&str) -> Option<&'a str>) -> bool {
+/// The variable that a `${...}` with `inner` between its braces names, and
+/// its default, if it has one, when it is one that [`expand_mcp`] expands.
+pub(super) fn reference(inner: &str) -> Option<(&str, Option<&str>)> {
+    let (name, default) = match inner.split_once(":-") {
+        Some((name, default)) => (name, Some(default)),
+        None => (inner, None),
+    };
+    agentfile::is_variable_name(name).then_some((name, default))
+}
+
+/// Replaces `${VAR}` and `${VAR:-default}` references in `text`, except those
+/// in `left`, in a single pass using `lookup`, returning whether `text`
+/// changed.
+fn expand_string<'a>(
+    text: &mut String,
+    lookup: impl Fn(&str) -> Option<&'a str>,
+    left: &[&str],
+) -> bool {
     if !text.contains("${") {
         return false;
     }
@@ -613,14 +638,15 @@ fn expand_string<'a>(text: &mut String, lookup: impl Fn(&str) -> Option<&'a str>
             break;
         };
         let inner = &after_open[..close];
-        let replacement = match inner.split_once(":-") {
-            Some((name, default)) if agentfile::is_variable_name(name) => Some(
+        let replacement = match reference(inner) {
+            _ if left.contains(&&rest[start..start + close + 3]) => None,
+            Some((name, Some(default))) => Some(
                 lookup(name)
                     .filter(|val| !val.is_empty())
                     .unwrap_or(default),
             ),
-            None if agentfile::is_variable_name(inner) => Some(lookup(inner).unwrap_or("")),
-            _ => None,
+            Some((name, None)) => Some(lookup(name).unwrap_or("")),
+            None => None,
         };
         if let Some(value) = replacement {
             out.push_str(value);

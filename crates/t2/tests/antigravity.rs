@@ -1900,25 +1900,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     let upper = kept.join("tree/upper/.gemini/antigravity-cli");
     assert!(upper.join("kept.txt").is_file(), "{upper:?}");
     assert!(!upper.join("mcp").exists(), "{upper:?}");
-    let mut dirs = vec![kept.clone()];
-    let mut files = 0;
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let (kind, path) = (entry.file_type().unwrap(), entry.path());
-            if kind.is_dir() {
-                dirs.push(path);
-            } else if kind.is_file() {
-                files += 1;
-                let bytes = fs::read(&path).unwrap();
-                assert!(
-                    !bytes.windows(9).any(|w| w == b"first-val"),
-                    "the expanded value reached the persisted home: {path:?}"
-                );
-            }
-        }
-    }
-    assert!(files > 0, "nothing in the persisted home at {kept:?}");
+    assert_kept_without(&kept, "first-val");
 
     // Build 2: rebuild with MCP ./mcp-b replaces alpha with beta in the persisted home.
     scratch.build(
@@ -1980,6 +1962,129 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         let stopped = scratch.ap(&["stop", &rname]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
+}
+
+/// Checks that the persisted home at `kept` on the host has files, and that
+/// `value` is in none of them.
+fn assert_kept_without(kept: &Path, value: &str) {
+    let mut dirs = vec![kept.to_owned()];
+    let mut files = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let (kind, path) = (entry.file_type().unwrap(), entry.path());
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() {
+                files += 1;
+                let bytes = fs::read(&path).unwrap();
+                assert!(
+                    !(bytes.windows(value.len())).any(|window| window == value.as_bytes()),
+                    "the expanded value reached the persisted home: {path:?}"
+                );
+            }
+        }
+    }
+    assert!(files > 0, "nothing in the persisted home at {kept:?}");
+}
+
+// spec(PLUGIN under Antigravity): In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two as written, and expands any other `${VAR}` and `${VAR:-default}` at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
+#[test]
+fn antigravity_plugin_mcp_server_gets_the_guest_s_value_of_a_variable() {
+    let scratch = Scratch::new("antigravity-plugin-variables");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("agy-vars");
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    // A Claude Code plugin, which `ap` renders.
+    write("tools/.claude-plugin/plugin.json", r#"{"name": "tools"}"#);
+    write(
+        "tools/.mcp.json",
+        r#"{"mcpServers": {
+            "notes": {"command": "${SHELL_DIR}/sh",
+                "args": ["${CLAUDE_PLUGIN_ROOT}/server.sh", "--root", "${NOTES_ROOT}", "${OPT:-strict}"],
+                "env": {"NOTES_TOKEN": "${NOTES_TOKEN}"}},
+            "docs": {"type": "http", "url": "https://${DOCS_HOST}/mcp",
+                "headers": {"Authorization": "Bearer ${NOTES_TOKEN}"}}}}"#,
+    );
+    write("tools/server.sh", RECORDING_MCP_SERVER);
+    // An Antigravity plugin, which goes in as it is.
+    write(
+        "native/.antigravity-plugin/plugin.json",
+        r#"{"name": "native", "version": "1.0.0"}"#,
+    );
+    write(
+        "native/mcp_config.json",
+        r#"{"mcpServers": {"memo": {"url": "https://${DOCS_HOST}/memo"}}}"#,
+    );
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-vars",
+        "MODE full\nPERSIST home\nNETWORK +mcp.example.com\nENV SHELL_DIR /bin\n\
+         ENV NOTES_ROOT /home/agent/notes\nENV DOCS_HOST mcp.example.com\n\
+         SECRET NOTES_TOKEN @mcp.example.com\nPLUGIN ./tools\nPLUGIN ./native\n",
+    );
+    let mut command = wired(scratch.run("agy-vars"), &upstream);
+    command.env("NOTES_TOKEN", "top-secret-value");
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    let cat = |path: &str| {
+        let read = scratch.ap(&["exec", &name, "cat", path]);
+        assert_eq!(read.status.code(), Some(0), "{read:?}");
+        String::from_utf8(read.stdout).unwrap()
+    };
+
+    // The server starts with the guest's values, and a hidden secret's
+    // placeholder.
+    set_tool(&upstream, Some(&mcp_tool_call("tools_notes", "note")));
+    let ran = exec_agy(
+        &scratch,
+        &upstream,
+        &name,
+        Run {
+            cwd: "/home/agent",
+            model: None,
+            effort: None,
+            mode: Mode::Full,
+            auth: Some(Auth::Key),
+            workspace: &[],
+        },
+    );
+    ran.assert_answered("a plugin's server");
+    let info = cat("/tmp/notes-info.txt");
+    assert!(
+        info.contains("ARGS=--root /home/agent/notes strict\n"),
+        "{info}"
+    );
+    let token = (info.lines())
+        .find_map(|line| line.strip_prefix("TOKEN="))
+        .unwrap_or_else(|| panic!("{info}"));
+    assert!(
+        token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+        "expected a secret's placeholder, got {token:?}"
+    );
+
+    // So do the remote servers, of a plugin in either format.
+    let tools = cat(&ap::adapter::antigravity::plugin_mcp_config("tools"));
+    assert!(tools.contains("\"https://mcp.example.com/mcp\""), "{tools}");
+    assert!(tools.contains(&format!("\"Bearer {token}\"")), "{tools}");
+    assert!(tools.contains("\"${PLUGIN_ROOT}/server.sh\""), "{tools}");
+    let native = cat(&ap::adapter::antigravity::plugin_mcp_config("native"));
+    assert!(
+        native.contains("\"https://mcp.example.com/memo\""),
+        "{native}"
+    );
+
+    // The persisted home on the host holds no expanded value.
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let kept = (scratch.root).join("home/.local/share/ap/state/agy-vars/home");
+    assert_kept_without(&kept, "https://mcp.example.com/mcp");
 }
 
 /// An `mcp.json` with the fixture server as `notes`, which answers

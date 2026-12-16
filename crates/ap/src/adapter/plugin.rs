@@ -234,7 +234,7 @@ const CLAUDE_EVENTS: [&str; 34] = [
 /// directory, and its data directory. Codex sets Agent Plugins' for a root
 /// `plugin.json`'s servers.
 const CLAUDE_VARIABLES: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"];
-const AGENT_PLUGINS_VARIABLES: [&str; 2] = ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"];
+pub const AGENT_PLUGINS_VARIABLES: [&str; 2] = ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"];
 
 /// Whether a plugin read in `format` is in `harness`'s own format, so it is
 /// installed as it is.
@@ -1137,12 +1137,13 @@ fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport
     }
 }
 
-/// The first `${...}` in a server's values that `harness` leaves as it is.
+/// The first `${...}` in a server's values that the server gets as it is.
 /// Codex leaves any but the two it sets in `mcp.json`, and any at all in the
 /// `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, as
 /// `parse_plugin_mcp_config` in `codex-rs/codex-mcp/src/plugin_config.rs`
-/// reads it at tag `rust-v0.171.0`. Antigravity leaves any but those two in
-/// a stdio server's `args`, `env`, and `cwd`, and any at all elsewhere.
+/// reads it at tag `rust-v0.171.0`. Antigravity expands those two only in a
+/// stdio server's `args`, `env`, and `cwd`, and `ap run` expands any other
+/// that [`antigravity::reference`] reads.
 fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Option<String> {
     let antigravity = harness == Harness::Antigravity;
     // Each value, with whether the harness sets the plugin's variables in
@@ -1175,7 +1176,17 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
                 .find('}')
                 .map_or(rest.len(), |end| start + end + 1);
             let variable = &rest[start..end];
-            if !set || !AGENT_PLUGINS_VARIABLES.contains(&variable) {
+            let expanded = match AGENT_PLUGINS_VARIABLES.contains(&variable) {
+                true => set,
+                false => {
+                    antigravity
+                        && (variable.strip_prefix("${"))
+                            .and_then(|it| it.strip_suffix('}'))
+                            .and_then(antigravity::reference)
+                            .is_some()
+                }
+            };
+            if !expanded {
                 return Some(variable.to_string());
             }
             rest = &rest[end..];

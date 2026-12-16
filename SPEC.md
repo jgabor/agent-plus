@@ -4590,9 +4590,14 @@ The only channel for `antigravity` is `latest`.
   1.0 stdio server with no `cwd` starts in the plugin on Antigravity too,
   and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts
   with `./` becomes a path below `${PLUGIN_ROOT}`.
-- A plugin's MCP server rendered for Antigravity with a `${VAR}` that
-  Antigravity doesn't expand, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
-  in a stdio server's `args`, `env`, and `cwd`, produces a build warning
+- In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands
+  only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two
+  as written, and expands any other `${VAR}` and `${VAR:-default}` at every
+  run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
+- A plugin's MCP server rendered for Antigravity with `${PLUGIN_ROOT}` or
+  `${PLUGIN_DATA}` in its `command`, `url`, or `headers`, where Antigravity
+  expands neither, or with any other `${` that isn't `${VAR}` or
+  `${VAR:-default}`, such as `${user_config.key}`, produces a build warning
   that names it, and gets the text as it is.
 
 #### SKILL under Antigravity

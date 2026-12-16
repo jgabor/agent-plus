@@ -373,12 +373,16 @@ fn opencode_reads_the_key_of_each_provider_that_auth_key_knows_from_its_variable
     assert_eq!(found, expected);
 }
 
-/// The headers of `request` that hold `text`, by their names in lowercase.
-fn headers_with(request: &str, text: &str) -> Vec<String> {
+/// The headers of `request` that hold a placeholder, by their names in
+/// lowercase. A placeholder is 32 hexadecimal characters.
+fn placeholder_headers(request: &str) -> Vec<String> {
     let head = request.split("\r\n\r\n").next().unwrap();
     (head.lines().skip(1))
         .filter_map(|line| line.split_once(':'))
-        .filter(|(_, value)| value.contains(text))
+        .filter(|(_, value)| {
+            let word = value.split_whitespace().last().unwrap_or_default();
+            word.len() == 32 && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
         .map(|(name, _)| name.to_lowercase())
         .collect()
 }
@@ -407,29 +411,18 @@ fn opencode_sends_the_key_for_a_gemini_model_in_google_s_header_alone() {
             &scratch,
             &format!("ADD ./opencode.json ~/opencode.json\n{lines}"),
         );
-        let mut command = reaching(scratch.run("opencode"), &upstream);
-        command.env("OPENCODE_API_KEY", "made-up");
-        command.args(["-p", "hello there"]);
-        let mut run = Interactive::start(command);
-        let name = listed(&scratch, &mut run);
-        let read = scratch.ap(&["exec", &name, "printenv", "OPENCODE_API_KEY"]);
-        let placeholder = String::from_utf8_lossy(&read.stdout);
-        let placeholder = placeholder.trim();
-        assert_eq!(placeholder.len(), 32, "{read:?}: {}", run.shown());
+        let run = scratch.ap_command(&["run", "opencode", "-p", "hello there"]);
+        let mut run = reaching(run, &upstream);
+        let ran = run.env("OPENCODE_API_KEY", "made-up").output().unwrap();
         // A Gemini model's name is in the path, and a Claude model's is in the
         // body.
         let id = model.split_once('/').unwrap().1;
-        let sent = || {
-            let mut sent = requests(&upstream);
-            sent.retain(|one| one.contains(id) && one.contains("hello there"));
-            sent
-        };
-        run.wait_until("the prompt to reach the model", WITHIN, |_| {
-            !sent().is_empty()
-        });
-        for request in sent() {
+        let mut sent = requests(&upstream);
+        sent.retain(|one| one.contains(id) && one.contains("hello there"));
+        assert!(!sent.is_empty(), "{ran:?}: {:?}", requests(&upstream));
+        for request in sent {
             assert_eq!(
-                headers_with(&request, placeholder),
+                placeholder_headers(&request),
                 [header],
                 "{model}: {request}"
             );

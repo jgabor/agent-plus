@@ -937,7 +937,7 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
     let posted: Vec<&str> = calls
         .iter()
         .map(String::as_str)
-        .filter(|call| !call.contains("--json"))
+        .filter(|call| !call.contains("--json") && !call.contains("--jq"))
         .collect();
     assert_eq!(posted.len(), 4, "{calls:?}");
     assert!(
@@ -1787,7 +1787,7 @@ fn mcp_repo(name: &str, versions: &str) -> Repo {
     let source = format!("const VERSIONS: [&str; 2] = [{versions}];\n");
     let files = [
         ("crates/guest/Cargo.toml", &*common::manifest("guest")),
-        ("crates/guest/src/lib.rs", ""),
+        ("crates/guest/src/lib.rs", "//! The guest.\n"),
         ("crates/guest/src/mcp.rs", &source),
     ];
     let repo = Repo::with(name, "fn main() {}\n", &files);

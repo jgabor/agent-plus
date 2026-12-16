@@ -8,6 +8,7 @@ use crate::{
     report, roadmap, sandbox, work, workspace,
 };
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -49,6 +50,14 @@ const CHANNELS: [(&str, &str); 4] = [
     ("antigravity", "antigravity:latest"),
     ("opencode", "opencode:latest"),
 ];
+/// The check of the MCP project's versions, which says nothing about a commit.
+const MCP: &str = "mcp";
+/// The MCP project's repository, as GitHub's API names it.
+const MCP_REPOSITORY: &str = "repos/modelcontextprotocol/modelcontextprotocol";
+/// Where the MCP project publishes each version, and the draft of the next.
+const MCP_SPECIFICATION: &str = "https://modelcontextprotocol.io/specification";
+/// The source of the guest's MCP server, whose `VERSIONS` lists what it speaks.
+const MCP_SERVER: &str = "crates/guest/src/mcp.rs";
 /// The `action-needed` issue filed when the nightly `sandbox` check fails on
 /// two nights in a row.
 const SANDBOX_ACTION_TITLE: &str =
@@ -110,6 +119,7 @@ pub fn run() -> Result<Verdict, Problem> {
     hold.between()?;
     let (harnessed, channels) = channels(&root);
     checks.push(("harnesses", harnessed));
+    checks.push((MCP, mcp(&root)));
     // T3 has no tests yet. The journey's spend steps are its first checks.
     checks.push(("t3", SKIP));
     hold.between()?;
@@ -164,12 +174,18 @@ pub fn run() -> Result<Verdict, Problem> {
             Err(_) => report,
         })
         .map(|report| report.with_channels(channels));
-    let failed = built.is_err() || checks.iter().any(|(_, state)| *state == FAIL);
+    let mut failures = checks.iter().filter(|(_, state)| *state == FAIL);
+    // No commit caused a new MCP version, so it leaves the commit's status
+    // alone. A bisect starts from the newest commit whose status passed, and a
+    // version can stay unsupported for weeks.
+    let blamed = built.is_err() || failures.clone().any(|(name, _)| *name != MCP);
+    let failed = built.is_err() || failures.next().is_some();
     let posted = built.and_then(|report| post(&root, &report.markdown(&checks)));
-    let (verdict, status, word) = if failed {
-        (Verdict::Fail, "failure", FAIL)
+    let status = if blamed { "failure" } else { "success" };
+    let (verdict, word) = if failed {
+        (Verdict::Fail, FAIL)
     } else {
-        (Verdict::Pass, "success", PASS)
+        (Verdict::Pass, PASS)
     };
     Gh::new(&root).post_status(&commit, STATUS, status, None, None)?;
     let responded = if gated == FAIL {
@@ -375,6 +391,98 @@ fn run_channels(root: &Path, scripts: &[(&str, PathBuf)]) -> Result<Verdict, Pro
     })
 }
 
+/// Whether the guest's MCP server lists the newest version that the MCP project
+/// has published, release candidates included. A repository that can't be
+/// reached says nothing about the guest, so the check is skipped.
+fn mcp(root: &Path) -> &'static str {
+    let gh = Gh::new(root);
+    let names = |path: &str, name: &str| {
+        let path = format!("{MCP_REPOSITORY}/{path}");
+        gh.api(&[&path, "--jq", name])
+    };
+    let (tags, folders) = match names("releases?per_page=100", ".[].tag_name")
+        .and_then(|tags| Ok((tags, names("contents/schema", ".[].name")?)))
+    {
+        Ok(published) => published,
+        Err(Problem(message)) => {
+            eprintln!(
+                "nightly: couldn't reach the MCP project's repository, so its versions weren't checked: {message}"
+            );
+            return SKIP;
+        }
+    };
+    let path = root.join(MCP_SERVER);
+    state(
+        fs::read_to_string(&path)
+            .map_err(|e| Problem(format!("couldn't read {}: {e}", path.display())))
+            .and_then(|server| newer_versions(&tags, &folders, &server))
+            .map(|newer| {
+                for (version, changelog) in &newer {
+                    eprintln!(
+                        "mcp: MCP published {version}, newer than any version in `{MCP_SERVER}`. What changed: {changelog}"
+                    );
+                }
+                match newer.is_empty() {
+                    true => Verdict::Pass,
+                    false => Verdict::Fail,
+                }
+            }),
+    )
+}
+
+/// Each version newer than every one that `server`, the source of the guest's
+/// MCP server, lists, with its changelog. `tags` and `folders` are the MCP
+/// project's releases and the folders under `schema/`, a name to a line. A
+/// release candidate has a tag, such as `2026-07-28-RC`, before its version has
+/// a folder, and until then the draft's changelog is its own.
+fn newer_versions(
+    tags: &str,
+    folders: &str,
+    server: &str,
+) -> Result<Vec<(String, String)>, Problem> {
+    let listed = server
+        .split_once("const VERSIONS: ")
+        .and_then(|(_, rest)| rest.split_once("= [")?.1.split_once(']'))
+        .and_then(|(versions, _)| versions.split('"').filter_map(date).max())
+        .ok_or_else(|| {
+            Problem(format!(
+                "found no MCP version in `VERSIONS` in {MCP_SERVER}"
+            ))
+        })?;
+    // The newest tag comes first, so it is the one that names its version.
+    let mut published: BTreeMap<&str, (&str, &str)> = (tags.lines().rev())
+        .filter_map(|tag| Some((date(tag)?, (tag, "draft"))))
+        .collect();
+    let dated: Vec<&str> = folders.lines().filter_map(date).collect();
+    if published.is_empty() || dated.is_empty() {
+        return Err(Problem(
+            "the MCP project's repository gave no dated release, or no dated folder under `schema/`"
+                .to_string(),
+        ));
+    }
+    published.extend(dated.iter().map(|version| (*version, (*version, *version))));
+    Ok(published
+        .into_iter()
+        .filter(|(version, _)| *version > listed)
+        .map(|(_, (name, page))| {
+            let changelog = format!("{MCP_SPECIFICATION}/{page}/changelog");
+            (name.to_string(), changelog)
+        })
+        .collect())
+}
+
+/// The date that an MCP version's name starts with, such as `2026-07-28`.
+fn date(name: &str) -> Option<&str> {
+    let date = name.get(..10)?;
+    date.bytes()
+        .enumerate()
+        .all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+        .then_some(date)
+}
+
 /// The version that a lockfile line in `text` gives `harness`.
 fn locked<'a>(text: &'a str, harness: &str) -> Option<&'a str> {
     text.lines()
@@ -468,4 +576,77 @@ fn file_sandbox_action(root: &Path) -> Result<(), Problem> {
     gh.apply_label(number, work::ACTION_NEEDED)?;
     println!("nightly: filed action-needed #{number} for the failing sandbox");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MCP_SERVER, newer_versions};
+    use crate::workspace;
+    use std::fs;
+
+    const SERVER: &str = "const VERSIONS: [&str; 2] = [\"2025-11-25\", \"2025-06-18\"];\n";
+
+    fn newer(tags: &str, folders: &str) -> Vec<(String, String)> {
+        newer_versions(tags, folders, SERVER).unwrap_or_else(|problem| panic!("{}", problem.0))
+    }
+
+    fn found(version: &str, page: &str) -> (String, String) {
+        (
+            version.to_string(),
+            format!("https://modelcontextprotocol.io/specification/{page}/changelog"),
+        )
+    }
+
+    /// What GitHub gave at the tag `2026-07-28-RC`, when its version had no
+    /// folder yet.
+    #[test]
+    fn a_release_candidate_is_new_before_it_has_a_folder() {
+        assert_eq!(
+            newer(
+                "2026-07-28-RC\n2025-11-25\n2025-11-25-RC\n2025-06-18\n",
+                "2024-11-05\n2025-03-26\n2025-06-18\n2025-11-25\ndraft\n"
+            ),
+            [found("2026-07-28-RC", "draft")]
+        );
+    }
+
+    #[test]
+    fn a_folder_is_new_before_it_has_a_release_and_each_version_is_named_once() {
+        assert_eq!(
+            newer(
+                "2026-07-28\n2026-07-28-RC\n2025-11-25\n",
+                "2025-11-25\n2026-07-28\n2027-03-30\ndraft\n"
+            ),
+            [
+                found("2026-07-28", "2026-07-28"),
+                found("2027-03-30", "2027-03-30")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_version_that_the_guest_leaves_out_is_not_new() {
+        assert_eq!(newer("2025-11-25\n2024-11-05-final\n", "2024-11-05\n"), []);
+    }
+
+    /// An answer with no versions isn't one that has none newer.
+    #[test]
+    fn an_answer_or_a_server_with_no_version_is_an_error() {
+        for (tags, folders, server) in [
+            ("", "2025-11-25\n", SERVER),
+            ("2025-11-25\n", "draft\n", SERVER),
+            ("2025-11-25\n", "2025-11-25\n", "const OTHER: u8 = 1;\n"),
+        ] {
+            assert!(newer_versions(tags, folders, server).is_err(), "{server}");
+        }
+    }
+
+    /// The check reads the list from the guest's source, so a change that
+    /// moves or renames the list has to move this too.
+    #[test]
+    fn the_guest_s_mcp_server_lists_its_versions_where_the_check_reads_them() {
+        let server = fs::read_to_string(workspace::root().unwrap().join(MCP_SERVER)).unwrap();
+        let newer = newer_versions("9999-01-01\n", "2024-11-05\n", &server);
+        assert_eq!(newer.map_or(0, |newer| newer.len()), 1);
+    }
 }

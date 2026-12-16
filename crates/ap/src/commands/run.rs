@@ -2621,12 +2621,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let shared: Vec<(String, bool)> = (shares.iter().cloned().zip(kinds))
         .chain(repos.iter().map(|repo| (repo.clone(), true)))
         .collect();
+    let directories = ap::adapter::workspace(
+        shared
+            .iter()
+            .map(|(path, directory)| (path.as_str(), *directory)),
+    );
     if harness == Harness::Antigravity && taking != Taking::Session {
-        let directories = ap::adapter::workspace(
-            shared
-                .iter()
-                .map(|(path, directory)| (path.as_str(), *directory)),
-        );
         written.push((
             ap::adapter::antigravity::MODE_SETTINGS,
             ap::adapter::antigravity::mode_settings(
@@ -2641,7 +2641,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     if harness == Harness::OpenCode {
         written.push((
             ap::adapter::opencode::CONFIG,
-            ap::adapter::opencode::config(settings.model.as_deref(), settings.effort),
+            ap::adapter::opencode::config(
+                settings.model.as_deref(),
+                settings.effort,
+                settings.mode,
+                &directories,
+            ),
         ));
     }
     // A build records each `MCP` line, which the adapter wrote a file for.
@@ -3128,6 +3133,7 @@ fn harness_argv<'a>(
             taking,
             model,
             settings.effort,
+            settings.mode,
         )),
     }
     if let Some(id) = resumed {

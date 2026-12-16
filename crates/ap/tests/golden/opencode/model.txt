@@ -2,58 +2,44 @@ None None
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone"]
 Session: ["acp"]
-{
-  "update": "disable"
-}
+{"update": "disable", "default_agent": "build", "permissions": [
+"build": {"mode": "primary", "hidden": false, "permissions": [
+"plan": {"mode": "primary", "hidden": false, "permissions": [
+"general": {"mode": "subagent", "hidden": false, "permissions": [
+"explore": {"mode": "subagent", "hidden": false, "permissions": [
 Some("anthropic/claude-haiku-5-5") None
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone", "--model", "anthropic/claude-haiku-5-5"]
 Session: ["acp"]
-{
-  "update": "disable",
-  "model": "anthropic/claude-haiku-5-5",
-  "agents": {
-    "build": {
-      "model": "anthropic/claude-haiku-5-5"
-    }
-  }
-}
+{"update": "disable", "model": "anthropic/claude-haiku-5-5", "default_agent": "build", "permissions": [
+"build": {"model": "anthropic/claude-haiku-5-5", "mode": "primary", "hidden": false, "permissions": [
+"plan": {"mode": "primary", "hidden": false, "permissions": [
+"general": {"mode": "subagent", "hidden": false, "permissions": [
+"explore": {"mode": "subagent", "hidden": false, "permissions": [
 Some("openrouter/anthropic/claude-haiku-5-5") None
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone", "--model", "openrouter/anthropic/claude-haiku-5-5"]
 Session: ["acp"]
-{
-  "update": "disable",
-  "model": "openrouter/anthropic/claude-haiku-5-5",
-  "agents": {
-    "build": {
-      "model": "openrouter/anthropic/claude-haiku-5-5"
-    }
-  }
-}
+{"update": "disable", "model": "openrouter/anthropic/claude-haiku-5-5", "default_agent": "build", "permissions": [
+"build": {"model": "openrouter/anthropic/claude-haiku-5-5", "mode": "primary", "hidden": false, "permissions": [
+"plan": {"mode": "primary", "hidden": false, "permissions": [
+"general": {"mode": "subagent", "hidden": false, "permissions": [
+"explore": {"mode": "subagent", "hidden": false, "permissions": [
 Some("anthropic/claude-haiku-5-5#high") None
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone", "--model", "anthropic/claude-haiku-5-5#high"]
 Session: ["acp"]
-{
-  "update": "disable",
-  "model": "anthropic/claude-haiku-5-5#high",
-  "agents": {
-    "build": {
-      "model": "anthropic/claude-haiku-5-5#high"
-    }
-  }
-}
+{"update": "disable", "model": "anthropic/claude-haiku-5-5#high", "default_agent": "build", "permissions": [
+"build": {"model": "anthropic/claude-haiku-5-5#high", "mode": "primary", "hidden": false, "permissions": [
+"plan": {"mode": "primary", "hidden": false, "permissions": [
+"general": {"mode": "subagent", "hidden": false, "permissions": [
+"explore": {"mode": "subagent", "hidden": false, "permissions": [
 Some("my own/-weird \"name\"") None
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone", "--model", "my own/-weird \"name\""]
 Session: ["acp"]
-{
-  "update": "disable",
-  "model": "my own/-weird \"name\"",
-  "agents": {
-    "build": {
-      "model": "my own/-weird \"name\""
-    }
-  }
-}
+{"update": "disable", "model": "my own/-weird \"name\"", "default_agent": "build", "permissions": [
+"build": {"model": "my own/-weird \"name\"", "mode": "primary", "hidden": false, "permissions": [
+"plan": {"mode": "primary", "hidden": false, "permissions": [
+"general": {"mode": "subagent", "hidden": false, "permissions": [
+"explore": {"mode": "subagent", "hidden": false, "permissions": [

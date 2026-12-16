@@ -1899,7 +1899,21 @@ does the following on `main`:
    and the job's log names the version and links its changelog. When the
    repository can't be reached, the log says so, and the check is skipped. One
    that answers without those releases or folders fails it.
-4. Post the report to one pinned issue. It leads with what needs the owner:
+4. If the gate failed, file an issue, bisect from the newest commit with a
+   passing `xtask/nightly` to this one, and open a revert PR for the first bad
+   commit. The revert is an exact inverse, apart from keeping the reverted
+   ledger record, and is exempt from the removed-check floor under `prepare`.
+   After commenting on the issue, the job runs `prepare` on the PR. When it
+   passes, the job adds `land-needed` to the issue, so arming the PR lets the
+   [refresh](#refresh) prove and merge it; when it fails, the job comments how
+   to run it. A later night leaves an issue that says how it ended alone.
+
+   This comes before fuzzing and mutation testing, and a night that does it
+   skips both, because they would use up its time. The next night that mutates
+   covers what this one didn't. The bisect and `prepare` stop at the report's
+   share. A bisect stopped there reverts nothing, and its comment names the
+   commits that are left. A `prepare` stopped there is one that failed.
+5. Post the report to one pinned issue. It leads with what needs the owner:
    a verdict that names each failed check, the three scores, the size of
    SPEC.md, what regressed and why, commits not in the ledger, what waits on
    the owner, and the version each harness's channel gave, and whether it is
@@ -1927,24 +1941,14 @@ does the following on `main`:
    checks in each state, which names each check that didn't pass. A section
    with nothing in it is left out. A PR or an issue is named as a link whose
    text is its title, at most once under a heading.
-5. Post status `xtask/nightly` on the tested commit. A failure of `mcp` alone
+6. Post status `xtask/nightly` on the tested commit. A failure of `mcp` alone
    leaves it green, because no commit caused a new MCP version, and the next
    bisect starts from the newest green commit.
-6. If a floor failed, file an issue, bisect from the newest commit with a
-   passing `xtask/nightly` to this one, and open a revert PR for the first bad
-   commit. The revert is an exact inverse, apart from keeping the reverted
-   ledger record, and is exempt from the removed-check floor under `prepare`.
-   After commenting on the issue, the job runs `prepare` on the PR. When it
-   passes, the job adds `land-needed` to the issue, so arming the PR lets the
-   [refresh](#refresh) prove and merge it; when it fails, the job comments how
-   to run it. A later night leaves an issue that says how it ended alone.
-
-   If the `sandbox` check has failed on two nights in a row (other than when
-   `gate` on `main` also failed for the same reason), the job files an
-   `action-needed` issue asking the owner to sign `boat` in again or run
-   `boat logout`, unless one is already open.
-
-7. Write the [roadmap](#roadmap) and its details, with this run of the
+7. If the `sandbox` check has failed on two nights in a row (other than when
+   `gate` on `main` also failed for the same reason), file an `action-needed`
+   issue asking the owner to sign `boat` in again or run `boat logout`, unless
+   one is already open.
+8. Write the [roadmap](#roadmap) and its details, with this run of the
    journey, to the open issues titled `Roadmap` and `Roadmap details`.
 
 The command has one limit for the whole run, and keeps the report's share of

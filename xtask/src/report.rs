@@ -129,9 +129,13 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
 }
 
 /// The `git log` argument that limits it to what no report has covered yet,
-/// where a night when the mutation step failed covered nothing.
+/// where a night when the mutation step failed or was skipped covered nothing.
+/// A night with nothing to mutate skips it too, and loses nothing by it,
+/// because nothing in it changed.
 pub fn mutation_start(root: &Path, gh: &Gh, issues: &[OpenIssue]) -> Result<String, Problem> {
-    start_after(root, gh, issues, |report| !check_failed(report, "mutation"))
+    start_after(root, gh, issues, |report| {
+        !check_failed(report, "mutation") && !check_skipped(report, "mutation")
+    })
 }
 
 fn start_after(
@@ -701,12 +705,23 @@ fn tally(checks: &[(&str, &str)]) -> String {
 /// Whether this posted report failed check `name`, in its checks line or in
 /// the fold of checks it had before.
 pub fn check_failed(report: &str, name: &str) -> bool {
-    let folded = format!("\n- fail {name}\n");
+    check_was(report, name, "fail", "failed")
+}
+
+/// The same, for a check it skipped.
+fn check_skipped(report: &str, name: &str) -> bool {
+    check_was(report, name, "skip", "skipped")
+}
+
+/// `state` is what the fold calls it, and `word` what the checks line does.
+fn check_was(report: &str, name: &str, state: &str, word: &str) -> bool {
+    let folded = format!("\n- {state} {name}\n");
+    let listed = format!(" {word} (");
     let quoted = format!("`{name}`");
     report.contains(&folded)
         || report.lines().any(|line| {
             line.strip_prefix("Checks: ")
-                .and_then(|counts| counts.split_once(" failed (")?.1.split_once(')'))
+                .and_then(|counts| counts.split_once(&listed)?.1.split_once(')'))
                 .is_some_and(|(names, _)| names.split(", ").any(|item| item == quoted))
         })
 }

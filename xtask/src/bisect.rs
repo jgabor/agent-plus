@@ -2,12 +2,12 @@
 //! commit, and opens a revert PR for the owner to merge.
 
 use crate::forge::{Forge, Gh};
-use crate::gate;
+use crate::limit::Deadline;
 use crate::lock::{self, Hold};
 use crate::merge::Tree;
+use crate::refresh::{self, Gated};
 use crate::work::LAND_NEEDED;
 use crate::{Problem, base};
-use std::env;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,10 +21,17 @@ const REACH: usize = 200;
 /// Names the throwaway tree. An issue or PR never has this number.
 const TREE: u64 = 0;
 
-/// Files one issue and tries to open one revert PR. An issue that says how an
-/// earlier night ended stops this, until the owner closes it. One with no such
-/// comment is from a run that died, so this picks it up.
-pub fn respond(root: &Path, head: &str, status: &str) -> Result<(), Problem> {
+/// A response that has its issue, and goes on with [`Response::run`].
+pub struct Response {
+    issue: u64,
+    slot: Hold,
+}
+
+/// Files the one issue that a response reports to. An issue that says how an
+/// earlier night ended stops this, until the owner closes it, and there is
+/// nothing to run. One with no such comment is from a run that died, so this
+/// picks it up.
+pub fn respond(root: &Path, head: &str) -> Result<Option<Response>, Problem> {
     let slot = lock::response_slot(root)?;
     let gh = Gh::new(root);
     let open = gh
@@ -41,7 +48,7 @@ pub fn respond(root: &Path, head: &str, status: &str) -> Result<(), Problem> {
                 .any(|comment| comment.author == owner && comment.body.starts_with(RESPONDED));
             if responded {
                 println!("nightly: #{} already covers the failing gate", issue.number);
-                return Ok(());
+                return Ok(None);
             }
             println!("nightly: picking up #{}", issue.number);
             issue.number
@@ -52,43 +59,70 @@ pub fn respond(root: &Path, head: &str, status: &str) -> Result<(), Problem> {
             issue
         }
     };
-    let mut hold = lock::testing(root)?;
-    let tree = Tree::create(root, TREE, head)?;
-    let (outcome, revert) = bisect_and_revert(root, &gh, &tree, &mut hold, head, status, issue)
-        .unwrap_or_else(|Problem(message)| (format!("Couldn't bisect or revert: {message}"), None));
-    gh.post_comment(issue, &format!("{RESPONDED}\n{outcome}"))?;
-    // The response is over. Preparing takes the activity lock in its own right,
-    // and waiting for it under this hold can deadlock against a pending bench.
-    drop((tree, hold, slot));
-    if let Some(pr) = revert {
-        if prepared(root, pr) {
-            gh.apply_label(issue, LAND_NEEDED)?;
-        } else {
-            let told = format!(
-                "Couldn't prepare #{pr}, so it isn't ready to merge. Run `cargo xtask prepare {pr}`."
-            );
-            gh.post_comment(issue, &told)?;
-        }
-    }
-    Ok(())
+    Ok(Some(Response { issue, slot }))
 }
 
-/// Whether `cargo xtask prepare` passed on this PR. Its results go to stderr,
-/// because stdout carries the nightly job's own.
-fn prepared(root: &Path, pr: u64) -> bool {
-    let status = env::current_exe().and_then(|program| {
-        Command::new(program)
+impl Response {
+    /// Tries to open one revert PR, and tells the issue how that ended. The
+    /// bisect and the revert's `prepare` stop at `deadline`. Each gate and
+    /// `prepare` takes the activity lock in its own right, and waiting for it
+    /// under a hold of the caller's can deadlock against a pending bench, so
+    /// the caller has none.
+    pub fn run(
+        self,
+        root: &Path,
+        head: &str,
+        status: &str,
+        deadline: Deadline,
+    ) -> Result<(), Problem> {
+        let Response { issue, slot } = self;
+        let gh = Gh::new(root);
+        let tree = Tree::create(root, TREE, head)?;
+        let (outcome, revert) = bisect_and_revert(root, &gh, &tree, head, status, issue, deadline)
+            .unwrap_or_else(|Problem(message)| {
+                (format!("Couldn't bisect or revert: {message}"), None)
+            });
+        gh.post_comment(issue, &format!("{RESPONDED}\n{outcome}"))?;
+        drop((tree, slot));
+        let Some(pr) = revert else {
+            return Ok(());
+        };
+        match prepare(root, pr, deadline) {
+            Ok(()) => gh.apply_label(issue, LAND_NEEDED),
+            Err(late) => {
+                let told = format!(
+                    "Couldn't prepare #{pr}{late}, so it isn't ready to merge. Run `cargo xtask prepare {pr}`."
+                );
+                gh.post_comment(issue, &told).map(|_| ())
+            }
+        }
+    }
+}
+
+/// Runs `cargo xtask prepare` on this PR until `deadline`. An error says
+/// whether the time was up. The results go to stderr, because stdout carries
+/// the nightly job's own. A `prepare` stopped once it has held the merge slot
+/// goes on by itself, and the next run of it for the PR waits for that one.
+fn prepare(root: &Path, pr: u64, deadline: Deadline) -> Result<(), &'static str> {
+    const LATE: &str = " before the night's limit";
+    let Ok(left) = deadline.limit(u64::MAX) else {
+        return Err(LATE);
+    };
+    let ended = refresh::this_program().and_then(|program| {
+        let mut command = Command::new(program);
+        command
             .args(["prepare", &pr.to_string()])
             .current_dir(root)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(io::stderr()))
-            .status()
+            .stdout(Stdio::from(io::stderr()));
+        refresh::within(&mut command, left, |_| {}).map_err(|e| Problem(e.to_string()))
     });
-    match status {
-        Ok(status) => status.success(),
-        Err(e) => {
-            eprintln!("nightly: couldn't run `prepare`: {e}");
-            false
+    match ended {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((_, timed_out)) => Err(if timed_out { LATE } else { "" }),
+        Err(Problem(message)) => {
+            eprintln!("nightly: couldn't run `prepare`: {message}");
+            Err("")
         }
     }
 }
@@ -105,10 +139,10 @@ fn bisect_and_revert(
     root: &Path,
     gh: &Gh,
     tree: &Tree,
-    hold: &mut Hold,
     head: &str,
     status: &str,
     issue: u64,
+    deadline: Deadline,
 ) -> Result<(String, Option<u64>), Problem> {
     let Some(good) = newest_passing(root, gh, head, status)? else {
         let outcome = format!(
@@ -119,7 +153,18 @@ fn bisect_and_revert(
     let range = format!("{good}..{head}");
     let listing = base::git_text(root, &["rev-list", "--first-parent", "--reverse", &range])?;
     let commits: Vec<&str> = listing.lines().collect();
-    let bad = first_bad(tree, hold, &commits)?;
+    let bad = match first_bad(tree, &commits, deadline)? {
+        [bad] => bad,
+        left => {
+            let outcome = format!(
+                "The bisect ran out of time, so nothing was reverted. It started from `{good}`, and the first bad commit is one of the {} from `{}` to `{}`. Once this issue is closed, the next night that fails the gate bisects again.",
+                left.len(),
+                left[0],
+                left[left.len() - 1]
+            );
+            return Ok((outcome, None));
+        }
+    };
     let pr = open_revert(root, gh, tree, head, bad, &good, issue)?;
     let outcome =
         format!("Bisected from `{good}`. The first bad commit is `{bad}`, and #{pr} reverts it.");
@@ -149,30 +194,32 @@ fn newest_passing(
     Ok(None)
 }
 
-/// The first commit that fails, given that the last one does. A commit that
-/// can't be tested counts as failing, as it does in the nightly job.
-fn first_bad<'a>(tree: &Tree, hold: &mut Hold, commits: &[&'a str]) -> Result<&'a str, Problem> {
+/// The first commit that fails, given that the last one does, or each commit
+/// that it can still be when `deadline` ends the bisect. A commit that can't
+/// be tested counts as failing, as it does in the nightly job.
+fn first_bad<'a, 'b>(
+    tree: &Tree,
+    commits: &'b [&'a str],
+    deadline: Deadline,
+) -> Result<&'b [&'a str], Problem> {
     let (mut low, mut high) = (0, commits.len() - 1);
     while low < high {
         let middle = (low + high) / 2;
-        if passes(tree, hold, commits[middle])? {
-            low = middle + 1;
-        } else {
-            high = middle;
+        let commit = commits[middle];
+        base::git_text(&tree.path, &["checkout", "-q", "-f", "--detach", commit])?;
+        let Ok(left) = deadline.limit(u64::MAX) else {
+            break;
+        };
+        match refresh::gate_within(&tree.path, left)? {
+            Gated::Passed => low = middle + 1,
+            Gated::Failed(why) => {
+                eprintln!("nightly: {commit}: {why}");
+                high = middle;
+            }
+            Gated::TimedOut => break,
         }
     }
-    Ok(commits[high])
-}
-
-fn passes(tree: &Tree, hold: &mut Hold, commit: &str) -> Result<bool, Problem> {
-    base::git_text(&tree.path, &["checkout", "-q", "-f", "--detach", commit])?;
-    Ok(match gate::check(&tree.path, hold, None) {
-        Ok((failed, _)) => failed.is_empty(),
-        Err(Problem(message)) => {
-            eprintln!("nightly: {commit}: {message}");
-            false
-        }
-    })
+    Ok(&commits[low..=high])
 }
 
 /// Reverts `bad` on top of `head`, keeping the ledger as it is, because a

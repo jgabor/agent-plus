@@ -125,17 +125,30 @@ pub fn run() -> Result<Verdict, Problem> {
     hold.between()?;
     let walked = paid_keys().and_then(|keys| journey::outcomes(&root, &keys));
     checks.push(("journey", state(journey_holds(&root, &walked))));
-    hold.between()?;
-    checks.push((
-        "fuzz",
-        fuzz::run(&root, &hold, deadline)
-            .transpose()
-            .map_or(SKIP, state),
-    ));
-    hold.between()?;
-    let mutated = mutation::run(&root, &hold, deadline).transpose();
-    checks.push(("mutation", mutated.map_or(SKIP, state)));
-    drop((giving_way, hold));
+    // Fuzzing and mutation testing use up the night, so a night that responds
+    // to a failing gate has what is left for that, and skips them.
+    let response = if gated == FAIL {
+        bisect::respond(&root, &commit)
+    } else {
+        Ok(None)
+    };
+    let responded = match response {
+        Ok(Some(response)) => {
+            checks.extend([("fuzz", SKIP), ("mutation", SKIP)]);
+            drop((giving_way, hold));
+            response.run(&root, &commit, STATUS, deadline)
+        }
+        other => {
+            hold.between()?;
+            let fuzzed = fuzz::run(&root, &hold, deadline).transpose();
+            checks.push(("fuzz", fuzzed.map_or(SKIP, state)));
+            hold.between()?;
+            let mutated = mutation::run(&root, &hold, deadline).transpose();
+            checks.push(("mutation", mutated.map_or(SKIP, state)));
+            drop((giving_way, hold));
+            other.map(|_| ())
+        }
+    };
     // The build stops at the night's limit, and then gets the time a step gets
     // to wind down. A call to `boat` that holds it longer, which nothing
     // stops, leaves it behind, as a kill does.
@@ -188,11 +201,6 @@ pub fn run() -> Result<Verdict, Problem> {
         (Verdict::Pass, PASS)
     };
     Gh::new(&root).post_status(&commit, STATUS, status, None, None)?;
-    let responded = if gated == FAIL {
-        bisect::respond(&root, &commit, STATUS)
-    } else {
-        Ok(())
-    };
     let acted = match two_sandbox_failures {
         Ok(true) => file_sandbox_action(&root),
         Ok(false) => Ok(()),

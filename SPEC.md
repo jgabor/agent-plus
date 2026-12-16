@@ -2945,6 +2945,9 @@ those can run commands.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
     than 512 MiB, say why, and read none of it. The last commit holds that
     path as the agent's `HEAD` holds it.
+  - `ap diff` shows a file of yours larger than 512 MiB as a binary file.
+    Neither it nor `ap apply` reads such a file to show or apply the agent's
+    change.
   - Otherwise, changed, added, and deleted files are applied to your files,
     even if a repository lies above or below the share. A file that changed
     on your side after the agent first wrote it is not applied, and

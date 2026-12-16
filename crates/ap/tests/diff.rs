@@ -979,6 +979,48 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
     );
 }
 
+/// From #1802: your share holds `big`, 8 GiB, which costs almost nothing as
+/// a sparse file and which the agent deleted, and `log`, a byte more than
+/// 512 MiB that starts as text, which the agent replaced. `ap diff` shows
+/// each within a fixed memory and time.
+// spec(SHARE): `ap diff` shows a file of yours larger than 512 MiB as a binary file.
+// spec(SHARE): Neither it nor `ap apply` reads such a file to show or apply the agent's change.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_of_yours_larger_than_the_limit_is_shown_as_binary_unread() {
+    let scratch = Scratch::new("yours-too-large");
+    let text = b"line\n".repeat(4000);
+    for (path, data, len) in [
+        ("big", &b""[..], 8 << 30),
+        ("log", &text, (512 << 20) + 1),
+    ] {
+        yours(&scratch.share, path, data);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(scratch.share.join(path));
+        file.unwrap().set_len(len).unwrap();
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    record(&pending, &base(&scratch.share, "big"));
+    record(&pending, "DELETE \"big\"");
+    record(&pending, &base(&scratch.share, "log"));
+    write(&pending, "log", 0o644, b"short\n");
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_cpu(&mut command, 5);
+    repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "Binary files a/big and /dev/null differ\n",
+            "Binary files a/log and b/log differ\n",
+        )
+    );
+}
+
 /// What the agent named, such as a pack, reaches your terminal only with
 /// its control characters escaped.
 #[cfg(target_os = "linux")]

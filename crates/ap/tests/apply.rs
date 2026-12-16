@@ -3483,6 +3483,36 @@ fn a_file_larger_than_the_limit_is_skipped_unread() {
     assert!(!scratch.runs().has_pending(&run).unwrap());
 }
 
+/// From #1802: your share holds `big` and `disk`, 8 GiB each, which cost
+/// almost nothing as sparse files. The agent replaced `big` with a small
+/// file and `disk` with a symlink, and `ap apply` lands both within a fixed
+/// memory and time.
+// spec(SHARE): Neither it nor `ap apply` reads such a file to show or apply the agent's change.
+#[test]
+fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
+    let scratch = Scratch::new("yours-too-large");
+    let share = &scratch.share;
+    for path in ["big", "disk"] {
+        let file = fs::File::create(share.join(path)).unwrap();
+        file.set_len(8 << 30).unwrap();
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "big", 0o644, b"small\n");
+    record(&pending, &base(share, "disk"));
+    link(&pending, "disk", "big");
+
+    let mut command = scratch.command(&["apply", &run]);
+    repo::limit_cpu(&mut command, 5);
+    repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(scratch.read("big"), "small\n");
+    assert_eq!(fs::read_link(share.join("disk")).unwrap(), Path::new("big"));
+    assert!(!scratch.runs().has_pending(&run).unwrap());
+}
+
 /// From #834: the agent wrote `README`, which its `HEAD` holds, a byte more
 /// than 512 MiB long, and `huge`, 10 GiB, which cost almost nothing as
 /// sparse files, and `notes`. The last commit holds `README` as that

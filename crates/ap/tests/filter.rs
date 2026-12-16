@@ -92,6 +92,27 @@ fn an_osc_code_that_a_control_interrupts_is_removed() {
 }
 
 #[test]
+fn an_osc_code_that_atoi_reads_as_the_clipboards_is_removed() {
+    // st reads the code with atoi, which skips whitespace, then takes a sign.
+    assert_filters(b"a\x1b] 52;c;aGk=\x07b", b"ab");
+    assert_filters(b"a\x1b]+52;c;aGk=\x07b", b"ab");
+    assert_filters(b"a\x1b] \n +52;c;aGk=\x07b", b"ab");
+    // glibc's atoi wraps at 32 bits: 2^32 + 52, and 52 - 2^32.
+    assert_filters(b"a\x1b]4294967348;c;aGk=\x07b", b"ab");
+    assert_filters(b"a\x1b]-4294967244;c;aGk=\x07b", b"ab");
+}
+
+#[test]
+fn an_osc_code_that_atoi_reads_as_another_passes() {
+    assert_passes(b"\x1b] 0;a title\x07");
+    assert_passes(b"\x1b]-52;c;aGk=\x07");
+    assert_passes(b"\x1b]4294967349;c;aGk=\x07");
+    // Nothing but a digit may follow the sign, so atoi reads 0.
+    assert_passes(b"\x1b]+ 52;c;aGk=\x07");
+    assert_passes(b"\x1b]++52;c;aGk=\x07");
+}
+
+#[test]
 fn title_reports_are_removed() {
     assert_filters(b"a\x1b[21tb", b"ab");
     assert_filters(b"a\x1b[20tb", b"ab");
@@ -158,6 +179,7 @@ fn a_string_already_ended_is_not_closed_again() {
 fn a_clipboard_code_padded_with_zeros_is_removed() {
     // Some terminals read a fixed number of digits, and take the rest as data.
     assert_filters(b"a\x1b]000520c;?\x07b", b"ab");
+    assert_filters(b"a\x1b]050;monospace\x07b", b"ab");
 }
 
 #[test]

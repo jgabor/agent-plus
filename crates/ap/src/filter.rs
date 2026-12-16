@@ -219,23 +219,25 @@ impl Filter {
             self.remove(out);
             return;
         }
-        if byte != BEL && (is_ignored_inside(byte) || byte.is_ascii_digit()) {
+        if byte != BEL && (is_ignored_inside(byte) || is_in_code(&self.held, byte)) {
             if !self.hold(byte) {
                 self.remove(out);
             }
             return;
         }
-        if byte == b';' && matches!(&code(&self.held)[..], b"1337" | b"50") {
+        if is_clipboard(&self.held) {
+            if byte == BEL {
+                self.close_string(out);
+                self.discard();
+            } else {
+                self.remove(out);
+            }
+        } else if byte == b';' && matches!(code(&self.held), 1337 | 50) {
             self.held.push(byte);
             self.state = State::OscKey;
-        } else if !is_clipboard(&self.held) {
+        } else {
             self.held.push(byte);
             self.pass(out);
-        } else if byte == BEL {
-            self.close_string(out);
-            self.discard();
-        } else {
-            self.remove(out);
         }
     }
 
@@ -353,8 +355,18 @@ const ITERM2_CLIPBOARD_KEYS: [&[u8]; 2] = [b"Copy", b"EndCopy"];
 /// Real codes have no leading zeros. Terminals disagree on how to read them,
 /// some taking a fixed number of digits, so any such code is removed.
 fn is_clipboard(held: &[u8]) -> bool {
-    let digits = code(held);
-    digits == b"52" || digits == b"5522" || (digits.len() > 1 && digits[0] == b'0')
+    let mut digits = held.iter().filter(|byte| byte.is_ascii_digit());
+    let padded = digits.next() == Some(&b'0') && digits.next().is_some();
+    padded || matches!(code(held), 52 | 5522)
+}
+
+/// Whether `byte` goes on with the code. st reads the code with `atoi`, which
+/// takes spaces and then one sign before the digits.
+fn is_in_code(held: &[u8], byte: u8) -> bool {
+    let started = held
+        .iter()
+        .any(|held| matches!(held, b'0'..=b'9' | b'+' | b'-'));
+    byte.is_ascii_digit() || (!started && matches!(byte, b' ' | b'+' | b'-'))
 }
 
 /// Whether a control follows the code's first digit, so the next digit would
@@ -366,8 +378,18 @@ fn is_interrupted(held: &[u8]) -> bool {
         .any(|byte| !byte.is_ascii_digit())
 }
 
-fn code(held: &[u8]) -> Vec<u8> {
-    held.iter().copied().filter(u8::is_ascii_digit).collect()
+/// The code as a terminal's 32-bit integer holds it, which wraps when the
+/// digits are too many, and so can be a clipboard code after all.
+fn code(held: &[u8]) -> u32 {
+    let digits = held.iter().filter(|byte| byte.is_ascii_digit());
+    let code = digits.fold(0u32, |code, digit| {
+        code.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
+    });
+    if held.contains(&b'-') {
+        code.wrapping_neg()
+    } else {
+        code
+    }
 }
 
 /// What follows the first `;`, without the controls a terminal skips.

@@ -8694,6 +8694,67 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
     assert_eq!(text("Stop"), format!("[{handlers}]"));
 }
 
+// spec(PLUGIN under Antigravity): One with text in its `if`, such as `Bash(git push *)`, is left out with a build warning that names it too, because Antigravity ignores an `if` and would run the handler on every call.
+// spec(PLUGIN under Antigravity): A hook left with no handlers is left out too.
+#[test]
+fn a_hook_handler_with_an_if_is_left_out_for_antigravity() {
+    let scratch = Scratch::new("plugin-hook-if-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let hooks = dir.join("tools/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    // Claude Code runs a handler with an empty `if` on every call, and one
+    // with any other `if` on no event but a tool's.
+    fs::write(
+        hooks.join("hooks.json"),
+        r#"{"hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [
+                    {"type": "command", "command": "./deny.sh", "if": "Bash(git push *)"},
+                    {"type": "command", "command": "./check.sh"},
+                    {"type": "command", "command": "./log.sh", "if": ""}]},
+                {"matcher": "Edit", "hooks": [
+                    {"type": "command", "command": "./deny.sh", "if": "Edit(*.lock)"}]}],
+            "PostToolUse": [{"hooks": [
+                {"type": "command", "command": "./sync.sh", "if": "Bash(git *)"},
+                {"type": "prompt", "prompt": "Check.", "if": "Bash(git *)"}]}],
+            "Stop": [{"hooks": [
+                {"type": "command", "command": "./stop.sh", "if": "Bash(git *)"}]}]}}"#,
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let left_out = |event: &str, rule: &str| {
+        format!(
+            "Agentfile:3: warning: Antigravity ignores a hook's `if`, so `ap` leaves out the \
+             plugin `tools`'s `{event}` hooks with the `if` `{rule}`\n"
+        )
+    };
+    assert_eq!(
+        stderr(&output),
+        [
+            left_out("PreToolUse", "Bash(git push *)"),
+            left_out("PreToolUse", "Edit(*.lock)"),
+            left_out("PostToolUse", "Bash(git *)"),
+            "Agentfile:3: warning: Antigravity has no `prompt` hooks, so `ap` leaves out the \
+             plugin `tools`'s `prompt` hooks on `PostToolUse`\n"
+                .to_string(),
+            left_out("Stop", "Bash(git *)"),
+        ]
+        .concat()
+    );
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert_eq!(
+        file_text(&found, "hooks.json"),
+        "{\n  \"tools\": {\n    \"PreToolUse\": [{\"matcher\": \"run_command\", \"hooks\": \
+         [{\"type\": \"command\", \"command\": \"./check.sh\", \"timeout\": 60}, {\"type\": \
+         \"command\", \"command\": \"./log.sh\", \"if\": \"\", \"timeout\": 60}]}]\n  }\n}\n"
+    );
+}
+
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a subagent's front matter holds its name, its description, and its tools, and nothing else, because Antigravity loads none with a Claude Code `model` or with `tools` as text.
 // spec(PLUGIN under Antigravity): `ap` reads it as Claude Code does, so a subagent with no name of its own is named after its file, and one with no description gets `Agent from <plugin> plugin`.
 // spec(PLUGIN under Antigravity): A subagent whose name Antigravity keeps for one of its own, which are `self`, `deepagent`, `review-agent`, and `teamwork`, is left out with a build warning that names it, and so is the second of two with one name in different folders, because Antigravity loads neither.

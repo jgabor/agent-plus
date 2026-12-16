@@ -4570,8 +4570,10 @@ The only channel for `antigravity` is `latest`.
   starts.
 - In a plugin rendered for Antigravity, a hook handler whose `type` isn't
   `command` is left out with a build warning that names it, because
-  Antigravity runs only `command` handlers. A hook left with no handlers is
-  left out too.
+  Antigravity runs only `command` handlers. One with text in its `if`, such
+  as `Bash(git push *)`, is left out with a build warning that names it too,
+  because Antigravity ignores an `if` and would run the handler on every
+  call. A hook left with no handlers is left out too.
 - In a plugin rendered for Antigravity, a hook handler whose `timeout` is
   missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import
   of a Claude Code plugin writes, and not the 30 that Antigravity gives one

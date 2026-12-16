@@ -8817,9 +8817,7 @@ fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup(
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     let handlers: Vec<String> = (kept.iter())
         .map(|matcher| {
-            format!(
-                "{{\"type\": \"command\", \"command\": \"echo '{matcher}'\", \"timeout\": 9}}"
-            )
+            format!("{{\"type\": \"command\", \"command\": \"echo '{matcher}'\", \"timeout\": 9}}")
         })
         .collect();
     assert_eq!(

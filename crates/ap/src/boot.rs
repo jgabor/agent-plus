@@ -196,13 +196,21 @@ pub struct Input {
     /// Sequences of events for the desktop's devices, not yet handed to
     /// them.
     events: Mutex<Vec<(Kind, Vec<InputEvent>)>>,
-    /// The keymap last queued for the desktop, as XKB text, when it is
-    /// UTF-8, and the keyboard layout that computer use types in: that of
-    /// the keymap's layout last selected.
-    keymap: Mutex<(Option<String>, Arc<Layout>)>,
+    keymap: Mutex<Kept>,
     /// The answers to the guest's calls of agents, by the id of each call,
     /// not yet handed to the vsock device.
     answers: Mutex<BTreeMap<u32, Vec<u8>>>,
+}
+
+/// The keyboard layout the desktop was last given.
+#[derive(Default)]
+struct Kept {
+    /// The keymap last queued, as XKB text, when it is UTF-8.
+    keymap: Option<String>,
+    /// The layout of it last selected, by its index from 0.
+    index: u32,
+    /// That layout, which computer use types in.
+    layout: Arc<Layout>,
 }
 
 /// A command beside the harness, until it ends.
@@ -362,10 +370,11 @@ impl Input {
 
     /// Queues your keyboard layout's keymap for the desktop, as XKB text
     /// of at most [`MAX_KEYMAP`] bytes, in parts, or its default layout
-    /// for an empty one. A keymap starts at its first layout. It goes where
-    /// a stop does, and waits for nothing. Computer use types in that
-    /// layout from then on, or in the default layout if
-    /// [`Layout::from_keymap`] finds none in it.
+    /// for an empty one. A keymap starts at its first layout, unless the
+    /// desktop has the same one already, which changes nothing, because a
+    /// window sends its own again and again. It goes where a stop does, and
+    /// waits for nothing. Computer use types in that layout from then on,
+    /// or in the default layout if [`Layout::from_keymap`] finds none in it.
     pub fn keymap(&self, keymap: &[u8]) -> Result<(), Error> {
         if keymap.len() > MAX_KEYMAP {
             let len = keymap.len();
@@ -373,40 +382,49 @@ impl Input {
                 "a keymap of {len} bytes is too large"
             )));
         }
+        let mut kept = self.kept();
+        if (kept.keymap.as_deref()).is_some_and(|kept| kept.as_bytes() == keymap) {
+            return Ok(());
+        }
         let parts = keymap.chunks(MAX_OUTPUT).chain([&[][..]]);
         let messages: Vec<ToGuest> = parts.map(|part| ToGuest::Keymap(part.to_vec())).collect();
-        let mut kept = self.kept();
         let text = String::from_utf8(keymap.to_vec()).ok();
         let layout = text
             .as_deref()
             .and_then(|text| Layout::from_keymap(text, 0));
-        *kept = (text, Arc::new(layout.unwrap_or_default()));
+        *kept = Kept {
+            keymap: text,
+            index: 0,
+            layout: Arc::new(layout.unwrap_or_default()),
+        };
         // Queued while it is held, so that the guest gets keymaps and
         // layouts in the order computer use takes them.
         self.stop(&messages)
     }
 
     /// Queues a request to select the layout at `index`, from 0, of the
-    /// keymap last queued, as your session selects it. It goes where a stop
-    /// does, and waits for nothing. Computer use types in that layout from
-    /// then on, as [`Input::keymap`] says.
+    /// keymap last queued, as your session selects it, unless it is
+    /// selected already. It goes where a stop does, and waits for nothing.
+    /// Computer use types in that layout from then on, as [`Input::keymap`]
+    /// says.
     pub fn select_layout(&self, index: u32) -> Result<(), Error> {
         let mut kept = self.kept();
-        let layout = kept
-            .0
-            .as_deref()
-            .and_then(|text| Layout::from_keymap(text, index));
-        kept.1 = Arc::new(layout.unwrap_or_default());
+        if index == kept.index {
+            return Ok(());
+        }
+        let layout = (kept.keymap.as_deref()).and_then(|text| Layout::from_keymap(text, index));
+        kept.index = index;
+        kept.layout = Arc::new(layout.unwrap_or_default());
         self.stop(&[ToGuest::Layout(index)])
     }
 
-    fn kept(&self) -> MutexGuard<'_, (Option<String>, Arc<Layout>)> {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
         self.keymap.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The keyboard layout that computer use types in.
     fn layout(&self) -> Arc<Layout> {
-        Arc::clone(&self.kept().1)
+        Arc::clone(&self.kept().layout)
     }
 
     /// Queues `messages` where a stop goes, together.
@@ -2641,6 +2659,10 @@ mod tests {
         input.keymap(&[]).unwrap();
         // And the layout of it you select.
         input.select_layout(2).unwrap();
+        // What the desktop has already doesn't go again, and leaves the
+        // layout selected.
+        input.keymap(&[]).unwrap();
+        input.select_layout(2).unwrap();
         let parts = [
             ToGuest::Keymap(keymap[..MAX_OUTPUT].to_vec()),
             ToGuest::Keymap(b"k".to_vec()),
@@ -4386,8 +4408,8 @@ mod tests {
             assert_eq!(*input.layout(), Layout::default(), "{keymap:?}");
         }
         // Of a keymap of two layouts, where that key gives q and then a,
-        // the one you select, which starts at the first again with the next
-        // keymap.
+        // the one you select, which the same keymap leaves selected, and
+        // which starts at the first again with another.
         let keymap = "xkb_keymap { xkb_keycodes { <AC01> = 38; }; xkb_symbols { \
             key <AC01> { symbols[1]= [ 0x71 ], symbols[2]= [ 0x61 ] }; }; };";
         input.keymap(keymap.as_bytes()).unwrap();
@@ -4395,6 +4417,8 @@ mod tests {
         input.select_layout(1).unwrap();
         assert_eq!(typed("a"), Ok(vec![pressed(1), pressed(0)]));
         input.keymap(keymap.as_bytes()).unwrap();
+        assert_eq!(typed("a"), Ok(vec![pressed(1), pressed(0)]));
+        input.keymap(format!("{keymap} ").as_bytes()).unwrap();
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
         // With no keymap that `ap` can read, it stays the default.
         input.keymap(b"").unwrap();

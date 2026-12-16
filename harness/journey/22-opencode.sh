@@ -40,8 +40,8 @@ esac
 start opencode
 in_home "$run"
 
-# The VM has the memory for two OpenCodes, but not for two that start at once,
-# which ends the run. So `opencode acp` waits for the first screen.
+# The first OpenCode of a run creates its database. Of two that start at once,
+# both try to, and one exits, so `opencode acp` waits for the first screen.
 tries=0
 until grep -aq 'Ask anything' opencode.screen; do
   if [ "$tries" -ge 300 ] || ! kill -0 "${holders##* }" 2>/dev/null; then

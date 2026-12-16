@@ -96,9 +96,11 @@ script the agent runs, can:
 
 `MODE` sets how much the harness's own tools do without asking. The
 default, `auto`, keeps the harness's own reviewer on, and `full` turns it
-off, so that the VM is the boundary. No mode binds hooks, MCP
-servers, or other code that runs outside the harness's tools. Narrow what
-any of them can reach with the grants, `SHARE` modes, and `PERMISSIONS`.
+off, so that the VM is the boundary. Where Antigravity refuses `auto` with
+your `AUTH` method, the agent runs as with `edit`, which has no reviewer. No
+mode binds hooks, MCP servers, or other code that runs outside the harness's
+tools. Narrow what any of them can reach with the grants, `SHARE` modes, and
+`PERMISSIONS`.
 
 The [network policy](network.md#what-it-lets-through) page lists what
 `NETWORK` can't stop.

@@ -107,7 +107,8 @@ Whether `AUTH login` and `AUTH token` fit Anthropic's terms is an open
 question. Google's [terms for
 Antigravity](https://antigravity.google/terms), read on 2026-12-12, permit
 running the unmodified harness through its supported interfaces, such as ACP
-and its headless mode. They forbid using its sign-in in other software, and
+and its headless mode. They forbid using its sign-in in other software,
+changing or bypassing the harness, using it as a raw model proxy, and
 sharing a sign-in with other people.
 
 ## Defaults

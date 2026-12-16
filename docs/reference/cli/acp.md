@@ -44,8 +44,8 @@ sessions, turns, and questions holds here too. The differences:
 In a session, the adapter drives the harness through the harness's own
 structured mode, and turns what the harness writes into ACP's messages.
 For Claude Code, that is `claude -p` with `stream-json` for its input and
-output. For Codex, it is `codex app-server`. Antigravity speaks ACP itself,
-through `agy acp`, so `ap` translates nothing it writes.
+output. For Codex, it is `codex app-server`. Antigravity needs no such
+translation, because it speaks ACP itself, through `agy acp`.
 
 Each harness reports the agent's text, and each tool call's start and
 result. The rest differs:

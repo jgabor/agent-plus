@@ -51,8 +51,8 @@ conversation history in files of its own:
   home` then keeps the rest of that directory too.
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and
-  `~/.codex/history.jsonl`), Claude Code's file snapshots for rewinding,
-  and Antigravity's settings.
+  `~/.codex/history.jsonl`), and Claude Code's file snapshots for
+  rewinding.
 
 ## Where the state lives
 

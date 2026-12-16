@@ -162,6 +162,8 @@ a turn.
 - For a grant or a URL, `ap` names a tool call of its own, whose title
   shows what it asks, escaped as approval prompts are. A grant you approve
   is added to the Agentfile's approval.
+- With Antigravity and `MODE read`, `ap` refuses each of the harness's
+  requests itself, and none reaches the client.
 - When nothing needs approval, the VM starts with `session/new`.
 - A no to a grant ends the session's run, and `session/prompt` answers
   with an error that names the grant.

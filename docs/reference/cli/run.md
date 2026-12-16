@@ -118,6 +118,8 @@ sessions` or `PERSIST home` in the Agentfile.
 
 - It fails if the directory has no session, or if another run of the agent
   is active in it.
+- With Antigravity, it takes the latest conversation in the directory's
+  history, as [`PERSIST`](../agentfile/persist.md#resuming) says.
 - It doesn't send the Agentfile's `PROMPT` again.
 - With a `-p` that isn't empty, it sends that prompt, and the run is
   headless, unless you add `-i`. Without one, the run is interactive.

@@ -3,7 +3,7 @@ title: Install ap
 description: What your machine needs to run ap, and when you can get it.
 weight: 2
 params:
-  spec: [sources, build, agent, host-requirements]
+  spec: [sources, build, agent, harnesses, host-requirements]
 ---
 
 Agent+ has no release yet, so there is no `ap` to install. The first

@@ -13,7 +13,8 @@ guide sets up both, and keeps each value out of the Agentfile and the
 image.
 
 You need an agent to work with, such as the `coder` agent from
-[Run Claude Code, Codex, or Antigravity on a repository](run-on-a-repository.md).
+[Run Claude Code, Codex, or Antigravity on a
+repository](run-on-a-repository.md).
 
 ## Choose how the harness signs in
 

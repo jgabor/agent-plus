@@ -123,14 +123,16 @@ With Antigravity:
   that the subagent keeps it.
 - A subagent is left out, with a warning that names it, when it has a name
   that Antigravity keeps for its own, `self`, `deepagent`, `review-agent`,
-  or `teamwork`. So is the second of two with one name, or whose files have
-  one name.
+  or `teamwork`. So is the second of two in different folders that have one
+  name, or whose files do.
 - A `SessionStart` hook runs only when a conversation starts. So one whose
   matcher leaves that out, such as `resume`, is left out with a warning
   that names it.
-- A `${VAR}` in a plugin's MCP server gets a warning, and stays as it is,
-  unless it is `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` in a stdio server's
-  `args`, `env`, or `cwd`.
+- An MCP server's `command` that names a file in the plugin, such as
+  `${CLAUDE_PLUGIN_ROOT}/server`, becomes the file's path in the guest. Any
+  other `${VAR}` in a server gets a warning, and stays as it is, unless it
+  is `${PLUGIN_ROOT}` or `${PLUGIN_DATA}` in a stdio server's `args`, `env`,
+  or `cwd`.
 
 Antigravity runs a hook's command in its plugin's folder. So a hook from an
 Antigravity plugin runs there under Claude Code and Codex too.
@@ -141,9 +143,9 @@ Two components that the harness shows by the same name are an error,
 whether they come from `PLUGIN`, `SKILL`, or `MCP`. These don't count as
 the same name:
 
-- a skill, command, or subagent of a plugin, and one with its name from
-  another plugin or from `SKILL`, because the harness shows it as
-  `<plugin>:<name>`
+- a plugin's skill, and one with its name from another plugin or from
+  `SKILL`, because the harness shows it as `<plugin>:<name>`. With
+  `AGENT claude`, the same goes for a plugin's command or subagent.
 - with `AGENT claude` or `AGENT antigravity`, a plugin's MCP server and one
   with its name from another plugin or from `MCP`. Claude Code shows it as
   `plugin:<plugin>:<name>`, and Antigravity as `<plugin>_<name>`. With

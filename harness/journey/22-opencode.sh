@@ -44,8 +44,8 @@ in_home "$run"
 # which ends the run. So `opencode acp` waits for the first screen.
 tries=0
 until grep -aq 'Ask anything' opencode.screen; do
-  if [ "$tries" -ge 600 ]; then
-    echo "opencode didn't show its first screen within 600 seconds:" >&2
+  if [ "$tries" -ge 300 ] || ! kill -0 "${holders##* }" 2>/dev/null; then
+    echo "opencode didn't show its first screen within $tries seconds:" >&2
     cat opencode.screen >&2
     exit 1
   fi
@@ -57,7 +57,7 @@ done
 # arrives, or until it ends without one.
 : >opencode.acp
 mkfifo opencode.in
-timeout -k 10 600 ap exec "$run" opencode acp <opencode.in >opencode.acp \
+timeout -k 10 300 ap exec "$run" opencode acp <opencode.in >opencode.acp \
   2>opencode.err &
 acp=$!
 holders="$holders $acp"

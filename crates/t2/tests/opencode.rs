@@ -185,7 +185,7 @@ fn a_variant_the_model_lacks_is_opencodes_error() {
     assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
 }
 
-// spec(MODEL under OpenCode): A `MODEL` that OpenCode doesn't offer is OpenCode's error, at run time.
+// spec(MODEL under OpenCode): In a headless run, a `MODEL` that OpenCode doesn't offer is OpenCode's error, at run time.
 // spec(MODEL under OpenCode): An interactive OpenCode shows no error for it, and uses another model.
 #[test]
 fn a_model_that_opencode_doesnt_offer_is_opencodes_error() {
@@ -278,8 +278,8 @@ done
 exec opencode --server "http://127.0.0.1:$((0x$port))" "#;
 
 /// What the run `name`'s own server answers `opencode <what>` in `directory`,
-/// with what it has loaded so far. Asking it starts no server beside it, and
-/// one that stays would take more memory than the VM has left.
+/// with what it has loaded so far. Asking it starts no second server, which
+/// would leave the VM little memory.
 fn ask_server(scratch: &Scratch, name: &str, directory: &str, what: &str) -> Value {
     let script = format!("cd {directory}{ASK_SERVER}{what}");
     let ran = scratch.ap(&["exec", name, "sh", "-c", &script]);

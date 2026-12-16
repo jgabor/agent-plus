@@ -4229,8 +4229,9 @@ turns OpenCode's free models off, because an interactive OpenCode could
 otherwise send its first prompt to one of them, when the provider that `MODEL`
 names loads late.
 
-A `MODEL` that OpenCode doesn't offer is OpenCode's error, at run time. An
-interactive OpenCode shows no error for it, and uses another model.
+In a headless run, a `MODEL` that OpenCode doesn't offer is OpenCode's error,
+at run time. An interactive OpenCode shows no error for it, and uses another
+model.
 
 Under OpenCode, with no `MODEL` and no provider signed in, the default is a
 free model of OpenCode's own `opencode` provider, at `opencode.ai`, which

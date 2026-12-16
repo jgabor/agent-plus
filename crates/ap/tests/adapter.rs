@@ -2980,8 +2980,18 @@ fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
 // spec(MODEL under OpenCode): Under OpenCode, `<model>` names a provider and a model, as `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`.
 // spec(MODEL under OpenCode): `MODEL` wins over the model that a project's `opencode.json` names, at its top level or for `build`, the agent that OpenCode starts with.
 // spec(MODEL under OpenCode): With a `MODEL`, a project can't turn `build` off.
+// spec(Run under OpenCode): OpenCode loads a project's configuration, agents, commands, and skills from its working directory and every directory above it.
+// spec(MODEL under OpenCode): Under OpenCode, with no `MODEL` and no provider signed in, the default is a free model of OpenCode's own `opencode` provider, at `opencode.ai`, which needs no sign-in.
+// spec(MODEL under OpenCode): Any other agent that a project gives a model keeps it, but a headless run always starts with `MODEL`.
+// spec(MODEL under OpenCode): In a headless run, a `MODEL` that OpenCode doesn't offer is OpenCode's error, at run time.
+// spec(MODEL under OpenCode): An interactive OpenCode shows no error for it, and uses another model.
+// spec(EFFORT under OpenCode): A variant that the model doesn't have is OpenCode's error, at run time.
+// spec(EFFORT under OpenCode): An interactive OpenCode shows no error for it, and uses the model with no variant.
 #[test]
 fn opencode_model_passes_unchanged() {
+    // This is the adapter's share: with no `MODEL` it names no model, it changes
+    // no name that it doesn't know, and it names a model for no agent but
+    // `build`. Real OpenCode proves what follows from that in T2.
     assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
     golden_in("opencode", "opencode.json", &opencode::config(None, None));
     let lines: String = [
@@ -2995,42 +3005,6 @@ fn opencode_model_passes_unchanged() {
     .map(|model| opencode_with(model, None))
     .collect();
     golden_in("opencode", "model.txt", lines.as_bytes());
-}
-
-// spec(Run under OpenCode): OpenCode loads a project's configuration, agents, commands, and skills from its working directory and every directory above it.
-// spec(MODEL under OpenCode): Under OpenCode, with no `MODEL` and no provider signed in, the default is a free model of OpenCode's own `opencode` provider, at `opencode.ai`, which needs no sign-in.
-// spec(MODEL under OpenCode): Any other agent that a project gives a model keeps it, but a headless run always starts with `MODEL`.
-// spec(MODEL under OpenCode): A `MODEL` that OpenCode doesn't offer is OpenCode's error, at run time.
-// spec(MODEL under OpenCode): An interactive OpenCode shows no error for it, and uses another model.
-// spec(EFFORT under OpenCode): A variant that the model doesn't have is OpenCode's error, at run time.
-// spec(EFFORT under OpenCode): An interactive OpenCode shows no error for it, and uses the model with no variant.
-#[test]
-fn opencode_adapter_leaves_projects_the_default_and_names_it_doesnt_know_to_opencode() {
-    // Real OpenCode proves each runtime behavior in T2. This checks the
-    // adapter's share of it. With no `MODEL`, nothing names a model, turns a
-    // free one off, or keeps a project's configuration out.
-    let updates = ("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "1".to_owned());
-    assert_eq!(opencode::environment(None), [updates]);
-    assert_eq!(
-        opencode::config(None, None),
-        b"{\n  \"update\": \"disable\"\n}\n"
-    );
-    let headless = opencode::arguments(Taking::Headless, None, None);
-    assert_eq!(headless, ["run", "--standalone"]);
-    // It changes no name it doesn't know, and names a model for `build`, but
-    // for no other agent.
-    let unknown = "anthropic/no-such-model#no-such-variant";
-    let headless = opencode::arguments(Taking::Headless, Some(unknown), None);
-    assert_eq!(headless, ["run", "--standalone", "--model", unknown]);
-    let config = String::from_utf8(opencode::config(Some(unknown), None)).unwrap();
-    let config = extensions::json::parse(&config).unwrap();
-    assert_eq!(config.get("model").unwrap().as_str(), Some(unknown));
-    let agents = config.get("agents").unwrap().as_object().unwrap();
-    let [(name, build)] = agents else {
-        panic!("{agents:?}");
-    };
-    assert_eq!(name, "build");
-    assert_eq!(build.get("model").unwrap().as_str(), Some(unknown));
 }
 
 // spec(EFFORT under OpenCode): Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL` names, as `<provider>/<model>#<level>`.

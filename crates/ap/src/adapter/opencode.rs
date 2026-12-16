@@ -121,12 +121,14 @@ const EXPLORING: [&str; 7] = [
 /// Where OpenCode reads its configuration, in a project and in your home. It
 /// loads a change at once, and then starts the formatters, the MCP servers, and
 /// the plugins there, so an edit of one is as good as a command. So is one of
-/// git's, whose filters OpenCode's own `git diff` runs.
-const CONFIGURATION: [&str; 5] = [
+/// git's, whose filters OpenCode's own `git diff` runs, and `.git` can be a
+/// file that names another directory for them.
+const CONFIGURATION: [&str; 6] = [
     "*opencode.json",
     "*opencode.jsonc",
     "*.opencode/*",
     "*.config/opencode/*",
+    "*.git",
     "*.git/*",
 ];
 
@@ -180,7 +182,7 @@ fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
             rules.extend(allowed("external_directory"));
             // OpenCode's tools that go on without asking. The first writes to
             // the repository and outside it. The others change what the path in
-            // a rule starts from, and load the configuration there.
+            // a rule starts from, and a move loads the configuration there.
             rules.extend(
                 ["opencode_worktree_create", "opencode_session_move", "cd"]
                     .map(|one| rule(one, "*", DENY)),

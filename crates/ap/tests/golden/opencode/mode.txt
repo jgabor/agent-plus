@@ -166,6 +166,7 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
   {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git", "effect": "ask"},
   {"action": "edit", "resource": "*.git/*", "effect": "ask"}], "agents": {
 "build": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
@@ -188,6 +189,7 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
   {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git", "effect": "ask"},
   {"action": "edit", "resource": "*.git/*", "effect": "ask"}]},
 "plan": {"mode": "primary", "hidden": false, "permissions": [
   {"action": "*", "resource": "*", "effect": "ask"},
@@ -210,6 +212,7 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
   {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git", "effect": "ask"},
   {"action": "edit", "resource": "*.git/*", "effect": "ask"},
   {"action": "edit", "resource": "*", "effect": "deny"},
   {"action": "edit", "resource": "~/.opencode/plan/*", "effect": "ask"}]},
@@ -234,6 +237,7 @@ Session: ["acp"]
   {"action": "edit", "resource": "*opencode.jsonc", "effect": "ask"},
   {"action": "edit", "resource": "*.opencode/*", "effect": "ask"},
   {"action": "edit", "resource": "*.config/opencode/*", "effect": "ask"},
+  {"action": "edit", "resource": "*.git", "effect": "ask"},
   {"action": "edit", "resource": "*.git/*", "effect": "ask"},
   {"action": "question", "resource": "*", "effect": "deny"},
   {"action": "subagent", "resource": "*", "effect": "deny"}]},

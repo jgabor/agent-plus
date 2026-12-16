@@ -563,8 +563,8 @@ fn headless(scratch: &Scratch, upstream: &Path, prompt: &str) {
 // spec(MODE under OpenCode): In a git repository, OpenCode takes the whole repository as its workspace, and not only the working directory.
 // spec(MODE under OpenCode): With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its workspace without asking.
 // spec(MODE under OpenCode): OpenCode doesn't ask before it changes only its own state, such as a session's title, or asks another model.
-// spec(MODE under OpenCode): With `edit`, OpenCode asks before it edits its own configuration, such as an `opencode.json` or a file in `.opencode`, or a file in `.git`, because it runs the commands and the plugins that those name.
-// spec(MODE under OpenCode): It doesn't ask before it edits another file that its configuration names, such as a formatter's script.
+// spec(MODE under OpenCode): With `edit`, OpenCode asks before it edits its own configuration, such as an `opencode.json` or a file in `.opencode`, and before it edits `.git` or a file in it, because it runs the commands and the plugins that those name.
+// spec(MODE under OpenCode): It doesn't ask before it edits another file in its workspace that its configuration names, such as a formatter's script.
 // spec(MODE under OpenCode): With those modes, the adapter turns off OpenCode's own tools for creating a git worktree and for moving a session to another directory, because OpenCode can use them without asking.
 #[test]
 fn each_mode_holds_in_a_headless_opencode_run() {

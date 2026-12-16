@@ -4266,10 +4266,10 @@ turn fails, and the run goes on.
   before it changes only its own state, such as a session's title, or asks
   another model.
 - With `edit`, OpenCode asks before it edits its own configuration, such as an
-  `opencode.json` or a file in `.opencode`, or a file in `.git`, because it
-  runs the commands and the plugins that those name. It doesn't ask before it
-  edits another file that its configuration names, such as a formatter's
-  script.
+  `opencode.json` or a file in `.opencode`, and before it edits `.git` or a
+  file in it, because it runs the commands and the plugins that those name. It
+  doesn't ask before it edits another file in its workspace that its
+  configuration names, such as a formatter's script.
 - In the path of a `SHARE` or a `REPO`, OpenCode takes a `*` or a `?` for any
   one character.
 - The OpenCode adapter sets the mode in its file,

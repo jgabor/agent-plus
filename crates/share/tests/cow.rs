@@ -881,7 +881,72 @@ fn an_fsync_syncs_the_records_that_name_what_it_syncs() {
     let tree = Tree::new("cow-fsync");
     let pending = pending(&tree);
     let (mut guest, synced) = Guest::syncing(cow_root(&tree.root, &pending));
-    check_syncs(&mut guest, &synced, "dir", &pending);
+    guest.mkdir(1, b"made").unwrap();
+    check_syncs(&mut guest, &synced, "made", &pending);
+}
+
+// To the guest, your file and the directories above it already had their
+// names, so it syncs none of the directories that hold them in the tree.
+#[test]
+fn an_fsync_syncs_each_directory_the_server_put_a_name_in_for_it() {
+    let host = Tree::new("cow-fsync-parents");
+    fs::create_dir_all(host.root.join("a/b")).unwrap();
+    for name in ["a/b/one", "a/b/two"] {
+        fs::write(host.root.join(name), "yours").unwrap();
+    }
+    let pending = pending(&host);
+    let (mut guest, synced) = Guest::syncing(cow_root(&host.root, &pending));
+    let ids = |names: &[&str]| -> BTreeSet<_> {
+        let paths = names.iter().map(|name| pending.join(name));
+        paths.map(|path| file_id(&path)).collect()
+    };
+    let sync = |guest: &mut Guest, path: &str| {
+        let node = guest.walk(path).unwrap();
+        let handle = guest.open(node, O_RDWR).unwrap();
+        assert_eq!(guest.fsync(FSYNC, node, handle), 0);
+        guest.release(handle);
+        synced.take()
+    };
+
+    // The first sync also covers the names `tree` and `records`.
+    guest.overwrite("a/b/one", b"the agent's").unwrap();
+    let first = ["", "records", "tree", "tree/a", "tree/a/b", "tree/a/b/one"];
+    assert_eq!(sync(&mut guest, "a/b/one"), ids(&first));
+    assert_eq!(sync(&mut guest, "a/b/one"), ids(&["tree/a/b/one"]));
+    let second = ["records", "tree/a/b", "tree/a/b/two"];
+    assert_eq!(sync(&mut guest, "a/b/two"), ids(&second));
+
+    // A directory of yours gets its copy when the agent changes its mode.
+    let dir = guest.walk("dir").unwrap();
+    assert_eq!(guest.setattr(dir, FATTR_MODE, 0, 0o700), 0);
+    let listing = guest.opendir(dir).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, dir, listing), 0);
+    assert_eq!(synced.take(), ids(&["records", "tree", "tree/dir"]));
+}
+
+// The agent can rename a directory you removed, with the directories that
+// the server made in it.
+#[test]
+fn an_fsync_syncs_the_directories_the_server_made_where_a_rename_moved_them() {
+    let host = Tree::new("cow-fsync-moved");
+    fs::create_dir_all(host.root.join("a/b")).unwrap();
+    fs::write(host.root.join("a/b/file"), "yours").unwrap();
+    let pending = pending(&host);
+    let (mut guest, synced) = Guest::syncing(cow_root(&host.root, &pending));
+    guest.overwrite("a/b/file", b"the agent's").unwrap();
+    fs::remove_dir_all(host.root.join("a")).unwrap();
+    assert_eq!(guest.rename(1, b"a", 1, b"moved", 0), 0);
+
+    let node = guest.walk("moved/b/file").unwrap();
+    let handle = guest.open(node, O_RDWR).unwrap();
+    assert_eq!(guest.fsync(FSYNC, node, handle), 0);
+    let names = ["tree", "tree/moved", "tree/moved/b"];
+    let made = BTreeSet::from(names.map(|name| file_id(&pending.join(name))));
+    let synced = synced.take();
+    assert!(
+        synced.is_superset(&made),
+        "{synced:?} lacks some of {made:?}"
+    );
 }
 
 /// Each path that the records in `pending` leave as the agent's regular

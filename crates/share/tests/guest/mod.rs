@@ -802,7 +802,8 @@ impl Guest {
 /// and fsyncs the directory, then fsyncs the first again. `store` is the
 /// directory that keeps what the agent makes there. A copy in its tree
 /// counts only if its records name it, so each fsync syncs the records too,
-/// unless nothing was recorded since they were last synced.
+/// unless nothing was recorded since they were last synced. The first sync
+/// of the records syncs `store` too, which holds their name and the tree's.
 pub fn check_syncs(guest: &mut Guest, synced: &Synced, dir: &str, store: &Path) {
     let parent = guest.walk(dir).unwrap();
     let (file, handle) = guest.create(parent, b"x", 0).unwrap();
@@ -821,7 +822,7 @@ pub fn check_syncs(guest: &mut Guest, synced: &Synced, dir: &str, store: &Path) 
     assert_eq!(
         [first, second, third],
         [
-            BTreeSet::from([copy, records]),
+            BTreeSet::from([copy, records, file_id(store)]),
             BTreeSet::from([file_id(&tree), records]),
             BTreeSet::from([copy]),
         ]

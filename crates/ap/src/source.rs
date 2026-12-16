@@ -371,7 +371,8 @@ impl Work {
                         "GIT_SSH_COMMAND",
                         format!("{ssh} -o IdentityAgent=none -o PubkeyAuthentication=no"),
                     )
-                    // An empty home, so no `.netrc` gives git a password.
+                    // An empty home, so no `.netrc` gives git a password, and
+                    // an older git finds no configuration there either.
                     .env("HOME", self.dir.join("home"));
             }
             Credentials::Yours => {

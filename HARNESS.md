@@ -1910,9 +1910,13 @@ does the following on `main`:
 
    This comes before fuzzing and mutation testing, and a night that bisects
    skips both, because they would use up its time. The next night that mutates
-   covers what this one didn't. The bisect and `prepare` stop at the report's
-   share. A bisect stopped there reverts nothing, and its comment names the
-   commits that are left. A `prepare` stopped there counts as failed.
+   covers what this one didn't. The bisect and the wait for `prepare` stop at
+   the report's share. A bisect stopped there reverts nothing, and its comment
+   names the commits that are left. When the wait ends first, a `prepare` that
+   has held the merge slot goes on without the job, as the
+   [Merge sequence](#merge-sequence) says. The job then adds no `land-needed`,
+   and its comment says to run `prepare` again and to add the label once it
+   passes.
 5. Post the report to one pinned issue. It leads with what needs the owner:
    a verdict that names each failed check, the three scores, the size of
    SPEC.md, what regressed and why, commits not in the ledger, what waits on

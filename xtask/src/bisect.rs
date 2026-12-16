@@ -84,10 +84,10 @@ fn failed(Problem(message): Problem) -> String {
 
 impl Response {
     /// Tries to open one revert PR, and tells the issue how that ended. The
-    /// bisect and the revert's `prepare` stop at `deadline`. Each gate and
-    /// `prepare` takes the activity lock in its own right, and waiting for it
-    /// under a hold of the caller's can deadlock against a pending bench, so
-    /// the caller has none.
+    /// bisect and the wait for the revert's `prepare` stop at `deadline`. Each
+    /// gate and `prepare` takes the activity lock in its own right, and waiting
+    /// for it under a hold of the caller's can deadlock against a pending
+    /// bench, so the caller has none.
     pub fn run(self, root: &Path, head: &str, deadline: Deadline) -> Result<(), Problem> {
         let Response { issue, good, slot } = self;
         let gh = Gh::new(root);
@@ -99,26 +99,34 @@ impl Response {
         let Some(pr) = revert else {
             return Ok(());
         };
-        match prepare(root, pr, deadline) {
-            Ok(()) => gh.apply_label(issue, LAND_NEEDED),
-            Err(late) => {
-                let told = format!(
-                    "Couldn't prepare #{pr}{late}, so it isn't ready to merge. Run `cargo xtask prepare {pr}`."
-                );
-                gh.post_comment(issue, &told).map(|_| ())
-            }
-        }
+        let told = match prepare(root, pr, deadline) {
+            Prepared::Passed => return gh.apply_label(issue, LAND_NEEDED),
+            Prepared::Failed => format!(
+                "Couldn't prepare #{pr}, so it isn't ready to merge. Run `cargo xtask prepare {pr}`."
+            ),
+            Prepared::Late => format!(
+                "Couldn't prepare #{pr} before the night's limit. Run `cargo xtask prepare {pr}`, which waits for the night's own run if that still goes on. Once it passes, add `{LAND_NEEDED}` to this issue."
+            ),
+        };
+        gh.post_comment(issue, &told).map(|_| ())
     }
 }
 
-/// Runs `cargo xtask prepare` on this PR until `deadline`. An error says
-/// whether the time was up. The results go to stderr, because stdout carries
-/// the nightly job's own. A `prepare` stopped once it has held the merge slot
-/// goes on by itself, and the next run of it for the PR waits for that one.
-fn prepare(root: &Path, pr: u64, deadline: Deadline) -> Result<(), &'static str> {
-    const LATE: &str = " before the night's limit";
+/// How the revert's `prepare` ended.
+enum Prepared {
+    Passed,
+    Failed,
+    /// The time was up before it ended, or before it could start.
+    Late,
+}
+
+/// Runs `cargo xtask prepare` on this PR, and waits for it until `deadline`.
+/// Its results go to stderr, because stdout carries the nightly job's own. One
+/// that has held the merge slot goes on by itself after that, and the next run
+/// of it for the PR waits for that one.
+fn prepare(root: &Path, pr: u64, deadline: Deadline) -> Prepared {
     let Ok(left) = deadline.limit(u64::MAX) else {
-        return Err(LATE);
+        return Prepared::Late;
     };
     let ended = refresh::this_program().and_then(|program| {
         let mut command = Command::new(program);
@@ -130,11 +138,12 @@ fn prepare(root: &Path, pr: u64, deadline: Deadline) -> Result<(), &'static str>
         refresh::within(&mut command, left, |_| {}).map_err(|e| Problem(e.to_string()))
     });
     match ended {
-        Ok((status, _)) if status.success() => Ok(()),
-        Ok((_, timed_out)) => Err(if timed_out { LATE } else { "" }),
+        Ok((status, _)) if status.success() => Prepared::Passed,
+        Ok((_, true)) => Prepared::Late,
+        Ok(_) => Prepared::Failed,
         Err(Problem(message)) => {
             eprintln!("nightly: couldn't run `prepare`: {message}");
-            Err("")
+            Prepared::Failed
         }
     }
 }

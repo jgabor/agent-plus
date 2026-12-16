@@ -44,6 +44,7 @@ case "$1 $2" in
   "pr comment") cat >> "$d/pr-comment"; echo "https://github.com/o/r/pull/$3#issuecomment-6" ;;
   "pr edit") cat > "$d/pr-body-$3" ;;
   "pr view")
+    if [ -e "$d/hang" ]; then sleep "$(cat "$d/hang")"; : > "$d/ran-on"; fi
     if [ ! -e "$d/pr.json" ]; then echo "no such PR" >&2; exit 1; fi
     case "$*" in
       *autoMergeRequest*) echo '{"state":"OPEN","headRefOid":"0","autoMergeRequest":null}' ;;
@@ -426,6 +427,29 @@ fn a_revert_with_no_time_left_to_prepare_it_opens_and_says_so() {
     );
     assert!(comment.contains("cargo xtask prepare 90"), "{comment}");
     assert!(!repo.calls().contains("pr view 90"), "{}", repo.calls());
+}
+
+/// A `prepare` that hangs stops at the night's limit, before its hang ends.
+/// However much of the night the gate took, the issue hears the same.
+#[test]
+fn a_prepare_that_hangs_ends_at_the_night_s_limit() {
+    let repo = Repo::new("prepare-hangs", FAST);
+    repo.plant(1, 0);
+    let seconds = common::LIMIT.as_secs().to_string();
+    fs::write(repo.bin.join("hang"), seconds).unwrap();
+    let output = repo.nightly_of("630");
+    assert!(
+        !repo.bin.join("ran-on").exists(),
+        "`prepare` ran past the limit"
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment(77);
+    assert!(
+        comment.contains("Couldn't prepare #90 before the night's limit"),
+        "{comment}"
+    );
+    assert!(comment.contains("add `land-needed`"), "{comment}");
+    assert!(!repo.calls().contains("labels[]=land-needed"));
 }
 
 #[test]

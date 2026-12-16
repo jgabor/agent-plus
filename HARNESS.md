@@ -402,14 +402,15 @@ and OpenAI keys have an expiry. The nightly job gives a step marked `spend`
 its provider's key and no other, the way a user's `AUTH key` run gets it. It
 reads the Anthropic key from
 `~/.config/agent-plus/paid-checks/anthropic-api-key`, and gives it as
-`ANTHROPIC_API_KEY`. It reads the OpenAI key from
+`ANTHROPIC_API_KEY`, to OpenCode's step 23 too. It reads the OpenAI key from
 `~/.config/agent-plus/paid-checks/openai-api-key`, and gives it only to step
 13, as `CODEX_API_KEY`. It reads the Gemini API key from
 `~/.config/agent-plus/paid-checks/google-api-key`, and gives it only to step
 21, as `GEMINI_API_KEY`. Nothing prints a key. Without its file, a step
 doesn't run. Claude Code runs on Haiku 5.5, `claude-haiku-5-5`, Codex on
 GPT-6 Luna, `gpt-6-luna`, and Antigravity on Gemini 3.8 Flash (Low),
-`gemini-3.8-flash-low`, the cheapest model that each harness lists.
+`gemini-3.8-flash-low`, the cheapest model that each harness lists. OpenCode
+runs on Claude Code's model, as `anthropic/claude-haiku-5-5`.
 
 T1 and T2 checks live in the packages `t1` and `t2`, so T0 leaves them out.
 T0 lints the whole workspace twice: once for Linux, and once for

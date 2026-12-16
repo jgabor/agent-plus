@@ -944,12 +944,13 @@ fn new_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Runs step 13 from the directory `scripts`, with no key, in a new working
-/// directory under `name`, and returns its output and the `step.sh` it wrote.
-fn other_harness(name: &str, scripts: &Path) -> (Output, String) {
+/// Runs `script`, step 13 or one that shares its rewrite, from the directory
+/// `scripts`, with no key, in a new working directory under `name`, and
+/// returns its output and the `step.sh` it wrote.
+fn other_harness(name: &str, scripts: &Path, script: &str) -> (Output, String) {
     let dir = new_dir(name);
     let output = Command::new("/bin/sh")
-        .arg(scripts.join("13-other-harness.sh"))
+        .arg(scripts.join(script))
         .current_dir(&dir)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -971,7 +972,7 @@ fn agentfile(step: &str) -> Vec<&str> {
 
 #[test]
 fn step_13_names_its_codex_model_without_a_key() {
-    let (output, step) = other_harness("names", &scripts());
+    let (output, step) = other_harness("names", &scripts(), "13-other-harness.sh");
     // With no key, the step stops at step 12's check for one, so every check
     // of its own text has passed.
     assert_eq!(output.status.code(), Some(1));
@@ -982,6 +983,23 @@ fn step_13_names_its_codex_model_without_a_key() {
     let lines = agentfile(&step);
     assert!(lines.contains(&"AGENT codex"), "{lines:?}");
     assert!(lines.contains(&"MODEL gpt-6-luna"), "{lines:?}");
+}
+
+#[test]
+fn step_23_names_its_opencode_model_without_a_key() {
+    let (output, step) = other_harness("opencode", &scripts(), "23-opencode-prompt.sh");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "ANTHROPIC_API_KEY is empty, so the step can't sign OpenCode in\n"
+    );
+    let lines = agentfile(&step);
+    assert!(lines.contains(&"AGENT opencode"), "{lines:?}");
+    let model = "MODEL anthropic/claude-haiku-5-5";
+    assert!(lines.contains(&model), "{lines:?}");
+    // The grants that the step approves are the ones that its build asks for.
+    let grants = r"printf 'AGENT opencode anthropic\nAUTH key\nNETWORK -\nPOLICY -\n' >grants";
+    assert!(step.lines().any(|line| line == grants), "{step}");
 }
 
 #[test]
@@ -1001,7 +1019,7 @@ fn step_13_fails_when_its_agentfile_names_no_model() {
         .collect();
     assert_ne!(without, twelve);
     fs::write(scripts.join("12-prompt.sh"), without).unwrap();
-    let (output, _) = other_harness("no-model", &scripts);
+    let (output, _) = other_harness("no-model", &scripts, "13-other-harness.sh");
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr(&output).contains("can't build on it: expected 1 lines matching ^MODEL gpt-6-luna$"),

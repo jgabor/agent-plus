@@ -109,7 +109,7 @@ struct Ran {
     stderr: String,
     peak_kib: u64,
     /// The requests that reached the fake Gemini model.
-    requests: String,
+    requests: Vec<String>,
 }
 
 /// What Antigravity 1.5.30 prints when it loses the model's answer. It reads
@@ -135,7 +135,9 @@ impl Ran {
     /// Whether the result of a tool's call reached the model, which the fake
     /// one then answers.
     fn answered(&self) -> bool {
-        self.requests.contains("\"functionResponse\"")
+        self.requests
+            .iter()
+            .any(|request| request.contains("\"functionResponse\""))
     }
 
     /// Checks that the tool's call went through, and that `agy` printed the
@@ -155,7 +157,10 @@ impl Ran {
     fn assert_denied(&self, what: &str) {
         assert_eq!(self.code, Some(0), "{what}: {self:?}");
         assert_eq!(self.stdout.trim(), "", "{what}: {self:?}");
-        assert!(self.stderr.contains("auto-denied"), "{what}: {self:?}");
+        assert!(
+            self.stderr.contains("headless mode cannot prompt for"),
+            "{what}: {self:?}"
+        );
     }
 }
 
@@ -226,7 +231,7 @@ exit "$rc"
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr,
         peak_kib,
-        requests: requests(upstream).concat(),
+        requests: requests(upstream),
     }
 }
 
@@ -323,10 +328,10 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     fs::write(upstream.join("command"), "cat /home/agent/work/note.txt").unwrap();
     let ran = run_mode(Mode::Read, &[]);
     ran.assert_answered("read cat");
+    let seen = ran.requests.concat();
     assert!(
-        ran.requests.contains("from-work"),
-        "read sandbox command output missing: {}",
-        ran.requests
+        seen.contains("from-work"),
+        "read sandbox command output missing: {seen}"
     );
 
     fs::write(
@@ -518,7 +523,7 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         },
     );
     ran.assert_answered("effort without model");
-    let reqs = ran.requests;
+    let reqs = ran.requests.concat();
     assert!(
         reqs.contains("\"thinkingBudget\":-1"),
         "expected high effort on default model: {reqs}"
@@ -539,7 +544,7 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         },
     );
     ran.assert_answered("model + effort");
-    let reqs = ran.requests;
+    let reqs = ran.requests.concat();
     assert!(
         reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
         "{reqs}"
@@ -564,7 +569,7 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         },
     );
     ran.assert_answered("model + medium");
-    let reqs = ran.requests;
+    let reqs = ran.requests.concat();
     assert!(reqs.contains("\"thinkingLevel\":\"MEDIUM\""), "{reqs}");
 
     for (effort, level) in [(Effort::Xhigh, "xhigh"), (Effort::Max, "max")] {
@@ -1589,7 +1594,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     };
     let ran = exec_agy(&scratch, &upstream, &name, run);
     assert_eq!(ran.code, Some(0), "{ran:?}");
-    let seen = requests(&upstream);
+    let seen = ran.requests;
     let asked = (seen.iter().find(|request| request.contains("Review it.")))
         .unwrap_or_else(|| panic!("the subagent never asked the model: {seen:?}"));
     let offers = |tool: &str| asked.contains(&format!("\"name\":\"{tool}\""));
@@ -1667,7 +1672,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
         },
     );
     ran.assert_answered("notes full");
-    let reqs = ran.requests;
+    let reqs = ran.requests.concat();
     assert!(reqs.contains("noted-ok"), "missing noted-ok: {reqs}");
     let info = scratch.ap(&["exec", &name, "cat", "/tmp/notes-info.txt"]);
     let info_text = String::from_utf8_lossy(&info.stdout);

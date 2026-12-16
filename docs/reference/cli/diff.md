@@ -39,6 +39,8 @@ file as it is now, in the form `git diff` prints.
 - So does a file that [`ap apply`](apply.md) would skip, other than a
   git-ignored one, and the line says why.
 - A directory gets no line of its own, as in `git diff`.
+- A special file of yours that the agent removed or replaced, such as a FIFO
+  or a socket, gets one line.
 - Git-ignored files aren't shown. `ap diff` says how many it skipped, and
   why, counted across every share.
 - Each path is relative to its share's root. When the run has more than one

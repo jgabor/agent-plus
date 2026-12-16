@@ -104,6 +104,9 @@ impl Settings {
                 Some(Ok(Setting::Compression(value))) => compression = value,
             }
         }
+        if (agent.as_ref()).is_some_and(|agent| agent.harness == Harness::OpenCode) {
+            errors.extend(check_opencode(instructions, model.as_deref(), effort));
+        }
         if !instructions
             .iter()
             .any(|instruction| instruction.name == "AGENT")
@@ -128,6 +131,59 @@ impl Settings {
             }
         }
     }
+}
+
+/// The errors of `model` and `effort`, which `instructions` set, under
+/// OpenCode. It names a model as `<provider>/<model>`, with an effort as
+/// `#<variant>` after it, and leaves a name it can't read out of its
+/// configuration without a word.
+fn check_opencode(
+    instructions: &[Instruction],
+    model: Option<&str>,
+    effort: Option<Effort>,
+) -> Vec<Error> {
+    let line = |name: &str| {
+        (instructions.iter().find(|it| it.name == name)).map_or(1, |instruction| instruction.line)
+    };
+    let variant = match model.map(|model| (model, opencode_variant(model))) {
+        Some((model, None)) => {
+            return vec![Error {
+                line: line("MODEL"),
+                message: format!(
+                    "OpenCode's `MODEL` is `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`, with an optional `#<variant>` after it, but found `{model}`"
+                ),
+            }];
+        }
+        Some((_, Some(variant))) => variant,
+        None => None,
+    };
+    let message = match (effort, model, variant) {
+        (Some(_), None, _) => {
+            "`EFFORT` needs `MODEL` under OpenCode, because an effort is a variant of one model"
+                .to_string()
+        }
+        (Some(_), _, Some(variant)) => format!(
+            "`MODEL` on line {} already names the variant `{variant}`, so `EFFORT` can't set one. Remove one of them",
+            line("MODEL")
+        ),
+        _ => return Vec::new(),
+    };
+    vec![Error {
+        line: line("EFFORT"),
+        message,
+    }]
+}
+
+/// The variant that `model` names under OpenCode, if it names one, or `None`
+/// for a model that OpenCode can't read.
+fn opencode_variant(model: &str) -> Option<Option<&str>> {
+    let (provider, rest) = model.split_once('/')?;
+    let (name, variant) = match rest.split_once('#') {
+        Some((name, variant)) => (name, Some(variant)),
+        None => (rest, None),
+    };
+    let reads = |part: &str| !part.is_empty() && !part.contains('#');
+    (reads(provider) && reads(name) && variant.is_none_or(reads)).then_some(variant)
 }
 
 enum Setting {

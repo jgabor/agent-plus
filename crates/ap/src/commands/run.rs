@@ -2610,7 +2610,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
         Harness::Codex => ap::adapter::codex::environment(),
         Harness::Antigravity => ap::adapter::antigravity::environment(),
-        Harness::OpenCode => ap::adapter::opencode::environment(),
+        Harness::OpenCode => ap::adapter::opencode::environment(settings.model.as_deref()),
     };
     for (key, value) in adapter {
         env.insert(key.into_bytes(), value.into_bytes());
@@ -2636,6 +2636,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 &directory,
                 &directories,
             ),
+        ));
+    }
+    if harness == Harness::OpenCode {
+        written.push((
+            ap::adapter::opencode::CONFIG,
+            ap::adapter::opencode::config(settings.model.as_deref(), settings.effort),
         ));
     }
     // A build records each `MCP` line, which the adapter wrote a file for.
@@ -3118,7 +3124,11 @@ fn harness_argv<'a>(
             }
             return argv;
         }
-        Harness::OpenCode => argv.extend(ap::adapter::opencode::arguments(taking)),
+        Harness::OpenCode => argv.extend(ap::adapter::opencode::arguments(
+            taking,
+            model,
+            settings.effort,
+        )),
     }
     if let Some(id) = resumed {
         argv.extend(ap::adapter::resume(settings.agent.harness, id));
@@ -4939,7 +4949,8 @@ mod tests {
     // spec(Run under OpenCode): **Starting OpenCode.** An interactive run starts `opencode --standalone`, and a headless run starts `opencode run --standalone`, with its standard input closed, so each run has a private OpenCode server, which ends with the run.
     #[test]
     fn opencode_starts_standalone_and_only_a_headless_prompt_follows_its_arguments() {
-        let instructions = agentfile::parse("AGENT opencode:2.5.1\n").unwrap();
+        let source = "AGENT opencode:2.5.1\nMODEL anthropic/claude-haiku-5-5\nEFFORT low\n";
+        let instructions = agentfile::parse(source).unwrap();
         let settings = Settings::read(&instructions).unwrap();
         let shares = [("/home/agent/project", true)];
         for (taking, expected) in [
@@ -4949,7 +4960,14 @@ mod tests {
             ),
             (
                 Taking::Headless,
-                &["/usr/local/bin/opencode", "run", "--standalone", "--"],
+                &[
+                    "/usr/local/bin/opencode",
+                    "run",
+                    "--standalone",
+                    "--model",
+                    "anthropic/claude-haiku-5-5#low",
+                    "--",
+                ],
             ),
             (Taking::Session, &["/usr/local/bin/opencode", "acp"]),
         ] {

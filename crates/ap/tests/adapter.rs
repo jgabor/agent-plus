@@ -2887,11 +2887,11 @@ fn opencode_start_matches_golden() {
     let start = format!(
         "binary: {}\ninteractive: {:?}\nprompt: {:?}\nheadless: {:?}\nsession: {:?}\nenv: {:?}\n",
         opencode::BINARY,
-        opencode::arguments(Taking::Interactive),
+        opencode::arguments(Taking::Interactive, None, None),
         String::from_utf8(opencode::prompt(b"-x say \"hi\"\nhere")).unwrap(),
-        opencode::arguments(Taking::Headless),
-        opencode::arguments(Taking::Session),
-        opencode::environment(),
+        opencode::arguments(Taking::Headless, None, None),
+        opencode::arguments(Taking::Session, None, None),
+        opencode::environment(None),
     );
     golden_in("opencode", "start.txt", start.as_bytes());
     let files = ap::adapter::run_files(
@@ -2905,25 +2905,102 @@ fn opencode_start_matches_golden() {
 
 // spec(Run): **Updates.** Harness self-updates are disabled.
 // spec(Guest environment under OpenCode): | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
+// spec(Guest environment under OpenCode): | `OPENCODE_DISABLE_FREE_MODELS` | A run of `opencode` with a `MODEL` of any provider but `opencode` and `opencode-go` |
+// spec(MODEL under OpenCode): The provider is the part before the first `/`, so `openrouter/anthropic/claude-haiku-5-5` names the `openrouter` provider.
 #[test]
-fn opencode_disables_its_updater_and_reserves_its_variable() {
-    let set = opencode::environment();
-    assert_eq!(
-        set,
-        [("OPENCODE_DISABLE_AUTOUPDATE".to_owned(), "1".to_owned())]
-    );
-    for line in [
-        "ENV OPENCODE_DISABLE_AUTOUPDATE 0",
-        "SECRET OPENCODE_DISABLE_AUTOUPDATE @example.com",
+fn opencode_sets_and_reserves_its_variables() {
+    let updates = "OPENCODE_DISABLE_AUTOUPDATE";
+    let free = "OPENCODE_DISABLE_FREE_MODELS";
+    for (model, names) in [
+        (None, &[updates][..]),
+        (Some("opencode/big-pickle"), &[updates]),
+        (Some("opencode-go/glm-5"), &[updates]),
+        (Some("anthropic/claude-haiku-5-5"), &[updates, free]),
+        (Some("opencode/anthropic/any"), &[updates]),
+        (
+            Some("openrouter/anthropic/claude-haiku-5-5"),
+            &[updates, free],
+        ),
+        (Some("openrouter/opencode/any"), &[updates, free]),
     ] {
-        let source = format!("AGENT opencode\nOS minimal\nNETWORK +\n{line}\n");
-        let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
-        assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
-        assert!(
-            errors[0].message.contains("`OPENCODE_DISABLE_AUTOUPDATE`"),
-            "{errors:?}"
-        );
+        let expected: Vec<_> = (names.iter())
+            .map(|name| ((*name).to_owned(), "1".to_owned()))
+            .collect();
+        assert_eq!(opencode::environment(model), expected, "{model:?}");
     }
+    for name in [updates, free] {
+        for line in [
+            format!("ENV {name} 0"),
+            format!("SECRET {name} @example.com"),
+        ] {
+            let source = format!("AGENT opencode\nOS minimal\nNETWORK +\n{line}\n");
+            let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
+            assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
+            let message = &errors[0].message;
+            assert!(message.contains(&format!("`{name}`")), "{message}");
+        }
+    }
+}
+
+// spec(SYSTEM across harnesses): | `opencode` | `~/.config/opencode/AGENTS.md` |
+#[test]
+fn system_goes_to_opencode_agents_md() {
+    assert_eq!(
+        opencode::INSTRUCTIONS,
+        "/home/agent/.config/opencode/AGENTS.md"
+    );
+    let values = [
+        b"Be careful.".to_vec(),
+        b"Never push to main.\n\n".to_vec(),
+        b"Ask first.\n".to_vec(),
+    ];
+    let files = opencode::files(&values);
+    let [(path, rendered)] = &files[..] else {
+        panic!("{files:?}");
+    };
+    assert_eq!(*path, opencode::INSTRUCTIONS);
+    golden_in("opencode", "AGENTS.md", rendered);
+    assert_eq!(opencode::files(&[]), []);
+}
+
+/// The adapter's file for OpenCode, and the arguments each start gets, with
+/// `model` and `effort`.
+fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
+    let mut lines = format!("{model:?} {:?}\n", effort.map(effort_name));
+    for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
+        let arguments = opencode::arguments(taking, model, effort);
+        lines.push_str(&format!("{taking:?}: {arguments:?}\n"));
+    }
+    lines + &String::from_utf8(opencode::config(model, effort)).unwrap()
+}
+
+// spec(MODEL): Without `MODEL`, the harness uses its default model.
+// spec(EFFORT): Without `EFFORT`, the harness uses its default effort.
+// spec(MODEL under OpenCode): Under OpenCode, `<model>` names a provider and a model, as `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`.
+#[test]
+fn opencode_model_passes_unchanged() {
+    assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
+    golden_in("opencode", "opencode.json", &opencode::config(None, None));
+    let lines: String = [
+        None,
+        Some("anthropic/claude-haiku-5-5"),
+        Some("openrouter/anthropic/claude-haiku-5-5"),
+        Some("anthropic/claude-haiku-5-5#high"),
+        Some("my own/-weird \"name\""),
+    ]
+    .into_iter()
+    .map(|model| opencode_with(model, None))
+    .collect();
+    golden_in("opencode", "model.txt", lines.as_bytes());
+}
+
+// spec(EFFORT under OpenCode): Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL` names, as `<provider>/<model>#<level>`.
+#[test]
+fn opencode_effort_is_the_variant_of_its_model() {
+    let lines: String = (EFFORTS.into_iter())
+        .map(|effort| opencode_with(Some("anthropic/claude-haiku-5-5"), Some(effort)))
+        .collect();
+    golden_in("opencode", "effort.txt", lines.as_bytes());
 }
 
 // spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.

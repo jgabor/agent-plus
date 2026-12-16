@@ -780,6 +780,9 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         check(agent, &upstream, &calls, &expected);
         assert!(!written.exists(), "{agent}");
         fs::remove_file(project.join("ran.txt")).unwrap();
+        // The next one is then the only run that `ap ps` lists.
+        let stopped = scratch.ap(&["stop", &name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     }
 }
 

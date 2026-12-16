@@ -21,8 +21,9 @@
 //! the value in the headers that [`Injection`] allows, by [`net::inject`].
 //! On a host whose every request must carry a placeholder, as `AUTH key`'s
 //! must, anything else is refused: TLS that names another host or none,
-//! traffic that isn't TLS, a server that speaks first, and a request that
-//! didn't get the value in each header that [`Injection`] allows.
+//! traffic that isn't TLS, a server that speaks first, and a request with
+//! more than the placeholder in a header that [`Injection`] allows, or with
+//! no such header.
 
 use std::cell::Cell;
 use std::fmt;
@@ -646,7 +647,7 @@ impl Decrypted {
         };
         let headers = injection.header_names();
         let name = &self.name;
-        // Where `passed` ends at the first head that had to carry the
+        // Where `passed` ends at the first head that had to carry only the
         // placeholder in each header on the list, and didn't.
         let required = injection.requires(name);
         let refused_at = Cell::new(None);

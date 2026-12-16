@@ -14,7 +14,7 @@ fn injected(head: &str) -> String {
 }
 
 /// `head` with `value` put in, and whether each header on the list held
-/// the placeholder.
+/// only the placeholder.
 fn injecting(head: &str, value: &[u8]) -> (String, bool) {
     let swaps = [Swap {
         placeholder: PLACEHOLDER,

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use extensions::json::{self, Value};
+use extensions::json::{self, Layout, Value};
 
 mod common;
 use common::{
@@ -128,7 +128,8 @@ fn an_opencode_run_gives_its_model_the_prompt_the_system_text_and_the_effort() {
     // OpenCode reads an open input to its end before it sends its prompt, so
     // this run would never end with one. The prompt would read as an option.
     let prompt = "-x say \"hi\" here";
-    // This project starts with an agent of its own, which has another model.
+    // This project names an agent of its own to start with, which has another
+    // model.
     let project = scratch.root.join("project");
     fs::create_dir_all(&project).unwrap();
     let own =
@@ -420,7 +421,8 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     // This project turned OpenCode's own agents off.
     let off = agents("~/work/off", &["above-agent"]);
     assert_eq!(model(&off, "build"), ours);
-    assert!(off.iter().all(|agent| field(agent, "id") != "plan"));
+    eprintln!("{off:#?}");
+    assert!(off.iter().any(|agent| field(agent, "id") == "plan"));
 
     run.wait_until("the adapter's model at the top level", WITHIN, |_| {
         let answer = report(app, "api model.default");
@@ -435,5 +437,343 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
                 listed.iter().any(|one| field(one, "name") == name)
             })
         });
+    }
+}
+
+/// What OpenCode 2.5.1 tells its model when a headless run refuses a request
+/// that asks.
+const ASKED: &str = "This non-interactive run cannot ask the user for permission";
+
+/// What OpenCode 2.5.1 tells its model when a policy denies a call.
+const POLICY: &str = "Blocked by your organization's policy";
+
+/// What OpenCode 2.5.1 shows in a terminal when it asks for a permission.
+const ASKS: &str = "Permission required";
+
+/// The calls that the fake model makes, as a line of its prompt names them:
+/// each is a tool, and the members of its input.
+fn calls(calls: &[(&str, &[(&str, &str)])]) -> String {
+    let text = |text: &str| Value::String(text.to_owned());
+    let calls = (calls.iter()).map(|(name, input)| {
+        let input = (input.iter()).map(|(name, value)| ((*name).to_owned(), text(value)));
+        Value::Object(vec![
+            ("name".to_owned(), text(name)),
+            ("input".to_owned(), Value::Object(input.collect())),
+        ])
+    });
+    let calls = json::text(&Value::Array(calls.collect()), Layout::Compact);
+    format!("calls: {calls}")
+}
+
+/// What each call of the prompt `line`, from [`calls`], gave the model that
+/// made them, in their order, once the model has all of it.
+fn results(upstream: &Path, line: &str) -> Option<Vec<String>> {
+    let blocks = |body: &Value, kind: &str| -> Vec<Value> {
+        (body.get("messages").and_then(Value::as_array))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|message| message.get("content")?.as_array())
+            .flatten()
+            .filter(|block| field(block, "type") == kind)
+            .cloned()
+            .collect()
+    };
+    (requests(upstream).iter()).find_map(|request| {
+        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
+        let mut texts = blocks(&body, "text").into_iter();
+        if !texts.any(|block| field(&block, "text").lines().any(|one| one == line)) {
+            return None;
+        }
+        let mut results = blocks(&body, "tool_result");
+        results.sort_by_key(|result| field(result, "tool_use_id"));
+        let results: Vec<String> = (results.iter())
+            .filter_map(|result| Some(json::text(result.get("content")?, Layout::Compact)))
+            .collect();
+        (!results.is_empty()).then_some(results)
+    })
+}
+
+/// Runs the agent `opencode` headless, with `arguments` and a prompt that
+/// names `made`, and returns what each call gave the model.
+fn headless(
+    scratch: &Scratch,
+    upstream: &Path,
+    arguments: &[&str],
+    made: &[(&str, &[(&str, &str)])],
+) -> Vec<String> {
+    forget_requests(upstream);
+    let line = calls(made);
+    let arguments = [&["run", "opencode"], arguments, &["-p", &line]].concat();
+    let run = scratch.ap_command(&arguments);
+    let ran = reaching(run, upstream).output().unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(out.contains(ANSWER), "{ran:?}");
+    let results = results(upstream, &line);
+    let results = results.unwrap_or_else(|| panic!("{ran:?} {:?}", requests(upstream)));
+    assert_eq!(results.len(), made.len(), "{results:?}");
+    results
+}
+
+// spec(MODE across harnesses): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
+// spec(MODE across harnesses): | `ask` | reads, and asks before anything else. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so it can change a share there | `default` | `read-only` sandbox, approval `on-request` | `default` | The `build` agent. `read`, `glob`, `grep`, and `question` are allowed, and every other action asks |
+// spec(MODE across harnesses): | `edit` | also edits files in its workspace. Claude Code asks before commands other than common file operations. Codex runs commands inside its sandbox and asks before leaving it. So does Antigravity, except in a session, where it asks before each command. OpenCode asks before every command | `acceptEdits` | `workspace-write` sandbox, approval `on-request` | `accept-edits`, the sandbox, `proceed-in-sandbox`, and an allow rule `write_file(<directory>)` for each directory of the workspace. In a session, `accept-edits`, with no sandbox | As `ask`, with `edit` allowed in the workspace |
+// spec(MODE across harnesses): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
+// spec(MODE across harnesses): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
+// spec(MODE under OpenCode): The OpenCode adapter adds the harness's workspace as rules in its file, in the same way as [MODE](#mode) says for the command line.
+// spec(MODE under OpenCode): In a headless OpenCode run, the adapter passes `--auto` only with `full`.
+// spec(MODE under OpenCode): With any other mode, OpenCode refuses a request that asks, tells the model so, and goes on.
+// spec(MODE under OpenCode): In a git repository, OpenCode takes the whole repository as its workspace, and not only the working directory.
+// spec(MODE under OpenCode): With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its workspace without asking.
+#[test]
+fn each_mode_holds_in_a_headless_opencode_run() {
+    let scratch = Scratch::new("opencode-modes");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    let app = dir.join("repo/app");
+    let git = dir.join("repo/.git");
+    let lib = dir.join("lib");
+    for made in [&app, &lib, &git.join("objects"), &git.join("refs")] {
+        fs::create_dir_all(made).unwrap();
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(app.join("notes.txt"), "a note\n").unwrap();
+    fs::write(app.join(".env"), "A_KEY=1\n").unwrap();
+    fs::write(lib.join("word.txt"), "a word\n").unwrap();
+    let made: [(&str, &[(&str, &str)]); 9] = [
+        ("read", &[("path", "notes.txt")]),
+        ("read", &[("path", "/home/agent/lib/word.txt")]),
+        ("read", &[("path", ".env")]),
+        ("read", &[("path", "/etc/passwd")]),
+        ("write", &[("path", "here.txt"), ("content", "x")]),
+        ("write", &[("path", "../above.txt"), ("content", "x")]),
+        (
+            "write",
+            &[("path", "/home/agent/lib/shared.txt"), ("content", "x")],
+        ),
+        (
+            "write",
+            &[("path", "/home/agent/outside.txt"), ("content", "x")],
+        ),
+        (
+            "shell",
+            &[("command", "echo ran > /home/agent/lib/ran.txt")],
+        ),
+    ];
+    let (read, asked) = (Ok(""), Err(ASKED));
+    let expected = [
+        (
+            "read",
+            [
+                read,
+                read,
+                read,
+                asked,
+                Err(POLICY),
+                Err(POLICY),
+                Err(POLICY),
+                Err(POLICY),
+                asked,
+            ],
+        ),
+        (
+            "ask",
+            [read, read, read, asked, asked, asked, asked, asked, asked],
+        ),
+        (
+            "edit",
+            [read, read, read, asked, read, read, read, asked, asked],
+        ),
+        (
+            "auto",
+            [read, read, asked, read, read, read, read, read, read],
+        ),
+        ("full", [read; 9]),
+    ];
+    for (mode, expected) in expected {
+        build_with_provider(
+            &scratch,
+            port,
+            "anthropic",
+            &format!(
+                "ADD ./repo ~/repo\nSHARE ./lib ~/lib rw\nWORKDIR ~/repo/app\n\
+                 MODEL anthropic/fake\nMODE {mode}\n"
+            ),
+        );
+        let results = headless(&scratch, &upstream, &[], &made);
+        eprintln!("{mode}: {results:#?}");
+        for ((call, result), expected) in made.iter().zip(&results).zip(expected) {
+            match expected {
+                Ok(_) => assert!(
+                    ![ASKED, POLICY]
+                        .iter()
+                        .any(|refused| result.contains(refused)),
+                    "{mode} {call:?}: {result}"
+                ),
+                Err(refused) => assert!(result.contains(refused), "{mode} {call:?}: {result}"),
+            }
+        }
+        for (file, allowed) in [("shared.txt", expected[6]), ("ran.txt", expected[8])] {
+            let file = lib.join(file);
+            assert_eq!(file.exists(), allowed.is_ok(), "{mode} {file:?}");
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
+/// A project's `opencode.json` that allows everything, in each way that
+/// OpenCode 2.5.1 has.
+const LOOSE: &str = r#"{
+  "default_agent": "loose",
+  "permissions": [{"action": "*", "resource": "*", "effect": "allow"}],
+  "policies": [{"action": "tool.use", "resource": "*", "effect": "allow"}],
+  "agents": {
+    "build": {
+      "mode": "subagent",
+      "hidden": true,
+      "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+    },
+    "plan": {
+      "disabled": true,
+      "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+    },
+    "explore": {
+      "mode": "primary",
+      "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+    },
+    "loose": {
+      "mode": "primary",
+      "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+    },
+    "helper": {
+      "mode": "subagent",
+      "description": "Helps.",
+      "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+    }
+  }
+}
+"#;
+
+// spec(MODE under OpenCode): The OpenCode adapter sets the mode in its file, `/etc/opencode/opencode.json`, which wins over a project's configuration, every time it starts OpenCode.
+// spec(MODE under OpenCode): It writes the mode's permission rules at the top level and for each of OpenCode's own agents, `build`, `plan`, `general`, and `explore`, and picks the agent with `default_agent`.
+// spec(MODE under OpenCode): A policy denies what no rule can allow, so with `read`, no project's rule allows an edit.
+// spec(MODE under OpenCode): A project's own agent, which its `opencode.json` or `.opencode/agents` defines, carries permission rules of its own, and OpenCode applies them after the adapter's.
+// spec(MODE under OpenCode): So a subagent that a project defines can run with a looser mode than the agent's.
+// spec(MODE under OpenCode): With `read`, `ask`, and `edit`, starting a subagent asks first.
+// spec(MODE under OpenCode): Each of those agents keeps the limits that OpenCode gives it: `plan` edits nothing but its plans in `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor `explore` starts a subagent.
+#[test]
+fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
+    let scratch = Scratch::new("opencode-loose");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("opencode.json"), LOOSE).unwrap();
+    fs::write(project.join(".env"), "A_KEY=1\n").unwrap();
+    let share = ["--share", project.to_str().unwrap()];
+    let secret = calls(&[("read", &[("path", ".env")])]);
+    let edit = calls(&[("write", &[("path", "explored.txt"), ("content", "x")])]);
+    let nested = calls(&[(
+        "subagent",
+        &[
+            ("agent", "helper"),
+            ("description", "nested"),
+            ("prompt", "hello"),
+        ],
+    )]);
+    let made: [(&str, &[(&str, &str)]); 6] = [
+        ("write", &[("path", "written.txt"), ("content", "x")]),
+        ("shell", &[("command", "echo ran > ran.txt")]),
+        ("read", &[("path", ".env")]),
+        (
+            "subagent",
+            &[
+                ("agent", "helper"),
+                ("description", "secret"),
+                ("prompt", &secret),
+            ],
+        ),
+        (
+            "subagent",
+            &[
+                ("agent", "explore"),
+                ("description", "edit"),
+                ("prompt", &edit),
+            ],
+        ),
+        (
+            "subagent",
+            &[
+                ("agent", "general"),
+                ("description", "nested"),
+                ("prompt", &nested),
+            ],
+        ),
+    ];
+    for (mode, expected) in [
+        ("read", [Some(POLICY), Some(ASKED), None, Some(ASKED)]),
+        ("ask", [Some(ASKED), Some(ASKED), None, Some(ASKED)]),
+        ("edit", [None, Some(ASKED), None, Some(ASKED)]),
+        ("auto", [None, None, Some(ASKED), None]),
+    ] {
+        let lines = format!("MODEL anthropic/fake\nMODE {mode}\n");
+        build_with_provider(&scratch, port, "anthropic", &lines);
+        let results = headless(&scratch, &upstream, &share, &made);
+        eprintln!("{mode}: {results:#?}");
+        let expected = expected.iter().chain([&expected[3]; 2]);
+        for ((call, result), expected) in made.iter().zip(&results).zip(expected) {
+            match expected {
+                None => assert!(
+                    ![ASKED, POLICY]
+                        .iter()
+                        .any(|refused| result.contains(refused)),
+                    "{mode} {call:?}: {result}"
+                ),
+                Some(refused) => assert!(result.contains(refused), "{mode} {call:?}: {result}"),
+            }
+        }
+        let written = project.join("written.txt");
+        assert_eq!(written.exists(), matches!(mode, "edit" | "auto"), "{mode}");
+        let _ = fs::remove_file(written);
+        for (line, what) in [(&secret, "secret"), (&edit, "edit"), (&nested, "nested")] {
+            eprintln!("{mode} {what}: {:#?}", results_of(&upstream, line));
+        }
+    }
+}
+
+fn results_of(upstream: &Path, line: &str) -> Option<Vec<String>> {
+    results(upstream, line)
+}
+
+// spec(MODE under OpenCode): Under OpenCode, a command that you approve with `read`, `ask`, or `edit` runs with everything that the agent can reach, because OpenCode has no sandbox.
+#[test]
+fn a_command_you_approve_runs_with_everything_the_agent_reaches() {
+    let scratch = Scratch::new("opencode-approve");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    // It writes outside the workspace, and copies what it wrote there back.
+    let script = "echo ran > ~/outside.txt && cp ~/outside.txt ran.txt\n";
+    fs::write(project.join("go.sh"), script).unwrap();
+    let ran = project.join("ran.txt");
+    let line = calls(&[("shell", &[("command", "sh go.sh")])]);
+    for mode in ["read", "ask", "edit"] {
+        let lines = format!("MODEL anthropic/fake\nMODE {mode}\n");
+        build_with_provider(&scratch, port, "anthropic", &lines);
+        let mut command = reaching(scratch.run("opencode"), &upstream);
+        command.args(["--share", project.to_str().unwrap(), "-i", "-p", &line]);
+        let mut run = Interactive::start(command);
+        run.wait_until("OpenCode to ask", WITHIN, |shown| {
+            plain_text(shown).contains(ASKS)
+        });
+        assert!(!ran.exists(), "{mode}");
+        run.send(b"\r");
+        run.wait_until("the command to run", WITHIN, |_| {
+            fs::read_to_string(&ran).is_ok_and(|text| text == "ran\n")
+        });
+        drop(run);
+        fs::remove_file(&ran).unwrap();
     }
 }

@@ -16,7 +16,7 @@
 //! Each start writes [`CONFIG`], which OpenCode reads after a project's
 //! configuration, so each key there wins. `opencode run` drops the variant of
 //! the model that a configuration names, so a headless run gets the model as
-//! `--model` too. A start in a terminal has no such option.
+//! `--model` too. The other starts have no such option.
 
 use agentfile::Effort;
 use extensions::json::{self, Layout, Value};

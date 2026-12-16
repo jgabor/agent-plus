@@ -133,57 +133,53 @@ impl Settings {
     }
 }
 
-/// The errors of `model` and `effort`, which `instructions` set, under
-/// OpenCode. It names a model as `<provider>/<model>`, with an effort as
-/// `#<variant>` after it, and leaves a name it can't read out of its
-/// configuration without a word.
+/// The error of `model` and `effort`, which `instructions` set, under
+/// OpenCode, if they have one.
 fn check_opencode(
     instructions: &[Instruction],
     model: Option<&str>,
     effort: Option<Effort>,
-) -> Vec<Error> {
-    let line = |name: &str| {
-        (instructions.iter().find(|it| it.name == name)).map_or(1, |instruction| instruction.line)
-    };
-    let variant = match model.map(|model| (model, opencode_variant(model))) {
-        Some((model, None)) => {
-            return vec![Error {
-                line: line("MODEL"),
-                message: format!(
-                    "OpenCode's `MODEL` is `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`, with an optional `#<variant>` after it, but found `{model}`"
-                ),
-            }];
-        }
-        Some((_, Some(variant))) => variant,
-        None => None,
-    };
-    let message = match (effort, model, variant) {
-        (Some(_), None, _) => {
+) -> Option<Error> {
+    let line = |name: &str| Some(instructions.iter().find(|it| it.name == name)?.line);
+    let (name, message) = match (model.map(opencode_variant), effort) {
+        (Some(Err(message)), _) => ("MODEL", message),
+        (None, Some(_)) => (
+            "EFFORT",
             "`EFFORT` needs `MODEL` under OpenCode, because an effort is a variant of one model"
-                .to_string()
-        }
-        (Some(_), _, Some(variant)) => format!(
-            "`MODEL` on line {} already names the variant `{variant}`, so `EFFORT` can't set one. Remove one of them",
-            line("MODEL")
+                .to_string(),
         ),
-        _ => return Vec::new(),
+        (Some(Ok(Some(variant))), Some(_)) => (
+            "EFFORT",
+            format!(
+                "`MODEL` on line {} already names the variant `{variant}`, so `EFFORT` can't set one. Remove one of them",
+                line("MODEL")?
+            ),
+        ),
+        _ => return None,
     };
-    vec![Error {
-        line: line("EFFORT"),
+    Some(Error {
+        line: line(name)?,
         message,
-    }]
+    })
 }
 
-/// The variant that `model` names under OpenCode, if it names one, or `None`
-/// for a model that OpenCode can't read.
-fn opencode_variant(model: &str) -> Option<Option<&str>> {
-    let (provider, rest) = model.split_once('/')?;
-    let (name, variant) = match rest.split_once('#') {
-        Some((name, variant)) => (name, Some(variant)),
-        None => (rest, None),
-    };
+/// The variant that `model` names under OpenCode, if it names one. OpenCode
+/// leaves a model that it can't read out of its configuration without a word,
+/// so such a model is an error here.
+fn opencode_variant(model: &str) -> Result<Option<&str>, String> {
     let reads = |part: &str| !part.is_empty() && !part.contains('#');
-    (reads(provider) && reads(name) && variant.is_none_or(reads)).then_some(variant)
+    if let Some((provider, rest)) = model.split_once('/') {
+        let (name, variant) = match rest.split_once('#') {
+            Some((name, variant)) => (name, Some(variant)),
+            None => (rest, None),
+        };
+        if reads(provider) && reads(name) && variant.is_none_or(reads) {
+            return Ok(variant);
+        }
+    }
+    Err(format!(
+        "OpenCode's `MODEL` is `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`, with an optional `#<variant>` after it, but found `{model}`"
+    ))
 }
 
 enum Setting {

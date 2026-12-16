@@ -236,7 +236,15 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     // It has no model but its own free ones, and none with those off.
     let models = |free: &str| {
         let off = format!("OPENCODE_DISABLE_FREE_MODELS={free}");
-        let ran = scratch.ap(&["exec", &name, "env", &off, "opencode", "models"]);
+        let ran = scratch.ap(&[
+            "exec",
+            &name,
+            "env",
+            &off,
+            "opencode",
+            "models",
+            "--standalone",
+        ]);
         assert_eq!(ran.status.code(), Some(0), "{ran:?}");
         String::from_utf8(ran.stdout).unwrap()
     };
@@ -297,6 +305,10 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     );
     let mut run = Interactive::start(scratch.run("opencode"));
     let name = listed(&scratch, &mut run);
+    // The VM hasn't the memory for two that start at once.
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
     let report = |what: &str| {
         let opencode = format!("cd ~/work/app && exec opencode debug {what} --standalone");
         let ran = scratch.ap(&["exec", &name, "sh", "-c", &opencode]);

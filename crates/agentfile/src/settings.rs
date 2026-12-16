@@ -17,6 +17,7 @@ pub enum Harness {
     Claude,
     Codex,
     Antigravity,
+    OpenCode,
 }
 
 /// The OS tier.
@@ -217,6 +218,7 @@ pub(crate) fn agent(value: &str) -> Result<Agent, String> {
             ("claude", Harness::Claude),
             ("codex", Harness::Codex),
             ("antigravity", Harness::Antigravity),
+            ("opencode", Harness::OpenCode),
         ],
     )?;
     if version.is_empty() {

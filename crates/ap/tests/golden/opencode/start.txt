@@ -1,0 +1,6 @@
+binary: opencode
+interactive: ["--standalone"]
+prompt: "--prompt=-x say \"hi\"\nhere"
+headless: ["run", "--standalone"]
+session: ["acp"]
+env: [("OPENCODE_DISABLE_AUTOUPDATE", "1")]

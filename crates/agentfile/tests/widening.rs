@@ -12,6 +12,7 @@ fn adapter(harness: Harness) -> Reserved<'static> {
         Harness::Claude => &["model.test"],
         Harness::Codex => &["model.test", "sign-in.codex.test"],
         Harness::Antigravity => &["generativelanguage.googleapis.com"],
+        Harness::OpenCode => &[],
     };
     Reserved {
         hosts,

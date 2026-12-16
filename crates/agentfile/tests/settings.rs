@@ -64,6 +64,19 @@ fn agent_antigravity_is_the_antigravity_harness() {
     );
 }
 
+// spec(AGENT): | `opencode` | OpenCode |
+#[test]
+fn agent_opencode_is_the_opencode_harness() {
+    assert_eq!(
+        settings("AGENT opencode\n").agent,
+        agent(Harness::OpenCode, "latest")
+    );
+    assert_eq!(
+        settings("AGENT opencode:2.5.1\n").agent,
+        agent(Harness::OpenCode, "2.5.1")
+    );
+}
+
 #[test]
 fn any_other_harness_is_an_error() {
     for source in [
@@ -79,6 +92,7 @@ fn any_other_harness_is_an_error() {
         assert!(message.contains("`claude`"), "{message}");
         assert!(message.contains("`codex`"), "{message}");
         assert!(message.contains("`antigravity`"), "{message}");
+        assert!(message.contains("`opencode`"), "{message}");
     }
 }
 

@@ -110,6 +110,19 @@ pub const ANTIGRAVITY: &str = "https://github.com/google-antigravity/antigravity
 /// binary, in a gzip-compressed tar archive.
 pub const ANTIGRAVITY_ASSET: &str = "agy_cli_linux_x64.tar.gz";
 
+/// Where OpenCode's releases are in GitHub's API. `<api>/releases/latest` is
+/// the newest release, and `<api>/releases/tags/v<version>` a version's. Each
+/// lists its assets, with the SHA-256 digest of each.
+pub const OPENCODE_API: &str = "https://api.github.com/repos/anomalyco/opencode";
+
+/// Where OpenCode's files are.
+/// `<base>/releases/download/v<version>/<asset>` is a release's asset.
+pub const OPENCODE: &str = "https://github.com/anomalyco/opencode";
+
+/// The asset the guest runs OpenCode from: the Linux x86_64 glibc binary, in
+/// a gzip-compressed tar archive.
+pub const OPENCODE_ASSET: &str = "opencode-linux-x64.tar.gz";
+
 /// Where the guest's releases are published.
 /// `<base>/os-<layer>-<version>/<layer>.erofs` is a version of an OS layer,
 /// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
@@ -117,6 +130,9 @@ const GUEST: &str = "https://github.com/jgabor/agent-plus-guest/releases/downloa
 
 /// The prefix of a Codex release's tag, before its version.
 const CODEX_TAG: &str = "rust-v";
+
+/// The prefix of an OpenCode release's tag, before its version.
+const OPENCODE_TAG: &str = "v";
 
 /// The most a GitHub release may hold. Codex's are about 350 KiB, most of
 /// it the list of assets.
@@ -134,6 +150,10 @@ pub struct Origins<'a> {
     pub antigravity_api: &'a str,
     /// Antigravity's files, as [`ANTIGRAVITY`].
     pub antigravity: &'a str,
+    /// OpenCode's releases in GitHub's API, as [`OPENCODE_API`].
+    pub opencode_api: &'a str,
+    /// OpenCode's files, as [`OPENCODE`].
+    pub opencode: &'a str,
 }
 
 /// Where each harness is published.
@@ -143,6 +163,8 @@ pub const ORIGINS: Origins<'static> = Origins {
     codex: OPENAI,
     antigravity_api: ANTIGRAVITY_API,
     antigravity: ANTIGRAVITY,
+    opencode_api: OPENCODE_API,
+    opencode: OPENCODE,
 };
 
 /// The most a version or a manifest may hold. Both are far smaller.
@@ -398,6 +420,7 @@ impl Lock {
                                 "claude" => Harness::Claude,
                                 "codex" => Harness::Codex,
                                 "antigravity" => Harness::Antigravity,
+                                "opencode" => Harness::OpenCode,
                                 _ => return Err(fail(format!("`{harness}` isn't a harness"))),
                             };
                             lock.harness = Some(Locked {
@@ -605,7 +628,7 @@ impl Lock {
             Some(locked) => {
                 // A field that a lock doesn't record ends the line.
                 let companions: String = match locked.harness {
-                    Harness::Claude | Harness::Antigravity => String::new(),
+                    Harness::Claude | Harness::Antigravity | Harness::OpenCode => String::new(),
                     Harness::Codex => [&locked.code_mode_host, &locked.bwrap]
                         .into_iter()
                         .map_while(|companion| match companion {
@@ -697,9 +720,20 @@ pub fn settle(
         _ if agent.harness == Harness::Codex => {
             resolve_codex(&agent.version, client, origins.codex_api)?
         }
-        _ if agent.harness == Harness::Antigravity => {
-            resolve_antigravity(&agent.version, client, origins.antigravity_api)?
-        }
+        _ if agent.harness == Harness::Antigravity => resolve_one_asset(
+            agent,
+            "Antigravity",
+            ("", ANTIGRAVITY_ASSET),
+            client,
+            origins.antigravity_api,
+        )?,
+        _ if agent.harness == Harness::OpenCode => resolve_one_asset(
+            agent,
+            "OpenCode",
+            (OPENCODE_TAG, OPENCODE_ASSET),
+            client,
+            origins.opencode_api,
+        )?,
         _ => resolve(agent, client, origins.claude)?,
     };
     let store = Store::flat(cache);
@@ -801,6 +835,10 @@ pub fn record_model(
 fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, String)> {
     let version = &locked.version;
     let label = locked.label();
+    // A release on GitHub, whose tag is `tag` and then its version.
+    let release = |base: &str, tag: &str, asset: &str| {
+        format!("{base}/releases/download/{tag}{version}/{asset}")
+    };
     match locked.harness {
         Harness::Claude => vec![(
             format!("`{label}`"),
@@ -808,12 +846,7 @@ fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, Str
             format!("{}/{version}/{PLATFORM}/claude", origins.claude),
         )],
         Harness::Codex => {
-            let url = |asset: &str| {
-                format!(
-                    "{}/releases/download/{CODEX_TAG}{version}/{asset}",
-                    origins.codex
-                )
-            };
+            let url = |asset: &str| release(origins.codex, CODEX_TAG, asset);
             let mut files = vec![(format!("`{label}`"), &*locked.sha256, url(CODEX_ASSET))];
             if let Companion::Digest(host) = &locked.code_mode_host {
                 files.push((
@@ -834,10 +867,12 @@ fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, Str
         Harness::Antigravity => vec![(
             format!("`{label}`"),
             &locked.sha256,
-            format!(
-                "{}/releases/download/{version}/{ANTIGRAVITY_ASSET}",
-                origins.antigravity
-            ),
+            release(origins.antigravity, "", ANTIGRAVITY_ASSET),
+        )],
+        Harness::OpenCode => vec![(
+            format!("`{label}`"),
+            &locked.sha256,
+            release(origins.opencode, OPENCODE_TAG, OPENCODE_ASSET),
         )],
     }
 }
@@ -949,14 +984,21 @@ fn resolve_codex(asked: &str, client: &Client, api: &str) -> io::Result<Locked> 
 }
 
 /// The exact version and digest that GitHub's API at `api` publishes for the
-/// Antigravity that `asked` names, an exact version or a channel. Antigravity
-/// publishes one channel, `latest`, its newest release.
-fn resolve_antigravity(asked: &str, client: &Client, api: &str) -> io::Result<Locked> {
-    let release =
-        resolve_github_release(Harness::Antigravity, "Antigravity", "", asked, client, api)?;
-    let sha256 = release.digest(ANTIGRAVITY_ASSET)?;
+/// harness that `agent` names, shown as `display`, whose releases each hold
+/// it in the one asset `asset`, under a tag that starts with `tag_prefix`.
+/// Such a harness publishes one channel, `latest`, its newest release.
+fn resolve_one_asset(
+    agent: &Agent,
+    display: &'static str,
+    (tag_prefix, asset): (&str, &str),
+    client: &Client,
+    api: &str,
+) -> io::Result<Locked> {
+    let (harness, asked) = (agent.harness, &agent.version);
+    let release = resolve_github_release(harness, display, tag_prefix, asked, client, api)?;
+    let sha256 = release.digest(asset)?;
     Ok(Locked {
-        harness: Harness::Antigravity,
+        harness,
         version: release.version,
         sha256,
         code_mode_host: Companion::Unpublished,
@@ -1150,6 +1192,7 @@ pub fn name(harness: Harness) -> &'static str {
         Harness::Claude => "claude",
         Harness::Codex => "codex",
         Harness::Antigravity => "antigravity",
+        Harness::OpenCode => "opencode",
     }
 }
 

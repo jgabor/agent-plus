@@ -95,7 +95,7 @@ const MCP_DATA: &str = "/home/agent/.local/share/ap/mcp";
 
 /// Where the prompt goes in the harness configuration layer. The harness gets
 /// it at run time, so it has no file of its own in the harness's directory.
-const PROMPT: &str = "/etc/ap/prompt";
+pub const PROMPT: &str = "/etc/ap/prompt";
 
 /// The zstd level the store keeps the OS and harness layers at, which
 /// `COMPRESSION` doesn't change, so that every agent shares them.
@@ -1446,6 +1446,27 @@ fn plan(
         errors.dedup();
         return Err(errors);
     };
+    if settings.agent.harness == Harness::OpenCode {
+        let calls = (policy.as_ref()).is_some_and(Policy::allows_any);
+        let not_built: Vec<Error> = (instructions.iter())
+            .filter(|it| {
+                ap::adapter::opencode::NOT_BUILT.contains(&it.name.as_str())
+                    || calls && it.name == "POLICY"
+            })
+            .map(|it| {
+                fail(
+                    it.line,
+                    format!("`{}` is not built yet for OpenCode", it.name),
+                )
+            })
+            .collect();
+        if !not_built.is_empty() {
+            resolved.stopped(&not_built);
+            errors.extend(not_built);
+            errors.sort_by_key(|error| error.line);
+            return Err(errors);
+        }
+    }
     let level = settings.compression.level();
     for image in cached.image {
         planned.push(Planned {
@@ -2212,6 +2233,7 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
         Harness::Claude => ap::adapter::claude::effort(&locked.version, effort).1,
         Harness::Codex => ap::adapter::codex::effort(&locked.version, effort).1,
         Harness::Antigravity => ap::adapter::antigravity::effort(&locked.version, effort).1,
+        Harness::OpenCode => None,
     };
     let line = instructions
         .iter()
@@ -2234,7 +2256,7 @@ fn mode_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
         Harness::Antigravity => {
             ap::adapter::antigravity::mode(&locked.version, settings.mode, secrets.auth).1
         }
-        Harness::Claude | Harness::Codex => None,
+        Harness::Claude | Harness::Codex | Harness::OpenCode => None,
     };
     let line = instructions
         .iter()
@@ -2394,6 +2416,7 @@ fn configuration(
         Harness::Claude => ap::adapter::claude::files(system, settings.mode),
         Harness::Codex => ap::adapter::codex::files(system),
         Harness::Antigravity => ap::adapter::antigravity::files(system),
+        Harness::OpenCode => Vec::new(),
     };
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
@@ -2472,6 +2495,7 @@ pub fn harness_path(harness: Harness) -> String {
         Harness::Claude => "claude",
         Harness::Codex => "codex",
         Harness::Antigravity => ap::adapter::antigravity::BINARY,
+        Harness::OpenCode => ap::adapter::opencode::BINARY,
     };
     format!("/usr/local/bin/{name}")
 }
@@ -2482,7 +2506,8 @@ pub fn harness_path(harness: Harness) -> String {
 /// host and bubblewrap, if it has them, at
 /// [`ap::adapter::codex::CODE_MODE_HOST`] and [`ap::adapter::codex::BWRAP`].
 /// Claude Code's file is the binary, each of Codex's holds one in one zstd
-/// frame, and Antigravity's holds its binary in a gzip-compressed tar archive.
+/// frame, and Antigravity's and OpenCode's hold it in a gzip-compressed tar
+/// archive.
 /// Each file is hashed as it is read, and a digest that isn't the locked one
 /// is an error. The store's error comes back inside the layer's.
 fn harness(
@@ -2536,14 +2561,13 @@ fn harness(
                 }
             }
         }
-        Harness::Antigravity => {
+        Harness::Antigravity | Harness::OpenCode => {
             let label = format!("`{}`", locked.label());
-            let (size, content) = unpacked_targz(
-                &label,
-                &path,
-                &locked.sha256,
-                ap::adapter::antigravity::ARCHIVE_MEMBER,
-            )?;
+            let member = match locked.harness {
+                Harness::Antigravity => ap::adapter::antigravity::ARCHIVE_MEMBER,
+                _ => ap::adapter::opencode::BINARY,
+            };
+            let (size, content) = unpacked_targz(&label, &path, &locked.sha256, member)?;
             insert(
                 &mut root,
                 &harness_path(locked.harness),

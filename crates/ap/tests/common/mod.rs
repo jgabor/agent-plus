@@ -88,12 +88,11 @@ pub fn codex_file() -> Vec<u8> {
     store::compress(HARNESS, 3)
 }
 
-/// The file Antigravity's release ships [`HARNESS`] in: a gzip-compressed tar
-/// archive holding `antigravity`.
-pub fn antigravity_file() -> Vec<u8> {
+/// The file a release of Antigravity or OpenCode ships [`HARNESS`] in: a
+/// gzip-compressed tar archive holding `member`.
+fn targz_file(member: &str) -> Vec<u8> {
     let mut tar = vec![0u8; 512];
-    let name = b"antigravity";
-    tar[..name.len()].copy_from_slice(name);
+    tar[..member.len()].copy_from_slice(member.as_bytes());
     tar[100..108].copy_from_slice(b"0000755\0");
     tar[108..116].copy_from_slice(b"0000000\0");
     tar[116..124].copy_from_slice(b"0000000\0");
@@ -131,8 +130,8 @@ pub fn antigravity_file() -> Vec<u8> {
 /// writes the lockfile next to the Agentfile in `dir` that pins it, for the
 /// harness the Agentfile names and the version it names, or `0.0.0` for a
 /// channel, and the pinned `OS minimal` layer. Claude Code's file is
-/// [`HARNESS`], Codex's is [`codex_file`], and Antigravity's is
-/// [`antigravity_file`].
+/// [`HARNESS`], Codex's is [`codex_file`], and Antigravity's and OpenCode's
+/// are a [`targz_file`] that holds a file of the harness's name.
 pub fn pin_harness(home: &Path, dir: &Path) {
     let source = fs::read_to_string(dir.join("Agentfile")).unwrap_or_default();
     let agent = source
@@ -143,7 +142,7 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     let (harness, version) = agent.split_once(':').unwrap_or((agent, "latest"));
     let file = match harness {
         "codex" => codex_file(),
-        "antigravity" => antigravity_file(),
+        "antigravity" | "opencode" => targz_file(harness),
         _ => HARNESS.to_vec(),
     };
     let sha256 = digest(&file);

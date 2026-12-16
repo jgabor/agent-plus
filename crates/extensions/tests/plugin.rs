@@ -19,7 +19,12 @@ const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json
 const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
 const BOTH: [Harness; 2] = [Harness::Claude, Harness::Codex];
-const ALL: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Antigravity];
+const ALL: [Harness; 4] = [
+    Harness::Claude,
+    Harness::Codex,
+    Harness::Antigravity,
+    Harness::OpenCode,
+];
 
 /// A source's files, by path.
 struct Source(BTreeMap<String, Vec<u8>>);
@@ -397,6 +402,9 @@ fn an_antigravity_plugin_is_read_from_its_manifest_first_under_antigravity() {
         (CODEX, &named("from-codex")),
     ]);
     assert_eq!(read(&no_root, Harness::Antigravity).0, "from-claude");
+    // OpenCode has no format of its own, so Agent Plugins comes first.
+    assert_eq!(read(&all, Harness::OpenCode).0, "from-root");
+    assert_eq!(read(&no_root, Harness::OpenCode).0, "from-claude");
     let last = Source::new(&[
         (CODEX, &named("from-codex")),
         (ANTIGRAVITY, &named("from-antigravity")),

@@ -1107,9 +1107,9 @@ fn auth_key_refuses_a_provider_whose_key_it_does_not_know() {
         assert!(errors[0].message.contains(part), "{part}: {errors:?}");
     }
     assert_eq!(opencode_errors("MODEL other/a\n"), []);
-    // A `MODEL` that names no provider has its own error, and no second one.
-    let errors = opencode_errors("MODEL haiku\nAUTH key\n");
-    assert_eq!(lines_of(&errors), [4], "{errors:?}");
+    // A `MODEL` that names no provider has its own error, from `Settings`, so
+    // it gets no second one here.
+    assert_eq!(opencode_errors("MODEL haiku\nAUTH key\n"), []);
 }
 
 // spec(NETWORK): **Harness hosts are never decrypted for a rule.** A rule set that would need it, such as a URL rule for a harness host or `-console.anthropic.com` under `+anthropic.com`, is a build error, because those connections can carry your subscription sign-in.

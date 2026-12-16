@@ -2852,6 +2852,11 @@ fn a_model_an_effort_or_a_key_that_opencode_cant_take_fails_the_build_on_its_lin
             "Agentfile:3: OpenCode's `MODEL` is `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`, with an optional `#<variant>` after it, but found `opus`\n",
         ),
         (
+            "model-with-key",
+            "MODEL opus\nAUTH key",
+            "Agentfile:3: OpenCode's `MODEL` is `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`, with an optional `#<variant>` after it, but found `opus`\n",
+        ),
+        (
             "effort",
             "EFFORT high",
             "Agentfile:3: `EFFORT` needs `MODEL` under OpenCode, because an effort is a variant of one model\n",

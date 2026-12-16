@@ -886,10 +886,7 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
     // The request that holds what the calls gave the model.
     let answered = requests(&upstream).into_iter().find_map(|request| {
         let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
-        let blocks: Vec<&Value> = (body.get("messages")?.as_array()?.iter())
-            .filter_map(|message| message.get("content")?.as_array())
-            .flatten()
-            .collect();
+        let blocks = blocks(&body)?;
         let call = (blocks.iter()).find(|block| field(block, "name") == "notes_note")?;
         let result = (blocks.iter())
             .find(|block| field(block, "tool_use_id") == field(call, "id"))
@@ -951,16 +948,20 @@ fn calls(calls: &[Call]) -> String {
     format!("calls: {calls}")
 }
 
+/// The blocks of every message in `body`, a request to the fake model.
+fn blocks(body: &Value) -> Option<Vec<&Value>> {
+    let messages = body.get("messages")?.as_array()?.iter();
+    let contents = messages.filter_map(|message| message.get("content")?.as_array());
+    Some(contents.flatten().collect())
+}
+
 /// What the model that got `calls` as its prompt got from each of them, in
 /// their order, as the fake upstream in `upstream` kept it.
 fn results(upstream: &Path, calls: &[Call]) -> Vec<String> {
     let line = self::calls(calls);
     let found = (requests(upstream).iter()).find_map(|request| {
         let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
-        let blocks: Vec<&Value> = (body.get("messages")?.as_array()?.iter())
-            .filter_map(|message| message.get("content")?.as_array())
-            .flatten()
-            .collect();
+        let blocks = blocks(&body)?;
         if !(blocks.iter()).any(|block| field(block, "text").lines().any(|one| one == line)) {
             return None;
         }

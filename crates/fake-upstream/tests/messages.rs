@@ -343,3 +343,57 @@ fn the_fake_model_makes_the_calls_that_its_prompt_names() {
     drop(upstream);
     fs::remove_dir_all(&directory).unwrap();
 }
+
+/// With `calls once offered`, the fake model runs `sleep 1` until the request
+/// offers it every tool that the line names. Then it makes the calls, and it
+/// ends once it has made them, or has waited 300 times.
+#[test]
+fn the_fake_model_waits_for_the_tools_that_its_prompt_names() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let directory = tmp.join(format!("awaited-{}", process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    let upstream = Upstream::start(&directory);
+    let named = json!([{"name": "notes_note", "input": {}}, {"name": "ap_list", "input": {}}]);
+    let prompt = format!("calls once offered: {named}");
+    let ask = |called: &[&str], offered: &[&str]| {
+        let mut messages =
+            vec![json!({"role": "user", "content": [{"type": "text", "text": prompt}]})];
+        for (at, name) in called.iter().enumerate() {
+            let id = format!("toolu_{}", at + 1);
+            messages.push(json!({"role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": name, "input": {}},
+            ]}));
+            messages.push(json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": ""},
+            ]}));
+        }
+        let tools: Vec<Value> = (offered.iter())
+            .map(|name| json!({"name": name, "input_schema": {"type": "object"}}))
+            .collect();
+        let body = json!({
+            "model": "claude-haiku-5-5",
+            "max_tokens": 32000,
+            "stream": false,
+            "messages": messages,
+            "tools": tools,
+        });
+        let (kind, answer) = post(&upstream, &directory, "/v1/messages", &body.to_string());
+        whole(&kind, &answer)
+    };
+    let call = |id: &str, name: &str, input: Value| json!({"type": "tool_use", "id": id, "name": name, "input": input});
+    let wait = |id| [call(id, "shell", json!({"command": "sleep 1"}))];
+    let done = [json!({"type": "text", "text": "done"})];
+    let all = ["shell", "notes_note", "ap_list"];
+
+    check(&ask(&[], &all[..1]), &wait("toolu_1"), "tool_use");
+    check(&ask(&["shell"], &all[..2]), &wait("toolu_2"), "tool_use");
+    let calls = [
+        call("toolu_2", "notes_note", json!({})),
+        call("toolu_3", "ap_list", json!({})),
+    ];
+    check(&ask(&["shell"], &all), &calls, "tool_use");
+    check(&ask(&all, &all), &done, "end_turn");
+    check(&ask(&["shell"; 300], &all[..1]), &done, "end_turn");
+    drop(upstream);
+    fs::remove_dir_all(&directory).unwrap();
+}

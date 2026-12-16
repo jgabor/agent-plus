@@ -345,8 +345,8 @@ pub fn unexpanded(transport: &Transport) -> bool {
 /// `mcp.servers`. A server whose transport [`super::missing_transport`] names
 /// is left out. `oauth` would have OpenCode sign in to a remote server that asks
 /// for it, and `codemode` would offer a server's tools to the model only through
-/// OpenCode's `execute`, so both are off. A server with a [`super::tool_limit`] gets it in
-/// milliseconds as `timeout.execution`, replacing OpenCode's 12 hours.
+/// OpenCode's `execute`, so both are off. A server with a [`super::tool_limit`]
+/// gets it in milliseconds as `timeout.execution`, replacing OpenCode's 12 hours.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     let text = |text: &str| Value::String(variables(text));
     let table = |pairs: &BTreeMap<String, String>| {

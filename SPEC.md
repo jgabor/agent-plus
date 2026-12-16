@@ -4220,12 +4220,17 @@ before its first `/`, with nothing after a `#`, or with a second `#`, because
 OpenCode would leave it out and use its default model.
 
 `MODEL` wins over the model that a project's `opencode.json` names, at its top
-level or for OpenCode's own agents `build` and `plan`.
+level or for `build`, the agent that OpenCode starts with. With a `MODEL`, a
+project can't turn `build` off. Any other agent that a project gives a model
+keeps it, but a headless run always starts with `MODEL`.
 
 With a `MODEL` of any provider but `opencode` and `opencode-go`, the adapter
-turns OpenCode's free models off. An interactive OpenCode could otherwise send
-its first prompt to one of them, when the provider that `MODEL` names loads
-late.
+turns OpenCode's free models off, because an interactive OpenCode could
+otherwise send its first prompt to one of them, when the provider that `MODEL`
+names loads late.
+
+A `MODEL` that OpenCode doesn't offer is OpenCode's error, at run time. An
+interactive OpenCode shows no error for it, and uses another model.
 
 Under OpenCode, with no `MODEL` and no provider signed in, the default is a
 free model of OpenCode's own `opencode` provider, at `opencode.ai`, which

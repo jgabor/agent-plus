@@ -14,8 +14,8 @@
 //! [`prompt`] writes one argument.
 //!
 //! Each start writes [`CONFIG`], which OpenCode reads after a project's
-//! configuration, so each key there wins. `opencode run` drops the variant of
-//! the model that a configuration names, so a headless run gets the model as
+//! configuration, so each key there wins. A project can still name an agent of
+//! its own to start with, whose model wins, so a headless run gets the model as
 //! `--model` too. The other starts have no such option.
 
 use agentfile::Effort;
@@ -55,9 +55,6 @@ pub const DISABLE_FREE_MODELS: &str = "OPENCODE_DISABLE_FREE_MODELS";
 /// The providers whose free models [`DISABLE_FREE_MODELS`] turns off.
 const FREE_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
 
-/// OpenCode's own agents that you talk to. Each can have a model of its own.
-const PRIMARY_AGENTS: [&str; 2] = ["build", "plan"];
-
 /// The variables the adapter sets, besides the certificate variables.
 pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS];
 
@@ -96,19 +93,18 @@ fn reference(model: Option<&str>, effort: Option<Effort>) -> Option<String> {
     })
 }
 
-/// What [`CONFIG`] holds: no updates, and `model` with `effort`, for the
-/// session and for each of [`PRIMARY_AGENTS`], because a project can give an
-/// agent a model, which wins over the session's.
+/// What [`CONFIG`] holds: no updates, and `model` with `effort`, at the top
+/// level and for `build`, the agent that OpenCode starts with, because a
+/// project can give an agent a model, which wins over the top level's. An
+/// agent here comes back if a project turned it off, without its own rules,
+/// and `plan` would then edit files, so no other agent is here.
 pub fn config(model: Option<&str>, effort: Option<Effort>) -> Vec<u8> {
     let object = |key: &str, value| Value::Object(vec![(key.to_owned(), value)]);
     let mut members = vec![("update".to_owned(), Value::String("disable".to_owned()))];
     if let Some(model) = reference(model, effort).map(Value::String) {
-        let agents = PRIMARY_AGENTS
-            .iter()
-            .map(|agent| ((*agent).to_owned(), object("model", model.clone())))
-            .collect();
+        let build = object("build", object("model", model.clone()));
         members.push(("model".to_owned(), model));
-        members.push(("agents".to_owned(), Value::Object(agents)));
+        members.push(("agents".to_owned(), build));
     }
     format!(
         "{}\n",

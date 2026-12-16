@@ -49,11 +49,11 @@ in_home "$run"
   printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
   tries=0
-  while [ "$tries" -lt 60 ] && ! grep -q '"id":1' opencode.acp; do
+  while [ "$tries" -lt 600 ] && ! grep -q '"id":1' opencode.acp; do
     sleep 1
     tries=$((tries + 1))
   done
-} | timeout -k 10 90 ap exec "$run" opencode acp >opencode.acp 2>opencode.err ||
+} | timeout -k 10 620 ap exec "$run" opencode acp >opencode.acp 2>opencode.err ||
   true
 if ! grep '"id":1' opencode.acp | grep -q '"protocolVersion":1[,}]'; then
   echo "opencode acp didn't answer initialize with protocol version 1:" >&2

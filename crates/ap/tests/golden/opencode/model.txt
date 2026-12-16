@@ -15,9 +15,6 @@ Session: ["acp"]
   "agents": {
     "build": {
       "model": "anthropic/claude-haiku-5-5"
-    },
-    "plan": {
-      "model": "anthropic/claude-haiku-5-5"
     }
   }
 }
@@ -30,9 +27,6 @@ Session: ["acp"]
   "model": "openrouter/anthropic/claude-haiku-5-5",
   "agents": {
     "build": {
-      "model": "openrouter/anthropic/claude-haiku-5-5"
-    },
-    "plan": {
       "model": "openrouter/anthropic/claude-haiku-5-5"
     }
   }
@@ -47,9 +41,6 @@ Session: ["acp"]
   "agents": {
     "build": {
       "model": "anthropic/claude-haiku-5-5#high"
-    },
-    "plan": {
-      "model": "anthropic/claude-haiku-5-5#high"
     }
   }
 }
@@ -62,9 +53,6 @@ Session: ["acp"]
   "model": "my own/-weird \"name\"",
   "agents": {
     "build": {
-      "model": "my own/-weird \"name\""
-    },
-    "plan": {
       "model": "my own/-weird \"name\""
     }
   }

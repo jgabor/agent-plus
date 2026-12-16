@@ -8,9 +8,6 @@ Session: ["acp"]
   "agents": {
     "build": {
       "model": "anthropic/claude-haiku-5-5#low"
-    },
-    "plan": {
-      "model": "anthropic/claude-haiku-5-5#low"
     }
   }
 }
@@ -23,9 +20,6 @@ Session: ["acp"]
   "model": "anthropic/claude-haiku-5-5#medium",
   "agents": {
     "build": {
-      "model": "anthropic/claude-haiku-5-5#medium"
-    },
-    "plan": {
       "model": "anthropic/claude-haiku-5-5#medium"
     }
   }
@@ -40,9 +34,6 @@ Session: ["acp"]
   "agents": {
     "build": {
       "model": "anthropic/claude-haiku-5-5#high"
-    },
-    "plan": {
-      "model": "anthropic/claude-haiku-5-5#high"
     }
   }
 }
@@ -56,9 +47,6 @@ Session: ["acp"]
   "agents": {
     "build": {
       "model": "anthropic/claude-haiku-5-5#xhigh"
-    },
-    "plan": {
-      "model": "anthropic/claude-haiku-5-5#xhigh"
     }
   }
 }
@@ -71,9 +59,6 @@ Session: ["acp"]
   "model": "anthropic/claude-haiku-5-5#max",
   "agents": {
     "build": {
-      "model": "anthropic/claude-haiku-5-5#max"
-    },
-    "plan": {
       "model": "anthropic/claude-haiku-5-5#max"
     }
   }

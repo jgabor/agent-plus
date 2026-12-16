@@ -3487,7 +3487,7 @@ fn a_file_larger_than_the_limit_is_skipped_unread() {
 /// almost nothing as sparse files. The agent replaced `big` with a small
 /// file and `disk` with a symlink, and `ap apply` lands both within a fixed
 /// memory and time.
-// spec(SHARE): Neither it nor `ap apply` reads such a file to show or apply the agent's change.
+// spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
 #[test]
 fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
     let scratch = Scratch::new("yours-too-large");

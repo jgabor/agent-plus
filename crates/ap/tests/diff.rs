@@ -984,7 +984,7 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
 /// 512 MiB that starts as text, which the agent replaced. `ap diff` shows
 /// each within a fixed memory and time.
 // spec(SHARE): `ap diff` shows a file of yours larger than 512 MiB as a binary file.
-// spec(SHARE): Neither it nor `ap apply` reads such a file to show or apply the agent's change.
+// spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_of_yours_larger_than_the_limit_is_shown_as_binary_unread() {

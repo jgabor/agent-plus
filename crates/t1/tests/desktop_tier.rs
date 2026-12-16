@@ -457,6 +457,9 @@ fn the_desktop_uses_the_layout_of_the_window_you_type_in() {
     command.env("WAYLAND_DISPLAY", "wayland-0");
     let (mut run, name, _) = scratch.start(command);
     let run_window = wait_for_windows(&german, 1)[0].id;
+    // The window starts the desktop once it has sent it your keymap, so the
+    // client, which would start it too, hears of no other.
+    desktop_started(&scratch, &name);
     let (_client, said) = show_client(&scratch, &name, 300);
     let mut said = said.map(Result::unwrap);
     shows_client(&german, run_window, 300);

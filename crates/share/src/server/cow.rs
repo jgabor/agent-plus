@@ -288,7 +288,8 @@ impl Store {
     }
 
     /// Syncs `records`, unless nothing was recorded since it last was. The
-    /// first time, it syncs the directory that names it and the tree too.
+    /// first time, it also syncs the pending directory, which holds the
+    /// names `records` and `tree`.
     fn sync_records(&self) -> Result<(), i32> {
         let recorded = self.recorded.get();
         if self.synced.get() != recorded {
@@ -324,7 +325,8 @@ pub(super) struct Cow {
     /// Each directory in the tree that the server put a name in since it
     /// was last synced, where the guest thinks the name was there before,
     /// so it never syncs the directory for it. A share of kept state has
-    /// none, because the guest made every name in its tree.
+    /// none, because a guest, of this run or another, made every name in
+    /// its tree.
     unsynced: BTreeSet<Vec<u8>>,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
@@ -2710,25 +2712,26 @@ impl Cow {
         };
         match (self.file(body), &path) {
             (Ok((fd, _)), _) => sync(fd.as_fd(), data_only)?,
-            (Err(libc::EISDIR), Some(path)) => self.sync_directory(path, data_only)?,
+            (Err(libc::EISDIR), Some(path)) => self.sync_directory(path)?,
             (Err(libc::EISDIR), None) => {}
             (Err(error), _) => return Err(error),
         }
         for above in path.iter().flat_map(|path| parents(path)) {
             if self.unsynced.contains(above) {
-                self.sync_directory(above, false)?;
+                self.sync_directory(above)?;
             }
         }
         self.shared().sync_records()?;
         Ok(Vec::new())
     }
 
-    /// Syncs the directory at `path` in the tree, if the tree has one.
-    fn sync_directory(&mut self, path: &[u8], data_only: bool) -> Result<(), i32> {
+    /// Syncs the directory at `path` in the tree, if the tree has one, and
+    /// all of it, so that every name in it is synced.
+    fn sync_directory(&mut self, path: &[u8]) -> Result<(), i32> {
         let flags = libc::O_RDONLY | libc::O_DIRECTORY;
         let tree = self.shared().tree.as_fd();
         match sys::open_beneath(tree, &c(path), flags).map_err(errno) {
-            Ok(dir) => sync(dir.as_fd(), data_only)?,
+            Ok(dir) => sync(dir.as_fd(), false)?,
             // The agent made nothing there. In a share of kept state,
             // another run may have removed it, or put a file there.
             Err(libc::ENOENT | libc::ENOTDIR) => {}

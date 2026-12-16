@@ -530,9 +530,19 @@ fn a_provider_whose_key_is_in_another_variable_widens() {
     let instructions = parse("AGENT opencode\nMODEL other/a\nNETWORK +\nAUTH key\n").unwrap();
     let now = Grants::read(&instructions, resolve).unwrap();
     assert_eq!(now.widening(&approved, adapter), key);
+    // One that names OpenCode without a provider covers no other harness's key.
+    let approved: Grants = "AGENT opencode\nAUTH key\nNETWORK +\nPOLICY -\n"
+        .parse()
+        .unwrap();
+    let instructions = parse("AGENT codex\nNETWORK +\nAUTH key\n").unwrap();
+    let now = Grants::read(&instructions, resolve).unwrap();
+    assert_eq!(
+        now.widening(&approved, adapter),
+        [Widening::Key("CODEX_KEY".to_owned())]
+    );
 }
 
-// spec(Grants under OpenCode): So does a change of `AGENT` to or from OpenCode that makes `AUTH key` read another variable, and the build names that variable.
+// spec(Grants under OpenCode): So does a change of `AGENT` from the one you approved, to or from OpenCode, that makes `AUTH key` read another variable, and the build names that variable.
 #[test]
 fn a_change_from_opencode_to_a_harness_with_another_key_widens() {
     for default in ["+", "-"] {

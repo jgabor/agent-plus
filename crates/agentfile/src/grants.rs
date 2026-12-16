@@ -382,9 +382,11 @@ impl Grants {
             }
         }
         if let Some(auth) = self.auth {
-            // Where a provider decides the key, before or now, the harness
-            // alone doesn't say which one `AUTH key` reads.
-            let decided = self.provider.is_some() || approved.provider.is_some();
+            // Under OpenCode, before or now, `MODEL` decides which key
+            // `AUTH key` reads, so the method alone doesn't say.
+            let decided = [self, approved]
+                .iter()
+                .any(|grants| grants.harness == Some(Harness::OpenCode));
             let key = |grants: &Grants, kept: &Option<Reserved<'a>>| {
                 let kept = kept.as_ref().filter(|_| grants.auth == Some(Auth::Key));
                 kept.filter(|_| decided).map(|kept| kept.key)

@@ -14,8 +14,9 @@
 //! [`prompt`] writes one argument.
 //!
 //! Each start writes [`CONFIG`], which OpenCode reads after a project's
-//! configuration, so each key there wins. A headless run gets the model as
-//! `--model` too. The other starts have no such option.
+//! configuration, so each key there wins. The image's holds the MCP servers,
+//! from [`mcp`], which each start keeps beside what only a run knows. A headless
+//! run gets the model as `--model` too. The other starts have no such option.
 //!
 //! OpenCode appends the permission rules of each file to those of its agents,
 //! and the last one that matches wins: first every file's top level, and then
@@ -29,19 +30,17 @@
 //! VMs. `ap` never opens it. [`resume`] has OpenCode say in the guest which
 //! session is the latest.
 
+use std::collections::BTreeMap;
+
 use agentfile::{Effort, Mode};
 use extensions::json::{self, Layout, Value};
+use extensions::mcp::{Server, Transport};
 
 use super::Taking;
 
 /// The name of the executable, in `opencode-linux-x64.tar.gz`, and in
 /// `/usr/local/bin`, where the adapter starts it.
 pub const BINARY: &str = "opencode";
-
-/// The instructions that the adapter doesn't write for OpenCode yet, which
-/// `ap build` refuses, so that none is silently left out. It also refuses a
-/// `POLICY` that allows an agent, because only `ap`'s own MCP server calls one.
-pub const NOT_BUILT: [&str; 3] = ["PLUGIN", "SKILL", "MCP"];
 
 /// Where OpenCode reads your instructions for every project.
 pub const INSTRUCTIONS: &str = "/home/agent/.config/opencode/AGENTS.md";
@@ -301,8 +300,103 @@ fn first_agent(mode: Mode) -> &'static str {
     }
 }
 
+/// `text` as OpenCode 2.5.1 reads it, which replaces each `{env:VAR}` in
+/// [`CONFIG`] with the variable's value in the guest, or with nothing. It has
+/// no default, so a `${VAR:-default}` stays as it is.
+fn variables(text: &str) -> String {
+    super::with_references(text, |whole, name, default| {
+        Some(match default {
+            Some(_) => whole.to_owned(),
+            None => format!("{{env:{name}}}"),
+        })
+    })
+}
+
+/// Whether a value of `transport` has a `${VAR:-default}`, which [`variables`]
+/// leaves as it is.
+pub fn unexpanded(transport: &Transport) -> bool {
+    let defaults = |text: &String| {
+        let mut found = false;
+        super::with_references(text, |_, _, default| {
+            found |= default.is_some();
+            None
+        });
+        found
+    };
+    match transport {
+        Transport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => (std::iter::once(command).chain(args))
+            .chain(env.values())
+            .chain(cwd)
+            .any(defaults),
+        Transport::Http { url, headers }
+        | Transport::Sse { url, headers }
+        | Transport::WebSocket { url, headers } => {
+            std::iter::once(url).chain(headers.values()).any(defaults)
+        }
+    }
+}
+
+/// What the image's [`CONFIG`] holds: `servers`, in their order, under its
+/// `mcp.servers`. A server whose transport [`super::missing_transport`] names
+/// is left out. `oauth` would have OpenCode sign in to a remote server that asks
+/// for it, and `codemode` would offer a server's tools to the model only through
+/// OpenCode's `execute`, so both are off. A server with a [`super::tool_limit`]
+/// gets it in milliseconds as `timeout.execution`, replacing OpenCode's 12 hours.
+pub fn mcp(servers: &[Server]) -> Vec<u8> {
+    let text = |text: &str| Value::String(variables(text));
+    let table = |pairs: &BTreeMap<String, String>| {
+        let pairs = pairs.iter().map(|(key, value)| (key.clone(), text(value)));
+        Value::Object(pairs.collect())
+    };
+    let entries = servers.iter().filter_map(|server| {
+        let mut members = match &server.transport {
+            Transport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let command = std::iter::once(command).chain(args);
+                let command = command.map(|part| text(part)).collect();
+                let mut members = vec![("type", text("local")), ("command", Value::Array(command))];
+                members.extend(cwd.as_deref().map(|cwd| ("cwd", text(cwd))));
+                members.extend((!env.is_empty()).then(|| ("environment", table(env))));
+                members
+            }
+            Transport::Http { url, headers } => {
+                let mut members = vec![("type", text("remote")), ("url", text(url))];
+                members.extend((!headers.is_empty()).then(|| ("headers", table(headers))));
+                members.push(("oauth", Value::Bool(false)));
+                members
+            }
+            Transport::Sse { .. } | Transport::WebSocket { .. } => return None,
+        };
+        members.push(("codemode", Value::Bool(false)));
+        if let Some(limit) = super::tool_limit(server) {
+            let limit = Value::Number(limit.as_millis().to_string());
+            members.push(("timeout", object([("execution", limit)])));
+        }
+        Some((server.name.clone(), object(members)))
+    });
+    let servers = Value::Object(entries.collect());
+    let root = object([("mcp", object([("servers", servers)]))]);
+    format!("{}\n", json::text(&root, Layout::Indented)).into_bytes()
+}
+
+/// A JSON object with `members`, in their order.
+fn object(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    let members = (members.into_iter()).map(|(key, value)| (key.to_owned(), value));
+    Value::Object(members.collect())
+}
+
 /// What [`CONFIG`] holds for a run whose workspace has `directories` besides
-/// its working directory: no updates, `model` with `effort`, and `mode`.
+/// its working directory: no updates, `model` with `effort`, `mode`, and what
+/// the `image` has there, which is the servers from [`mcp`], if it has any.
 ///
 /// Each of [`agents`] is here with all that decides what it may do, because a
 /// project can give it rules, and can turn it off, and then it comes back with
@@ -316,6 +410,7 @@ pub fn config(
     effort: Option<Effort>,
     mode: Mode,
     directories: &[&str],
+    image: Option<&[u8]>,
 ) -> Vec<u8> {
     let text = |text: &str| Value::String(text.to_owned());
     let model = reference(model, effort);
@@ -345,6 +440,12 @@ pub fn config(
         ("permissions".to_owned(), written(&rules)),
         ("agents".to_owned(), Value::Object(agents.into())),
     ]);
+    if let Some(image) = image {
+        match std::str::from_utf8(image).ok().and_then(json::parse) {
+            Some(Value::Object(servers)) => members.extend(servers),
+            _ => unreachable!("`mcp` writes an object"),
+        }
+    }
     format!("{}\n", json::text(&Value::Object(members), Layout::Spaced)).into_bytes()
 }
 

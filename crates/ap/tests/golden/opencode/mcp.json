@@ -1,0 +1,27 @@
+{
+  "mcp": {
+    "servers": {
+      "notes": {
+        "type": "local",
+        "command": [
+          "/usr/local/lib/ap/mcp/1/server.sh",
+          "--root",
+          "{env:NOTES_ROOT}"
+        ],
+        "environment": {
+          "NOTES_TOKEN": "{env:NOTES_TOKEN}"
+        },
+        "codemode": false
+      },
+      "docs": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "headers": {
+          "Authorization": "Bearer {env:DOCS_TOKEN}"
+        },
+        "oauth": false,
+        "codemode": false
+      }
+    }
+  }
+}

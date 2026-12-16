@@ -14,8 +14,8 @@ use extensions::json::{self, Layout, Value};
 
 mod common;
 use common::{
-    Interactive, Scratch, UPSTREAM_LINES, forget_requests, listed, pin, plain_text, reaching,
-    requests, start_upstream,
+    Interactive, Scratch, UPSTREAM_LINES, extensions, forget_requests, listed, pin, plain_text,
+    reaching, requests, start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -271,9 +271,8 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     }
 }
 
-/// Finds the private server of the run, its port, and its password, and asks
-/// it what follows.
-const ASK_SERVER: &str = r#"
+/// Finds the private server of the run, its port, and its password.
+const FIND_SERVER: &str = r#"
 for process in /proc/[0-9]*; do
   [ "$(readlink "$process/exe")" = /usr/local/bin/opencode ] || continue
   tr '\0' '\n' < "$process/cmdline" | grep -qx serve && break
@@ -283,11 +282,34 @@ export OPENCODE_PASSWORD
 for socket in "$process"/fd/*; do
   inode=$(readlink "$socket" | sed -n 's/^socket:\[\(.*\)\]$/\1/p')
   [ -n "$inode" ] || continue
-  # A listening socket is in state 0A.
-  port=$(sed -n "s/^ *[0-9]*: 0100007F:\([0-9A-F]*\) [0-9A-F:]* 0A .* $inode .*/\1/p" /proc/net/tcp)
+  # A listening socket is in state 0A, and its inode is the tenth field. The
+  # server for `ap`'s own tools listens here too.
+  port=$(awk -v inode="$inode" '$4 == "0A" && $10 == inode && sub("^0100007F:", "", $2) { print $2 }' /proc/net/tcp)
   [ -z "$port" ] || break
 done
-exec opencode --server "http://127.0.0.1:$((0x$port))" "#;
+port=$((0x$port))
+"#;
+
+/// Asks the server that [`FIND_SERVER`] found for the path `$1`, with nothing but
+/// `bash`, because a second OpenCode would leave the VM little memory.
+const GET: &str = r#"
+exec 3<>"/dev/tcp/127.0.0.1/$port"
+password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
+printf 'GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n\r\n' "$1" "$password" >&3
+cat <&3
+"#;
+
+/// What the server of the run `name` lists at `path` of its API.
+fn api_list(scratch: &Scratch, name: &str, path: &str) -> Vec<Value> {
+    let script = format!("{FIND_SERVER}{GET}");
+    let ran = scratch.ap(&["exec", name, "bash", "-c", &script, "bash", path]);
+    let answer = String::from_utf8_lossy(&ran.stdout);
+    let body = answer
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| json::parse(body));
+    let data = body.and_then(|body| Some(body.get("data")?.as_array()?.to_vec()));
+    data.unwrap_or_else(|| panic!("{ran:?}"))
+}
 
 /// What the run `name`'s own server answers `opencode <what>` in `directory`,
 /// with what it has loaded so far. Asking it starts no second server, which
@@ -300,7 +322,8 @@ fn ask_server(scratch: &Scratch, name: &str, directory: &str, what: &str) -> Val
 /// What `opencode <what>` prints in `directory`, as a client of the server
 /// of the run `name`.
 fn server(scratch: &Scratch, name: &str, directory: &str, what: &str) -> String {
-    let script = format!("cd {directory}{ASK_SERVER}{what}");
+    let script =
+        format!("cd {directory}{FIND_SERVER}exec opencode --server http://127.0.0.1:$port {what}");
     let ran = scratch.ap(&["exec", name, "sh", "-c", &script]);
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     String::from_utf8_lossy(&ran.stdout).into_owned()
@@ -715,6 +738,182 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     }
 }
 
+/// Waits until the server of the run `name` lists the MCP servers in
+/// `connected`, each connected, and those in `failing`, and checks that it lists
+/// no other.
+fn lists_servers(
+    scratch: &Scratch,
+    run: &mut Interactive,
+    name: &str,
+    connected: &[&str],
+    failing: &[&str],
+) {
+    let mut found = Vec::new();
+    run.wait_until("OpenCode's MCP servers", WITHIN, |_| {
+        found = api_list(scratch, name, "/api/mcp");
+        let listed = |name: &&str| found.iter().find(|one| field(one, "name") == *name);
+        let is_connected = |name| {
+            let status = listed(name).and_then(|one| one.get("status"));
+            status.is_some_and(|status| field(status, "status") == "connected")
+        };
+        connected.iter().all(is_connected) && failing.iter().all(|name| listed(name).is_some())
+    });
+    let mut names: Vec<String> = found.iter().map(|one| field(one, "name")).collect();
+    names.sort();
+    let mut expected = [connected, failing].concat();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "{found:?}");
+}
+
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(MCP): MCP servers run inside the guest, never on your host.
+// spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
+// spec(SKILL under OpenCode): OpenCode reads it after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins over one with the same name in those.
+// spec(SKILL under OpenCode): A skill with that name in a project's `.opencode/skills` still wins over it.
+// spec(MCP under OpenCode): OpenCode also loads the servers in a project's `opencode.json` and `.opencode` directory.
+// spec(MCP under OpenCode): Where one has the name of a server in the adapter's file, OpenCode takes the adapter's, because it reads that file last.
+#[test]
+fn opencode_lists_the_skill_and_the_servers_it_was_given() {
+    let scratch = Scratch::new("opencode-extensions");
+    let lines = extensions(&scratch, "opencode");
+    let work = scratch.root.join("opencode/work");
+    fs::create_dir_all(work.join(".opencode")).unwrap();
+    let script = "/usr/local/lib/ap/mcp/1/server.sh";
+    // The project's own `notes` would fail to start.
+    let servers = format!(
+        r#"{{"mcp":{{"servers":{{"notes":{{"type":"local","command":["false"]}},"project":{{"type":"local","command":["{script}"]}}}}}}}}"#
+    );
+    fs::write(work.join("opencode.json"), &servers).unwrap();
+    let servers = servers.replace("project", "directory");
+    fs::write(work.join(".opencode/opencode.json"), servers).unwrap();
+    let skill = scratch.root.join("opencode/skills/in-adapter");
+    fs::create_dir_all(&skill).unwrap();
+    let described = "---\nname: in-adapter\ndescription: Says hello.\n---\nHello.\n";
+    fs::write(skill.join("SKILL.md"), described).unwrap();
+    build(
+        &scratch,
+        &format!(
+            "ADD ./work ~/work\nWORKDIR ~/work\nNETWORK -\nPOLICY +helper\n\
+             SKILL ./skills/in-adapter\n{lines}"
+        ),
+    );
+    let mut run = Interactive::start(scratch.run("opencode"));
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
+    let servers = ["ap", "directory", "notes", "project"];
+    lists_servers(&scratch, &mut run, &name, &servers, &[]);
+
+    // `ADD` can't write in the first two, but the agent can. Each directory
+    // gets a skill of its own too, which shows that OpenCode has loaded it, and
+    // OpenCode hasn't loaded either of the projects yet.
+    let script = r#"set -e
+skill() {
+  for name in "$2" tidy-notes; do
+    mkdir -p "$1/$name"
+    printf -- '---\nname: %s\ndescription: %s\n---\nHello.\n' "$name" "$1" > "$1/$name/SKILL.md"
+  done
+}
+skill ~/.claude/skills in-claude
+skill ~/.agents/skills in-agents
+skill ~/own/.opencode/skills in-own
+mkdir ~/none"#;
+    let made = scratch.ap(&["exec", &name, "sh", "-c", script]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    let everywhere = ["in-adapter", "in-claude", "in-agents", "tidy-notes"];
+    for (directory, awaited, from) in [
+        ("none", &everywhere[..], ".config/opencode"),
+        (
+            "own",
+            &[&everywhere[..], &["in-own"]].concat(),
+            "own/.opencode",
+        ),
+    ] {
+        let mut found = String::new();
+        run.wait_until("OpenCode's skills", WITHIN, |_| {
+            let path = format!("/api/skill?location%5Bdirectory%5D=/home/agent/{directory}");
+            let skills = api_list(&scratch, &name, &path);
+            let named = |name: &str| skills.iter().find(|skill| field(skill, "name") == name);
+            found = named("tidy-notes").map_or_else(String::new, |skill| field(skill, "path"));
+            awaited.iter().all(|name| named(name).is_some())
+        });
+        let expected = format!("/home/agent/{from}/skills/tidy-notes/SKILL.md");
+        assert_eq!(found, expected, "{directory}");
+    }
+}
+
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
+#[test]
+fn a_rebuild_changes_the_servers_of_the_next_opencode_run() {
+    let scratch = Scratch::new("opencode-rebuild");
+    let lines = extensions(&scratch, "opencode");
+    let docs = "MCP docs https://mcp.example.com/mcp\n";
+    for (lines, started, failing) in [
+        (lines, &["notes"][..], &[][..]),
+        (docs, &[], &["docs"]),
+        ("POLICY +helper\n", &["ap"], &[]),
+    ] {
+        build(&scratch, &format!("NETWORK -\n{lines}"));
+        let mut run = Interactive::start(scratch.run("opencode"));
+        let name = listed(&scratch, &mut run);
+        run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+            plain_text(shown).contains(FIRST_SCREEN)
+        });
+        lists_servers(&scratch, &mut run, &name, started, failing);
+        stop(&scratch, &name);
+    }
+}
+
+// spec(MCP under OpenCode): A stdio server becomes a `local` server, and an HTTP server a `remote` one, with OAuth off.
+// spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
+// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+#[test]
+fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
+    let scratch = Scratch::new("opencode-mcp-call");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let lines = extensions(&scratch, "opencode");
+    let servers = r#"{"mcpServers":{"notes":{"command":"./server.sh","env":{"NOTE":"${NOTE_VALUE}<${NO_SUCH_VARIABLE}>"}}}}"#;
+    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), servers).unwrap();
+    let lines =
+        format!("MODEL anthropic/fake\nENV NOTE_VALUE from-the-guest\nPOLICY +helper\n{lines}");
+    build_with_provider(&scratch, port, "anthropic", &lines);
+    let awaited = self::calls(&[("notes_note", &[]), ("ap_list_agents", &[])]);
+    let prompt = awaited.replacen("calls: ", "calls once offered: ", 1);
+    headless(&scratch, &upstream, &prompt);
+
+    // The request that holds what the calls gave the model.
+    let answered = requests(&upstream).into_iter().find_map(|request| {
+        let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
+        let blocks = blocks(&body)?;
+        let call = (blocks.iter()).find(|block| field(block, "name") == "notes_note")?;
+        let result = (blocks.iter())
+            .find(|block| field(block, "tool_use_id") == field(call, "id"))
+            .map(|result| json::text(result, Layout::Compact))?;
+        let tools = body.get("tools")?.as_array()?;
+        let tools: Vec<String> = tools.iter().map(|tool| field(tool, "name")).collect();
+        Some((result, tools))
+    });
+    let (result, tools) = answered.expect("no call of the server's tool");
+    assert!(result.contains("from-the-guest<>"), "{result}");
+    let mut own: Vec<&str> = (tools.iter())
+        .filter_map(|tool| tool.strip_prefix("ap_"))
+        .collect();
+    own.sort_unstable();
+    assert_eq!(
+        own,
+        [
+            "list_agents",
+            "message_agent",
+            "start_agent",
+            "stop_agent",
+            "wait_agent"
+        ],
+        "{tools:?}"
+    );
+}
+
 /// What OpenCode 2.5.1 tells its model when a headless run refuses a request
 /// that asks.
 const ASKED: &str = "This non-interactive run cannot ask the user for permission";
@@ -749,16 +948,20 @@ fn calls(calls: &[Call]) -> String {
     format!("calls: {calls}")
 }
 
+/// The blocks of every message in `body`, a request to the fake model.
+fn blocks(body: &Value) -> Option<Vec<&Value>> {
+    let messages = body.get("messages")?.as_array()?.iter();
+    let contents = messages.filter_map(|message| message.get("content")?.as_array());
+    Some(contents.flatten().collect())
+}
+
 /// What the model that got `calls` as its prompt got from each of them, in
 /// their order, as the fake upstream in `upstream` kept it.
 fn results(upstream: &Path, calls: &[Call]) -> Vec<String> {
     let line = self::calls(calls);
     let found = (requests(upstream).iter()).find_map(|request| {
         let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
-        let blocks: Vec<&Value> = (body.get("messages")?.as_array()?.iter())
-            .filter_map(|message| message.get("content")?.as_array())
-            .flatten()
-            .collect();
+        let blocks = blocks(&body)?;
         if !(blocks.iter()).any(|block| field(block, "text").lines().any(|one| one == line)) {
             return None;
         }

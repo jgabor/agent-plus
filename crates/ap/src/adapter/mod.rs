@@ -157,7 +157,7 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
 /// gets the name that Claude Code shows.
 pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     match (kind, harness) {
-        (_, Harness::OpenCode) => unreachable!("{NO_EXTENSIONS}"),
+        (_, Harness::OpenCode) => unreachable!("{NO_PLUGINS}"),
         (Kind::Server, Harness::Claude) => format!("plugin:{plugin}:{name}"),
         (Kind::Server, Harness::Antigravity) => format!("{plugin}_{name}"),
         (Kind::Server, Harness::Codex) | (Kind::Agent, Harness::Antigravity) => name.to_string(),
@@ -597,12 +597,12 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
         Harness::Antigravity => (antigravity::MCP_CONFIG, antigravity::mcp(servers)),
-        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
+        Harness::OpenCode => (opencode::CONFIG, opencode::mcp(servers)),
     }
 }
 
-/// Why nothing asks how OpenCode takes a plugin or an MCP server yet.
-const NO_EXTENSIONS: &str = "`ap build` refuses `PLUGIN` and `MCP` for OpenCode";
+/// Why nothing asks how OpenCode takes a plugin yet.
+const NO_PLUGINS: &str = "`ap build` refuses `PLUGIN` for OpenCode";
 
 /// Where the adapter for `harness` puts the plugins from `PLUGIN`, each in
 /// the directory below it that [`plugin_dir`] names.
@@ -611,7 +611,7 @@ pub fn plugins(harness: Harness) -> &'static str {
         Harness::Claude => claude::PLUGINS,
         Harness::Codex => codex::PLUGINS,
         Harness::Antigravity => antigravity::PLUGINS,
-        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
+        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
     }
 }
 
@@ -622,7 +622,7 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
         Harness::Claude => claude::plugin_dir(index),
         Harness::Codex => codex::plugin_dir(name),
         Harness::Antigravity => antigravity::plugin_dir(name),
-        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
+        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
     }
 }
 
@@ -682,17 +682,13 @@ fn tool_limit(server: &Server) -> Option<Duration> {
 /// an agent of the tier `os`, whose `POLICY` allows it to call an agent if
 /// `calls`, that [`has_own_server`], the file also holds [`own_server`]
 /// after `servers`, and holds it alone when the Agentfile has no `MCP`
-/// line. Claude Code gets its plugins on its command line. OpenCode gets no
-/// file yet, so it doesn't have [`own_server`] either.
+/// line. Claude Code gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
     (os, calls): (Os, bool),
     servers: Option<&[Server]>,
     plugins: &[String],
 ) -> Vec<(&'static str, Vec<u8>)> {
-    if harness == Harness::OpenCode {
-        return Vec::new();
-    }
     let with_own;
     let servers = if has_own_server(os, calls) {
         with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
@@ -715,15 +711,65 @@ pub fn extension_files(
     }
 }
 
-/// Why `harness` can't register `server`, if it can't: Codex and Antigravity
-/// have no `sse` or `ws` transport.
+/// The transport of `transport`, if `harness` doesn't have it. Only Claude
+/// Code has more than stdio and Streamable HTTP.
+fn missing_transport(harness: Harness, transport: &Transport) -> Option<&'static str> {
+    match transport {
+        _ if harness == Harness::Claude => None,
+        Transport::Sse { .. } => Some("sse"),
+        Transport::WebSocket { .. } => Some("ws"),
+        Transport::Stdio { .. } | Transport::Http { .. } => None,
+    }
+}
+
+/// The variable that a `${...}` with `inner` between its braces names, and
+/// its default, if it has one, as `${VAR}` and `${VAR:-default}` do.
+fn reference(inner: &str) -> Option<(&str, Option<&str>)> {
+    let (name, default) = match inner.split_once(":-") {
+        Some((name, default)) => (name, Some(default)),
+        None => (inner, None),
+    };
+    agentfile::is_variable_name(name).then_some((name, default))
+}
+
+/// `text` with each [`reference`] in it, in a single pass, replaced by what
+/// `replace` gives for the whole of it, its name, and its default. One that
+/// `replace` gives nothing for stays.
+fn with_references(
+    text: &str,
+    mut replace: impl FnMut(&str, &str, Option<&str>) -> Option<String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let (before, from) = rest.split_at(start);
+        out.push_str(before);
+        let Some(close) = from.find('}') else {
+            rest = from;
+            break;
+        };
+        let (whole, after) = from.split_at(close + 1);
+        let replacement =
+            reference(&whole[2..close]).and_then(|(name, default)| replace(whole, name, default));
+        match replacement {
+            Some(replacement) => {
+                out.push_str(&replacement);
+                rest = after;
+            }
+            None => {
+                out.push_str("${");
+                rest = &from[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Why `harness` can't register `server`, if it can't, as
+/// [`missing_transport`] says.
 pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
-    let missing = match harness {
-        Harness::Claude => None,
-        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
-        Harness::Codex => codex::missing_transport(&server.transport),
-        Harness::Antigravity => antigravity::missing_transport(&server.transport),
-    }?;
+    let missing = missing_transport(harness, &server.transport)?;
     let name = name(harness);
     Some(format!(
         "{name} has no `{missing}` transport, so the MCP server `{}` isn't registered",
@@ -735,8 +781,7 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
 /// starts a server only by a name of the characters it takes.
 pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity => None,
-        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => None,
         Harness::Codex => (!codex::starts(version, &server.name)).then(|| {
             format!(
                 "Codex {version} won't start the MCP server `{}`, because a name it starts has \
@@ -749,16 +794,22 @@ pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<Str
 }
 
 /// The warning for `server` when `harness` won't expand a `${VAR}` in it:
-/// Codex expands none in its configuration, so the server gets the text as
-/// it is.
+/// Codex expands none in its configuration, and OpenCode expands none with a
+/// default, so the server gets the text as it is.
 pub fn unexpanded(harness: Harness, server: &Server) -> Option<String> {
     match harness {
         Harness::Claude | Harness::Antigravity => None,
-        Harness::OpenCode => unreachable!("{NO_EXTENSIONS}"),
         Harness::Codex => codex::unexpanded(&server.transport).then(|| {
             format!(
                 "Codex expands no `${{VAR}}` in its configuration, so the MCP server `{}` gets \
                  it as it is",
+                server.name
+            )
+        }),
+        Harness::OpenCode => opencode::unexpanded(&server.transport).then(|| {
+            format!(
+                "OpenCode has no default for a variable, so the MCP server `{}` gets its \
+                 `${{VAR:-default}}` as it is",
                 server.name
             )
         }),

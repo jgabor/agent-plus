@@ -1,0 +1,21 @@
+{
+  "mcp": {
+    "servers": {
+      "docs": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "oauth": false,
+        "codemode": false
+      },
+      "ap": {
+        "type": "remote",
+        "url": "http://127.0.0.1:999/mcp",
+        "oauth": false,
+        "codemode": false,
+        "timeout": {
+          "execution": 86400000
+        }
+      }
+    }
+  }
+}

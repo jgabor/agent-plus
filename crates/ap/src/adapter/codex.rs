@@ -300,11 +300,10 @@ pub fn plugin_dir(name: &str) -> String {
 /// 0.137.0 takes all three. So [`env`] and [`headers`] give Codex by name
 /// each value that is only a variable, and each other value is written as
 /// it is. Codex 0.137.0 starts a stdio server in its `cwd`. A server whose
-/// transport Codex doesn't have, which
-/// [`missing_transport`] names, is left out. A server with a
-/// [`super::tool_limit`] gets it in whole seconds as `tool_timeout_sec`,
-/// which Codex 0.174.0 reads as seconds in place of its own limit on a
-/// tool call.
+/// transport Codex doesn't have, as [`super::missing_transport`] says, is left
+/// out. A server with a [`super::tool_limit`] gets it in whole seconds as
+/// `tool_timeout_sec`, which Codex 0.174.0 reads as seconds in place of its own
+/// limit on a tool call.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     let tables: Vec<String> = (servers.iter())
         .filter_map(|server| {
@@ -354,16 +353,6 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
         })
         .collect();
     tables.join("\n").into_bytes()
-}
-
-/// The transport of `transport`, if Codex doesn't have it. Codex has
-/// stdio and Streamable HTTP only.
-pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
-    match transport {
-        Transport::Sse { .. } => Some("sse"),
-        Transport::WebSocket { .. } => Some("ws"),
-        Transport::Stdio { .. } | Transport::Http { .. } => None,
-    }
 }
 
 /// The characters besides ASCII letters and digits that this version of

@@ -1958,8 +1958,13 @@ fn listed(image: &[u8]) -> String {
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, the harness's skills directory is `~/.gemini/config/skills`.
 // spec(SKILL under Antigravity): Antigravity loads no nested `SKILL.md` inside a skill and skips no skill named `synced`.
+// spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
+// spec(SKILL under OpenCode): OpenCode reads it after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins over one with the same name in those.
+// spec(SKILL under OpenCode): A skill with that name in a project's `.opencode/skills` still wins over it.
 #[test]
 fn each_adapter_puts_a_skill_in_its_skills_directory() {
+    // For OpenCode, this is the adapter's share: the skill is in this one
+    // directory, under its own name. Real OpenCode proves the order in T2.
     golden("skill.txt", &skill_layer(agentfile::Harness::Claude));
     golden_in(
         "codex",
@@ -1970,6 +1975,11 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
         "antigravity",
         "skill.txt",
         &skill_layer(agentfile::Harness::Antigravity),
+    );
+    golden_in(
+        "opencode",
+        "skill.txt",
+        &skill_layer(agentfile::Harness::OpenCode),
     );
     assert!(!ap::adapter::nested_skills(agentfile::Harness::Antigravity));
     assert_eq!(
@@ -2164,7 +2174,7 @@ fn the_codex_adapter_renders_a_plugin_with_a_hook_codex_fires() {
 /// A server of each form, as `ap build` hands them to an adapter: `notes`
 /// from `MCP ./servers`, whose command is the script beside its
 /// `.mcp.json`, and `docs` from `MCP docs <url>`. `events` has a transport
-/// that Codex doesn't, so Codex leaves it out.
+/// that only Claude Code has, so every other harness leaves it out.
 fn mcp_servers() -> Vec<extensions::mcp::Server> {
     use extensions::mcp::{Server, Transport};
     let text = |pairs: &[(&str, &str)]| {
@@ -2202,6 +2212,9 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 // spec(MCP under Antigravity): Under `AGENT antigravity`, the file that the adapter writes the servers into is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
 // spec(MCP under Antigravity): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
+// spec(MCP under OpenCode): Under OpenCode, the file that the adapter writes the servers into is `/etc/opencode/opencode.json`, and the servers go under its `mcp.servers`.
+// spec(MCP under OpenCode): A stdio server becomes a `local` server, and an HTTP server a `remote` one, with OAuth off.
+// spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
 #[test]
 fn each_adapter_writes_mcp_servers_to_its_file() {
     let servers = mcp_servers();
@@ -2218,6 +2231,9 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
     let (path, antigravity_file) = ap::adapter::mcp_file(agentfile::Harness::Antigravity, &servers);
     assert_eq!(path, "/home/agent/.gemini/config/mcp_config.json");
     golden_in("antigravity", "mcp.json", &antigravity_file);
+    let (path, opencode_file) = ap::adapter::mcp_file(agentfile::Harness::OpenCode, &servers);
+    assert_eq!(path, opencode::CONFIG);
+    golden_in("opencode", "mcp.json", &opencode_file);
     let events = &servers[2];
     assert_eq!(
         ap::adapter::unregistered(agentfile::Harness::Codex, events).as_deref(),
@@ -2239,6 +2255,10 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
         Some("Antigravity has no `ws` transport, so the MCP server `live` isn't registered")
     );
     assert_eq!(
+        ap::adapter::unregistered(agentfile::Harness::OpenCode, events).as_deref(),
+        Some("OpenCode has no `sse` transport, so the MCP server `events` isn't registered")
+    );
+    assert_eq!(
         ap::adapter::unregistered(agentfile::Harness::Claude, events),
         None
     );
@@ -2255,7 +2275,7 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
 // spec(MCP): When `ap`'s own server would offer no tool, the adapter leaves it out of that file.
 #[test]
 fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
-    use agentfile::Harness::{Antigravity, Claude, Codex};
+    use agentfile::Harness::{Antigravity, Claude, Codex, OpenCode};
     use agentfile::Os::{Desktop, Minimal, Standard};
     use extensions::mcp::{Server, Transport};
     let docs = [Server {
@@ -2274,6 +2294,7 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
         (Claude, "claude", "json"),
         (Codex, "codex", "toml"),
         (Antigravity, "antigravity", "json"),
+        (OpenCode, "opencode", "json"),
     ] {
         let (path, _) = ap::adapter::mcp_file(harness, &[]);
         // The `desktop` tier has it for its computer-use tools, and every
@@ -2321,9 +2342,10 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
 // spec(Agents calling agents across harnesses): | `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
 // spec(Agents calling agents across harnesses): | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
 // spec(Agents calling agents across harnesses): | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
+// spec(Agents calling agents across harnesses): | `opencode` | 12 hours | 24 hours, the time limit of a run, as the server's `timeout.execution` |
 #[test]
 fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
-    use agentfile::Harness::{Antigravity, Claude, Codex};
+    use agentfile::Harness::{Antigravity, Claude, Codex, OpenCode};
     use agentfile::Os;
     use extensions::json::Value;
     use extensions::mcp::{Server, Transport};
@@ -2386,6 +2408,21 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
         "{agy}"
     );
 
+    // OpenCode reads `timeout.execution` in milliseconds.
+    let written = file(OpenCode);
+    let parsed = extensions::json::parse(&written).expect(&written);
+    let servers = (parsed.get("mcp"))
+        .and_then(|mcp| mcp.get("servers"))
+        .expect(&written);
+    let limit = |name: &str| servers.get(name).expect(name).get("timeout").cloned();
+    let day = Value::Number(run.as_millis().to_string());
+    assert_eq!(
+        limit("ap"),
+        Some(Value::Object(vec![("execution".to_owned(), day)])),
+        "{written}"
+    );
+    assert_eq!(limit("docs"), None, "{written}");
+
     // A plugin's server may have the name `ap`, and keeps the harness's own
     // limit, because it isn't `ap`'s own server.
     let named = [Server {
@@ -2398,6 +2435,107 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
     assert!(!claude.contains("\"timeout\""), "{claude}");
     let agy = String::from_utf8(antigravity::mcp(&named)).unwrap();
     assert!(!agy.contains("\"timeoutSeconds\""), "{agy}");
+    let written = String::from_utf8(opencode::mcp(&named)).unwrap();
+    assert!(!written.contains("\"timeout\""), "{written}");
+}
+
+// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+// spec(MCP under OpenCode): A server with a `${VAR:-default}` produces a build warning that names it, and gets the text as it is, because OpenCode has no default.
+#[test]
+fn opencode_gets_each_variable_in_its_own_form() {
+    use extensions::mcp::{Server, Transport};
+    let text = |pairs: &[(&str, &str)]| {
+        (pairs.iter())
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let stdio = |value: &str| Server {
+        name: "notes".to_owned(),
+        transport: Transport::Stdio {
+            command: format!("/opt/{value}/serve"),
+            args: vec![format!("--root={value}/a")],
+            env: text(&[("NOTES", value)]),
+            cwd: Some(format!("/srv/{value}")),
+        },
+    };
+    let http = |value: &str| Server {
+        name: "docs".to_owned(),
+        transport: Transport::Http {
+            url: format!("https://mcp.example.com/{value}"),
+            headers: text(&[("Authorization", &format!("Bearer {value}"))]),
+        },
+    };
+    for (value, written, warns) in [
+        ("${A}", "{env:A}", false),
+        ("${A}-${_B2}", "{env:A}-{env:_B2}", false),
+        // OpenCode has no default, so the text stays as it is.
+        ("${A:-b}", "${A:-b}", true),
+        ("${A}${B:-c}", "{env:A}${B:-c}", true),
+        ("${A:-${B}}", "${A:-${B}}", true),
+        // These name no variable.
+        ("$A", "$A", false),
+        ("${A", "${A", false),
+        ("${1A}", "${1A}", false),
+    ] {
+        for (server, places) in [(stdio(value), 4), (http(value), 2)] {
+            let file = String::from_utf8(opencode::mcp(std::slice::from_ref(&server))).unwrap();
+            assert_eq!(file.matches(written).count(), places, "{value}: {file}");
+            let warning = ap::adapter::unexpanded(agentfile::Harness::OpenCode, &server);
+            let name = &server.name;
+            let expected = format!(
+                "OpenCode has no default for a variable, so the MCP server `{name}` gets its \
+                 `${{VAR:-default}}` as it is"
+            );
+            assert_eq!(warning, warns.then_some(expected), "{value}");
+        }
+    }
+}
+
+// spec(MCP under OpenCode): Under OpenCode, the file that the adapter writes the servers into is `/etc/opencode/opencode.json`, and the servers go under its `mcp.servers`.
+// spec(MCP under OpenCode): OpenCode also loads the servers in a project's `opencode.json` and `.opencode` directory.
+// spec(MCP under OpenCode): Where one has the name of a server in the adapter's file, OpenCode takes the adapter's, because it reads that file last.
+#[test]
+fn opencode_gets_the_images_servers_at_every_start() {
+    // This is the adapter's share: every start writes each server under its own
+    // name in the file that OpenCode reads last, and neither that file nor a
+    // variable turns a project's configuration off. Real OpenCode proves what
+    // follows from that in T2.
+    assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
+    let set = opencode::environment(Some("a"));
+    let set: Vec<&str> = set.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        set,
+        [
+            "OPENCODE_DISABLE_AUTOUPDATE",
+            "OPENCODE_DISABLE_FREE_MODELS"
+        ]
+    );
+    let image = opencode::mcp(&mcp_servers());
+    let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
+    let servers = parse(&image);
+    let servers = servers.get("mcp").and_then(|mcp| mcp.get("servers"));
+    let Some(json::Value::Object(servers)) = servers else {
+        panic!("no servers");
+    };
+    let names: Vec<&str> = servers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["notes", "docs"]);
+    for mode in MODES {
+        let started = |image| parse(&opencode::config(Some("a/b"), None, mode, &[], image));
+        let json::Value::Object(mut members) = started(Some(&image)) else {
+            panic!("not an object");
+        };
+        // The servers are all that the image's file adds to the run's own.
+        assert_eq!(
+            members.pop().unwrap(),
+            (
+                "mcp".to_owned(),
+                parse(&image).get("mcp").unwrap().to_owned()
+            )
+        );
+        let without = started(None);
+        assert_eq!(without.get("mcp"), None);
+        assert_eq!(json::Value::Object(members), without);
+    }
 }
 
 /// What `git credential fill` prints for `https://<host>` with `config` as
@@ -3316,7 +3454,7 @@ fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
         let arguments = opencode::arguments(taking, model, effort, Mode::Auto);
         lines.push_str(&format!("{taking:?}: {arguments:?}\n"));
     }
-    let config = opencode_lines(opencode::config(model, effort, Mode::Auto, &[]));
+    let config = opencode_lines(opencode::config(model, effort, Mode::Auto, &[], None));
     for line in config.lines().filter(|line| !line.starts_with("  ")) {
         lines.push_str(&format!("{line}\n"));
     }
@@ -3371,6 +3509,7 @@ fn each_opencode_mode_is_set_in_its_file() {
             None,
             mode,
             &directories,
+            None,
         )));
     }
     golden_in("opencode", "mode.txt", lines.as_bytes());
@@ -3379,7 +3518,7 @@ fn each_opencode_mode_is_set_in_its_file() {
 // spec(MODE under OpenCode): In the path of a `SHARE` or a `REPO`, OpenCode takes a `*` or a `?` for any one character.
 #[test]
 fn no_opencode_rule_covers_more_than_a_shares_own_path() {
-    let config = opencode::config(None, None, Mode::Edit, &["/home/agent/a*b?"]);
+    let config = opencode::config(None, None, Mode::Edit, &["/home/agent/a*b?"], None);
     let config = String::from_utf8(config).unwrap();
     assert!(config.contains(r#""/home/agent/a?b?/*""#), "{config}");
     assert!(!config.contains("a*"), "{config}");
@@ -3389,7 +3528,7 @@ fn no_opencode_rule_covers_more_than_a_shares_own_path() {
 #[test]
 fn opencode_read_gives_plan_the_model() {
     for mode in MODES {
-        let config = opencode::config(Some("anthropic/any"), None, mode, &[]);
+        let config = opencode::config(Some("anthropic/any"), None, mode, &[], None);
         let config = json::parse(&String::from_utf8(config).unwrap()).unwrap();
         let agents = config.get("agents").unwrap();
         for agent in ["build", "plan", "general", "explore"] {

@@ -484,22 +484,12 @@ pub fn plugin_mcp_config(name: &str) -> String {
     format!("{PLUGINS}/{}/mcp_config.json", plugin_dir(name))
 }
 
-/// The transport of `transport`, if Antigravity doesn't have it. Antigravity
-/// 1.5.30 has stdio and Streamable HTTP only.
-pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
-    match transport {
-        Transport::Sse { .. } => Some("sse"),
-        Transport::WebSocket { .. } => Some("ws"),
-        Transport::Stdio { .. } | Transport::Http { .. } => None,
-    }
-}
-
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in Antigravity's
 /// `mcp_config.json` shape: `command` (with optional `args`, `cwd`, and `env`)
 /// for a stdio server, and `serverUrl` (with optional `headers`) for an HTTP
 /// server. Antigravity 1.5.30 honors `cwd` natively and has neither `sse` nor
-/// `ws`, so a server whose transport [`missing_transport`] names is left out.
-/// A server with a [`super::tool_limit`] gets it in whole seconds as
+/// `ws`, so a server whose transport [`super::missing_transport`] names is left
+/// out. A server with a [`super::tool_limit`] gets it in whole seconds as
 /// `timeoutSeconds`, replacing Antigravity's 180-second limit.
 ///
 /// Values keep `${VAR}` references as written here; the adapter expands them
@@ -618,16 +608,6 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) ->
     changed.then(|| format!("{}{after}", json::text(&root, Layout::Indented)).into_bytes())
 }
 
-/// The variable that a `${...}` with `inner` between its braces names, and
-/// its default, if it has one, when it is one that [`expand_mcp`] expands.
-pub(super) fn reference(inner: &str) -> Option<(&str, Option<&str>)> {
-    let (name, default) = match inner.split_once(":-") {
-        Some((name, default)) => (name, Some(default)),
-        None => (inner, None),
-    };
-    agentfile::is_variable_name(name).then_some((name, default))
-}
-
 /// Replaces `${VAR}` and `${VAR:-default}` references in `text`, except those
 /// in `left`, in a single pass using `lookup`, returning whether `text`
 /// changed.
@@ -636,44 +616,17 @@ fn expand_string<'a>(
     lookup: impl Fn(&str) -> Option<&'a str>,
     left: &[&str],
 ) -> bool {
-    if !text.contains("${") {
-        return false;
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    let mut changed = false;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + 2..];
-        let Some(close) = after_open.find('}') else {
-            out.push_str(&rest[start..]);
-            rest = "";
-            break;
-        };
-        let inner = &after_open[..close];
-        let replacement = match reference(inner) {
-            _ if left.contains(&&rest[start..start + close + 3]) => None,
-            Some((name, Some(default))) => Some(
-                lookup(name)
-                    .filter(|val| !val.is_empty())
-                    .unwrap_or(default),
-            ),
-            Some((name, None)) => Some(lookup(name).unwrap_or("")),
-            None => None,
-        };
-        if let Some(value) = replacement {
-            out.push_str(value);
-            rest = &after_open[close + 1..];
-            changed = true;
-        } else {
-            out.push_str("${");
-            rest = after_open;
-        }
-    }
-    out.push_str(rest);
-    if changed {
-        *text = out;
-    }
+    let expanded = super::with_references(text, |whole, name, default| {
+        let value = lookup(name);
+        (!left.contains(&whole))
+            .then(|| match default {
+                Some(default) => value.filter(|value| !value.is_empty()).unwrap_or(default),
+                None => value.unwrap_or_default(),
+            })
+            .map(str::to_owned)
+    });
+    let changed = expanded != *text;
+    *text = expanded;
     changed
 }
 

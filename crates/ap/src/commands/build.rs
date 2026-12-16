@@ -1446,17 +1446,9 @@ fn plan(
         return Err(errors);
     };
     if settings.agent.harness == Harness::OpenCode {
-        let calls = (policy.as_ref()).is_some_and(Policy::allows_any);
         let not_built: Vec<Error> = (instructions.iter())
-            .filter_map(|it| {
-                let shown = match it.name.as_str() {
-                    "POLICY" if calls => "POLICY",
-                    name if ap::adapter::opencode::NOT_BUILT.contains(&name) => name,
-                    _ => return None,
-                };
-                let message = format!("`{shown}` is not built yet for OpenCode");
-                Some(fail(it.line, message))
-            })
+            .filter(|it| it.name == "PLUGIN")
+            .map(|it| fail(it.line, "`PLUGIN` is not built yet for OpenCode".to_owned()))
             .collect();
         if !not_built.is_empty() {
             resolved.stopped(&not_built);

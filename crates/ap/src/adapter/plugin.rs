@@ -306,7 +306,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     // The hooks on each event the harness fires, and a warning for each
     // other event, and for Codex and Antigravity, for each type of handler
-    // it doesn't have.
+    // it doesn't have, and for Antigravity, for each `if`, which Antigravity
+    // 1.5.30 ignores.
     let (fired, known): (&[&str], &[&str]) = match harness {
         Harness::Claude => (&CLAUDE_EVENTS, &[]),
         Harness::Codex => (&CODEX_EVENTS, &CODEX_HANDLERS),
@@ -381,17 +382,28 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             }
         }
         if !known.is_empty() {
-            let kinds = take_unknown(&mut group, known);
-            for kind in &kinds {
-                warn(format!(
-                    "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
-                     `{kind}` hooks on `{event}`"
-                ));
-            }
+            let left_out = take_handlers(&mut group, |handler| {
+                let text = |key| handler.get(key).and_then(Value::as_str);
+                if let Some(kind) = text("type").filter(|kind| !known.contains(kind)) {
+                    return Some(format!(
+                        "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
+                         `{kind}` hooks on `{event}`"
+                    ));
+                }
+                // Claude Code runs a handler with an empty `if` on every call.
+                let rule = text("if")
+                    .filter(|rule| harness == Harness::Antigravity && !rule.is_empty())?;
+                Some(format!(
+                    "{shown} ignores a hook's `if`, so `ap` leaves out the plugin `{name}`'s \
+                     `{event}` hooks with the `if` `{rule}`"
+                ))
+            });
+            let some_left_out = !left_out.is_empty();
+            left_out.into_iter().for_each(&mut warn);
             // A group that this leaves with no handlers goes too, so that it
             // isn't a hook on an event the harness fires.
             let handlers = group.get("hooks").and_then(Value::as_array);
-            if !kinds.is_empty() && handlers.is_some_and(<[Value]>::is_empty) {
+            if some_left_out && handlers.is_some_and(<[Value]>::is_empty) {
                 continue;
             }
         }
@@ -880,20 +892,19 @@ fn antigravity_command(command: &str) -> String {
     out + rest
 }
 
-/// Takes out of `group` each handler whose `type` isn't one of `known`,
-/// and gives each such type, in order. The rest of the group stays as
-/// written.
-fn take_unknown(group: &mut Value, known: &[&str]) -> Vec<String> {
-    let mut kinds = Vec::new();
+/// Takes out of `group` each handler that `why` gives a warning for, and
+/// gives those warnings, in order. The rest of the group stays as written.
+fn take_handlers(group: &mut Value, why: impl Fn(&Value) -> Option<String>) -> Vec<String> {
+    let mut warnings = Vec::new();
     if let Some(handlers) = handlers(group) {
         handlers.retain(|handler| {
-            let kind = handler.get("type").and_then(Value::as_str);
-            let unknown = kind.filter(|kind| !known.contains(kind));
-            kinds.extend(unknown.map(str::to_string));
-            unknown.is_none()
+            let warning = why(handler);
+            let kept = warning.is_none();
+            warnings.extend(warning);
+            kept
         });
     }
-    kinds
+    warnings
 }
 
 /// The handlers in a group of hooks, under its `hooks`, if they are a list.

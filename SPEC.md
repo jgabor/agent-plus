@@ -4730,6 +4730,13 @@ The only channel for `antigravity` is `latest`.
   as `Bash(git push *)`, is left out with a build warning that names it too,
   because Antigravity ignores an `if` and would run the handler on every
   call. A hook left with no handlers is left out too.
+- A plugin rendered for Antigravity that keeps a hook on `PreToolUse` or
+  `PostToolUse` gets a build warning that names the event, because Antigravity
+  has its own form for the tool call that a hook reads and for the hook's
+  answer. `ap` translates neither, so the hook still runs, but a script
+  written only for Claude Code finds its call in `toolCall`, and not in
+  `tool_name` and `tool_input`, and can't deny it, whether it answers with a
+  `permissionDecision` or with exit code 2.
 - In a plugin rendered for Antigravity, a hook handler whose `timeout` is
   missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import
   of a Claude Code plugin writes, and not the 30 that Antigravity gives one

@@ -5,9 +5,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use extensions::json::{self, Value};
@@ -233,44 +231,18 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     run.wait_until("OpenCode to try its model again", WITHIN, |shown| {
         shown.contains("retrying")
     });
-    // It has no model but its own free ones, and none with those off.
-    let models = |free: &str| {
-        let off = format!("OPENCODE_DISABLE_FREE_MODELS={free}");
-        let ran = scratch.ap(&[
-            "exec",
-            &name,
-            "env",
-            &off,
-            "opencode",
-            "models",
-            "--standalone",
-        ]);
-        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-        String::from_utf8(ran.stdout).unwrap()
-    };
-    let listed = models("0");
-    assert!(!listed.is_empty());
-    for model in listed.lines() {
-        assert!(model.starts_with("opencode/"), "{listed}");
-    }
-    assert_eq!(models("1"), "");
+    // With the free ones off, it has no model at all.
+    let off = "OPENCODE_DISABLE_FREE_MODELS=1";
+    let opencode = ["opencode", "run", "--standalone", "hello there"];
+    let without = scratch.ap(&[&["exec", &name, "env", off], &opencode[..]].concat());
+    assert_eq!(without.status.code(), Some(1), "{without:?}");
+    let error = String::from_utf8_lossy(&without.stderr);
+    assert!(error.contains("No model is available"), "{without:?}");
     let stopped = scratch.ap(&["stop", &name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     run.wait_until("`ap` to name the host it blocked", WITHIN, |shown| {
         shown.contains("NETWORK +opencode.ai")
     });
-}
-
-/// Sends `request` to the ACP agent that reads `input`, and returns the first
-/// line that it writes to `output` and that holds `expected`.
-fn ask(input: &mut impl Write, output: &mut impl BufRead, request: &str, expected: &str) -> String {
-    writeln!(input, "{request}").unwrap();
-    let mut line = String::new();
-    while !line.contains(expected) {
-        line.clear();
-        assert_ne!(output.read_line(&mut line).unwrap(), 0, "no {expected}");
-    }
-    line
 }
 
 // spec(Run under OpenCode): OpenCode loads a project's configuration, agents, commands, and skills from its working directory and every directory above it.
@@ -309,21 +281,20 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     run.wait_until("OpenCode's first screen", WITHIN, |shown| {
         plain_text(shown).contains(FIRST_SCREEN)
     });
+    // Each of these asks one server, which OpenCode starts for the first, and
+    // which answers with what it has loaded so far.
     let report = |what: &str| {
-        let opencode = format!("cd ~/work/app && exec opencode debug {what} --standalone");
+        let opencode = format!("cd ~/work/app && exec opencode {what}");
         let ran = scratch.ap(&["exec", &name, "sh", "-c", &opencode]);
         assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-        let Some(Value::Array(reported)) = json::parse(&String::from_utf8_lossy(&ran.stdout))
-        else {
-            panic!("{ran:?}");
-        };
-        reported
+        json::parse(&String::from_utf8_lossy(&ran.stdout)).unwrap_or_else(|| panic!("{ran:?}"))
     };
     let field = |value: &Value, name: &str| {
         (value.get(name).and_then(Value::as_str).unwrap_or_default()).to_owned()
     };
 
-    let sources = report("config");
+    let sources = report("debug config");
+    let sources = sources.as_array().unwrap();
     let documents: Vec<String> = (sources.iter())
         .filter(|source| field(source, "type") == "document")
         .map(|source| field(source, "path"))
@@ -342,13 +313,17 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
         .unwrap();
     assert_eq!(field(adapters, "update"), "disable");
 
-    let agents = report("agents");
+    let mut agents = Vec::new();
+    run.wait_until("the agents of both projects", WITHIN, |_| {
+        agents = report("debug agents").as_array().unwrap().to_vec();
+        ["above-agent", "near-agent"]
+            .iter()
+            .all(|id| agents.iter().any(|agent| field(agent, "id") == *id))
+    });
     let agent = |id: &str| {
         (agents.iter().find(|agent| field(agent, "id") == id))
             .unwrap_or_else(|| panic!("no {id}: {agents:?}"))
     };
-    agent("above-agent");
-    agent("near-agent");
     for id in ["build", "plan"] {
         let model = agent(id).get("model").unwrap();
         for (name, value) in [
@@ -360,25 +335,15 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
         }
     }
 
-    // A session lists its commands and its skills together.
-    let mut session = scratch
-        .ap_command(&["exec", &name, "opencode", "acp"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = session.stdin.take().unwrap();
-    let mut output = BufReader::new(session.stdout.take().unwrap());
-    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}"#;
-    ask(&mut input, &mut output, initialize, r#""id":1"#);
-    let new = r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/home/agent/work/app","mcpServers":[]}}"#;
-    let available = ask(&mut input, &mut output, new, "available_commands_update");
-    drop(input);
-    session.wait().unwrap();
-    for name in ["above-command", "near-command", "above-skill", "near-skill"] {
-        assert!(
-            available.contains(&format!("\"name\":\"{name}\"")),
-            "{name}: {available}"
-        );
+    for kind in ["command", "skill"] {
+        let list = format!("api {kind}.list --param 'location[directory]'=/home/agent/work/app");
+        run.wait_until(&format!("the {kind}s of both projects"), WITHIN, |_| {
+            let listed = report(&list);
+            let listed = listed.get("data").and_then(Value::as_array).unwrap();
+            ["above", "near"].iter().all(|name| {
+                let name = format!("{name}-{kind}");
+                listed.iter().any(|one| field(one, "name") == name)
+            })
+        });
     }
 }

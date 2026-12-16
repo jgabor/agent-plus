@@ -496,7 +496,8 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 }
 
 // spec(EFFORT): `EFFORT` works with or without `MODEL`.
-// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a level, such as `gemini-3.8-flash-medium`, and a headless run with such a name and a different `EFFORT` fails with Antigravity's error.
+// spec(EFFORT under Antigravity): Under Antigravity, some model names end in a hyphen and a level, in any case, such as `gemini-3.8-flash-medium`.
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
 fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
@@ -551,27 +552,37 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
     );
     assert!(reqs.contains("\"thinkingLevel\":\"LOW\""), "{reqs}");
 
-    // `medium` reaches `gemini-3.8-flash` with `thinkingLevel: "MEDIUM"`, and
+    // `medium` reaches `gemini-3.8-flash` with `thinkingLevel: "MEDIUM"`, also
+    // when the model's name ends in that level.
+    for model in ["gemini-3.8-flash", "gemini-3.8-flash-medium"] {
+        let ran = exec_agy(
+            &scratch,
+            &upstream,
+            &name,
+            Run {
+                cwd: "/home/agent",
+                model: Some(model),
+                effort: Some(Effort::Medium),
+                mode: Mode::Full,
+                auth: Some(Auth::Key),
+                workspace: &[],
+            },
+        );
+        ran.assert_answered(model);
+        let reqs = ran.requests.concat();
+        assert!(
+            reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
+            "{model}: {reqs}"
+        );
+        assert!(
+            reqs.contains("\"thinkingLevel\":\"MEDIUM\""),
+            "{model}: {reqs}"
+        );
+    }
+
     // `xhigh` / `max` are accepted by `agy`'s `--effort` parser and left to
     // per-model validation at run time (default `gemini-3.1-pro` only offers
     // `low` and `high`).
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: Some("gemini-3.8-flash"),
-            effort: Some(Effort::Medium),
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
-    ran.assert_answered("model + medium");
-    let reqs = ran.requests.concat();
-    assert!(reqs.contains("\"thinkingLevel\":\"MEDIUM\""), "{reqs}");
-
     for (effort, level) in [(Effort::Xhigh, "xhigh"), (Effort::Max, "max")] {
         let ran = exec_agy(
             &scratch,
@@ -596,26 +607,6 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             "expected `--effort {level}` to reach per-model validation: {ran:?}"
         );
     }
-
-    // A headless run refuses a model name ending in a level that isn't EFFORT's.
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: Some("gemini-3.8-flash-medium"),
-            effort: Some(Effort::Low),
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
-    assert_ne!(ran.code, Some(0), "conflicting effort must fail: {ran:?}");
-    assert!(
-        ran.stderr.contains("conflicts with --effort=low"),
-        "{ran:?}"
-    );
 
     // Untrusted project `.agents/hooks.json` and `.agents/mcp_config.json` run
     // without a trust question.
@@ -980,8 +971,7 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
 }
 
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
-// spec(EFFORT under Antigravity): In an interactive Antigravity run, the same pair shows a warning, and the run uses Antigravity's default model instead.
-// spec(EFFORT under Antigravity): In an Antigravity session, `EFFORT` replaces the level in such a name.
+// spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 #[test]
 fn antigravity_session_records_reported_model_in_lockfile() {
     let scratch = Scratch::new("antigravity-model-lock");
@@ -1030,16 +1020,21 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     );
 
     // 2. MODEL + EFFORT: thought_level reaches the upstream on a prompt, also
-    // when the model's name ends in another level.
-    for (name, named) in [
-        ("agy-effort", "gemini-3.8-flash"),
-        ("agy-conflict", "gemini-3.8-flash-medium"),
+    // when the model's name ends in the same level.
+    for (name, named, effort, [level, other]) in [
+        ("agy-effort", "gemini-3.8-flash", "low", ["LOW", "MEDIUM"]),
+        (
+            "agy-level",
+            "gemini-3.8-flash-medium",
+            "medium",
+            ["MEDIUM", "LOW"],
+        ),
     ] {
         build_antigravity(
             &scratch,
             port,
             name,
-            &format!("MODE full\nMODEL {named}\nEFFORT low\n"),
+            &format!("MODE full\nMODEL {named}\nEFFORT {effort}\n"),
         );
         let lock = scratch.root.join(name).join("Agentfile.lock");
         let before = fs::read_to_string(&lock).unwrap();
@@ -1057,9 +1052,9 @@ fn antigravity_session_records_reported_model_in_lockfile() {
             "{name}: expected gemini-3.8-flash request: {reqs}"
         );
         assert!(
-            reqs.contains("\"thinkingLevel\":\"LOW\"")
-                && !reqs.contains("\"thinkingLevel\":\"MEDIUM\""),
-            "{name}: expected only LOW thinking level: {reqs}"
+            reqs.contains(&format!("\"thinkingLevel\":\"{level}\""))
+                && !reqs.contains(&format!("\"thinkingLevel\":\"{other}\"")),
+            "{name}: expected only {level} thinking level: {reqs}"
         );
 
         client.hang_up();
@@ -1092,12 +1087,11 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         format!("{before_default}MODEL - {default_model}\n")
     );
 
-    // 4. An interactive run of the agent whose level conflicts warns, and
-    // asks the default model.
-    let mut run = Interactive::start(wired(scratch.run("agy-conflict"), &upstream));
-    run.wait_until("the warning and the prompt", WITHIN, |shown| {
-        let text = plain_text(shown);
-        text.contains("conflicts with --effort=low") && text.contains("for shortcuts")
+    // 4. An interactive run of the agent whose two levels are the same asks
+    // its model at that level.
+    let mut run = Interactive::start(wired(scratch.run("agy-level"), &upstream));
+    run.wait_until("the prompt", WITHIN, |shown| {
+        plain_text(shown).contains("for shortcuts")
     });
     forget_requests(&upstream);
     run.send(b"Say hi.\r");
@@ -1105,10 +1099,11 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         plain_text(shown).contains("done")
     });
     let reqs = requests(&upstream).concat();
-    // The API's name for the model can go on, as with `-preview`.
-    let default_path = format!("/v1beta/models/{default_model}");
-    assert!(reqs.contains(&default_path), "{default_path}: {reqs}");
-    assert!(!reqs.contains("/models/gemini-3.8-flash"), "{reqs}");
+    assert!(
+        reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent")
+            && reqs.contains("\"thinkingLevel\":\"MEDIUM\""),
+        "{reqs}"
+    );
 }
 
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).

@@ -1340,11 +1340,10 @@ fn plan(
         &mut errors,
         Settings::read(instructions).inspect_err(&mut stops),
     );
+    let conflict = (settings.as_ref()).and_then(|settings| level_conflict(instructions, settings));
+    errors.extend(conflict);
     // The line of the `OS` instruction, if there is one.
-    let os_line = instructions
-        .iter()
-        .find(|instruction| instruction.name == "OS")
-        .map(|instruction| instruction.line);
+    let os_line = line_of(instructions, "OS");
     let sources = take(
         &mut errors,
         Sources::read(instructions).inspect_err(&mut stops),
@@ -2222,6 +2221,28 @@ fn settle_sources(
     Ok(settled)
 }
 
+/// The error for an `EFFORT` that isn't the level that the name in `MODEL`
+/// ends in, under a harness that reads a level there, on the line of the
+/// `EFFORT`.
+fn level_conflict(instructions: &[Instruction], settings: &Settings) -> Option<Error> {
+    let (model, effort) = (settings.model.as_deref()?, settings.effort?);
+    let level = match settings.agent.harness {
+        Harness::Antigravity => ap::adapter::antigravity::other_level(model, effort)?,
+        Harness::Claude | Harness::Codex | Harness::OpenCode => return None,
+    };
+    let model_line = line_of(instructions, "MODEL")?;
+    let line = line_of(instructions, "EFFORT")?;
+    Some(Error {
+        line,
+        message: format!(
+            "`{}` on line {model_line} ends in the level `{level}`, so it conflicts with `{}`. \
+             Remove this `EFFORT` line, or the level from the model's name",
+            label(instructions, model_line),
+            label(instructions, line),
+        ),
+    })
+}
+
 /// The warning for an `EFFORT` that the locked harness doesn't take, on the
 /// line of the `EFFORT`. The lock is settled, so it locks the harness that
 /// `AGENT` names.
@@ -2235,12 +2256,8 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
         Harness::Antigravity => ap::adapter::antigravity::effort(&locked.version, effort).1,
         Harness::OpenCode => None,
     };
-    let line = instructions
-        .iter()
-        .find(|instruction| instruction.name == "EFFORT")?
-        .line;
     Some(Error {
-        line,
+        line: line_of(instructions, "EFFORT")?,
         message: warning?,
     })
 }
@@ -2258,15 +2275,9 @@ fn mode_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
         }
         Harness::Claude | Harness::Codex | Harness::OpenCode => None,
     };
-    let line = instructions
-        .iter()
-        .find(|instruction| instruction.name == "MODE")
-        .or_else(|| {
-            instructions
-                .iter()
-                .find(|instruction| instruction.name == "AUTH")
-        })
-        .map_or_else(|| agent_line(instructions), |instruction| instruction.line);
+    let line = line_of(instructions, "MODE")
+        .or_else(|| line_of(instructions, "AUTH"))
+        .unwrap_or_else(|| agent_line(instructions));
     Some(Error {
         line,
         message: warning?,
@@ -2292,10 +2303,13 @@ fn label(instructions: &[Instruction], line: usize) -> String {
 
 /// The line of the `AGENT` instruction, or 1 if there is none.
 fn agent_line(instructions: &[Instruction]) -> usize {
-    instructions
-        .iter()
-        .find(|instruction| instruction.name == "AGENT")
-        .map_or(1, |instruction| instruction.line)
+    line_of(instructions, "AGENT").unwrap_or(1)
+}
+
+/// The line of the first instruction named `name`, if there is one.
+fn line_of(instructions: &[Instruction], name: &str) -> Option<usize> {
+    let found = instructions.iter().find(|found| found.name == name)?;
+    Some(found.line)
 }
 
 /// The value of `result`, or `None` after adding its errors to `errors`.

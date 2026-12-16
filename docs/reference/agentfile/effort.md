@@ -50,13 +50,12 @@ With Codex:
   as it starts the subagent. When the working directory is a share, an
   agent role that the share's `.codex` defines can set one too.
 
-With Antigravity, some model names end in a level, such as
-`gemini-3.8-flash-medium`. When `MODEL` gives such a name, and `EFFORT`
-gives another level:
+With Antigravity, some model names end in a hyphen and a level, in any
+case, such as `gemini-3.8-flash-medium`. When `MODEL` gives such a name:
 
-- a headless run fails with Antigravity's error
-- an interactive run shows a warning, and uses Antigravity's default model
-- a session uses the level from `EFFORT`
+- an `EFFORT` with another level is a build error that names both lines
+- an `EFFORT` with the same level sets it for every run and session, if the
+  model has it
 
 ## Defaults
 
@@ -65,6 +64,8 @@ Without `EFFORT`, the harness uses its default effort.
 ## Errors
 
 - a second `EFFORT` line
+- with Antigravity, a level other than the one that the name in `MODEL`
+  ends in
 - with `ap build --strict`, a level the harness doesn't take, which is
   otherwise a warning
 

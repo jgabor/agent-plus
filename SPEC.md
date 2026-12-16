@@ -1856,6 +1856,10 @@ keysym that no key gives that way is refused. `ctrl`, `alt`, `shift`, and
 `super` press the key that gives `Control_L`, `Alt_L`, `Shift_L`, or `Super_L`
 alone in that layout, or else `Control_R`, `Alt_R`, `Shift_R`, or `Super_R`.
 
+`key` also takes a keysym's number, such as `0x100002b`, and `U` with a code
+point in hexadecimal, such as `U2212`, as XKB names a keysym that its list has
+no name for.
+
 `type` is the exception, because it types any text. When a character of the
 text isn't printable ASCII, a newline, or a tab, or the desktop's layout has
 no such keys for it, the compositor, and not the virtual keyboard, types the

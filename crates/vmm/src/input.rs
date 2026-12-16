@@ -10,6 +10,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
 use crate::gpu::{HEIGHT, WIDTH};
@@ -303,6 +304,8 @@ const MODIFIERS: [(&str, [&str; 2]); 4] = [
     ("shift", ["Shift_L", "Shift_R"]),
     ("super", ["Super_L", "Super_R"]),
 ];
+/// The keys of a US keyboard's four rows of characters, by their codes.
+pub const ROWS: [RangeInclusive<u16>; 4] = [2..=13, 16..=27, 30..=41, 43..=53];
 /// Each XKB keysym name, and its keysym in hexadecimal after a space, a line
 /// each, in the names' byte order. They are every name in libxkbcommon
 /// 1.13.3's `xkbcommon-keysyms.h`, without `XKB_KEY_`.
@@ -341,11 +344,11 @@ fn character_keysym(character: char) -> Option<u32> {
     }
 }
 
-/// The keysym that XKB text or a caller gives as `name`, as libxkbcommon
-/// reads it: a name of [`KEYSYMS`], `U` and a character's code point in
-/// hexadecimal, such as `U20AC`, or the keysym itself, such as `0x100002b`.
-/// libxkbcommon names a keysym in one of the last two ways when its list has
-/// no name for it. `NoSymbol` and `VoidSymbol` give none.
+/// The keysym that XKB text or a caller gives as `name`: a name of
+/// [`KEYSYMS`], `U` and a character's code point in hexadecimal, such as
+/// `U20AC`, or the keysym itself, such as `0x100002b`. libxkbcommon names a
+/// keysym in one of the last two ways when its list has no name for it.
+/// `NoSymbol` and `VoidSymbol` give none.
 fn keysym(name: &str) -> Option<u32> {
     let hexadecimal = |digits| u32::from_str_radix(digits, 16).ok();
     let keysym = listed(name).or_else(|| match name.split_at_checked(1)? {
@@ -416,8 +419,11 @@ impl Layout {
     /// keys that give `Shift_L` and `ISO_Level3_Shift` alone, and isn't
     /// held. Of the keys that give a
     /// keysym, the layout presses the one held with the least, in that
-    /// order, and then the one with the lowest code. Only keys with a code
-    /// in [`KEYS`] count. `None` if no key gives a keysym.
+    /// order, and then the one with the lowest code. But a key of [`ROWS`]
+    /// held with Shift comes before any other key alone, because keymaps
+    /// give characters to keys that most keyboards lack, and Shift held too
+    /// changes what those give. Only keys with a code in [`KEYS`] count.
+    /// `None` if no key gives a keysym.
     pub fn from_keymap(keymap: &str, layout: u32) -> Option<Self> {
         let words = words(keymap);
         let keymap = (split(&words, ";").into_iter())
@@ -531,6 +537,7 @@ impl Layout {
             }
         }
         keys.sort_by_key(|(code, ..)| *code);
+        let in_rows = |code| ROWS.iter().any(|row| row.contains(code));
         let mut layout: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
         for held in HELD {
             let holding: Option<Vec<u16>> = (held.iter())
@@ -560,8 +567,15 @@ impl Layout {
             for (code, kind, levels) in pressed {
                 let at = kind.level(held) - 1;
                 if let Some(Some(keysym)) = levels.get(at) {
-                    let codes = || holding.iter().copied().chain([*code]).collect();
-                    layout.entry(*keysym).or_insert_with(codes);
+                    let better = match layout.get(keysym).map(Vec::as_slice) {
+                        Some([alone]) => held == ["Shift"] && in_rows(code) && !in_rows(alone),
+                        Some(_) => false,
+                        None => true,
+                    };
+                    if better {
+                        let codes = holding.iter().copied().chain([*code]).collect();
+                        layout.insert(*keysym, codes);
+                    }
                 }
             }
         }
@@ -1086,6 +1100,55 @@ mod tests {
     }
 
     #[test]
+    fn a_character_s_own_key_beats_one_that_most_keyboards_lack() {
+        // Key 86 gives `less` alone, but `greater` with Shift, and key 179
+        // gives `parenleft` alone.
+        let layout = Layout::default();
+        for (keys, code) in [("ctrl+shift+less", 51), ("ctrl+parenleft", 10)] {
+            assert_eq!(
+                layout.key_events(keys).unwrap(),
+                [
+                    pressed(KEY_LEFTCTRL),
+                    pressed(KEY_LEFTSHIFT),
+                    pressed(code),
+                    released(code),
+                    released(KEY_LEFTSHIFT),
+                    released(KEY_LEFTCTRL),
+                ],
+                "{keys}"
+            );
+        }
+    }
+
+    // spec(OS): `key` also takes a keysym's number, such as `0x100002b`, and `U` with a code point in hexadecimal, such as `U2212`, as XKB names a keysym that its list has no name for.
+    #[test]
+    fn a_key_goes_by_its_keysym_s_number_or_code_point() {
+        let keymap = KEYMAP.replace("[          exclam ]", "[ 0x0100002b, 0x1002212 ]");
+        let layout = Layout::from_keymap(&keymap, 0).unwrap();
+        assert_eq!(
+            layout.key_events("0x100002b").unwrap(),
+            [pressed(192), released(192)]
+        );
+        assert_eq!(
+            layout.key_events("U2212").unwrap(),
+            [
+                pressed(KEY_LEFTSHIFT),
+                pressed(192),
+                released(192),
+                released(KEY_LEFTSHIFT),
+            ]
+        );
+        assert_eq!(
+            layout.key_events("0x31").unwrap(),
+            layout.key_events("1").unwrap()
+        );
+        for name in ["U2213", "0x1002213"] {
+            let refused = Err(format!("no key is named {name:?}"));
+            assert_eq!(layout.key_events(name), refused);
+        }
+    }
+
+    #[test]
     fn a_key_that_two_names_press_is_pressed_once() {
         let layout = Layout::default();
         assert_eq!(
@@ -1249,8 +1312,8 @@ xkb_symbols "test" {
             (u32::from('2'), vec![3]),
             (0xb9, vec![ALT_GR, 2]),
             (0xa1, vec![SHIFT, ALT_GR, 2]),
-            // A key alone, at a higher code, beats one with Shift held.
-            (u32::from('!'), vec![192]),
+            // A character's own key with Shift held beats another key alone.
+            (u32::from('!'), vec![SHIFT, 2]),
             // Each set of modifiers picks the level its type says.
             (u32::from('q'), vec![16]),
             (0x7d9, vec![SHIFT, 16]),

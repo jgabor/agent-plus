@@ -4,11 +4,8 @@
 //! takes a keyboard layout's.
 
 use std::fmt::Write;
-use std::ops::RangeInclusive;
-use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB};
+use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB, ROWS};
 
-/// The keys of a US keyboard's four rows of characters, by their evdev codes.
-const ROWS: [RangeInclusive<u16>; 4] = [2..=13, 16..=27, 30..=41, 43..=53];
 /// The key beside the left Shift that most keyboards have, but not a US one.
 const KEY_102ND: u16 = 86;
 /// The most characters to type before the window must catch up. Each takes

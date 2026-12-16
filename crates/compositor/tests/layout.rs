@@ -75,8 +75,8 @@ const MODIFIERS: [(&str, &str, [Keysym; 2]); 4] = [
     ),
 ];
 
-/// The names that `key` takes besides those of the keysyms of printable
-/// ASCII and the modifiers.
+/// The names of the US layout's keys besides those of printable ASCII, which
+/// each layout presses or refuses.
 const NAMED: [&str; 44] = [
     "Return",
     "Tab",
@@ -232,9 +232,10 @@ fn given(keymap: &xkb::Keymap, selected: u32) -> BTreeSet<u32> {
 }
 
 /// Checks that `layout` types each printable ASCII character, a newline,
-/// and a tab, and presses each name that `key` takes, as libxkbcommon's
-/// `keymap` gives it with the layout at `selected`, and refuses each that no
-/// key gives with at most Shift and AltGr.
+/// and a tab, as libxkbcommon's `keymap` gives it with the layout at
+/// `selected`. Checks that it presses the name that libxkbcommon has for
+/// each keysym the layout gives, and refuses each other character and name
+/// of [`NAMED`], which no key gives with at most Shift and AltGr.
 fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32) {
     let given = given(keymap, selected);
     for character in ' '..='~' {
@@ -255,7 +256,8 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32
         assert_eq!(last_pressed(keymap, selected, &events), keysym, "{name}");
     }
     let characters = (' '..='~').map(|character| xkb::utf32_to_keysym(u32::from(character)));
-    let names = (characters.map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
+    let keysyms = characters.chain(given.iter().copied().map(Keysym::new));
+    let names = (keysyms.map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
     for named in names {
         let keysym = xkb::keysym_from_name(&named, xkb::KEYSYM_NO_FLAGS);
         let pressed = layout.key_events(&named);

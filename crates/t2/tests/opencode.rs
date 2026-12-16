@@ -505,6 +505,16 @@ fn turn(
     turn.unwrap()
 }
 
+/// The name of `run`, and its first turn, once OpenCode shows `retrying` and
+/// so its server is up, and tries its model again.
+fn retrying(scratch: &Scratch, run: &mut Interactive, retrying: &str) -> (String, Value) {
+    let name = listed(scratch, run);
+    let what = "OpenCode to try its model again";
+    run.wait_until(what, WITHIN, |shown| plain_text(shown).contains(retrying));
+    let first = turn(scratch, run, &name, what, |turn| retries_at(turn).is_some());
+    (name, first)
+}
+
 /// When OpenCode tries the model of `turn` again, if it does.
 fn retries_at(turn: &Value) -> Option<u64> {
     millis(turn.get("retry")?, "at")
@@ -527,7 +537,7 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     let mut command = scratch.run("opencode");
     command.args(["-p", "hello there"]);
     let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
+    let (name, retried) = retrying(&scratch, &mut run, "retrying");
     let mut model = None;
     run.wait_until("OpenCode's default model", WITHIN, |_| {
         let answer = ask_server(&scratch, &name, "~", "api model.default");
@@ -547,10 +557,6 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
             assert_eq!(cost.get(kind), Some(&free), "{model:?}");
         }
     }
-    let what = "OpenCode to try its model again";
-    let retried = turn(&scratch, &mut run, &name, what, |turn| {
-        retries_at(turn).is_some()
-    });
     set_clock(&scratch, &name, retries_at(&retried).unwrap() + 60 * MINUTE);
     run.wait_until("the run to end with status 1", WITHIN, |_| {
         let listed = String::from_utf8(scratch.ap(&["ps", "-a"]).stdout).unwrap();
@@ -569,11 +575,7 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
     let mut command = scratch.run("opencode");
     command.args(["-i", "-p", "hello there"]);
     let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
-    let what = "OpenCode to try its model again";
-    let first = turn(&scratch, &mut run, &name, what, |turn| {
-        retries_at(turn).is_some()
-    });
+    let (name, first) = retrying(&scratch, &mut run, "Retrying in");
 
     // The turn started before its first try failed, so this is less than an
     // hour after that failure, however slow the machine is.

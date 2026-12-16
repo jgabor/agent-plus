@@ -2998,14 +2998,15 @@ fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
 // spec(MODE under OpenCode): The OpenCode adapter adds the harness's workspace as rules in its file, in the same way as [MODE](#mode) says for the command line.
 // spec(MODE under OpenCode): In a git repository, OpenCode takes the whole repository as its workspace, and not only the working directory.
 // spec(MODE under OpenCode): With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its workspace without asking.
-// spec(MODE under OpenCode): OpenCode doesn't ask before it changes only its own state, such as a session's title.
+// spec(MODE under OpenCode): OpenCode doesn't ask before it changes only its own state, such as a session's title, or asks another model.
+// spec(MODE under OpenCode): With `edit`, OpenCode asks before it edits its own configuration, such as an `opencode.json` or a file in `.opencode`, because it runs the commands and the plugins that its configuration names.
 // spec(MODE under OpenCode): With those modes, the adapter turns off OpenCode's own tool for creating a git worktree, because OpenCode never asks before it.
 // spec(MODE under OpenCode): The OpenCode adapter sets the mode in its file, `/etc/opencode/opencode.json`, which wins over a project's configuration, every time it starts OpenCode.
 // spec(MODE under OpenCode): It writes the mode's permission rules at the top level and for each of OpenCode's own agents, `build`, `plan`, `general`, and `explore`, and picks the agent with `default_agent`.
 // spec(MODE under OpenCode): A policy denies what no rule can allow, so with `read`, no project's rule allows an edit.
 // spec(MODE under OpenCode): A project can't turn off or hide any of OpenCode's own agents `build`, `plan`, `general`, and `explore`, or change which of them are subagents.
 // spec(MODE under OpenCode): One that it turned off comes back without OpenCode's own prompt and description for it.
-// spec(MODE under OpenCode): In every mode, `plan` edits nothing but its plans in `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor `explore` starts a subagent.
+// spec(MODE under OpenCode): In every mode, the edit tools of `plan` change nothing but its plans in `~/.opencode/plan`, `explore` has no edit tools, and neither `general` nor `explore` starts a subagent.
 // spec(MODE under OpenCode): A project's own agent, which its `opencode.json` or `.opencode/agents` defines, carries permission rules of its own, and OpenCode applies them after the adapter's.
 // spec(MODE under OpenCode): So a subagent that a project defines can run with a looser mode than the agent's.
 // spec(MODE under OpenCode): With `read`, `ask`, and `edit`, starting a subagent asks first.

@@ -118,6 +118,16 @@ const EXPLORING: [&str; 7] = [
     "external_directory",
 ];
 
+/// Where OpenCode reads its configuration, in a project and in your home. It
+/// loads a change at once, and then starts the formatters, the MCP servers, and
+/// the plugins there, so an edit of one is as good as a command.
+const CONFIGURATION: [&str; 4] = [
+    "*opencode.json",
+    "*opencode.jsonc",
+    "*.opencode/*",
+    "*.config/opencode/*",
+];
+
 /// One of OpenCode's permission rules, or a policy, which has the same
 /// members: an action, the resources that it covers, and its effect. `*`
 /// stands for any text, with any `/` in it.
@@ -180,6 +190,7 @@ fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
     if mode == Mode::Edit {
         rules.extend([rule("edit", "*", ALLOW), rule("edit", "/*", ASK)]);
         rules.extend(allowed("edit"));
+        rules.extend(CONFIGURATION.map(|files| rule("edit", files, ASK)));
     }
     rules
 }

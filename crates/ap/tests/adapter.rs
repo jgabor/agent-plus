@@ -3011,10 +3011,25 @@ fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
 // spec(MODE across harnesses): | `auto` | runs without routine prompts. The harness's own reviewer checks actions beyond reads and workspace edits (Claude Code) or beyond the sandbox (Codex and Antigravity). OpenCode has no reviewer and no sandbox, so it is close to `full`, and the VM is the boundary | `auto` | `workspace-write` sandbox, approval `on-request`, reviewer `auto_review` | `auto`. Where the locked version refuses it with the `AUTH` method, `edit`'s settings, with a build warning | The `build` agent, with OpenCode's own default rules, which allow every action, except that reading a `.env` file asks |
 // spec(MODE across harnesses): | `full` | skips permission prompts and the harness's checks, except the few actions the harness never auto-approves. The VM is the boundary | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--dangerously-skip-permissions` | Every action allowed, `.env` files included, and `--auto` on a headless run |
 // spec(MODE under OpenCode): The OpenCode adapter adds the harness's workspace as rules in its file, in the same way as [MODE](#mode) says for the command line.
+// spec(MODE under OpenCode): In a git repository, OpenCode takes the whole repository as its workspace, and not only the working directory.
+// spec(MODE under OpenCode): With `read`, `ask`, and `edit`, OpenCode reads a `.env` file in its workspace without asking.
+// spec(MODE under OpenCode): The OpenCode adapter sets the mode in its file, `/etc/opencode/opencode.json`, which wins over a project's configuration, every time it starts OpenCode.
 // spec(MODE under OpenCode): It writes the mode's permission rules at the top level and for each of OpenCode's own agents, `build`, `plan`, `general`, and `explore`, and picks the agent with `default_agent`.
+// spec(MODE under OpenCode): A policy denies what no rule can allow, so with `read`, no project's rule allows an edit.
+// spec(MODE under OpenCode): A project can't turn off or hide any of OpenCode's own agents `build`, `plan`, `general`, and `explore`, or change which of them are subagents.
+// spec(MODE under OpenCode): One that it turned off comes back without OpenCode's own prompt for it.
+// spec(MODE under OpenCode): In every mode, `plan` edits nothing but its plans in `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor `explore` starts a subagent.
+// spec(MODE under OpenCode): A project's own agent, which its `opencode.json` or `.opencode/agents` defines, carries permission rules of its own, and OpenCode applies them after the adapter's.
+// spec(MODE under OpenCode): So a subagent that a project defines can run with a looser mode than the agent's.
+// spec(MODE under OpenCode): With `read`, `ask`, and `edit`, starting a subagent asks first.
+// spec(MODE under OpenCode): Under OpenCode, a command that you approve with `read`, `ask`, or `edit` runs with everything that the agent can reach, because OpenCode has no sandbox.
 // spec(MODE under OpenCode): In a headless OpenCode run, the adapter passes `--auto` only with `full`.
+// spec(MODE under OpenCode): With any other mode, OpenCode refuses a request that asks, tells the model so, and goes on.
 #[test]
 fn each_opencode_mode_is_set_in_its_file() {
+    // This is the adapter's share: the rules that it writes, and the arguments
+    // that it passes. Real OpenCode proves what follows from them in T2.
+    assert_eq!(opencode::CONFIG, "/etc/opencode/opencode.json");
     // A `SHARE` of a directory, one of a file, and a `REPO`.
     let shared = [
         ("/home/agent/lib", true),

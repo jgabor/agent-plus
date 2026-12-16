@@ -661,7 +661,9 @@ const LOOSE: &str = r#"{
 // spec(MODE under OpenCode): A project's own agent, which its `opencode.json` or `.opencode/agents` defines, carries permission rules of its own, and OpenCode applies them after the adapter's.
 // spec(MODE under OpenCode): So a subagent that a project defines can run with a looser mode than the agent's.
 // spec(MODE under OpenCode): With `read`, `ask`, and `edit`, starting a subagent asks first.
-// spec(MODE under OpenCode): Each of those agents keeps the limits that OpenCode gives it: `plan` edits nothing but its plans in `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor `explore` starts a subagent.
+// spec(MODE under OpenCode): A project can't turn off or hide any of OpenCode's own agents `build`, `plan`, `general`, and `explore`, or change which of them are subagents.
+// spec(MODE under OpenCode): One that it turned off comes back without OpenCode's own prompt for it.
+// spec(MODE under OpenCode): In every mode, `plan` edits nothing but its plans in `~/.opencode/plan`, `explore` edits nothing, and neither `general` nor `explore` starts a subagent.
 #[test]
 fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
     let scratch = Scratch::new("opencode-loose");

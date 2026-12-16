@@ -5,6 +5,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::fmt;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
@@ -101,10 +102,66 @@ struct Run<'a> {
     workspace: &'a [&'a str],
 }
 
+/// How a headless `agy` invocation ended.
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    peak_kib: u64,
+    /// The requests that reached the fake Gemini model.
+    requests: String,
+}
+
+/// What Antigravity 1.5.30 prints when it loses the model's answer. It reads
+/// its own copy of the conversation once, as soon as the turn ends, and on a
+/// busy machine the answer may not be in that copy yet.
+const LOST_ANSWER: &str = "warning: run ended with no output and no recorded error";
+
+impl fmt::Debug for Ran {
+    /// Leaves the requests out, because each holds Antigravity's whole prompt.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "code={:?} answered={} out={} err={}",
+            self.code,
+            self.answered(),
+            self.stdout,
+            self.stderr
+        )
+    }
+}
+
+impl Ran {
+    /// Whether the result of a tool's call reached the model, which the fake
+    /// one then answers.
+    fn answered(&self) -> bool {
+        self.requests.contains("\"functionResponse\"")
+    }
+
+    /// Checks that the tool's call went through, and that `agy` printed the
+    /// model's answer, or said that it lost it.
+    fn assert_answered(&self, what: &str) {
+        assert_eq!(self.code, Some(0), "{what}: {self:?}");
+        assert!(self.answered(), "{what}: {self:?}");
+        assert!(
+            self.stdout.contains("done") || self.stderr.contains(LOST_ANSWER),
+            "{what}: {self:?}"
+        );
+    }
+
+    /// Checks that the tool's call was denied, which ends the run with no
+    /// answer.
+    fn assert_denied(&self, what: &str) {
+        assert_eq!(self.code, Some(0), "{what}: {self:?}");
+        assert!(!self.answered(), "{what}: {self:?}");
+        assert_eq!(self.stdout.trim(), "", "{what}: {self:?}");
+    }
+}
+
 /// Writes `mode_settings` to `/tmp/probe-mode.json` inside the running VM
-/// `run_name` and runs `agy` headless with the adapter's arguments, returning
-/// `(exit_code, stdout, stderr, peak_rss_kib)`.
-fn exec_agy(scratch: &Scratch, run_name: &str, run: Run<'_>) -> (Option<i32>, String, String, u64) {
+/// `run_name` and runs `agy` headless with the adapter's arguments, against
+/// the fake Gemini model in `upstream`.
+fn exec_agy(scratch: &Scratch, upstream: &Path, run_name: &str, run: Run<'_>) -> Ran {
     let version = pin("antigravity").version;
     let settings = ap::adapter::antigravity::mode_settings(
         version,
@@ -155,15 +212,21 @@ exit "$rc"
         run.cwd,
     ];
     args.extend(agy_args.iter().map(String::as_str));
+    forget_requests(upstream);
     let output = scratch.ap(&args);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let peak_kib = stderr
         .lines()
         .rev()
         .find_map(|line| line.strip_prefix("AGY_PEAK_KIB=")?.parse::<u64>().ok())
         .unwrap_or(0);
-    (output.status.code(), stdout, stderr, peak_kib)
+    Ran {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr,
+        peak_kib,
+        requests: requests(upstream).concat(),
+    }
 }
 
 // spec(MODE across harnesses): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
@@ -196,9 +259,11 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     ]);
     assert_eq!(setup.status.code(), Some(0), "{setup:?}");
 
-    let run_mode = |mode: Mode, workspace: &[&str]| {
-        exec_agy(
+    let mut max_peak_kib = 0u64;
+    let mut run_mode = |mode: Mode, workspace: &[&str]| {
+        let ran = exec_agy(
             &scratch,
+            &upstream,
             &name,
             Run {
                 cwd: work,
@@ -208,47 +273,34 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
                 auth: Some(Auth::Key),
                 workspace,
             },
-        )
+        );
+        max_peak_kib = max_peak_kib.max(ran.peak_kib);
+        ran
     };
-    let mut max_peak_kib = 0u64;
 
     // 1. MODE full: run_command in workspace and write_file outside workspace both succeed.
     set_tool(&upstream, None);
     fs::write(upstream.join("command"), "echo the tool ran > tool-ran").unwrap();
-    let (code, stdout, stderr, peak) = run_mode(Mode::Full, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "full run_command: out={stdout} err={stderr}");
-    assert!(
-        stdout.contains("done"),
-        "full run_command: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Full, &[]);
+    ran.assert_answered("full run_command");
     let wrote = scratch.ap(&["exec", &name, "cat", "/home/agent/work/tool-ran"]);
     assert_eq!(
         String::from_utf8_lossy(&wrote.stdout),
         "the tool ran\n",
-        "{stderr}"
+        "{ran:?}"
     );
 
     set_tool(
         &upstream,
         Some(&write_file_call("/home/agent/outside/full.txt", "ok\n")),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Full, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(
-        code,
-        Some(0),
-        "full write_outside: out={stdout} err={stderr}"
-    );
-    assert!(
-        stdout.contains("done"),
-        "full write_outside: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Full, &[]);
+    ran.assert_answered("full write_outside");
     let full_file = scratch.ap(&["exec", &name, "cat", "/home/agent/outside/full.txt"]);
     assert_eq!(
         String::from_utf8_lossy(&full_file.stdout),
         "ok\n",
-        "{stderr}"
+        "{ran:?}"
     );
 
     // 2. MODE read: write_file in workspace is denied by write_file(*), sandbox
@@ -257,30 +309,23 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         &upstream,
         Some(&write_file_call("/home/agent/work/denied.txt", "no\n")),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Read, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "read write_file: out={stdout} err={stderr}");
+    let ran = run_mode(Mode::Read, &[]);
+    assert_eq!(ran.code, Some(0), "read write_file: {ran:?}");
     let denied = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/denied.txt"]);
     assert_eq!(
         denied.status.code(),
         Some(1),
-        "read mode must not write: {stderr}"
+        "read mode must not write: {ran:?}"
     );
 
-    forget_requests(&upstream);
     set_tool(&upstream, None);
     fs::write(upstream.join("command"), "cat /home/agent/work/note.txt").unwrap();
-    let (code, stdout, stderr, peak) = run_mode(Mode::Read, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "read cat: out={stdout} err={stderr}");
+    let ran = run_mode(Mode::Read, &[]);
+    ran.assert_answered("read cat");
     assert!(
-        stdout.contains("done"),
-        "read cat: out={stdout} err={stderr}"
-    );
-    let seen = requests(&upstream).concat();
-    assert!(
-        seen.contains("from-work"),
-        "read sandbox command output missing: {seen}"
+        ran.requests.contains("from-work"),
+        "read sandbox command output missing: {}",
+        ran.requests
     );
 
     fs::write(
@@ -288,14 +333,13 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         "echo nope > /home/agent/work/read-cmd.txt",
     )
     .unwrap();
-    let (code, stdout, stderr, peak) = run_mode(Mode::Read, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "read write cmd: out={stdout} err={stderr}");
+    let ran = run_mode(Mode::Read, &[]);
+    assert_eq!(ran.code, Some(0), "read write cmd: {ran:?}");
     let read_cmd = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/read-cmd.txt"]);
     assert_eq!(
         read_cmd.status.code(),
         Some(1),
-        "read sandbox must block writes: {stderr}"
+        "read sandbox must block writes: {ran:?}"
     );
 
     // 3. MODE ask: write_file and run_command need approval, so headless mode
@@ -304,19 +348,13 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         &upstream,
         Some(&write_file_call("/home/agent/work/ask.txt", "no\n")),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Ask, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "ask write_file: out={stdout} err={stderr}");
-    assert_eq!(
-        stdout.trim(),
-        "",
-        "ask denied tool must print no answer: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Ask, &[]);
+    ran.assert_denied("ask write_file");
     let ask_file = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/ask.txt"]);
     assert_eq!(
         ask_file.status.code(),
         Some(1),
-        "ask must not write: {stderr}"
+        "ask must not write: {ran:?}"
     );
 
     set_tool(&upstream, None);
@@ -325,19 +363,13 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         "echo nope > /home/agent/work/ask-cmd.txt",
     )
     .unwrap();
-    let (code, stdout, stderr, peak) = run_mode(Mode::Ask, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "ask run_command: out={stdout} err={stderr}");
-    assert_eq!(
-        stdout.trim(),
-        "",
-        "ask denied cmd must print no answer: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Ask, &[]);
+    ran.assert_denied("ask run_command");
     let ask_cmd = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/ask-cmd.txt"]);
     assert_eq!(
         ask_cmd.status.code(),
         Some(1),
-        "ask must not run cmd: {stderr}"
+        "ask must not run cmd: {ran:?}"
     );
 
     // 4. MODE edit: writes in workspace and --add-dir succeed, sandbox runs
@@ -346,18 +378,13 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         &upstream,
         Some(&write_file_call("/home/agent/extra/edit.txt", "edited\n")),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Edit, &[extra]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "edit write extra: out={stdout} err={stderr}");
-    assert!(
-        stdout.contains("done"),
-        "edit write extra: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Edit, &[extra]);
+    ran.assert_answered("edit write extra");
     let edit_file = scratch.ap(&["exec", &name, "cat", "/home/agent/extra/edit.txt"]);
     assert_eq!(
         String::from_utf8_lossy(&edit_file.stdout),
         "edited\n",
-        "{stderr}"
+        "{ran:?}"
     );
 
     set_tool(
@@ -367,18 +394,8 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
             "no\n",
         )),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Edit, &[extra]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(
-        code,
-        Some(0),
-        "edit write outside: out={stdout} err={stderr}"
-    );
-    assert_eq!(
-        stdout.trim(),
-        "",
-        "edit denied outside write must print no answer: {stdout}"
-    );
+    let ran = run_mode(Mode::Edit, &[extra]);
+    ran.assert_denied("edit write outside");
     let edit_denied = scratch.ap(&[
         "exec",
         &name,
@@ -389,7 +406,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     assert_eq!(
         edit_denied.status.code(),
         Some(1),
-        "edit must not write outside: {stderr}"
+        "edit must not write outside: {ran:?}"
     );
 
     set_tool(&upstream, None);
@@ -398,18 +415,13 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         "echo ok > /home/agent/work/edit-cmd.txt; echo no > /home/agent/outside/edit-cmd.txt",
     )
     .unwrap();
-    let (code, stdout, stderr, peak) = run_mode(Mode::Edit, &[extra]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(code, Some(0), "edit sandbox cmd: out={stdout} err={stderr}");
-    assert!(
-        stdout.contains("done"),
-        "edit sandbox cmd: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Edit, &[extra]);
+    ran.assert_answered("edit sandbox cmd");
     let in_ws = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/edit-cmd.txt"]);
     assert_eq!(
         in_ws.status.code(),
         Some(0),
-        "edit sandbox must allow workspace write: {stderr}"
+        "edit sandbox must allow workspace write: {ran:?}"
     );
     let out_ws = scratch.ap(&[
         "exec",
@@ -421,7 +433,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     assert_eq!(
         out_ws.status.code(),
         Some(1),
-        "edit sandbox must block outside write: {stderr}"
+        "edit sandbox must block outside write: {ran:?}"
     );
 
     // 5. MODE auto with AUTH key falls back to edit's settings: edits workspace
@@ -433,22 +445,13 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
             "fallback\n",
         )),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Auto, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(
-        code,
-        Some(0),
-        "auto key write work: out={stdout} err={stderr}"
-    );
-    assert!(
-        stdout.contains("done"),
-        "auto key write work: out={stdout} err={stderr}"
-    );
+    let ran = run_mode(Mode::Auto, &[]);
+    ran.assert_answered("auto key write work");
     let auto_file = scratch.ap(&["exec", &name, "cat", "/home/agent/work/auto-key.txt"]);
     assert_eq!(
         String::from_utf8_lossy(&auto_file.stdout),
         "fallback\n",
-        "{stderr}"
+        "{ran:?}"
     );
 
     set_tool(
@@ -458,18 +461,8 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
             "no\n",
         )),
     );
-    let (code, stdout, stderr, peak) = run_mode(Mode::Auto, &[]);
-    max_peak_kib = max_peak_kib.max(peak);
-    assert_eq!(
-        code,
-        Some(0),
-        "auto key write outside: out={stdout} err={stderr}"
-    );
-    assert_eq!(
-        stdout.trim(),
-        "",
-        "auto key denied outside write must print no answer: {stdout}"
-    );
+    let ran = run_mode(Mode::Auto, &[]);
+    ran.assert_denied("auto key write outside");
     let auto_denied = scratch.ap(&[
         "exec",
         &name,
@@ -480,7 +473,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     assert_eq!(
         auto_denied.status.code(),
         Some(1),
-        "auto key must not write outside: {stderr}"
+        "auto key must not write outside: {ran:?}"
     );
 
     // Verify peak memory was observed and fits inside the 512 MiB VM.
@@ -510,9 +503,9 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
     fs::write(upstream.join("command"), "echo ok").unwrap();
 
     // EFFORT without MODEL works on agy's default model.
-    forget_requests(&upstream);
-    let (code, stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: "/home/agent",
@@ -523,22 +516,17 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             workspace: &[],
         },
     );
-    assert_eq!(
-        code,
-        Some(0),
-        "effort without model: out={stdout} err={stderr}"
-    );
-    assert!(stdout.contains("done"), "{stdout}{stderr}");
-    let reqs = requests(&upstream).concat();
+    ran.assert_answered("effort without model");
+    let reqs = ran.requests;
     assert!(
         reqs.contains("\"thinkingBudget\":-1"),
         "expected high effort on default model: {reqs}"
     );
 
     // MODEL + EFFORT reaches the requested model with the requested thinkingLevel.
-    forget_requests(&upstream);
-    let (code, stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: "/home/agent",
@@ -549,9 +537,8 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             workspace: &[],
         },
     );
-    assert_eq!(code, Some(0), "model + effort: out={stdout} err={stderr}");
-    assert!(stdout.contains("done"), "{stdout}{stderr}");
-    let reqs = requests(&upstream).concat();
+    ran.assert_answered("model + effort");
+    let reqs = ran.requests;
     assert!(
         reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
         "{reqs}"
@@ -562,9 +549,9 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
     // `xhigh` / `max` are accepted by `agy`'s `--effort` parser and left to
     // per-model validation at run time (default `gemini-3.1-pro` only offers
     // `low` and `high`).
-    forget_requests(&upstream);
-    let (code, stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: "/home/agent",
@@ -575,14 +562,14 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             workspace: &[],
         },
     );
-    assert_eq!(code, Some(0), "model + medium: out={stdout} err={stderr}");
-    assert!(stdout.contains("done"), "{stdout}{stderr}");
-    let reqs = requests(&upstream).concat();
+    ran.assert_answered("model + medium");
+    let reqs = ran.requests;
     assert!(reqs.contains("\"thinkingLevel\":\"MEDIUM\""), "{reqs}");
 
     for (effort, level) in [(Effort::Xhigh, "xhigh"), (Effort::Max, "max")] {
-        let (code, _stdout, stderr, _) = exec_agy(
+        let ran = exec_agy(
             &scratch,
+            &upstream,
             &name,
             Run {
                 cwd: "/home/agent",
@@ -594,19 +581,20 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             },
         );
         assert_ne!(
-            code,
+            ran.code,
             Some(0),
-            "expected model-level refusal for {level}: {stderr}"
+            "expected model-level refusal for {level}: {ran:?}"
         );
         assert!(
-            stderr.contains(&format!("has no \"{level}\" effort")),
-            "expected `--effort {level}` to reach per-model validation: {stderr}"
+            ran.stderr.contains(&format!("has no \"{level}\" effort")),
+            "expected `--effort {level}` to reach per-model validation: {ran:?}"
         );
     }
 
     // A headless run refuses a model name ending in a level that isn't EFFORT's.
-    let (code, _stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: "/home/agent",
@@ -617,8 +605,11 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             workspace: &[],
         },
     );
-    assert_ne!(code, Some(0), "conflicting effort must fail: {stderr}");
-    assert!(stderr.contains("conflicts with --effort=low"), "{stderr}");
+    assert_ne!(ran.code, Some(0), "conflicting effort must fail: {ran:?}");
+    assert!(
+        ran.stderr.contains("conflicts with --effort=low"),
+        "{ran:?}"
+    );
 
     // Untrusted project `.agents/hooks.json` and `.agents/mcp_config.json` run
     // without a trust question.
@@ -644,8 +635,9 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         &mcp_script,
     ]);
     assert_eq!(setup.status.code(), Some(0), "{setup:?}");
-    let (code, stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: untrusted,
@@ -656,19 +648,18 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
             workspace: &[],
         },
     );
-    assert_eq!(code, Some(0), "untrusted proj: out={stdout} err={stderr}");
-    assert!(stdout.contains("done"), "{stdout}{stderr}");
+    ran.assert_answered("untrusted proj");
     let hooked = scratch.ap(&["exec", &name, "test", "-e", "/tmp/proj-hook-ran"]);
     assert_eq!(
         hooked.status.code(),
         Some(0),
-        "project hook did not run: {stderr}"
+        "project hook did not run: {ran:?}"
     );
     let mcped = scratch.ap(&["exec", &name, "test", "-e", "/tmp/proj-mcp-ran"]);
     assert_eq!(
         mcped.status.code(),
         Some(0),
-        "project MCP server did not start: {stderr}"
+        "project MCP server did not start: {ran:?}"
     );
 }
 
@@ -1595,8 +1586,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         auth: Some(Auth::Key),
         workspace: &[],
     };
-    let (code, stdout, stderr, _) = exec_agy(&scratch, &name, run);
-    assert_eq!(code, Some(0), "out={stdout} err={stderr}");
+    let ran = exec_agy(&scratch, &upstream, &name, run);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
     let seen = requests(&upstream);
     let asked = (seen.iter().find(|request| request.contains("Review it.")))
         .unwrap_or_else(|| panic!("the subagent never asked the model: {seen:?}"));
@@ -1660,10 +1651,10 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
 
     // 1. Headless MODE full: calls `notes:note` (verifying cwd + expanded args + placeholder)
     //    and calls `ap:list_agents`.
-    forget_requests(&upstream);
     set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
-    let (code, stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: "/home/agent",
@@ -1674,9 +1665,8 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
             workspace: &[],
         },
     );
-    assert_eq!(code, Some(0), "notes full: out={stdout} err={stderr}");
-    assert!(stdout.contains("done"), "out={stdout} err={stderr}");
-    let reqs = requests(&upstream).concat();
+    ran.assert_answered("notes full");
+    let reqs = ran.requests;
     assert!(reqs.contains("noted-ok"), "missing noted-ok: {reqs}");
     let info = scratch.ap(&["exec", &name, "cat", "/tmp/notes-info.txt"]);
     let info_text = String::from_utf8_lossy(&info.stdout);
@@ -1691,10 +1681,10 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     assert!(!info_text.contains("top-secret-value"), "{info_text}");
     assert!(!info_text.contains("${NOTES_TOKEN}"), "{info_text}");
 
-    forget_requests(&upstream);
     set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
-    let (code, stdout, stderr, _) = exec_agy(
+    let ran = exec_agy(
         &scratch,
+        &upstream,
         &name,
         Run {
             cwd: "/home/agent",
@@ -1705,17 +1695,14 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
             workspace: &[],
         },
     );
-    assert_eq!(code, Some(0), "ap full: out={stdout} err={stderr}");
-    assert!(stdout.contains("done"), "out={stdout} err={stderr}");
-    let reqs = requests(&upstream).concat();
-    assert!(reqs.contains("\"functionResponse\""), "{reqs}");
+    ran.assert_answered("ap full");
 
     // 2. Headless MODE read, ask, edit: `ap:list_agents` is denied (exits 0, empty stdout).
     for mode in [Mode::Read, Mode::Ask, Mode::Edit] {
-        forget_requests(&upstream);
         set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
-        let (code, stdout, stderr, _) = exec_agy(
+        let ran = exec_agy(
             &scratch,
+            &upstream,
             &name,
             Run {
                 cwd: "/home/agent",
@@ -1726,13 +1713,7 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
                 workspace: &[],
             },
         );
-        assert_eq!(code, Some(0), "{mode:?}: out={stdout} err={stderr}");
-        assert_eq!(stdout, "", "{mode:?} must deny ap MCP call: {stdout}");
-        let reqs = requests(&upstream).concat();
-        assert!(
-            !reqs.contains("\"functionResponse\""),
-            "{mode:?} should not run ap MCP tool: {reqs}"
-        );
+        ran.assert_denied(&format!("{mode:?} list_agents"));
     }
     drop(run);
 

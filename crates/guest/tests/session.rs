@@ -546,7 +546,7 @@ fn pass_through_rejects_permissions_internally_when_configured() {
 #[test]
 fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
     let servers = Servers {
-        config: "/servers.json".to_owned(),
+        config: "/config".to_owned(),
         started: "/started".to_owned(),
     };
     let config = PassThroughConfig {
@@ -588,17 +588,49 @@ fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
 }
 
 #[test]
-fn server_names_are_the_keys_of_mcp_servers_that_name_a_file() {
-    let config = br#"{"mcpServers": {"notes": {}, "a.b:c-d_e": {}, "": {}, ".": {}, "..": {}, "x/y": {}, "ap": {"serverUrl": "u"}}}"#;
-    assert_eq!(session::server_names(config), ["notes", "a.b:c-d_e", "ap"]);
+fn server_names_are_the_keys_of_mcp_servers_that_name_a_directory() {
+    let config = br#"{"mcpServers": {"notes": {}, "a.b:c-d_e": {}, "": {}, ".": {}, "..": {}, "x/y": {}, "/x": {}, "x/../y": {}, "ap": {"serverUrl": "u"}}}"#;
+    assert_eq!(
+        session::server_names(config, None),
+        ["notes", "a.b:c-d_e", "x/y", "ap"]
+    );
     for config in [
         &b"not json"[..],
         br#"{"mcpServers": []}"#,
         br#"{"servers": {"notes": {}}}"#,
         b"\xff",
     ] {
-        assert_eq!(session::server_names(config), Vec::<String>::new());
+        assert_eq!(session::server_names(config, None), Vec::<String>::new());
     }
+}
+
+#[test]
+fn a_plugin_s_server_names_start_with_the_plugin_s_as_antigravity_writes_it() {
+    // Each is a directory that Antigravity 1.5.30 made for that plugin's
+    // server.
+    for (plugin, server, made) in [
+        ("UP-lo_w9", "S.t \u{e9}@+", "UP-lo_w9_S.t \u{e9}@+"),
+        ("a..b", "s", "a__b_s"),
+        ("@x:y", "s", "_x_y_s"),
+        ("\u{e9}-\u{fc}", "s", "_-__s"),
+        ("\u{65e5}\u{672c}", "s", "___s"),
+        ("\u{1f600}e", "s", "_e_s"),
+        ("on", "io.github.acme/notes", "on_io.github.acme/notes"),
+    ] {
+        let config = format!(r#"{{"mcpServers": {{"{server}": {{}}}}}}"#);
+        assert_eq!(
+            session::server_names(config.as_bytes(), Some(plugin)),
+            [made]
+        );
+    }
+}
+
+#[test]
+fn only_a_plugin_whose_enabled_is_false_is_off() {
+    let config = br#"{"plugins": {"off": {"enabled": false}, "on": {"enabled": true},
+        "text": {"enabled": "false"}, "zero": {"enabled": 0}, "none": {}, "odd": false}}"#;
+    assert_eq!(session::plugins_off(config), ["off"]);
+    assert_eq!(session::plugins_off(b"{}"), Vec::<String>::new());
 }
 
 // spec(ap acp under Antigravity): Antigravity writes the question of its `ask_question` tool as text in the turn, which then ends, and the next prompt answers it.

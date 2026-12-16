@@ -16,12 +16,13 @@
 //! and pass `AUTH key`, mode, `MODEL`, `EFFORT`, and `MODE read` refusals
 //! through [`session_driver`], because `agy acp` takes none of those CLI flags
 //! and ignores `agentMode` in settings files. The session driver also holds
-//! the first prompt until each server in [`MCP_CONFIG`] has its directory in
-//! [`MCP_STARTED`], because `agy acp` answers `session/new` before it has
-//! started them, and `PERSIST home` leaves [`MCP_STARTED`] out, so a
-//! directory from an earlier run doesn't count. Its environment turns automatic
-//! updates off with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity
-//! 1.5.30 still spawns its background updater when the variable is `"1"`.
+//! the first prompt until each server in [`MCP_CONFIG`], and each that a
+//! plugin in [`PLUGINS`] brings, has its directory in [`MCP_STARTED`],
+//! because `agy acp` answers `session/new` before it has started them, and
+//! `PERSIST home` leaves [`MCP_STARTED`] out, so a directory from an earlier
+//! run doesn't count. Its environment turns automatic updates off with
+//! `AGY_CLI_DISABLE_AUTO_UPDATE=true`, because Antigravity 1.5.30 still
+//! spawns its background updater when the variable is `"1"`.
 //!
 //! Antigravity 1.5.30 accepts all five `EFFORT` levels (`low` to `max`) on
 //! `--effort`, honors `cwd` natively for stdio MCP servers, supports only
@@ -73,13 +74,18 @@ pub const SETTINGS: &str = "/home/agent/.gemini/antigravity-cli/settings.json";
 /// in `/etc` (which exists in every OS tier and `ADD` can't touch) so a
 /// persisted home or project file can't keep another mode.
 pub const MODE_SETTINGS: &str = "/etc/antigravity-settings.json";
+/// The directory of Antigravity's configuration. It holds [`SKILLS`],
+/// [`MCP_CONFIG`], [`PLUGINS`], and the `config.json` where
+/// `agy plugin disable` turns a plugin off.
+pub const CONFIG_DIR: &str = "/home/agent/.gemini/config";
 /// Where Antigravity reads user skills.
 pub const SKILLS: &str = "/home/agent/.gemini/config/skills";
 /// Where Antigravity reads user MCP servers.
 pub const MCP_CONFIG: &str = "/home/agent/.gemini/config/mcp_config.json";
 /// Where Antigravity 1.5.30 makes a directory for each MCP server it has
-/// started, named for the server, with a file for each of its tools. It
-/// leaves directories from earlier runs there.
+/// started, named for the server, or `<plugin>_<name>` for a plugin's, with
+/// a file for each of its tools. It leaves directories from earlier runs
+/// there.
 pub const MCP_STARTED: &str = "/home/agent/.gemini/antigravity-cli/mcp";
 /// Where Antigravity reads user plugins.
 pub const PLUGINS: &str = "/home/agent/.gemini/config/plugins";
@@ -409,9 +415,9 @@ pub fn session_arguments(
 /// for `edit` and for `auto`'s fallback under `AUTH key`, and `auto` for `auto`
 /// where the session offers it), `session/set_config_option` for `model` and
 /// `thought_level` in that order, driver-side `reject_once` under
-/// `MODE read`, and the servers in [`MCP_CONFIG`], which Antigravity 1.5.30
-/// starts on its own after it answers `session/new`, to wait for in
-/// [`MCP_STARTED`].
+/// `MODE read`, and the servers that [`CONFIG_DIR`] names, the user's and
+/// each plugin's, to wait for in [`MCP_STARTED`], because Antigravity 1.5.30
+/// starts them on its own and answers `session/new` before they have started.
 pub fn session_driver(
     version_text: &str,
     model: Option<&str>,
@@ -446,7 +452,7 @@ pub fn session_driver(
         config_options,
         reject_permissions: effective == Mode::Read,
         servers: Some(Servers {
-            config: MCP_CONFIG.to_owned(),
+            config: CONFIG_DIR.to_owned(),
             started: MCP_STARTED.to_owned(),
         }),
     }

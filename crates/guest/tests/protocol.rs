@@ -355,7 +355,7 @@ fn every_message_survives_the_wire() {
                 ],
                 reject_permissions: true,
                 servers: Some(Servers {
-                    config: "/home/agent/.gemini/config/mcp_config.json".to_owned(),
+                    config: "/home/agent/.gemini/config".to_owned(),
                     started: "/home/agent/.gemini/antigravity-cli/mcp".to_owned(),
                 }),
             }),

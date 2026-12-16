@@ -266,10 +266,13 @@ pub struct PassThroughConfig {
 /// where it shows that it has started one. No value holds a NUL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Servers {
-    /// The JSON file whose `mcpServers` object names each server.
+    /// The directory of the harness's configuration, which names the servers
+    /// of the user and of each plugin, as [`crate::session::server_names`]
+    /// and [`crate::session::plugins_off`] read it.
     pub config: String,
-    /// The directory where the harness makes a directory with a server's
-    /// name once it has started that server.
+    /// The directory where the harness makes the directory that
+    /// [`crate::session::server_names`] gives for a server, once it has
+    /// started that server.
     pub started: String,
 }
 

@@ -1686,20 +1686,13 @@ fn await_servers(servers: Servers, updates: Arc<Mutex<Option<SyncSender<Update>>
     });
 }
 
-/// Returns once each server that `servers.config` names has its directory
-/// in `servers.started`, or once `within` has passed. The file is read
-/// without following a symlink, and a file it can't read at once names no
-/// server, so no FIFO the agent put there holds the session up.
+/// Returns once each server that [`configured_servers`] finds in
+/// `servers.config` has its directory in `servers.started`, or once
+/// `within` has passed.
 pub fn wait_for_servers(servers: &Servers, within: Duration) {
     let until = Instant::now() + within;
-    let mut config = Vec::new();
-    let read = open_unfollowed(Path::new(&servers.config))
-        .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut config));
-    if read.is_err() {
-        config.clear();
-    }
     let started = Path::new(&servers.started);
-    let directories: Vec<PathBuf> = (session::server_names(&config).iter())
+    let directories: Vec<PathBuf> = (configured_servers(Path::new(&servers.config)).iter())
         .map(|name| started.join(name))
         .collect();
     while !directories.iter().all(|directory| directory.is_dir()) {
@@ -1713,6 +1706,36 @@ pub fn wait_for_servers(servers: &Servers, within: Duration) {
         )]
         thread::sleep(left.min(SERVERS_EVERY));
     }
+}
+
+/// The directory name of each server that the harness starts on its own,
+/// from its configuration directory `config`: the user's, and those of each
+/// plugin that isn't turned off. Each file is read without following a
+/// symlink, and one that can't be read at once names nothing, so no FIFO
+/// the agent put there holds the session up.
+fn configured_servers(config: &Path) -> Vec<String> {
+    let read = |file: PathBuf| {
+        let mut contents = Vec::new();
+        let read = open_unfollowed(&file)
+            .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut contents));
+        if read.is_err() {
+            contents.clear();
+        }
+        contents
+    };
+    let file = extensions::mcp::Format::Antigravity.file();
+    let mut names = session::server_names(&read(config.join(file)), None);
+    let off = session::plugins_off(&read(config.join("config.json")));
+    let plugins = fs::read_dir(config.join("plugins"));
+    for plugin in plugins.into_iter().flatten().flatten() {
+        if let Ok(name) = plugin.file_name().into_string()
+            && !off.contains(&name)
+        {
+            let servers = read(plugin.path().join(file));
+            names.extend(session::server_names(&servers, Some(&name)));
+        }
+    }
+    names
 }
 
 /// Passes what the host sends to the program's input, as `input` says, and

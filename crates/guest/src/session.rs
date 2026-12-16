@@ -57,21 +57,49 @@ use std::time::Duration;
 /// server that never starts.
 pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 
-/// The name of each server in `config`, the contents of a [`Servers`]
-/// file, that can have a directory of its own: every key of its
-/// `mcpServers` object that is a file name, so not empty, `.`, or `..`, and
-/// with no `/`. None, if `config` isn't JSON with such an object.
-pub fn server_names(config: &[u8]) -> Vec<String> {
-    let servers = (std::str::from_utf8(config).ok())
-        .and_then(json::parse)
-        .and_then(|config| config.get("mcpServers").cloned());
-    let Some(Value::Object(servers)) = servers else {
-        return Vec::new();
-    };
-    (servers.into_iter())
-        .map(|(name, _)| name)
-        .filter(|name| !matches!(name.as_str(), "" | "." | "..") && !name.contains(['/', '\0']))
+/// The directory of each server in `config`, the contents of an
+/// `mcp_config.json`, below [`Servers::started`]: every key of its
+/// `mcpServers` object whose parts between `/` are each a file name, so not
+/// empty, `.`, or `..`. None, if `config` isn't JSON with such an object.
+///
+/// A server of the plugin in the directory `plugin` is `<plugin>_<name>`, as
+/// Antigravity 1.5.30 names it, with a `_` for each character of `plugin`
+/// but an ASCII letter or digit, `_`, and `-`.
+pub fn server_names(config: &[u8], plugin: Option<&str>) -> Vec<String> {
+    let prefix = plugin.map_or_else(String::new, |plugin| {
+        let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        let plugin = plugin.chars().map(|c| if kept(c) { c } else { '_' });
+        plugin.chain(['_']).collect()
+    });
+    (members(config, "mcpServers").into_iter())
+        .map(|(name, _)| format!("{prefix}{name}"))
+        .filter(|name| {
+            let mut parts = name.split('/');
+            !name.contains('\0') && parts.all(|part| !matches!(part, "" | "." | ".."))
+        })
         .collect()
+}
+
+/// The directory of each plugin that `config`, the contents of Antigravity's
+/// `config.json`, turns off. Antigravity 1.5.30 starts no server of those, and
+/// only a `false` turns one off. `agy plugin disable` writes it, and so does
+/// Antigravity itself, before it starts any server, for a plugin whose
+/// manifest says it is disabled.
+pub fn plugins_off(config: &[u8]) -> Vec<String> {
+    (members(config, "plugins").into_iter())
+        .filter(|(_, plugin)| plugin.get("enabled") == Some(&Value::Bool(false)))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The members of the object at `key` in `config`, or none, if `config`
+/// isn't JSON with such an object.
+fn members(config: &[u8], key: &str) -> Vec<(String, Value)> {
+    let config = std::str::from_utf8(config).ok().and_then(json::parse);
+    match config.and_then(|config| config.get(key).cloned()) {
+        Some(Value::Object(members)) => members,
+        _ => Vec::new(),
+    }
 }
 
 /// What each side of a session sends a driver, and what that sends.

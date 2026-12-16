@@ -1843,7 +1843,8 @@ usual loop of screenshot, guess, click, and sleep.
 
 `windows` returns a JSON array, with an object for each window, whose
 fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and
-`focused`. The compositor numbers windows from 1 as they open, and never
+`focused`. An X11 window's title and app ID end before the first NUL in what
+its app set. The compositor numbers windows from 1 as they open, and never
 reuses a number while it runs. `capture` draws the window from its own
 pixels, so a window under another comes back whole. A window's size in both
 is no larger than the screen's. A capture holds the window's popups too, as

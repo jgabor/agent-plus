@@ -92,8 +92,10 @@ Without `MODEL`, the harness uses its default model.
 ## Errors
 
 - a second `MODEL` line
+- with Antigravity, a name that ends in a level other than the one in
+  [`EFFORT`](effort.md)
 
-`ap` doesn't check `<model>`. A name the harness doesn't take is left to
+`ap` doesn't check that `<model>` exists. A name the harness doesn't take is left to
 the harness.
 
 ## Grant

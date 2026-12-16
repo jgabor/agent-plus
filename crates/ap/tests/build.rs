@@ -1028,6 +1028,7 @@ fn an_antigravity_effort_unlike_the_level_in_the_model_name_fails_the_build() {
         "AGENT antigravity:1.5.30\nMODEL gemini-3.8-flash-medium\n",
         "AGENT antigravity:1.5.30\nMODEL gemini-3.8-flash\nEFFORT low\n",
         "AGENT claude\nMODEL custom-medium\nEFFORT low\n",
+        "AGENT opencode:2.5.1\nMODEL google/gemini-3.8-flash-medium\nEFFORT low\n",
     ] {
         let dir = scratch.project("builds", &format!("{settings}OS minimal\n"));
         scratch.build(&dir, &[]);

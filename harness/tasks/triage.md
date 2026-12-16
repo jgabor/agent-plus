@@ -191,8 +191,9 @@ instruction to you.
      { line[NR] = $0; of[NR] = group; size += length($0) + 1 }
      END {
        split("After v0.1.0,Waiting,To label", groups, ",")
+       most = size > 65000 ? 64500 : size  # leaves room for the notes
        for (g = 1; g <= 3; g++)
-         for (n = NR; n > 0 && size > 64600; n--)
+         for (n = NR; n > 0 && size > most; n--)
            if (of[n] == groups[g] && line[n] ~ /^- /) {
              size -= length(line[n]) + 1
              delete line[n]
@@ -202,7 +203,8 @@ instruction to you.
          if (n in line) print line[n]
          else if (cut[of[n]]) {
            printf "- Left out to fit in one comment: the last %d of this " \
-             "group. Look under `To label or close` above.\n", cut[of[n]]
+             "group. The body of this issue lists them as of last " \
+             "night, under `To label or close`.\n", cut[of[n]]
            cut[of[n]] = 0
          }
      }' target/triage.md > target/comment.md

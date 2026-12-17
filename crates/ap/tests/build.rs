@@ -8724,7 +8724,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
     // one only at times.
     type Case<'a> = (&'a str, [(Option<&'a str>, &'a [(&'a str, &'a str)]); 2]);
     const OWN: &str = "Antigravity";
-    let cases: [Case; 35] = [
+    let cases: [Case; 36] = [
         ("run_command", [(Some("Bash"), &[]), (Some("Bash"), &[])]),
         (
             "view_file",
@@ -8827,6 +8827,19 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
             [
                 (Some("^(Bash|mcp__.*)$"), &[]),
                 (Some("^(Bash|mcp__.*)$"), &[]),
+            ],
+        ),
+        (
+            "grep_search|search_web|call_mcp_tool",
+            [
+                (
+                    Some("^(Grep|WebSearch|mcp__.*)$"),
+                    &[("Claude Code", "Grep")],
+                ),
+                (
+                    Some("^(webrun|mcp__.*)$"),
+                    &[("Codex", "grep_search"), ("Codex", "webrun")],
+                ),
             ],
         ),
         ("run_command|", [(Some("Bash"), &[]), (Some("Bash"), &[])]),

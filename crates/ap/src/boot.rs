@@ -3827,33 +3827,31 @@ mod tests {
         assert_eq!(driver.seen(), [Seen::Open(b"b".to_vec())]);
     }
 
+    /// Asks to open a URL from [`OPENING`], stops part of the way, and returns
+    /// the rest of the request.
+    fn start_to_open(driver: &mut Driver) -> Vec<u8> {
+        let mut frame = Vec::new();
+        ToHost::Open(b"https://a.example".to_vec())
+            .write(&mut frame)
+            .unwrap();
+        let rest = frame.split_off(5);
+        driver.connect(OPENING, OPEN_PORT);
+        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame);
+        rest
+    }
+
     #[test]
     fn one_request_to_open_a_url_is_read_at_a_time() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started(&memory, &input);
         driver.seen();
-        let mut frame = Vec::new();
-        ToHost::Open(b"https://a.example".to_vec())
-            .write(&mut frame)
-            .unwrap();
-        driver.connect(OPENING, OPEN_PORT);
-        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame[..5]);
+        let rest = start_to_open(&mut driver);
         driver.connect(MORE_OPENING, OPEN_PORT);
         assert!(driver.was_reset(MORE_OPENING));
         assert_eq!(driver.seen(), []);
-        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame[5..]);
+        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &rest);
         assert_eq!(driver.seen(), [Seen::Open(b"https://a.example".to_vec())]);
-    }
-
-    /// Opens a connection that asks to open a URL, and stops part of the way.
-    fn start_to_open(driver: &mut Driver, port: u32) {
-        let mut frame = Vec::new();
-        ToHost::Open(b"https://a.example".to_vec())
-            .write(&mut frame)
-            .unwrap();
-        driver.connect(port, OPEN_PORT);
-        driver.packet(port, OPEN_PORT, OP_RW, 0, &frame[..5]);
     }
 
     // spec(Run): A program in the guest that starts to ask to open a URL, and hasn't finished asking 5 seconds later, is refused, so it blocks other requests to open one for 5 seconds at most.
@@ -3865,7 +3863,7 @@ mod tests {
         driver.seen();
         let started = driver.now();
         assert_eq!(driver.alarm(), None);
-        start_to_open(&mut driver, OPENING);
+        start_to_open(&mut driver);
         assert_eq!(ARRIVAL, Duration::from_secs(5));
         assert_eq!(driver.alarm(), Some(started + ARRIVAL));
         // Waking early changes nothing.
@@ -3893,7 +3891,7 @@ mod tests {
         let mut driver = started_desktop(&memory, &input);
         driver.seen();
         let started = driver.now();
-        start_to_open(&mut driver, OPENING);
+        start_to_open(&mut driver);
         // The screen settles before the limit, which still comes after it.
         ask(&mut driver, COMPUTING, Computer::PointerMove(at(1, 1)));
         assert_eq!(driver.alarm(), Some(started + QUIET));

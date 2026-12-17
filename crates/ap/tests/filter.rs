@@ -29,6 +29,18 @@ fn assert_passes(input: &[u8]) {
     assert_filters(input, input);
 }
 
+/// Every way to put four of these together, with repeats.
+fn mixes<const N: usize>(pieces: [&[u8]; N]) -> Vec<Vec<u8>> {
+    let mut inputs = vec![Vec::new()];
+    for _ in 0..4 {
+        inputs = inputs
+            .iter()
+            .flat_map(|input| pieces.map(|piece| [input, piece].concat()))
+            .collect();
+    }
+    inputs
+}
+
 /// The bodies of the sequences in `input` that the filter must remove, as
 /// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
 /// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
@@ -322,12 +334,14 @@ fn kittys_commands_are_removed() {
     assert_filters(b"a\x1bP1$@kitty-print|aGk=\x1b\\b", b"ab");
 }
 
-// spec(Run): The sequences that set or reset the Linux console's palette (ESC ] P with up to seven hexadecimal digits after it, and ESC ] R) are removed, because they could hide the question about a URL, and what follows them still passes.
+// spec(Run): The sequences that set or reset the Linux console's palette (OSC P with up to seven hexadecimal digits after it, and OSC R) are removed, with any control characters inside them, because they could hide the question about a URL, and what follows them still passes.
 #[test]
 fn the_linux_consoles_palette_sequences_are_removed() {
     assert_filters(b"a\x1b]P0000000b", b"ab");
     assert_filters(b"a\x1b]PFfFaA09b", b"ab");
     assert_filters(b"a\x1b]Rb", b"ab");
+    assert_filters(b"a\x9dP0000000b", b"ab");
+    assert_filters(b"a\xc2\x9dRb", b"ab");
     assert_filters(
         b"\x1b]P0000000\x1b]P7000000\x1b]PF000000\x1b[1mb",
         b"\x1b[1mb",
@@ -345,7 +359,7 @@ fn the_linux_consoles_palette_sequences_are_removed() {
     assert_filters(b"\x1b]0;a\x1b]P0000000b", b"\x1b]0;a\x1b\\b");
 }
 
-// spec(Run): An ESC ] with a BEL right after it is removed too, because that console reads on past the BEL.
+// spec(Run): An OSC with nothing but control characters before its BEL is removed too, because that console reads on past the BEL.
 #[test]
 fn an_empty_osc_is_removed() {
     assert_filters(b"a\x1b]\x07P0000000b", b"aP0000000b");
@@ -378,14 +392,7 @@ fn the_linux_console_keeps_its_palette_in_any_mix_of_these() {
         b"1t",
     ];
     assert_eq!(console_palette_changes(b"\x1b]\x07P0000000\x1b]R"), 2);
-    let mut inputs = vec![Vec::new()];
-    for _ in 0..4 {
-        inputs = inputs
-            .iter()
-            .flat_map(|input| pieces.map(|piece| [input, piece].concat()))
-            .collect();
-    }
-    for input in inputs {
+    for input in mixes(pieces) {
         let output = filtered(&input);
         assert_eq!(
             console_palette_changes(&output),
@@ -583,14 +590,7 @@ fn old_kitty_obeys_nothing_in_any_mix_of_these() {
         b"@kitty-cmd{}",
         b"P@kitty-cmd{}",
     ];
-    let mut inputs = vec![Vec::new()];
-    for _ in 0..4 {
-        inputs = inputs
-            .iter()
-            .flat_map(|input| pieces.map(|piece| [input, piece].concat()))
-            .collect();
-    }
-    for mut input in inputs {
+    for mut input in mixes(pieces) {
         input.extend(b"\x07\x1b\\");
         let output = filtered(&input);
         assert_eq!(kitty_obeys(&output), [""; 0], "{input:?} gave {output:?}");

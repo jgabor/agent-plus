@@ -1797,6 +1797,56 @@ fn a_refresh_hands_back_a_pr_whose_check_fails() {
     );
 }
 
+/// The kernel picks what to kill from everything under a shared memory ceiling,
+/// so a proof that failed while one was reached says nothing about the PR, even
+/// when `main` would pass after it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_keeps_a_pr_whose_proof_ran_out_of_shared_memory() {
+    let repo = Repo::new("refresh-ceiling");
+    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap();
+    let own = cgroup.lines().find_map(|line| line.strip_prefix("0::/"));
+    let cgroups = repo.bin.join("cgroups");
+    let slice = cgroups.join(own.unwrap()).parent().unwrap().to_path_buf();
+    fs::create_dir_all(&slice).unwrap();
+    let events = slice.join("memory.events.local");
+    fs::write(&events, "max 2\noom 1\noom_kill 0\n").unwrap();
+    repo.change_branch(
+        "crates/demo/src/lib.rs",
+        &format!(
+            "#[test]\nfn one() {{\n    std::fs::write({events:?}, \"max 3\\noom 2\\noom_kill 0\\n\").unwrap();\n    panic!();\n}}\n"
+        ),
+    );
+    repo.prepared(BRANCH, 7, "");
+    repo.advance_main("later.txt", "x\n");
+    repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
+    repo.set_land_needed(&[7]);
+    repo.git(&["checkout", "-q", "main"]);
+
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("XTASK_CGROUPS", &cgroups),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(last_post(&repo).starts_with("failure Failed: "));
+    assert!(fs::read_to_string(&events).unwrap().contains("oom 2"));
+    let calls = repo.calls();
+    for number in [7, 9] {
+        assert!(!calls.contains(&unlabeled(number)), "{calls}");
+    }
+    assert!(!calls.contains("pr comment"), "{calls}");
+    let out = stdout(&output);
+    assert!(out.contains("a memory ceiling was reached"), "{out}");
+    assert!(!out.contains("refresh: proving `main`"), "{out}");
+}
+
 /// A head that a person pushed after the proof isn't the one it proved.
 #[cfg(target_os = "linux")]
 #[test]

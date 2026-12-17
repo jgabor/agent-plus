@@ -1783,13 +1783,15 @@ the queue, and the `prepare` that it runs leads none.
    during the proof the same way, even when GitHub took no status for it. A
    head that someone else pushed during the proof moved too, and nothing
    proved it. A PR whose head or status `refresh` can't read after
-   the proof keeps `land-needed` too. A failure that `prepare` gave in words
-   came from the PR and git: the branch doesn't rebase, or what the PR says
-   changed during the proof. `refresh` takes each of those
-   as the change's, and proves nothing on `main` for it. After the first
-   failure of any other kind, which is a failed check, `Stopped by an error`,
-   `Stopped at the timeout`, or `Not proven`, `refresh` runs its own gate on
-   the newest `main`, in a tree of its own, once per run.
+   the proof keeps `land-needed` too. So does one whose check failed, or whose
+   proof was stopped, while the [memory ceiling](#isolation-and-limits) that
+   the refresh shares with the agents was reached, whatever the kernel killed.
+   A failure that `prepare` gave in words came from the PR and git: the branch
+   doesn't rebase, or what the PR says changed during the proof. `refresh` takes
+   each of those as the change's, and proves nothing on `main` for it. After the
+   first failure of any other kind, which is a failed check, `Stopped by an
+   error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own
+   gate on the newest `main`, in a tree of its own, once per run.
    That gate gets the merge timeout, which here counts its wait for a place too.
    It is stopped there, with every command it started, and that counts as a
    `main` that fails. It is stopped the same way when the refresh itself stops.
@@ -2087,6 +2089,8 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Nightly limit | 110 minutes, the last 10 kept for the report |
 | Fuzzing and mutation limit | 1 hour each, or what the nightly limit leaves |
 | Memory for fuzzing, mutation, the gate's tests, and `cargo xtask run` | 8 GiB per job, and none on macOS |
+| Memory for all agents and the refresh, on Linux | T3 Code's: slowed at 6 GiB less than the machine has, and killed at 4 GiB less |
+| CPU weight of all agents and the refresh, on Linux | T3 Code's: 10, where the default is 100 |
 | Lease length | 12 hours |
 | Merge timeout | 30 minutes |
 | Attempts on one failing check | 3 |
@@ -2111,6 +2115,23 @@ A job's memory limit is a systemd scope, because `ulimit` counts each process
 alone. macOS has no systemd, and nothing there limits a whole process tree, so
 `cargo xtask run` and a test run there have no memory limit. A job with a time
 limit doesn't start there, so fuzzing and mutation run only on Linux.
+
+The ceiling on all agent work together is T3 Code's, not this repository's. T3
+Code runs every agent in the systemd slice `app-t3code-agents.slice`, and a job
+joins the slice of the process that starts it. So the workers' gates and merges
+share that slice's `MemoryHigh` and `MemoryMax`, and the `CPUWeight` of
+`app-t3code.slice` above it. What the two memory values leave is for the
+machine's other services, and the low weight gives those services the CPU first.
+
+A systemd timer starts the refresh, not T3 Code, so its unit names a slice under
+that one, `app-t3code-agents-refresh.slice`. It shares the agents' ceiling,
+because the two ceilings together would pass the machine's memory if it had its
+own. A limit on its service would miss the jobs of a proof, which run beside the
+service. T3 Code sets the values each time its server starts. After a boot,
+until then, only the limit of each job holds. At the ceiling, the kernel kills a
+process of an agent or of the refresh, and the unit's `OOMScoreAdjust` makes it
+prefer neither. A check of the refresh that loses one fails, as in a gate, and
+the [next refresh](#refresh) proves the PR again.
 
 The places stay at 2, below the 10 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates

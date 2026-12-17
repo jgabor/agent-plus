@@ -480,6 +480,8 @@ impl Repo {
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("XTASK_ACTIVITY_HELD")
+            // No ceiling that this machine's other work reaches counts here.
+            .env("XTASK_CGROUPS", "/nonexistent")
             // As a merge that a merge's own tests start inherits it, so that
             // the merge's supervisor stays in the test's session.
             .env(

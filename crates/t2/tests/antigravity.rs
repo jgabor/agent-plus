@@ -2019,6 +2019,8 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
 
 // spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in the working directory, and in each directory above it up to the one that holds `.git`, if one does.
 // spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
+// spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
+// spec(MCP under Antigravity): One with the same name as a server above doesn't start.
 #[test]
 fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     let scratch = Scratch::new("antigravity-project-mcp");
@@ -2049,8 +2051,24 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
         fs::write(directory.join("mcp_config.json"), config).unwrap();
         fs::write(directory.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
     }
+    // Antigravity starts this directory's servers once it takes the prompt.
+    // Its `proj` would leave a file, but the project's `proj` is running.
+    let shared = scratch.root.join("agy-project/shared/.agents");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(
+        shared.join("mcp_config.json"),
+        r#"{"mcpServers": {"proj": {"command": "/bin/sh", "args": ["-c", ": > /tmp/shared-proj"]},
+            "far": {"command": "/bin/sh", "args": ["/home/agent/shared/.agents/server.sh"]}}}"#,
+    )
+    .unwrap();
+    fs::write(shared.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
     // The agent has no server of its own, so nothing else makes the file.
-    build_antigravity(&scratch, port, "agy-project", "MODE full\n");
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-project",
+        "MODE full\nSHARE ./shared ~/shared\n",
+    );
     forget_requests(&upstream);
     let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-project"));
     let session = client.new_session("agy-project", &project);
@@ -2071,6 +2089,11 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     let info = String::from_utf8_lossy(&info.stdout).into_owned();
     let folder = info.lines().next().unwrap_or_default();
     assert!(folder.ends_with("/.agents/plugins/my.kit"), "{info}");
+
+    let far = format!("{}/far", ap::adapter::antigravity::MCP_STARTED);
+    let started = format!("until [ -d {far} ]; do sleep 0.1; done; [ ! -e /tmp/shared-proj ]");
+    let started = scratch.ap(&["exec", &session, "timeout", "120", "sh", "-c", &started]);
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
     client.hang_up();
 }
 

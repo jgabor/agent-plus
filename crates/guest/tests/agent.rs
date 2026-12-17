@@ -651,13 +651,16 @@ fn write_at(path: PathBuf, contents: &str) {
 // spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
 // spec(MCP under Antigravity): In an Antigravity session, where several of these have a server of the same name, the one in `~/.gemini/config` runs.
 // spec(MCP under Antigravity): Without one there, an `.agents/mcp_config.json` comes before a plugin, and then the directory nearest the root comes first.
+// spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
+// spec(MCP under Antigravity): One with the same name as a server above doesn't start.
 #[test]
 fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     let dir = fresh_root("servers-project");
     let servers = servers_in(&dir);
     let file = Path::new(&servers.config).join("mcp_config.json");
     let before = fs::read(&file).unwrap();
-    // `repo` has the `.git`, so nothing above it is the project's.
+    // `repo` has the `.git`, so nothing above it is the project's, even if
+    // the agent shares it.
     let repo = dir.join("outside/repo");
     let sub = repo.join("a/sub");
     write_at(repo.join(".git"), "gitdir: elsewhere");
@@ -669,7 +672,7 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     };
     write_at(
         dir.join("outside/.agents/mcp_config.json"),
-        &own("outside", &["outside"]),
+        &own("outside", &["outside", "top"]),
     );
     write_at(
         repo.join(".agents/mcp_config.json"),
@@ -723,6 +726,14 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     added.take_out().unwrap();
     assert_eq!(fs::read(&file).unwrap(), before);
 
+    // A plugin of the user's has the name too, so its server runs.
+    let plugin = Path::new(&servers.config).join("plugins/kit");
+    write_at(plugin.join("mcp_config.json"), &own("user", &["more"]));
+    let added = agent::add_project_servers(&servers, &sub).unwrap().unwrap();
+    let names = session::server_names(&fs::read(&file).unwrap(), None);
+    assert_eq!(names, ["notes", "ap", "top", "both", "sub", "kit_jot"]);
+    added.take_out().unwrap();
+
     fs::create_dir_all(dir.join("bare/.git")).unwrap();
     assert!(
         agent::add_project_servers(&servers, &dir.join("bare"))
@@ -730,6 +741,32 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
             .is_none(),
         "a project with no server changes nothing"
     );
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, `ap` reads no more than 64 KiB of each of the project's files, and lists none of the project's servers if they would make `mcp_config.json` larger than that, so the first prompt may not see them.
+#[test]
+fn a_project_s_servers_never_make_the_harness_s_file_too_long_to_read() {
+    const LIMIT: usize = 64 * 1024;
+    let dir = fresh_root("servers-project-long");
+    let servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    let before = fs::read(&file).unwrap();
+    let project = dir.join("project");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    // The first fits with the user's servers. The second is read, but
+    // doesn't fit with them. The third isn't read whole.
+    for (length, listed) in [(LIMIT / 2, true), (LIMIT, false), (LIMIT + 1, false)] {
+        let (start, end) = (r#"{"mcpServers": {"long": {"command": ""#, r#""}}}"#);
+        let command = "x".repeat(length - start.len() - end.len());
+        let config = format!("{start}{command}{end}");
+        write_at(project.join(".agents/mcp_config.json"), &config);
+        let added = agent::add_project_servers(&servers, &project).unwrap();
+        assert_eq!(added.is_some(), listed, "{length}");
+        if let Some(added) = added {
+            added.take_out().unwrap();
+        }
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
 }
 
 #[test]

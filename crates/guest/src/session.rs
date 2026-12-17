@@ -102,7 +102,8 @@ pub fn named_servers(config: &[u8], plugin: Option<&str>) -> Vec<(String, Value)
 /// starts a command in the plugin's directory, and sets `PLUGIN_ROOT` to it.
 /// In `args`, `env`, and `cwd`, it expands `${PLUGIN_ROOT}`, and
 /// `${PLUGIN_DATA}` to nothing, because only a plugin of the user's has a
-/// data directory. It expands nothing else.
+/// data directory. It expands nothing else. It starts no server with a value
+/// of the wrong type, so that stays as it is, and a `null` is no value.
 pub fn project_plugin_servers(
     config: &[u8],
     plugin: &str,
@@ -122,22 +123,21 @@ pub fn project_plugin_servers(
         if !members.iter().any(|(key, _)| key == "command") {
             continue;
         }
-        let mut cwd = directory.to_owned();
-        let mut env = Vec::new();
+        let mut cwd = Value::String(directory.to_owned());
+        let mut env = Value::Object(Vec::new());
         for (key, value) in mem::take(members) {
             match (key.as_str(), value) {
+                ("cwd" | "env", Value::Null) => {}
                 ("cwd", value) => {
-                    if let Value::String(below) = expand(value) {
-                        let below = Path::new(directory).join(below);
-                        cwd = below.to_string_lossy().into_owned();
-                    }
+                    cwd = match expand(value) {
+                        Value::String(below) => {
+                            let below = Path::new(directory).join(below);
+                            Value::String(below.to_string_lossy().into_owned())
+                        }
+                        other => other,
+                    };
                 }
-                ("env", Value::Object(variables)) => {
-                    env = (variables.into_iter())
-                        .filter(|(name, _)| name != "PLUGIN_ROOT")
-                        .map(|(name, value)| (name, expand(value)))
-                        .collect();
-                }
+                ("env", value) => env = value,
                 ("args", Value::Array(args)) => {
                     let args = args.into_iter().map(expand).collect();
                     members.push((key, Value::Array(args)));
@@ -145,12 +145,16 @@ pub fn project_plugin_servers(
                 (_, value) => members.push((key, value)),
             }
         }
-        env.push((
-            "PLUGIN_ROOT".to_owned(),
-            Value::String(directory.to_owned()),
-        ));
-        members.push(("cwd".to_owned(), Value::String(cwd)));
-        members.push(("env".to_owned(), Value::Object(env)));
+        if let Value::Object(variables) = &mut env {
+            variables.retain(|(name, _)| name != "PLUGIN_ROOT");
+            for (_, value) in variables.iter_mut() {
+                *value = expand(mem::replace(value, Value::Null));
+            }
+            let root = Value::String(directory.to_owned());
+            variables.push(("PLUGIN_ROOT".to_owned(), root));
+        }
+        members.push(("cwd".to_owned(), cwd));
+        members.push(("env".to_owned(), env));
     }
     servers
 }
@@ -160,8 +164,7 @@ pub fn project_plugin_servers(
 /// none whose manifest says it is disabled, and reads a [`ROOT`] with
 /// another format's `$schema` as that format's.
 pub fn plugin_loads(file: &str, manifest: &[u8]) -> bool {
-    let manifest = std::str::from_utf8(manifest).ok().and_then(json::parse);
-    let Some(manifest @ Value::Object(_)) = manifest else {
+    let Ok(manifest) = json::object(manifest, usize::MAX) else {
         return false;
     };
     let schema = manifest.get("$schema").and_then(Value::as_str);
@@ -172,8 +175,7 @@ pub fn plugin_loads(file: &str, manifest: &[u8]) -> bool {
 /// `config`, the contents of an `mcp_config.json`, with `servers` after its
 /// own. None, if it isn't a JSON object, or its `mcpServers` isn't one.
 pub fn with_servers(config: &[u8], servers: Vec<(String, Value)>) -> Option<Vec<u8>> {
-    let config = std::str::from_utf8(config).ok().and_then(json::parse);
-    let Some(Value::Object(mut members)) = config else {
+    let Ok(Value::Object(mut members)) = json::object(config, usize::MAX) else {
         return None;
     };
     match members.iter_mut().find(|(key, _)| key == "mcpServers") {
@@ -199,7 +201,7 @@ pub fn plugins_off(config: &[u8]) -> Vec<String> {
 /// The members of the object at `key` in `config`, or none, if `config`
 /// isn't JSON with such an object.
 fn members(config: &[u8], key: &str) -> Vec<(String, Value)> {
-    let config = std::str::from_utf8(config).ok().and_then(json::parse);
+    let config = json::object(config, usize::MAX).ok();
     match config.and_then(|config| config.get(key).cloned()) {
         Some(Value::Object(members)) => members,
         _ => Vec::new(),

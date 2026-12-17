@@ -4837,6 +4837,12 @@ The only channel for `antigravity` is `latest`.
   name, the one in `~/.gemini/config` runs. Without one there, an
   `.agents/mcp_config.json` comes before a plugin, and then the directory
   nearest the root comes first.
+- In an Antigravity session, `ap` reads no more than 64 KiB of each of the
+  project's files, and lists none of the project's servers if they would make
+  `mcp_config.json` larger than that, so the first prompt may not see them.
+- In an Antigravity session, the servers in any other `SHARE` or `REPO`
+  directory start only once Antigravity takes the first prompt, so that prompt
+  may not see them. One with the same name as a server above doesn't start.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a
   server with either transport gets the build warning that [MCP](#mcp) gives
   for a transport the harness doesn't have, and isn't registered.

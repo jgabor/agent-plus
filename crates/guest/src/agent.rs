@@ -1868,7 +1868,11 @@ pub fn add_project_servers(
             Some(before)
         }
     };
-    let Some(with) = session::with_servers(before.as_deref().unwrap_or(b"{}"), added) else {
+    // A longer file would name nothing to `configured_servers`, so the first
+    // prompt would wait for none of the user's servers either.
+    let with = session::with_servers(before.as_deref().unwrap_or(b"{}"), added)
+        .filter(|with| with.len() <= MAX_BODY);
+    let Some(with) = with else {
         return Ok(None);
     };
     if before.is_none() {
@@ -1877,8 +1881,12 @@ pub fn add_project_servers(
     let file = (File::options().write(true))
         .custom_flags(O_NOFOLLOW)
         .open(&path)?;
-    rewrite(&file, &with)?;
-    Ok(Some(AddedServers { path, file, before }))
+    let added = AddedServers { path, file, before };
+    if let Err(error) = rewrite(&added.file, &with) {
+        added.take_out()?;
+        return Err(error);
+    }
+    Ok(Some(added))
 }
 
 /// The servers that Antigravity 1.5.30 starts for the project at

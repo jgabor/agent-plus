@@ -637,7 +637,9 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         "up": {"command": "x", "cwd": "${PLUGIN_ROOT}/../.."},
         "away": {"command": "x", "cwd": "/usr"},
         "data": {"command": "x", "cwd": "${PLUGIN_DATA}"},
-        "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"}}}"#;
+        "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"},
+        "null": {"command": "x", "cwd": null, "env": null},
+        "odd": {"command": "x", "args": "a", "cwd": 5, "env": "A=1"}}}"#;
     let servers: Vec<(String, String)> = session::project_plugin_servers(config, "my.kit", "/p/k")
         .into_iter()
         .map(|(name, server)| (name, json::text(&server, json::Layout::Compact)))
@@ -650,6 +652,9 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         ("my_kit_data", r#"{"command":"x","cwd":"/p/k/","env":{"PLUGIN_ROOT":"/p/k"}}"#),
         ("my_kit_web", r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}"}"#),
         ("my_kit_", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_null", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        // Antigravity starts no server with one of these.
+        ("my_kit_odd", r#"{"command":"x","args":"a","cwd":5,"env":"A=1"}"#),
     ]
     .map(|(name, server)| (name.to_owned(), server.to_owned()));
     assert_eq!(servers, expected);
@@ -762,7 +767,8 @@ mod harness {
     };
     use guest::agent::{self, Split};
     use guest::protocol::{
-        ConfigKey, ConfigSetting, Driver, PassThroughConfig, ProtocolError, ToGuest, ToHost,
+        ConfigKey, ConfigSetting, Driver, PassThroughConfig, ProtocolError, Servers, ToGuest,
+        ToHost,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -1226,6 +1232,39 @@ mod harness {
             "{report}"
         );
         assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    // spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
+    #[test]
+    fn the_first_prompt_comes_after_the_project_s_servers_are_taken_out() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("project-servers");
+        for made in ["config", ".agents", ".git", "mcp/proj"] {
+            fs::create_dir_all(directory.join(made)).unwrap();
+        }
+        fs::write(
+            directory.join(".agents/mcp_config.json"),
+            r#"{"mcpServers": {"proj": {"command": "x"}}}"#,
+        )
+        .unwrap();
+        let file = directory.join("config/mcp_config.json");
+        fs::write(&file, "{}").unwrap();
+        let in_directory = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+        let config = PassThroughConfig {
+            servers: Some(Servers {
+                config: in_directory("config"),
+                started: in_directory("mcp"),
+            }),
+            ..PassThroughConfig::default()
+        };
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough(config));
+        // What the turn writes there stays, so nothing was left to take out.
+        let prompt = host.prompt("put config/mcp_config.json written by the turn");
+        let (_, result) = host.turn(&prompt, || panic!("no question"));
+        assert_eq!(stop_reason(&result), "end_turn");
+        assert_eq!(host.end(), [ToHost::Exited(0)]);
+        let left = fs::read_to_string(&file).unwrap();
+        assert_eq!(left, "written by the turn\n");
     }
 
     #[test]

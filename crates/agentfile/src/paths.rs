@@ -16,14 +16,17 @@ const SYSTEM: [&str; 10] = [
 
 /// The harness configuration a destination may not overlap, under
 /// `/home/agent`. Codex reads user skills from `~/.agents/skills`, Claude
-/// Code keeps its first-launch state in `~/.claude.json`, and Antigravity
-/// keeps its configuration in `~/.gemini`.
-const HARNESS: [&str; 5] = [
+/// Code keeps its first-launch state in `~/.claude.json`, Antigravity keeps
+/// its configuration in `~/.gemini`, and OpenCode keeps its sign-in and its
+/// history in `~/.local/share/opencode`.
+const HARNESS: [&str; 7] = [
     ".claude",
     ".claude.json",
     ".codex",
     ".gemini",
     ".agents/skills",
+    ".config/opencode",
+    ".local/share/opencode",
 ];
 
 /// Where one `ADD`, `SHARE`, or `REPO` lands in the guest.

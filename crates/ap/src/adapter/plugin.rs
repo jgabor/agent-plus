@@ -474,31 +474,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
         }
     }
-    // Each subagent goes directly in `agents/`, which Claude Code reads, and
-    // the only folder Antigravity reads subagents from.
-    let mut files = Vec::new();
-    let mut names = Vec::new();
-    for agent in plugin.agents.iter().filter(|_| harness != Harness::Codex) {
-        let file = agent.file.rsplit('/').next().unwrap_or(&agent.file);
-        let own = agent.own_name.as_str();
-        let why = if files.contains(&file) {
-            Some((
-                "reads subagents only from the files directly in `agents/`",
-                format!("two named `{file}`"),
-            ))
-        } else if harness == Harness::Antigravity && names.contains(&own) {
-            Some((
-                "loads one subagent of each name",
-                format!("two named `{own}`"),
-            ))
-        } else if harness == Harness::Antigravity && ANTIGRAVITY_SUBAGENTS.contains(&own) {
-            Some((
-                "loads no subagent with the name of one of its own",
-                format!("one named `{own}`"),
-            ))
-        } else {
-            None
-        };
+    for (agent, why) in agents(harness, plugin).filter(|_| harness != Harness::Codex) {
         if let Some((why, has)) = why {
             rendering.warnings.push(format!(
                 "{shown} {why}, and the plugin `{name}` has {has}, so `ap` leaves out its \
@@ -507,9 +483,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
             continue;
         }
-        files.push(file);
-        names.push(own);
-        let to = format!("agents/{file}");
+        let to = format!("agents/{}", agent_file(agent));
         if harness == Harness::Antigravity {
             let (front, warnings) = antigravity_front(agent, name);
             (rendering.fronts).push((to.clone(), front, agent.body));
@@ -596,6 +570,64 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     rendering.warnings.extend(hook_warnings);
     Ok(rendering)
+}
+
+/// The names that `harness` shows for the subagents of `plugin`, after the
+/// plugin's own where it shows that. Antigravity shows none for one that it
+/// doesn't load.
+pub fn agent_names(harness: Harness, plugin: &Plugin) -> Vec<&str> {
+    match harness {
+        Harness::Antigravity => (agents(harness, plugin))
+            .filter(|(_, why)| why.is_none())
+            .map(|(agent, _)| agent.own_name.as_str())
+            .collect(),
+        Harness::Claude | Harness::Codex | Harness::OpenCode => (plugin.agents.iter())
+            .map(|agent| agent.name.as_str())
+            .collect(),
+    }
+}
+
+/// Each subagent of `plugin`, and for one that `harness` wouldn't load, why
+/// not, and what in the plugin is the cause. Each one's file goes directly in
+/// `agents/`, which Claude Code reads, and which is the only folder
+/// Antigravity reads subagents from. Codex loads none from a plugin, which
+/// is for the caller to handle.
+fn agents(
+    harness: Harness,
+    plugin: &Plugin,
+) -> impl Iterator<Item = (&Agent, Option<(&'static str, String)>)> {
+    let mut files = Vec::new();
+    let mut names = Vec::new();
+    plugin.agents.iter().map(move |agent| {
+        let file = agent_file(agent);
+        let own = agent.own_name.as_str();
+        let why = if files.contains(&file) {
+            Some((
+                "reads subagents only from the files directly in `agents/`",
+                format!("two named `{file}`"),
+            ))
+        } else if harness == Harness::Antigravity && names.contains(&own) {
+            Some((
+                "loads one subagent of each name",
+                format!("two named `{own}`"),
+            ))
+        } else if harness == Harness::Antigravity && ANTIGRAVITY_SUBAGENTS.contains(&own) {
+            Some((
+                "loads no subagent with the name of one of its own",
+                format!("one named `{own}`"),
+            ))
+        } else {
+            files.push(file);
+            names.push(own);
+            None
+        };
+        (agent, why)
+    })
+}
+
+/// The name of `agent`'s file, without the folders it is in.
+fn agent_file(agent: &Agent) -> &str {
+    agent.file.rsplit('/').next().unwrap_or(&agent.file)
 }
 
 /// The front matter of `agent`, from the plugin named `plugin`, as

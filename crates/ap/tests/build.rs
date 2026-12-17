@@ -9380,6 +9380,80 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
     }
 }
 
+// spec(PLUGIN under Antigravity): Under `AGENT antigravity`, two plugins that each have a subagent of one name, even in different folders, are an error, because Antigravity shows a subagent by its own name, without its plugin or its folder.
+// spec(PLUGIN under Antigravity): A subagent that `ap` leaves out, or whose name Antigravity keeps for one of its own, doesn't count.
+#[test]
+fn two_plugins_subagents_are_compared_by_the_names_antigravity_shows() {
+    let scratch = Scratch::new("plugin-subagent-names-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./one\nPLUGIN ./two\n",
+    );
+    let left_out = |line: u32, why: &str, plugin: &str, has: &str, name: &str| {
+        format!(
+            "Agentfile:{line}: warning: Antigravity {why}, and the plugin `{plugin}` has {has}, \
+             so `ap` leaves out its subagent `{name}`\n"
+        )
+    };
+    let reserved = "loads no subagent with the name of one of its own";
+    let flat = "reads subagents only from the files directly in `agents/`";
+    // The subagents of each plugin, as a file and the name it sets, and what
+    // the build says.
+    type Agents<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Agents, Agents, i32, String); 3] = [
+        (
+            &[("reviewer", "reviewer")],
+            &[("x/reviewer", "reviewer")],
+            1,
+            "Agentfile:4: a subagent named `reviewer` comes from line 3 too\n".to_string(),
+        ),
+        (
+            &[("self", "self")],
+            &[("self", "self")],
+            0,
+            left_out(3, reserved, "one", "one named `self`", "self")
+                + &left_out(4, reserved, "two", "one named `self`", "self"),
+        ),
+        (
+            &[("a", "first"), ("x/a", "second")],
+            &[("second", "second")],
+            0,
+            left_out(3, flat, "one", "two named `a.md`", "x:second"),
+        ),
+    ];
+    for (one, two, status, said) in cases {
+        for (plugin, subagents) in [("one", one), ("two", two)] {
+            let agents = dir.join(plugin).join("agents");
+            let _ = fs::remove_dir_all(&agents);
+            fs::create_dir_all(dir.join(plugin).join(".claude-plugin")).unwrap();
+            fs::write(
+                dir.join(plugin).join(".claude-plugin/plugin.json"),
+                format!("{{\"name\": \"{plugin}\"}}\n"),
+            )
+            .unwrap();
+            for (file, name) in subagents {
+                let file = agents.join(format!("{file}.md"));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, format!("---\nname: {name}\n---\n\nWork.\n")).unwrap();
+            }
+        }
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(stderr(&output), said, "{one:?} {two:?}");
+        assert_eq!(output.status.code(), Some(status), "{one:?} {two:?}");
+    }
+
+    // `ap` installs a plugin in Antigravity's own format as it is, and
+    // Antigravity still loads no subagent with a name it keeps.
+    for plugin in ["one", "two"] {
+        fs::remove_dir_all(dir.join(plugin)).unwrap();
+        antigravity_plugin(&dir.join(plugin), plugin);
+        let agent = dir.join(plugin).join("agents/review.md");
+        fs::write(agent, "---\nname: self\ndescription: Works.\n---\n").unwrap();
+    }
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
 // spec(PLUGIN): An Antigravity plugin's skills come from `skills/` and the folders that its manifest's `skills` names, its subagents from the Markdown files directly in `agents/`, its hooks from `hooks.json`, and its MCP servers from `mcp_config.json`.
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
 #[test]

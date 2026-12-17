@@ -4585,6 +4585,11 @@ The only channel for `antigravity` is `latest`.
   `teamwork`, is left out with a build warning that names it, and so is the
   second of two with one name in different folders, because Antigravity loads
   neither.
+- Under `AGENT antigravity`, two plugins that each have a subagent of one
+  name, even in different folders, are an error, because Antigravity shows a
+  subagent by its own name, without its plugin or its folder. A subagent that
+  `ap` leaves out, or whose name Antigravity keeps for one of its own, doesn't
+  count.
 - In a plugin rendered for Antigravity, a subagent's `Read`, `Glob`, and
   `Grep` become `read_file`, its `Edit` and `MultiEdit` `edit_file`, its
   `Write` `write_file`, its `Bash` `run_command` and `manage_task`, and its

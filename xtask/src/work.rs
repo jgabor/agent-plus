@@ -861,9 +861,18 @@ fn set_up(worktree: &Path) -> Result<(), Problem> {
         return Ok(());
     };
     let here = resolve(worktree)?;
+    if main == here {
+        return Ok(());
+    }
+    let settings = here.join("scripts/worktree.toml");
+    if cfg!(target_os = "linux") && settings.is_file() {
+        let copy = here.join(".cargo/worktree.toml");
+        fs::copy(&settings, &copy)
+            .map_err(|e| Problem(format!("couldn't write {}: {e}", copy.display())))?;
+    }
     let notes = main.join("notes");
     let link = here.join("notes");
-    if main == here || !notes.is_dir() || fs::symlink_metadata(&link).is_ok() {
+    if !notes.is_dir() || fs::symlink_metadata(&link).is_ok() {
         return Ok(());
     }
     std::os::unix::fs::symlink(&notes, &link)
@@ -2046,6 +2055,24 @@ mod tests {
             fs::read_link(&link).unwrap(),
             main.canonicalize().unwrap().join("notes")
         );
+        fs::remove_dir_all(main.parent().unwrap()).unwrap();
+    }
+
+    /// On macOS there are no places to wait for, so Cargo stays as it is.
+    #[test]
+    fn claim_gives_a_worktree_on_linux_the_settings_that_refuse_a_plain_cargo() {
+        let (main, worktree) = checkout("settings");
+        for checkout in [&main, &worktree] {
+            fs::create_dir(checkout.join("scripts")).unwrap();
+            fs::create_dir(checkout.join(".cargo")).unwrap();
+            fs::write(checkout.join("scripts/worktree.toml"), "new").unwrap();
+            set_up(checkout).unwrap();
+            set_up(checkout).unwrap();
+        }
+        let copy = fs::read_to_string(worktree.join(".cargo/worktree.toml")).ok();
+        let expected = cfg!(target_os = "linux").then_some("new");
+        assert_eq!(copy.as_deref(), expected);
+        assert!(!main.join(".cargo/worktree.toml").exists());
         fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }
 

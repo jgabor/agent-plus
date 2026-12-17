@@ -4,12 +4,13 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
 
 use agentfile::Os;
 use ap::lock::Companion;
@@ -23,7 +24,15 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// Makes the directory `name`, in place of any that an earlier run left.
+    ///
+    /// No two calls in a run may share a name, even one after the other. The
+    /// file system that a boat.dev sandbox starts on breaks a directory made
+    /// again while something still has the removed one open (#2633).
     fn new(name: &str) -> Scratch {
+        static NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let new = NAMES.lock().unwrap().insert(name.to_string());
+        assert!(new, "the scratch directory {name} is used twice");
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("build")
             .join(name);
@@ -292,6 +301,15 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u64, u64, i64, i64)> {
     }
     found
 }
+
+/// Each OS tier's name, and the Agentfile line that asks for it. The last has
+/// no `OS` line, and takes the default.
+const TIERS: [(&str, &str); 4] = [
+    ("minimal", "OS minimal"),
+    ("standard", "OS standard"),
+    ("desktop", "OS desktop"),
+    ("default", "# no OS line"),
+];
 
 const SIMPLE: &str = "AGENT claude\nOS minimal\nADD ./data\n";
 
@@ -6590,8 +6608,8 @@ fn an_mcp_line_with_a_url_registers_a_remote_server() {
 #[test]
 fn an_mcp_server_named_ap_fails_the_build_in_every_tier() {
     let error = "Agentfile:3: the MCP server `ap` has the name of `ap`'s own MCP server";
-    for os in ["OS minimal", "OS standard", "OS desktop", "# no OS line"] {
-        let scratch = Scratch::new("mcp-named-ap");
+    for (tier, os) in TIERS {
+        let scratch = Scratch::new(&format!("mcp-named-ap-{tier}"));
         let agentfile = format!("AGENT claude\n{os}\nMCP ap https://mcp.example.com/mcp\n");
         let dir = scratch.project("notes", &agentfile);
         let output = scratch.ap(&dir, &["build"]);
@@ -8660,7 +8678,7 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
             "cd \"$PLUGIN_ROOT\" || exit 1; ",
         ),
     ] {
-        let scratch = Scratch::new("plugin-antigravity-hook");
+        let scratch = Scratch::new(&format!("plugin-antigravity-hook-{}", &agent[..5]));
         let line = "PLUGIN ./tools";
         let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
         let tools = dir.join("tools");
@@ -9937,8 +9955,8 @@ fn two_components_shown_by_one_name_fail_and_so_do_two_plugins() {
 fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {
     let error = "Agentfile:3: the MCP server `ap` in the plugin `tools` has the name of \
                  `ap`'s own MCP server";
-    for os in ["OS minimal", "OS standard", "OS desktop", "# no OS line"] {
-        let scratch = Scratch::new("plugin-server-ap");
+    for (tier, os) in TIERS {
+        let scratch = Scratch::new(&format!("plugin-server-ap-{tier}"));
         let agentfile = format!("AGENT codex:0.171.0\n{os}\nPLUGIN ./tools\n");
         let dir = scratch.project("notes", &agentfile);
         agent_plugin(&dir.join("tools"), "tools");

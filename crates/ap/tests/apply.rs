@@ -83,7 +83,7 @@ impl Scratch {
         let trace = self.root.join("trace");
         let output = Command::new("strace")
             .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
-            .arg("trace=execve,?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync,syncfs")
+            .arg("trace=execve,?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync")
             .arg("-o")
             .arg(&trace)
             .arg("--")
@@ -2197,8 +2197,7 @@ fn a_failed_write_leaves_your_file_as_it_was() {
 /// removes the run's pending directory. Each of those reaches the disk
 /// within seconds, and a file's data can take 30, so a crash between them
 /// would leave the file empty, with nothing pending to bring it back. So
-/// its data is synced first: the file before its rename, or the share's
-/// whole filesystem.
+/// its data is synced first, before the file's rename.
 #[test]
 fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
     let scratch = Scratch::new("synced");
@@ -2228,76 +2227,162 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
         .unwrap_or_else(|| panic!("nothing changed beneath {}:\n{text}", gone.display()));
     let synced = (calls[..going].iter().enumerate()).any(|(at, (name, paths))| match *name {
         "fsync" | "fdatasync" => at < renamed && *paths == [temp.clone()],
-        "syncfs" => paths.iter().any(|path| path.starts_with(share)),
         _ => false,
     });
     assert!(synced, "{text}");
 }
 
-/// From #2179: what `ap apply` renames into a share's pending directory is
-/// on disk before the step that relies on it, and so is what it landed
-/// before the records let go of it. A crash at any step then leaves a
-/// state that the next `ap apply` goes on from.
+/// From #2179: each step of `ap apply` is on disk before the one that
+/// relies on it. What it landed, in each directory that it changed, is
+/// before the records let go of it, and the records are before their copies
+/// go.
 #[test]
 fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     let scratch = Scratch::new("synced-records");
+    let share = &scratch.share;
+    fs::create_dir(share.join("old")).unwrap();
+    fs::write(share.join("old/gone"), "gone\n").unwrap();
+    fs::create_dir(share.join("yours")).unwrap();
+    fs::write(share.join("yours/gone"), "gone\n").unwrap();
+    fs::write(share.join("yours/stays"), "stays\n").unwrap();
     let (run, pending) = scratch.run("notes", 1);
-    change(&scratch.share, &pending, "new.txt", 0o644, b"new\n");
+    delete(share, &pending, "old/gone");
+    delete(share, &pending, "old");
+    delete(share, &pending, "yours/gone");
+    record(&pending, &base(share, "made"));
+    dir(&pending, "made", 0o311);
+    change(share, &pending, "made/new.txt", 0o644, b"new\n");
 
     let text = scratch.traced_apply(&run);
 
     let expected = [
-        "rename new.txt",
-        "sync the share's filesystem",
-        "rename records",
-        "sync the pending directory",
-        "remove from the tree",
+        "remove yours/gone",
+        "remove old/gone",
+        "remove old",
+        "rename made/new.txt",
+        "sync the share",
+        "sync made",
+        "sync yours",
+        // Once more, with the mode the agent gave it.
+        "sync made",
+        "rename pending records",
+        "sync pending",
+        "remove the pending tree",
+        "remove pending",
     ];
-    assert_eq!(steps(&text, &scratch.share, &pending), expected, "{text}");
+    assert_eq!(steps(&text, share, &pending), expected, "{text}");
 }
 
-/// The same for a branch: the note of its commit is on disk before git
-/// writes it, and the branch is before the records let go of its changes.
+/// A stopped `ap apply` may have synced nothing that it landed, so the next
+/// one does.
+#[test]
+fn what_a_stopped_apply_landed_is_synced_by_the_next() {
+    let scratch = Scratch::new("synced-later");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "made/a", 0o644, b"a\n");
+    fs::create_dir(share.join("made")).unwrap();
+    fs::write(share.join("made/a"), "a\n").unwrap();
+    fs::write(
+        pending.join("landed"),
+        format!("{}\n", base(share, "made/a")),
+    )
+    .unwrap();
+
+    let text = scratch.traced_apply(&run);
+
+    let expected = [
+        "sync made",
+        "rename pending records",
+        "sync pending",
+        "remove the pending tree",
+        "remove pending",
+    ];
+    assert_eq!(steps(&text, share, &pending), expected, "{text}");
+}
+
+/// The same for a branch: its objects and the note of its commit are on
+/// disk before git writes it, and the branch is before the records let go
+/// of its changes.
 #[test]
 fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
-    let repository = Repository::new("synced-branch", true, &[]);
-    repository.commit("README", "hello, world\n");
-    repository.land();
-
-    let text = repository.scratch.traced_apply(&repository.run);
-
-    assert!(repository.has_branch());
-    let expected = [
-        "rename branch",
-        "sync the pending directory",
-        "git update-ref",
-        "sync the share's filesystem",
-        "rename records",
-        "sync the pending directory",
-        "remove from the tree",
+    let files = [
+        "sync the ref",
+        "sync .git/refs/heads/ap/notes",
+        "sync .git/refs/heads/ap",
+        "sync .git/refs/heads",
+        "sync .git/refs",
     ];
-    let steps = steps(&text, repository.share(), &repository.pending);
-    assert_eq!(steps, expected, "{text}");
+    // Git makes `refs/heads` there too, as a file.
+    let reftable = [
+        "sync the ref",
+        "sync .git/refs/heads",
+        "sync .git/refs",
+        "sync .git/reftable",
+    ];
+    for (format, refs) in [("files", &files[..]), ("reftable", &reftable)] {
+        let init = format!("--ref-format={format}");
+        let repository = Repository::new(&format!("synced-{format}"), true, &[&init]);
+        repository.commit("README", "hello, world\n");
+        repository.land();
+
+        let text = repository.scratch.traced_apply(&repository.run);
+
+        assert!(repository.has_branch());
+        let before = [
+            "sync .git/objects",
+            "rename pending branch",
+            "sync pending",
+            "git update-ref",
+        ];
+        let after = [
+            "rename pending records",
+            "sync pending",
+            "remove the pending tree",
+            "remove pending",
+        ];
+        let expected = [&before[..], refs, &after].concat();
+        let steps = steps(&text, repository.share(), &repository.pending);
+        assert_eq!(steps, expected, "{text}");
+    }
 }
 
 /// The steps of an `ap apply` that `traced_apply` traced whose order
 /// matters after a crash, for a share and its pending directory, without
-/// one that repeats the step before it.
+/// one that repeats the step before it. Git's own renames and removals
+/// aren't steps, and every directory of objects is the same one.
 fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
-    let step = |(name, paths): (&str, Vec<PathBuf>)| {
-        let path = paths.last()?;
-        match name {
-            "rename" | "renameat" | "renameat2" if [share, pending].contains(&path.parent()?) => {
-                Some(format!("rename {}", path.file_name()?.display()))
-            }
-            "unlink" | "unlinkat" | "rmdir" if path.starts_with(pending.join("tree")) => {
-                Some("remove from the tree".to_owned())
-            }
-            "fsync" if path == pending => Some("sync the pending directory".to_owned()),
-            "syncfs" if path == share => Some("sync the share's filesystem".to_owned()),
-            "execve" if paths.contains(&"update-ref".into()) => Some("git update-ref".to_owned()),
-            _ => None,
+    let git = share.join(".git");
+    let step = |(call, paths): (&str, Vec<PathBuf>)| {
+        if call == "execve" {
+            return (paths.contains(&"update-ref".into())).then(|| "git update-ref".to_owned());
         }
+        let path = paths.last()?;
+        let verb = match call {
+            "fsync" | "fdatasync" => "sync",
+            "unlink" | "unlinkat" | "rmdir" => "remove",
+            _ => "rename",
+        };
+        let what = if path == pending {
+            "pending".to_owned()
+        } else if path.starts_with(pending.join("tree")) {
+            "the pending tree".to_owned()
+        } else if path.parent() == Some(pending) && verb == "rename" {
+            format!("pending {}", path.file_name()?.display())
+        } else if path == share {
+            "the share".to_owned()
+        } else if verb != "sync" && path.starts_with(&git) {
+            return None;
+        } else if !path.exists() && verb == "sync" {
+            // A temporary file, renamed or removed since.
+            let refs = ["refs", "reftable"].map(|dir| git.join(dir));
+            (refs.iter().any(|dir| path.starts_with(dir))).then(|| "the ref".to_owned())?
+        } else if path.starts_with(git.join("objects")) {
+            ".git/objects".to_owned()
+        } else {
+            path.strip_prefix(share).ok()?.display().to_string()
+        };
+        Some(format!("{verb} {what}"))
     };
     let mut steps: Vec<_> = text.lines().filter_map(traced).filter_map(step).collect();
     steps.dedup();
@@ -3074,7 +3159,7 @@ fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
     let bin = repository.scratch.root.join("bin");
     fs::create_dir(&bin).unwrap();
     let script = "#!/bin/sh\nPATH=$YOUR_PATH git \"$@\" || exit\n\
-        if [ \"$3\" = update-ref ] && [ \"$4\" = -m ]; then kill -KILL \"$PPID\"; fi\n";
+        if [ \"$5\" = update-ref ] && [ \"$6\" = -m ]; then kill -KILL \"$PPID\"; fi\n";
     fs::write(bin.join("git"), script).unwrap();
     fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
     let path = std::env::var_os("PATH").unwrap();

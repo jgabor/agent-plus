@@ -615,6 +615,7 @@ impl Host {
                     }
                     let opened = openat2(dir.as_raw_fd(), &name, flags, BENEATH)?;
                     if made {
+                        self.touch(split(at).0);
                         self.note(at);
                     }
                     opened
@@ -642,6 +643,7 @@ impl Host {
         let Some(dir) = self.dir(parent)? else {
             return Ok(());
         };
+        self.touch(parent);
         match unlink(&dir, name, 0) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             removed => removed,
@@ -686,6 +688,7 @@ impl Host {
         if let Ok(Some(dir)) = self.dir(parent)
             && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
         {
+            self.touch(parent);
             self.removed(records, conflicts, path);
         }
     }
@@ -789,6 +792,7 @@ impl Host {
             join(&mut at, temp.to_bytes());
             journal.borrow_mut().temp(&at)?;
         }
+        self.touch(parent);
         let made = make(&dir, &temp).and_then(|()| match rename() {
             Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
                 unlink(&dir, name.as_bytes(), libc::AT_REMOVEDIR)?;
@@ -800,6 +804,26 @@ impl Host {
             let _ = unlink(&dir, temp.as_bytes(), 0);
         }
         made
+    }
+
+    /// Has [`Host::sync`] sync your directory at `path`, where `ap apply`
+    /// changes something.
+    fn touch(&self, path: &[u8]) {
+        if let Some(journal) = &self.journal {
+            journal.borrow_mut().dirs.insert(path.to_vec());
+        }
+    }
+
+    /// Syncs each directory of yours in `dirs`, so that a crash can't undo
+    /// what `ap apply` changed there. One that is gone went with a change to
+    /// the directory above it.
+    fn sync(&self, dirs: &BTreeSet<Vec<u8>>) -> io::Result<()> {
+        for path in dirs {
+            if let Some(dir) = self.dir(path)? {
+                sync(&File::from(dir))?;
+            }
+        }
+        Ok(())
     }
 
     /// Adds what you have at `path` now, or that you have nothing there,
@@ -846,7 +870,9 @@ impl Host {
                 continue;
             }
             if let Ok(Some(dir)) = self.dir(path) {
-                let _ = File::from(dir).set_permissions(fs::Permissions::from_mode(*mode));
+                let dir = File::from(dir);
+                let _ = (dir.set_permissions(fs::Permissions::from_mode(*mode)))
+                    .and_then(|()| sync(&dir));
             }
         }
     }
@@ -857,6 +883,9 @@ struct Journal {
     file: File,
     /// How much of the file holds whole records.
     len: u64,
+    /// Each directory of yours where this `ap apply` made, replaced, or
+    /// removed something.
+    dirs: BTreeSet<Vec<u8>>,
 }
 
 impl Journal {
@@ -880,6 +909,7 @@ impl Journal {
         Ok(Journal {
             file,
             len: len as u64,
+            dirs: BTreeSet::new(),
         })
     }
 
@@ -927,21 +957,13 @@ fn unlink(dir: &OwnedFd, name: &[u8], flags: i32) -> io::Result<()> {
     }
 }
 
-/// Puts everything written so far to the filesystem that holds `file` on
-/// disk.
-#[cfg(target_os = "linux")]
-fn sync_filesystem(file: &File) -> io::Result<()> {
-    // SAFETY: the call takes only a descriptor, which `file` holds open.
-    match unsafe { libc::syncfs(file.as_raw_fd()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+/// Syncs your file or directory `file`, on a filesystem that can. One that
+/// can't sync a directory says that the call is invalid.
+fn sync(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        synced => synced,
     }
-}
-
-/// macOS has no `syncfs`, and nothing lands there yet.
-#[cfg(target_os = "macos")]
-fn sync_filesystem(_file: &File) -> io::Result<()> {
-    Err(crate::not_on_macos())
 }
 
 /// The directory above `path`, `""` for the share's root, and its name.
@@ -1278,8 +1300,12 @@ impl Share<'_> {
             let now = host.stat(&path).ok().flatten();
             kept.insert(path, now.as_ref().map(Base::of));
         }
-        host.journal = None;
+        let journal = host.journal.take();
+        let mut dirs = journal.map_or_else(BTreeSet::new, |journal| journal.into_inner().dirs);
         let landed = self.landed()?;
+        // One that was stopped may have synced nothing that it landed.
+        dirs.extend(landed.keys().map(|path| split(path).0.to_vec()));
+        host.sync(&dirs)?;
         host.seal(&records, &landed, &kept);
         applied.text = report.into_values().flatten().collect();
         applied.pending = kept.len();
@@ -1289,8 +1315,8 @@ impl Share<'_> {
 
     /// Rewrites the share's records to hold only the paths in `kept`, each
     /// with the `BASE` record given, and removes the rest of the tree. What
-    /// landed is on disk first, renames and all, because the records can
-    /// reach the disk without it.
+    /// landed must be on disk first, renames and all, because the records
+    /// can reach the disk without it.
     fn keep(
         &self,
         records: &Records,
@@ -1327,7 +1353,6 @@ impl Share<'_> {
             }
             entry_record(&mut out, path, &entry);
         }
-        sync_filesystem(&File::open(self.root)?)?;
         self.replace(RECORDS, &out)?;
         // The journal keeps only the directories it made above what stays,
         // so a later `ap apply` gives them the agent's mode.
@@ -1957,6 +1982,16 @@ mod tests {
         assert_eq!(path, b"src");
         join(&mut path, b"main.rs");
         assert_eq!(path, b"src/main.rs");
+    }
+
+    /// `/proc` is a filesystem that can't sync a directory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_that_can_t_be_synced_is_no_failure() {
+        let dir = File::open("/proc").unwrap();
+        let error = dir.sync_all().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+        sync(&dir).unwrap();
     }
 
     #[test]

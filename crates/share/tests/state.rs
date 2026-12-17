@@ -714,9 +714,12 @@ fn an_fsync_of_a_directory_the_other_server_replaced_answers() {
     assert_eq!(one.fsync(FSYNCDIR, made, listing), 0);
 }
 
-/// What a share shows: each directory, as `None`, and each regular file,
-/// with what it holds, by path. A name that can't be looked up or read
-/// shows its error, and a whiteout or another special file shows nothing.
+/// What [`shown`] gives for a whiteout, which no file here holds.
+const A_WHITEOUT: Option<&str> = Some("a whiteout");
+
+/// What a share shows: each directory, as `None`, each regular file, with
+/// what it holds, and each whiteout, as [`A_WHITEOUT`], by path. A name that
+/// can't be looked up or read shows its error.
 fn shown(guest: &mut Guest) -> BTreeMap<String, Option<String>> {
     let mut shown = BTreeMap::new();
     let mut dirs = vec![(1, String::new())];
@@ -739,7 +742,8 @@ fn shown(guest: &mut Guest) -> BTreeMap<String, Option<String>> {
                     Ok(data) => String::from_utf8(data).unwrap(),
                     Err(error) => format!("error {error}"),
                 }),
-                Ok(_) => continue,
+                Ok((_, S_IFCHR)) => A_WHITEOUT.map(String::from),
+                Ok((_, mode)) => Some(format!("mode {mode:o}")),
             };
             shown.insert(path, seen);
         }
@@ -873,13 +877,24 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
             rename: ("d", "e", 0),
             after: &[("e", None), ("e/one", Some("1"))],
         },
-        // `shown` leaves out the whiteout at `a`, which a stop after the
-        // move loses, as #2119 says.
+        // Without the whiteout, the image's file would show at `a` again.
         Move {
             label: "whiteout",
             before: a,
             rename: ("a", "b", RENAME_WHITEOUT),
-            after: &[("b", Some("A"))],
+            after: &[("a", A_WHITEOUT), ("b", Some("A"))],
+        },
+        Move {
+            label: "whiteout-replacing",
+            before: both,
+            rename: ("a", "b", RENAME_WHITEOUT),
+            after: &[("a", A_WHITEOUT), ("b", Some("A"))],
+        },
+        Move {
+            label: "whiteout-directory",
+            before: tree_and_empty,
+            rename: ("d", "e", RENAME_WHITEOUT),
+            after: &[("d", A_WHITEOUT), ("e", None), ("e/one", Some("1"))],
         },
         Move {
             label: "exchange",

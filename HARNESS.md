@@ -1790,8 +1790,8 @@ the queue, and the `prepare` that it runs leads none.
    doesn't rebase, or what the PR says changed during the proof. `refresh` takes
    each of those as the change's, and proves nothing on `main` for it. After the
    first failure of any other kind, which is a failed check, `Stopped by an
-   error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own gate
-   on the newest `main`, in a tree of its own, once per run.
+   error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own
+   gate on the newest `main`, in a tree of its own, once per run.
    That gate gets the merge timeout, which here counts its wait for a place too.
    It is stopped there, with every command it started, and that counts as a
    `main` that fails. It is stopped the same way when the refresh itself stops.
@@ -2127,10 +2127,11 @@ A systemd timer starts the refresh, not T3 Code, so its unit names a slice under
 that one, `app-t3code-agents-refresh.slice`. It shares the agents' ceiling,
 because the two ceilings together would pass the machine's memory if it had its
 own. A limit on its service would miss the jobs of a proof, which run beside the
-service. T3 Code sets the values when it starts its first agent after a boot.
-Until then, only the limit of each job holds. At the ceiling, the kernel kills a
-process of an agent or of the refresh. A check of the refresh that loses one
-fails, as in a gate, and the [next refresh](#refresh) proves the PR again.
+service. T3 Code sets the values each time its server starts. After a boot,
+until then, only the limit of each job holds. At the ceiling, the kernel kills a
+process of an agent or of the refresh, and the unit's `OOMScoreAdjust` makes it
+prefer neither. A check of the refresh that loses one fails, as in a gate, and
+the [next refresh](#refresh) proves the PR again.
 
 The places stay at 2, below the 10 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates

@@ -29,7 +29,8 @@
 //! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
 //! another. It types a text for the init with keymaps of its own, as
-//! [`typing`] says, and takes the next key with the keymap from before.
+//! [`typing`] says, and takes the next key with the keymap from before. An
+//! app can take text with no key too, as [`text_input`] says.
 //!
 //! A window stays wholly on the screen. One that grows, or that is moved
 //! where it wouldn't fit, goes as far left and up as it must.

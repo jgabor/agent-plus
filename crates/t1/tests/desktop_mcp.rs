@@ -1169,7 +1169,8 @@ const PAGE: &str = "data:text/html,<title>Ready</title>\
 /// which calls a tool, `said`, which gives a result's text, `sleep`, and
 /// `title`, which gives a window's title once it is `want`, or what it is
 /// after 20 seconds, a guard far past the time Chromium takes, and short
-/// enough that each wait can fail within the time limit of `ap exec`.
+/// enough that each wait can fail within the time limit of `ap exec`. A
+/// window that isn't there yet has none.
 const CALLS: &str = r#"
 const call = async (name, args) => {
   const answer = await fetch("http://127.0.0.1:999/mcp", {
@@ -1184,7 +1185,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const title = async (window, want) => {
   for (let tries = 0; ; tries++) {
     const windows = JSON.parse((await call("windows", {})).content[0].text);
-    const now = windows.find((listed) => listed.id === window).title;
+    const now = windows.find((listed) => listed.id === window)?.title;
     if (now === want || tries === 80) return now;
     await sleep(250);
   }
@@ -1381,9 +1382,14 @@ const FIELD: &str = "data:text/html,<title>Ready</title>\
 
 /// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`FIELD`]: it
 /// clicks the field, types into it, selects all of that with a shortcut,
-/// and types over it. It prints the page's title after each.
+/// and types over it. It prints the page's title after each. On a busy
+/// machine `launch` may stop waiting before the window opens, so the first
+/// wait goes on for a minute.
 const WRITE: &str = r#"
-console.log(`title ${await title(1, "Ready - Chromium")}`);
+const ready = "Ready - Chromium";
+let first;
+for (let waits = 0; waits < 3 && first !== ready; waits++) first = await title(1, ready);
+console.log(`title ${first}`);
 const { x, y, width, height } = JSON.parse((await call("windows", {})).content[0].text)[0];
 await call("click", { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) });
 console.log(`title ${await title(1, "Focused - Chromium")}`);

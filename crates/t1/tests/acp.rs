@@ -168,7 +168,11 @@ fn a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm() {
     let (tell, ends) = mpsc::channel();
     thread::spawn(move || tell.send(client.end()));
     let early = ends.recv_timeout(PAST_THE_GRACE);
-    assert_eq!(early, Err(RecvTimeoutError::Timeout));
+    assert!(
+        matches!(early, Err(RecvTimeoutError::Timeout)),
+        "{early:?}: {}",
+        all(pipe)
+    );
     drop(held);
     let status = ends.recv_timeout(LINE_WAIT).expect("ap acp to end");
     let errors = all(pipe);
@@ -202,12 +206,12 @@ impl Held {
         Held(kernel)
     }
 
-    /// Waits until a process is held, which Linux shows as the lease that
-    /// this one should change to.
+    /// Waits until a process is held, which Linux shows as the read lease
+    /// that this one should change to.
     fn wait_for_a_reader(&self) {
         // SAFETY: the file is open, and the command takes nothing more.
         let lease = || unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) };
-        wait_until(|| lease() != libc::F_WRLCK, "no run read the kernel");
+        wait_until(|| lease() == libc::F_RDLCK, "no run read the kernel");
     }
 }
 

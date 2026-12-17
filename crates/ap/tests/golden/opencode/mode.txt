@@ -69,7 +69,10 @@ Session: ["acp"]
   {"action": "grep", "resource": "*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
-  {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"}]}}}
+  {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}]}}}
 ask
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone"]
@@ -140,7 +143,10 @@ Session: ["acp"]
   {"action": "grep", "resource": "*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
-  {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"}]}}}
+  {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}]}}}
 edit
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone"]
@@ -255,7 +261,10 @@ Session: ["acp"]
   {"action": "grep", "resource": "*", "effect": "allow"},
   {"action": "external_directory", "resource": "/home/agent/lib/*", "effect": "allow"},
   {"action": "external_directory", "resource": "/srv/data/*", "effect": "allow"},
-  {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"}]}}}
+  {"action": "external_directory", "resource": "/home/agent/git/notes/*", "effect": "allow"},
+  {"action": "opencode_worktree_create", "resource": "*", "effect": "deny"},
+  {"action": "opencode_session_move", "resource": "*", "effect": "deny"},
+  {"action": "cd", "resource": "*", "effect": "deny"}]}}}
 auto
 Interactive: ["--standalone"]
 Headless: ["run", "--standalone"]

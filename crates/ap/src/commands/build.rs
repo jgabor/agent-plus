@@ -1842,6 +1842,8 @@ fn plan(
                     plugin: Some(one.name.clone()),
                 });
             }
+            let unasked = ap::adapter::plugin::unasked(harness, settings.mode, &one);
+            warnings.extend(unasked.into_iter().map(|warning| fail(line, warning)));
             if let Some(data) = ap::adapter::plugin::data_dir(harness, &one.name) {
                 made.extend((one.servers.iter()).filter_map(|one| starts_below(one, &data)));
                 made.push(data);

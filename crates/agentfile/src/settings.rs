@@ -251,8 +251,9 @@ fn provider(harness: Harness, model: Option<&str>) -> Option<&str> {
 
 /// The provider that `model` names under OpenCode, and the variant, if it
 /// names one. OpenCode leaves a model that it can't read out of its
-/// configuration without a word, so such a model is an error here.
-fn opencode_model(model: &str) -> Result<(&str, Option<&str>), String> {
+/// configuration without a word, and one that it can't read in a command's file
+/// takes the whole file with it, so such a model is an error here.
+pub fn opencode_model(model: &str) -> Result<(&str, Option<&str>), String> {
     let reads = |part: &str| !part.is_empty() && !part.contains('#');
     if let Some((provider, rest)) = model.split_once('/') {
         let (name, variant) = match rest.split_once('#') {

@@ -210,19 +210,6 @@ pub fn reads_folder(name: &str) -> bool {
     !name.starts_with('.') && !IGNORED.contains(&name)
 }
 
-/// Whether OpenCode takes `model`, from a command or an agent: a provider and
-/// a model, with an optional variant. OpenCode 2.5.1 drops the whole file of a
-/// command with any other, and says so only in its log.
-pub fn takes_model(model: &str) -> bool {
-    let (model, variant) = match model.split_once('#') {
-        Some((model, variant)) => (model, Some(variant)),
-        None => (model, None),
-    };
-    model
-        .split_once('/')
-        .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty())
-        && variant.is_none_or(|variant| !variant.is_empty() && !variant.contains('#'))
-}
 /// The variable that turns OpenCode's updater off.
 pub const DISABLE_AUTOUPDATE: &str = "OPENCODE_DISABLE_AUTOUPDATE";
 
@@ -384,14 +371,16 @@ pub struct Limits {
 impl Limits {
     /// The rules of an agent with these limits, where `mode` has `rules`. An
     /// action that it may take stays as the mode has it, so one that asks still
-    /// asks.
+    /// asks. Each that the mode denies stays denied, because an action here can
+    /// have a `*` that stands for it.
     fn rules(&self, mode: Mode, rules: &[Rule]) -> Vec<Rule> {
         let mut limited = match &self.allowed {
             None => rules.to_vec(),
             Some(allowed) => {
                 let mut limited = vec![rule("*", "*", DENY)];
                 limited.extend((allowed.iter()).map(|one| rule(one.clone(), "*", otherwise(mode))));
-                limited.extend((rules.iter().filter(|rule| allowed.contains(&rule.0))).cloned());
+                let kept = |rule: &&Rule| rule.2 == DENY || allowed.contains(&rule.0);
+                limited.extend(rules.iter().filter(kept).cloned());
                 limited
             }
         };
@@ -561,13 +550,53 @@ pub fn unexpanded(transport: &Transport) -> bool {
     }
 }
 
+/// `root` as the text of [`CONFIG`]. Before OpenCode 2.5.1 reads that as JSON, it
+/// replaces each `{env:` and `{file:` in it, with all that follows up to the next
+/// `}`, in a key and past a quote too. A name or a value from a stranger can hold
+/// one, and OpenCode takes nothing from a file that then isn't JSON, not even
+/// the mode. So each `{` of those is written as its escape, except in a whole
+/// `{env:VAR}` in a value, which [`variables`] writes.
+fn file(root: &Value, layout: Layout) -> Vec<u8> {
+    let text = json::text(root, layout);
+    let mut out = String::with_capacity(text.len() + 1);
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find('"') {
+        let (before, inside) = rest.split_at(start + 1);
+        let mut escaped = false;
+        let end = inside.find(|c| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let (string, after) = inside.split_at(end.map_or(inside.len(), |end| end + 1));
+        let is_key = after.starts_with(':');
+        let mut parts = string.split('{');
+        out.push_str(before);
+        out.extend(parts.next());
+        for part in parts {
+            let variable = part.strip_prefix("env:").map(|rest| {
+                let name = rest.split_once('}').map(|(name, _)| name);
+                !is_key && name.is_some_and(agentfile::is_variable_name)
+            });
+            let replaced = part.starts_with("file:") || variable == Some(false);
+            out.push_str(if replaced { "\\u007b" } else { "{" });
+            out.push_str(part);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out.push('\n');
+    out.into_bytes()
+}
+
 /// What the image's [`CONFIG`] holds: `servers`, in their order, under its
 /// `mcp.servers`, and the limits of each of `subagents`, the plugins', by its ID,
-/// under its `agents`, which [`config`] makes the rules of a run's mode. A server whose transport [`super::missing_transport`] names
-/// is left out. `oauth` would have OpenCode sign in to a remote server that asks
-/// for it, and `codemode` would offer a server's tools to the model only through
-/// OpenCode's `execute`, so both are off. A server with a [`super::tool_limit`]
-/// gets it in milliseconds as `timeout.execution`, replacing OpenCode's 12 hours.
+/// under its `agents`, which [`config`] makes the rules of a run's mode. A server
+/// whose transport [`super::missing_transport`] names is left out. `oauth` would
+/// have OpenCode sign in to a remote server that asks for it, and `codemode`
+/// would offer a server's tools to the model only through OpenCode's `execute`,
+/// so both are off. A server with a [`super::tool_limit`] gets it in milliseconds
+/// as `timeout.execution`, replacing OpenCode's 12 hours.
 pub fn extensions(servers: &[Server], subagents: &[(String, Limits)]) -> Vec<u8> {
     let text = |text: &str| Value::String(variables(text));
     let table = |pairs: &BTreeMap<String, String>| {
@@ -612,7 +641,7 @@ pub fn extensions(servers: &[Server], subagents: &[(String, Limits)]) -> Vec<u8>
             .map(|(id, limits)| (id.clone(), limits.written()));
         root.push(("agents", Value::Object(limited.collect())));
     }
-    format!("{}\n", json::text(&object(root), Layout::Indented)).into_bytes()
+    file(&object(root), Layout::Indented)
 }
 
 /// A JSON object with `members`, in their order.
@@ -626,13 +655,13 @@ fn object(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
 /// [`PLUGIN`] when `plugin` says that the run has it, and what the `image` has
 /// there, from [`extensions`], if it has any.
 ///
-/// Each of [`agents`], and each subagent of a plugin, is here with all that decides what it may do, because a
-/// project can give it rules, and can turn it off, and then it comes back with
-/// only what is here. Its kind and `hidden` are here because OpenCode starts
-/// with another agent, which can be a project's, when `default_agent` names a
-/// hidden one or a subagent. The model is here for `build`, and for the agent
-/// that OpenCode starts with, because an agent's model wins over the top
-/// level's.
+/// Each of [`agents`], and each subagent of a plugin, is here with all that
+/// decides what it may do, because a project can give it rules, and can turn it
+/// off, and then it comes back with only what is here. Its kind and `hidden` are
+/// here because OpenCode starts with another agent, which can be a project's,
+/// when `default_agent` names a hidden one or a subagent. The model is here for
+/// `build`, and for the agent that OpenCode starts with, because an agent's model
+/// wins over the top level's.
 pub fn config(
     model: Option<&str>,
     effort: Option<Effort>,
@@ -694,7 +723,7 @@ pub fn config(
         ("agents".to_owned(), Value::Object(agents)),
     ]);
     members.extend(servers);
-    format!("{}\n", json::text(&Value::Object(members), Layout::Spaced)).into_bytes()
+    file(&Value::Object(members), Layout::Spaced)
 }
 
 /// The arguments that start OpenCode taking its prompts as `taking` says, with

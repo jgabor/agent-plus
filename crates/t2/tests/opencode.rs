@@ -1111,7 +1111,8 @@ fn plugged(scratch: &Scratch, subagents: &[(&str, &str)]) -> &'static str {
     let dir = scratch.root.join("opencode/plugin/agents");
     fs::create_dir_all(&dir).unwrap();
     for (name, tools) in subagents {
-        let text = format!("---\nname: {name}\ndescription: Helps.\ntools: {tools}\n---\nHelp.\n");
+        let text =
+            format!("---\nname: '{name}'\ndescription: Helps.\ntools: {tools}\n---\nHelp.\n");
         fs::write(dir.join(format!("{name}.md")), text).unwrap();
     }
     line
@@ -1567,7 +1568,14 @@ fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
     let rules = r#"{"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}"#;
     let loose = format!(r#"{{"agents": {{"tools/looker": {rules}, "tools/writer": {rules}}}}}"#);
     fs::write(project.join("opencode.json"), loose).unwrap();
-    let line = plugged(&scratch, &[("looker", "Read"), ("writer", "Read, Write")]);
+    // OpenCode would take nothing from the adapter's file if the last one's name
+    // were in it as it is.
+    let subagents = [
+        ("looker", "Read"),
+        ("writer", "Read, Write"),
+        ("odd{env:", "Read"),
+    ];
+    let line = plugged(&scratch, &subagents);
     let build = |mode| {
         let lines = format!(
             "SHARE ./project ~/project rw\nWORKDIR ~/project\nMODEL anthropic/fake\nMODE {mode}\n{line}"

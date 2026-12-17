@@ -822,9 +822,10 @@ fn tool_limit(server: &Server) -> Option<Duration> {
 /// each by guest path, with its content: the file that holds `servers`,
 /// when there are some to write, from [`mcp_file`], for Codex, the tables in
 /// that file that turn on each of `plugins`, and for OpenCode, the limits of
-/// their subagents, also in that file. For an agent of the tier `os`, whose `POLICY` allows it to call an agent if
-/// `calls`, that [`has_own_server`], the file also holds [`own_server`]
-/// after `servers`, and holds it alone when there are none. Claude Code gets its plugins on its command line.
+/// their subagents, also in that file. For an agent of the tier `os`, whose
+/// `POLICY` allows it to call an agent if `calls`, that [`has_own_server`], the
+/// file also holds [`own_server`] after `servers`, and holds it alone when there
+/// are none. Claude Code gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
     (os, calls): (Os, bool),

@@ -1644,7 +1644,7 @@ fn opencode_gets_what_a_command_s_front_matter_sets() {
                 model: anthropic/a\nallowed-tools: Read\ncontext:\n---\nGo.\n";
     let manifest = r#"{"name": "tools", "commands": {
         "both": {"source": "./both.md", "description": "From the entry.", "argumentHint": "<b>"},
-        "inline": {"content": "Go.\n", "model": "b"}
+        "inline": {"content": "Go: !`date`\n", "model": "b"}
     }}"#;
     let source = Source::new(&[(CLAUDE_CODE, manifest), ("both.md", text)]);
     let plugin = source.plugin(Harness::OpenCode);
@@ -1670,6 +1670,7 @@ fn opencode_gets_what_a_command_s_front_matter_sets() {
         ("both.md", "model"),
     ];
     assert_eq!(fields(both), expected.map(in_file));
+    assert!(!both.runs_shell && inline.runs_shell);
     assert_eq!(inline.model.as_deref(), Some("b"));
     assert_eq!(fields(inline), [(CLAUDE_CODE, "model")].map(in_file));
 
@@ -1696,6 +1697,23 @@ fn a_subagent_has_the_model_and_each_field_of_its_front_matter() {
     assert_eq!(agent.model.as_deref(), Some("sonnet"));
     // One with no value sets nothing.
     assert_eq!(agent.fields, ["color", "hooks", "model", "name"]);
+}
+
+// What OpenCode 2.5.1 runs is `!` and then text in backticks.
+#[test]
+fn opencode_gets_whether_a_command_s_text_runs_a_shell_command() {
+    for (text, runs) in [
+        ("Now: !`date`.\n", true),
+        ("---\ndescription: !`date`\n---\nNow.\n", false),
+        ("Go!\n`date`\n", false),
+        ("Go !`` and `date`.\n", false),
+        ("Go !`date\n", false),
+        ("Go !`` and !`date\nand more`.\n", true),
+    ] {
+        let source = Source::new(&[("commands/go.md", text)]);
+        let command = source.plugin(Harness::OpenCode).commands.remove(0);
+        assert_eq!(command.runs_shell, runs, "{text:?}");
+    }
 }
 
 /// What the reader left out of `plugin`, as (part, file, key).

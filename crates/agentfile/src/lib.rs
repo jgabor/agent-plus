@@ -34,7 +34,7 @@ pub use paths::GuestPath;
 mod secrets;
 pub use secrets::{Auth, Env, Part, Reserved, Secret, Secrets, is_variable_name, reserved};
 mod settings;
-pub use settings::{Agent, Compression, Effort, Harness, Mode, Os, Settings};
+pub use settings::{Agent, Compression, Effort, Harness, Mode, Os, Settings, opencode_model};
 mod sources;
 pub use sources::{Add, Form, Mcp, Plugin, Remote, Repo, Skill, Source, Sources, percent_decoded};
 mod text;

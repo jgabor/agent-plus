@@ -202,6 +202,9 @@ pub struct Command {
     /// Each field that the command has, read as `description` is: the file
     /// that sets it, and its name there.
     pub fields: Vec<(String, String)>,
+    /// Only for OpenCode, whether its text runs a shell command, with `!` and
+    /// then text in backticks, in as much of its file as is read.
+    pub runs_shell: bool,
 }
 
 /// Where a command's Markdown is.
@@ -265,7 +268,7 @@ impl Agent {
                 .and_then(tools)
                 .unwrap_or_default(),
             model: text("model").map(|model| model.trim().to_string()),
-            fields: given(&fields),
+            fields: skill::given(&fields),
             body,
         }
     }
@@ -279,12 +282,10 @@ fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Option<&'f str>
     }
 }
 
-/// The name of each of `fields` with a value.
-fn given(fields: &BTreeMap<String, Field>) -> Vec<String> {
-    (fields.iter())
-        .filter(|(_, field)| !matches!(field, Field::Empty))
-        .map(|(key, _)| key.clone())
-        .collect()
+/// Whether `text`, a command's, has Claude Code and OpenCode 2.5.1 run a shell
+/// command in it: `!` and then text in backticks.
+fn runs_shell(text: &str) -> bool {
+    (text.split("!`").skip(1)).any(|rest| rest.find('`').is_some_and(|end| end > 0))
 }
 
 /// The tools that a subagent's `tools` or `disallowedTools` lists, as text
@@ -1016,6 +1017,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             model: owned("model")?,
             allowed_tools,
             fields,
+            runs_shell: false,
         }))
     }
 
@@ -1046,6 +1048,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             model: None,
             allowed_tools: None,
             fields: Vec::new(),
+            runs_shell: false,
         };
         self.front_matter(&mut command)?;
         self.parts.commands.push((command, file));
@@ -1053,17 +1056,23 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// Gives `command` what the front matter of its file sets and the manifest
-    /// doesn't, for a harness that [`Source::reads_commands`] is for.
+    /// doesn't, and what its text does, for a harness that
+    /// [`Source::reads_commands`] is for.
     fn front_matter(&mut self, command: &mut Command) -> Result<(), Error> {
-        let Body::File(file, start) = &mut command.body else {
-            return Ok(());
-        };
         if !self.reads_commands {
             return Ok(());
         }
+        let (file, start) = match &mut command.body {
+            Body::File(file, start) => (file, start),
+            Body::Inline(text) => {
+                command.runs_shell = runs_shell(text);
+                return Ok(());
+            }
+        };
         let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
         let (fields, body) = skill::fields(&bytes);
         *start = body;
+        command.runs_shell = runs_shell(&String::from_utf8_lossy(&bytes[body..]));
         let text = |key| filled(&fields, key).map(|text| text.trim().to_string());
         command.description = command.description.take().or_else(|| text("description"));
         command.model = command.model.take().or_else(|| text("model"));
@@ -1074,7 +1083,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 set => key == set,
             })
         };
-        let given = given(&fields).into_iter().filter(|key| !set(key));
+        let given = skill::given(&fields).into_iter();
+        let given = given.filter(|key| !set(key));
         let given: Vec<_> = given.map(|key| (file.clone(), key)).collect();
         command.fields.extend(given);
         Ok(())

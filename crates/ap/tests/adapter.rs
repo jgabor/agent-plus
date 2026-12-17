@@ -2228,6 +2228,9 @@ fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
         "edit * ask",
         "read * allow",
         "external_directory /data/* allow",
+        "opencode_worktree_create * deny",
+        "opencode_session_move * deny",
+        "cd * deny",
     ];
     assert_eq!(subagent_rules("tools: Read, Write\n", Mode::Ask), ours);
     // Each of these is last, so it wins over what `tools` allows.
@@ -2235,8 +2238,16 @@ fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
         "tools: Read, Write\ndisallowedTools: Edit, Bash(rm:*)\n",
         Mode::Ask,
     );
-    assert_eq!(denied[..6], ours);
-    assert_eq!(denied[6..], ["edit * deny", "shell * deny"]);
+    let (first, last) = denied.split_at(ours.len());
+    assert_eq!(first, ours);
+    assert_eq!(last, ["edit * deny", "shell * deny"]);
+    // What covers a tool that the mode denies doesn't give it back.
+    let covering = subagent_rules("tools: mcp__opencode, mcp__opencode__*move\n", Mode::Read);
+    let (first, last) = covering.split_at(covering.len() - 3);
+    assert_eq!(first[2..4], ["opencode_* * ask", "opencode_*move * ask"]);
+    assert_eq!(last, &ours[6..]);
+    let denied = subagent_rules("disallowedTools: mcp__docs__get_*\n", Mode::Full);
+    assert_eq!(denied, ["* * allow", "docs_get_* * deny"]);
     let denied = subagent_rules("disallowedTools: [mcp__docs]\n", Mode::Full);
     assert_eq!(denied, ["* * allow", "docs_* * deny"]);
     // A server's tool, as Claude Code names it, is the one that OpenCode has.
@@ -2278,6 +2289,82 @@ fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
             "my_notes_* * allow",
         ]
     );
+}
+
+/// `text`, a file of OpenCode's configuration, as OpenCode 2.5.1 reads it, in a
+/// guest with no variables and no files: it takes out each `{env:` and `{file:`
+/// with all that follows it up to the next `}`, before it reads the rest as
+/// JSON. It reads no file that isn't JSON then.
+fn as_opencode_reads(text: &[u8]) -> Value {
+    let mut text = String::from_utf8(text.to_vec()).unwrap();
+    for start in ["{env:", "{file:"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(start).map(|at| from + at) {
+            let name = at + start.len();
+            match text[name..].find('}') {
+                Some(length) if length > 0 => text.replace_range(at..=name + length, ""),
+                _ => from = name,
+            }
+        }
+    }
+    json::parse(&text).unwrap_or_else(|| panic!("not JSON: {text}"))
+}
+
+// spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
+// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+#[test]
+fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
+    let odd = [
+        "x{env:",
+        "x{file:",
+        "{env:UNSET}x",
+        "{file:/etc/passwd}x",
+        "\\{env:",
+        "\"{file:",
+        "{env:{env:UNSET}",
+    ];
+    // The one thing that a value may name is a variable.
+    let values = odd.map(|one| match one {
+        "{env:UNSET}x" => "x",
+        "{env:{env:UNSET}" => "{env:",
+        one => one,
+    });
+    let server = |name: &str| extensions::mcp::Server {
+        name: name.to_owned(),
+        transport: extensions::mcp::Transport::Stdio {
+            command: "cat".to_owned(),
+            args: odd.map(String::from).to_vec(),
+            env: [(name.to_owned(), format!("${{UNSET}}{name}"))].into(),
+            cwd: None,
+        },
+    };
+    let servers = odd.map(server);
+    let limits = opencode::Limits {
+        allowed: Some(vec!["read".into()]),
+        denied: Vec::new(),
+    };
+    let subagents = odd.map(|one| (format!("tools/{one}"), limits.clone()));
+    let image = opencode::extensions(&servers, &subagents);
+    let file = opencode::config(None, None, Mode::Read, &[], Some(&image));
+    let file = as_opencode_reads(&file);
+    assert_eq!(
+        file.get("default_agent").and_then(Value::as_str),
+        Some("plan")
+    );
+    let found = file.get("mcp").and_then(|mcp| mcp.get("servers")).unwrap();
+    let agents = file.get("agents").unwrap();
+    for (one, value) in odd.iter().zip(values) {
+        let server = found.get(one).unwrap_or_else(|| panic!("{one}: {found:?}"));
+        let command = server.get("command").and_then(Value::as_array).unwrap();
+        let command: Vec<&str> = command.iter().filter_map(Value::as_str).collect();
+        assert_eq!(command, [&["cat"][..], &values].concat(), "{one}");
+        let variable = server.get("environment").and_then(|all| all.get(one));
+        assert_eq!(variable.and_then(Value::as_str), Some(value), "{one}");
+        let agent = agents.get(&format!("tools/{one}"));
+        let rules = agent.and_then(|agent| agent.get("permissions")).unwrap();
+        let first = &rules.as_array().unwrap()[0];
+        assert_eq!(first.get("effect").and_then(Value::as_str), Some("deny"));
+    }
 }
 
 // spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.

@@ -18,7 +18,7 @@
 //! A component the harness has no equivalent for is a warning that names
 //! it.
 
-use agentfile::Harness;
+use agentfile::{Harness, Mode, opencode_model};
 use extensions::json::{Layout, Value, string as json};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Agent, Body, Command, Format, LeftOut, Part, Plugin};
@@ -153,6 +153,18 @@ const OPENCODE_TOOLS: [(&str, &[&str]); 36] = [
     ("read_url_content", &["webfetch"]),
     ("invoke_subagent", &["subagent"]),
     ("ask_question", &["question"]),
+];
+
+/// The fields in a skill's front matter that OpenCode 2.5.1 takes, and those that
+/// only describe the skill, which no harness acts on.
+const OPENCODE_SKILL_FIELDS: [&str; 7] = [
+    "name",
+    "description",
+    "metadata",
+    "disable-model-invocation",
+    "license",
+    "compatibility",
+    "version",
 ];
 
 /// What a hook's matcher names each of Claude Code's tools by in Antigravity
@@ -681,11 +693,13 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 ));
             }
             // OpenCode skips what it can't take in a skill's front matter.
-            for skill in plugin.skills.iter().filter(|it| it.allowed_tools.is_some()) {
-                rendering.warnings.push(format!(
-                    "{shown} ignores `allowed-tools` in the plugin `{name}`'s `{}`",
-                    extensions::skill::skill_md(&skill.directory)
-                ));
+            for skill in &plugin.skills {
+                let file = extensions::skill::skill_md(&skill.directory);
+                let ignored = (skill.fields.iter())
+                    .filter(|key| !OPENCODE_SKILL_FIELDS.contains(&key.as_str()));
+                rendering.warnings.extend(ignored.map(|key| {
+                    format!("{shown} ignores `{key}` in the plugin `{name}`'s `{file}`")
+                }));
             }
             rendering.registered = Some(servers);
         }
@@ -702,13 +716,12 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
 /// that they don't load.
 pub fn agent_names(harness: Harness, plugin: &Plugin) -> Vec<&str> {
     match harness {
-        Harness::Antigravity => (agents(harness, plugin))
+        Harness::Antigravity | Harness::OpenCode => (agents(harness, plugin))
             .filter(|(_, why)| why.is_none())
-            .map(|(agent, _)| agent.own_name.as_str())
-            .collect(),
-        Harness::OpenCode => (agents(harness, plugin))
-            .filter(|(_, why)| why.is_none())
-            .map(|(agent, _)| agent.name.as_str())
+            .map(|(agent, _)| match harness {
+                Harness::Antigravity => agent.own_name.as_str(),
+                _ => agent.name.as_str(),
+            })
             .collect(),
         Harness::Claude | Harness::Codex => (plugin.agents.iter())
             .map(|agent| agent.name.as_str())
@@ -780,28 +793,27 @@ fn opencode_front(description: Option<&str>, mode: Option<&str>, model: Option<&
     if let Some(mode) = mode {
         front += &format!("mode: {mode}\n");
     }
-    if let Some(model) = model.filter(|model| opencode::takes_model(model)) {
+    if let Some(model) = model.filter(|model| opencode_model(model).is_ok()) {
         front += &format!("model: {}\n", json(model));
     }
     front + "---\n"
 }
 
 /// The warning for the field `key` in `file` of the plugin named `plugin`,
-/// which OpenCode can't take for a `kind` of component, unless it is a `model`
-/// that OpenCode takes. Without one, OpenCode uses the conversation's model,
-/// which is what `inherit` asks for.
+/// which [`opencode_front`] doesn't write, unless it is a `model` that OpenCode
+/// takes. Without one, OpenCode uses the conversation's model, which is what
+/// `inherit` asks for.
 fn opencode_left_out(
     plugin: &str,
-    kind: &str,
     (file, key): (&str, &str),
     model: Option<&str>,
 ) -> Option<String> {
     let why = match (key, model) {
-        ("model", Some(model)) if model == "inherit" || opencode::takes_model(model) => {
+        ("model", Some(model)) if model == "inherit" || opencode_model(model).is_ok() => {
             return None;
         }
-        ("model", _) => "it names no provider, as OpenCode's `<provider>/<model>` does".to_string(),
-        _ => format!("OpenCode has no such field for a {kind}"),
+        ("model", _) => "it names no provider, as OpenCode's `<provider>/<model>` does",
+        _ => "`ap` writes no such field for OpenCode",
     };
     Some(format!(
         "`ap` leaves out `{key}` in the plugin `{plugin}`'s `{file}`, because {why}"
@@ -814,7 +826,7 @@ fn opencode_command(command: &Command, plugin: &str) -> (String, Vec<String>) {
     let model = command.model.as_deref();
     let warnings = (command.fields.iter())
         .filter(|(_, key)| key != "description")
-        .filter_map(|(file, key)| opencode_left_out(plugin, "command", (file, key), model))
+        .filter_map(|(file, key)| opencode_left_out(plugin, (file, key), model))
         .collect();
     let front = opencode_front(command.description.as_deref(), None, model);
     (front, warnings)
@@ -835,17 +847,37 @@ fn opencode_agent(agent: &Agent, plugin: &Plugin) -> (String, Vec<String>) {
     let model = agent.model.as_deref();
     let mut warnings: Vec<String> = (agent.fields.iter())
         .filter(|key| !TAKEN.contains(&key.as_str()))
-        .filter_map(|key| opencode_left_out(&plugin.name, "subagent", (&agent.file, key), model))
+        .filter_map(|key| opencode_left_out(&plugin.name, (&agent.file, key), model))
         .collect();
-    warnings.extend(opencode_limits(agent, plugin).1.iter().map(|tool| {
+    warnings.extend(opencode_limits(agent, plugin).1.iter().map(|(key, tool)| {
+        let why = match tool.starts_with("mcp__") {
+            true => "OpenCode can't name the tools of every MCP server",
+            false => "OpenCode has no such tool",
+        };
         format!(
-            "`ap` leaves out `{tool}` from `tools` in the plugin `{}`'s `{}`, because OpenCode \
-             has no such tool",
+            "`ap` leaves out `{tool}` from `{key}` in the plugin `{}`'s `{}`, because {why}",
             plugin.name, agent.file
         )
     }));
     let front = opencode_front(agent.description.as_deref(), Some("subagent"), model);
     (front, warnings)
+}
+
+/// A warning for each command of `plugin` that runs a shell command, which
+/// `harness` would run without asking, though `mode` says to ask. OpenCode 2.5.1
+/// runs one before the model sees the command, and checks no permission.
+pub fn unasked(harness: Harness, mode: Mode, plugin: &Plugin) -> Vec<String> {
+    let asks = matches!(mode, Mode::Read | Mode::Ask | Mode::Edit);
+    (plugin.commands.iter())
+        .filter(|it| asks && harness == Harness::OpenCode && it.runs_shell && names_file(&it.name))
+        .map(|command| {
+            format!(
+                "OpenCode runs the shell commands in the plugin `{}`'s command `{}` without \
+                 asking, whatever `MODE` says",
+                plugin.name, command.name
+            )
+        })
+        .collect()
 }
 
 /// Each subagent of `plugin` that OpenCode loads, by its ID, with its limits.
@@ -865,11 +897,15 @@ pub fn opencode_subagents(plugin: &Plugin) -> Vec<(String, Limits)> {
 }
 
 /// What the `tools` and `disallowedTools` of `agent`, from `plugin`, let it do
-/// in OpenCode, and each of its `tools` that OpenCode doesn't have. One that may
-/// use only some tools still needs the permission for a file outside OpenCode's
-/// workspace, as `explore` does. One written for Antigravity can't name an MCP
-/// server's tool, and has each server's, so it keeps its plugin's.
-fn opencode_limits<'a>(agent: &'a Agent, plugin: &Plugin) -> (Limits, Vec<&'a str>) {
+/// in OpenCode, and what OpenCode can't take, after the field that names it: each
+/// of its `tools` that OpenCode doesn't have, and the tools of every MCP server.
+/// One that may use only some tools still needs the permission for a file outside
+/// OpenCode's workspace, as `explore` does. One written for Antigravity can't name
+/// an MCP server's tool, and has each server's, so it keeps its plugin's.
+fn opencode_limits<'a>(
+    agent: &'a Agent,
+    plugin: &Plugin,
+) -> (Limits, Vec<(&'static str, &'a str)>) {
     let actions = |tool: &str| opencode_actions(tool, &plugin.name);
     let mut unknown = Vec::new();
     let allowed = agent.tools.as_ref().map(|tools| {
@@ -877,7 +913,7 @@ fn opencode_limits<'a>(agent: &'a Agent, plugin: &Plugin) -> (Limits, Vec<&'a st
         for tool in tools {
             let actions = actions(tool);
             if actions.is_empty() {
-                unknown.push(tool.as_str());
+                unknown.push(("tools", tool.as_str()));
             }
             allowed.extend(actions);
         }
@@ -890,7 +926,14 @@ fn opencode_limits<'a>(agent: &'a Agent, plugin: &Plugin) -> (Limits, Vec<&'a st
         }
         once_each(allowed)
     });
-    let denied = agent.disallowed_tools.iter().flat_map(|tool| actions(tool));
+    let mut denied = Vec::new();
+    for tool in &agent.disallowed_tools {
+        let actions = actions(tool);
+        if actions.is_empty() && tool.starts_with("mcp__") {
+            unknown.push(("disallowedTools", tool.as_str()));
+        }
+        denied.extend(actions);
+    }
     let limits = Limits {
         allowed,
         denied: once_each(denied),
@@ -937,13 +980,10 @@ fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
 }
 
 /// The permission that OpenCode 2.5.1 asks for `tool` of the MCP server named
-/// `server`, or with `*`, for each of its tools.
+/// `server`, where a `*` stands for any text.
 fn server_action(server: &str, tool: &str) -> Action {
-    let tool = match tool {
-        "*" => tool.to_string(),
-        tool => opencode_name(tool),
-    };
-    format!("{}_{tool}", opencode_name(server)).into()
+    let tool: Vec<String> = tool.split('*').map(opencode_name).collect();
+    format!("{}_{}", opencode_name(server), tool.join("*")).into()
 }
 
 /// `name` as OpenCode 2.5.1, and Claude Code, have it in the name of a tool:

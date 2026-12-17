@@ -228,6 +228,69 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
     }
 }
 
+/// A zlib stream of a stored block for each of `blocks`, and then `end`.
+fn stored(blocks: &[&[u8]], end: &[u8]) -> Vec<u8> {
+    let mut stream = vec![0x78, 0x9c];
+    for block in blocks {
+        let len = block.len() as u16;
+        stream.push(0);
+        stream.extend(len.to_le_bytes());
+        stream.extend((!len).to_le_bytes());
+        stream.extend(*block);
+    }
+    stream.extend(end);
+    stream
+}
+
+/// A block that holds nothing takes time to inflate, so a few bytes behind
+/// many of them would cost more to read than they count for.
+// spec(SHARE): Each block of compressed data after the first in an object or a delta counts as 4 KiB more, each time it is read.
+#[test]
+fn each_block_of_compressed_data_counts_toward_the_total() {
+    const LEAST: u64 = 16 << 10;
+    const BLOCK: u64 = 4 << 10;
+    let root = scratch("blocks");
+    // The last block holds nothing, and the checksum of `four` follows it.
+    let end = [&[1, 0, 0, 0xff, 0xff][..], &[0x04, 0x45, 0x01, 0xbd]].concat();
+    let padded = |data| stored(&[&[&b""[..]; 100][..], &[data]].concat(), &end);
+    let git = root.join(".git");
+    plant_pack(
+        &root,
+        &[(id(1), [entry_header(3, 4), padded(b"four")].concat())],
+    );
+    let loose = loose_path(&git, &id(2));
+    fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    let end = [&[1, 0, 0, 0xff, 0xff][..], &[0x15, 0xc9, 0x03, 0xb0]].concat();
+    let blocks = [&[&b""[..]; 100][..], &[&b"blob 4\0four"[..]]].concat();
+    fs::write(&loose, stored(&blocks, &end)).unwrap();
+    for id in [id(1), id(2)] {
+        let all = LEAST + 101 * BLOCK;
+        let read = |total| Repository::at(&git).with_total(total).object(&id);
+        assert_eq!(read(all).unwrap().unwrap().data, b"four");
+        assert_corrupt(read(all - 1));
+    }
+}
+
+/// The sizes that start a delta can be in as many bytes as the delta has,
+/// and no more of it is inflated to read them than its header says it has.
+#[test]
+fn the_sizes_of_a_delta_are_read_no_further_than_its_header_says() {
+    let root = scratch("sizes");
+    // The stream stops being zlib past 44 bytes, where the header says 4.
+    let sizes = stored(&[&[0x80; 4], &[0x80; 40]], &[0xff]);
+    let delta = [entry_header(7, 4), id(1).0.to_vec(), sizes].concat();
+    plant_pack(&root, &[(id(1), whole(3, b"four")), (id(2), delta)]);
+    match Repository::at(root.join(".git")).object(&id(2)) {
+        Err(Error::Corrupt(why)) => {
+            assert!(
+                why.ends_with("has an entry longer than its header says"),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The length of a sparse file, far more than the limit.
 const SPARSE: u64 = 1 << 30;
 

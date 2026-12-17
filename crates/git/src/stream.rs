@@ -4,16 +4,55 @@
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use miniz_oxide::inflate::stream::{InflateState, inflate};
-use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::inflate_flags::{
+    TINFL_FLAG_COMPUTE_ADLER32, TINFL_FLAG_HAS_MORE_INPUT, TINFL_FLAG_PARSE_ZLIB_HEADER,
+    TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY,
+};
+use miniz_oxide::inflate::core::{DecompressorOxide, TINFL_LZ_DICT_SIZE, decompress};
+
+use crate::{Error, corrupt};
 
 /// The most of a file read at a time.
 pub(crate) const CHUNK: u64 = 1 << 16;
 
+/// What an object or a delta counts for at least, however small it is, and
+/// what each block of its zlib stream after the first counts for, however
+/// little it holds. To start either takes about as long as to copy this.
+const LEAST: u64 = 16 << 10;
+const BLOCK: u64 = 4 << 10;
+
+/// How many more bytes reading objects may take, in all.
+pub(crate) struct Total(AtomicU64);
+
+impl Total {
+    pub(crate) fn new(bytes: u64) -> Total {
+        Total(AtomicU64::new(bytes))
+    }
+
+    /// Counts an object or a delta that is about to be read, and makes
+    /// `bytes`.
+    pub(crate) fn take(&self, bytes: usize) -> Result<(), Error> {
+        self.take_exactly((bytes as u64).max(LEAST))
+    }
+
+    fn take_exactly(&self, bytes: u64) -> Result<(), Error> {
+        let take = |left: u64| left.checked_sub(bytes);
+        match (self.0).try_update(Ordering::Relaxed, Ordering::Relaxed, take) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(corrupt(
+                "the objects take more than the limit in all to read",
+            )),
+        }
+    }
+}
+
 /// Why a stream couldn't be inflated.
 pub(crate) enum Why {
-    Io(io::Error),
+    /// The file couldn't be read, or the total is spent.
+    Other(Error),
     /// The file ends inside the stream.
     Short,
     NotZlib,
@@ -21,7 +60,7 @@ pub(crate) enum Why {
 
 impl From<io::Error> for Why {
     fn from(error: io::Error) -> Why {
-        Why::Io(error)
+        Why::Other(error.into())
     }
 }
 
@@ -30,24 +69,43 @@ pub(crate) struct Stream<'a> {
     file: &'a File,
     at: u64,
     end: u64,
-    state: Box<InflateState>,
+    total: &'a Total,
+    state: Box<DecompressorOxide>,
     input: Vec<u8>,
     /// What of `input` is read but not yet inflated.
     start: usize,
     len: usize,
+    /// The last of what was inflated, which the stream can refer back to,
+    /// where the next goes in it, and how much before that is not yet given.
+    window: Vec<u8>,
+    next: usize,
+    ready: usize,
+    ended: bool,
 }
 
-impl Stream<'_> {
-    /// Reads at most `piece` bytes of the file at a time.
-    pub(crate) fn new(file: &File, at: u64, end: u64, piece: usize) -> Stream<'_> {
+impl<'a> Stream<'a> {
+    /// Reads at most `piece` bytes of the file at a time, and counts each
+    /// block after the first toward `total`.
+    pub(crate) fn new(
+        file: &'a File,
+        at: u64,
+        end: u64,
+        piece: usize,
+        total: &'a Total,
+    ) -> Stream<'a> {
         Stream {
             file,
             at,
             end,
-            state: InflateState::new_boxed(DataFormat::Zlib),
+            total,
+            state: Box::default(),
             input: vec![0; piece.max(1)],
             start: 0,
             len: 0,
+            window: vec![0; TINFL_LZ_DICT_SIZE],
+            next: 0,
+            ready: 0,
+            ended: false,
         }
     }
 
@@ -55,34 +113,52 @@ impl Stream<'_> {
     /// file as it needs to. Returns how many bytes it wrote, and whether the
     /// stream ended. It writes at least one byte unless the stream ends.
     pub(crate) fn next(&mut self, output: &mut [u8]) -> Result<(usize, bool), Why> {
-        loop {
-            // Zlib may hold output it had no room for, so it is asked even
-            // when the file has no more to give.
-            if self.start == self.len && self.at < self.end {
-                let len = (self.end - self.at).min(self.input.len() as u64) as usize;
-                self.file.read_exact_at(&mut self.input[..len], self.at)?;
-                self.at += len as u64;
-                (self.start, self.len) = (0, len);
-            }
-            let input = &self.input[self.start..self.len];
-            let result = inflate(&mut self.state, input, output, MZFlush::None);
-            self.start += result.bytes_consumed;
-            match result.status {
-                Ok(MZStatus::StreamEnd) => return Ok((result.bytes_written, true)),
-                Ok(_) | Err(MZError::Buf) => {}
-                Err(_) => return Err(Why::NotZlib),
-            }
-            if result.bytes_written > 0 {
-                return Ok((result.bytes_written, false));
-            }
-            if result.bytes_consumed == 0 {
-                // With input and room for output, zlib either moves or
-                // fails, so only the end of the file stops it.
-                return Err(match input.is_empty() {
-                    true => Why::Short,
-                    false => Why::NotZlib,
-                });
-            }
+        while self.ready == 0 && !self.ended {
+            self.inflate()?;
         }
+        let written = self.ready.min(output.len());
+        // What is ready never wraps, because inflating stops at the end of
+        // the window.
+        let end = match self.next {
+            0 => self.window.len(),
+            next => next,
+        };
+        let from = end - self.ready;
+        output[..written].copy_from_slice(&self.window[from..from + written]);
+        self.ready -= written;
+        Ok((written, self.ended && self.ready == 0))
+    }
+
+    /// Inflates up to the end of the window, a block, or the input.
+    fn inflate(&mut self) -> Result<(), Why> {
+        if self.start == self.len && self.at < self.end {
+            let len = (self.end - self.at).min(self.input.len() as u64) as usize;
+            self.file.read_exact_at(&mut self.input[..len], self.at)?;
+            self.at += len as u64;
+            (self.start, self.len) = (0, len);
+        }
+        let input = &self.input[self.start..self.len];
+        let flags = TINFL_FLAG_PARSE_ZLIB_HEADER
+            | TINFL_FLAG_COMPUTE_ADLER32
+            | TINFL_FLAG_HAS_MORE_INPUT
+            | TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY;
+        let (status, read, written) =
+            decompress(&mut self.state, input, &mut self.window, self.next, flags);
+        self.start += read;
+        self.ready = written;
+        self.next = (self.next + written) % self.window.len();
+        match status {
+            TINFLStatus::Done => self.ended = true,
+            TINFLStatus::BlockBoundary => {
+                (self.total.take_exactly(BLOCK)).map_err(Why::Other)?;
+            }
+            // Only the end of the file leaves it nothing to do.
+            TINFLStatus::NeedsMoreInput if read == 0 && written == 0 => {
+                return Err(Why::Short);
+            }
+            TINFLStatus::NeedsMoreInput | TINFLStatus::HasMoreOutput => {}
+            _ => return Err(Why::NotZlib),
+        }
+        Ok(())
     }
 }

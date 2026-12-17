@@ -967,9 +967,9 @@ fn an_object_larger_than_the_limit_is_said_first() {
     }
 }
 
-/// From #1846: the agent's pack is a few hundred KiB, and holds an object
-/// at the end of a chain of 1000 deltas that each make 512 MiB, so that to
-/// read it is to copy 500 GiB. The agent's `HEAD` names it as a blob, or it
+/// From #1846: the agent's pack is less than 128 KiB, and holds an object
+/// at the end of a chain of 128 deltas that each make 512 MiB, so that to
+/// read it is to make 64 GiB, and to read the deltas. The agent's `HEAD` names it as a blob, or it
 /// has the name of your commit, which the walk of the history skips, and
 /// the read of the tree of `HEAD` doesn't. `ap diff` says why on the first
 /// line, and `ap apply` refuses the import, each within a fixed time.
@@ -1009,9 +1009,9 @@ fn a_long_chain_of_large_deltas_is_said_first() {
             repo::land(&guest, share, &pending);
         }
         let mut entries = vec![(numbered(0), plant::whole(3, &[0; BASE]))];
-        for n in 1..=1000 {
+        for n in 1..=128 {
             let id = match n {
-                1000 => git::Id::from_hex(&tip).unwrap(),
+                128 => git::Id::from_hex(&tip).unwrap(),
                 n => numbered(n),
             };
             let delta = delta(if n == 1 { BASE } else { RESULT });
@@ -1021,7 +1021,7 @@ fn a_long_chain_of_large_deltas_is_said_first() {
         for file in ["pack-planted.pack", "pack-planted.idx"] {
             let path = format!(".git/objects/pack/{file}");
             let data = fs::read(scratch.root.join(&path)).unwrap();
-            assert!(data.len() < 1 << 20);
+            assert!(data.len() < 128 << 10);
             write(&pending, &path, 0o444, &data);
         }
 
@@ -1030,7 +1030,7 @@ fn a_long_chain_of_large_deltas_is_said_first() {
             repo::limit_cpu(command.env("PATH", std::env::var_os("PATH").unwrap()), 20);
             command.output().unwrap()
         };
-        let why = "take more than the limit in all to read";
+        let why = "the objects take more than the limit in all to read";
         let output = limited(&["diff", &run]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let shown = stdout(&output);

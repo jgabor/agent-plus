@@ -5,7 +5,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use crate::stream::{CHUNK, Stream, Why};
+use crate::stream::{CHUNK, Stream, Total, Why};
 use crate::{Error, Id, Kind, Object, corrupt};
 
 /// The start of a version 2 index: a magic number, then the version.
@@ -166,16 +166,15 @@ impl Opened<'_> {
     }
 
     /// The object whose entry starts at `offset`, with its deltas applied.
-    /// An entry or a result larger than `limit` is refused before any is
-    /// inflated or applied, and so is an object when `take` refuses the size
-    /// of an entry in its chain and of its result. The deltas are inflated
-    /// and applied one at a time, from the base, so a long chain holds only
-    /// one of them.
+    /// An entry or a result larger than `limit`, or past what is left of
+    /// `total`, is refused before any is applied, or inflated past the sizes
+    /// that start a delta. The deltas are inflated and applied one at a
+    /// time, from the base, so a long chain holds only one of them.
     pub(crate) fn read(
         &self,
         mut offset: u64,
         limit: usize,
-        take: &dyn Fn(usize) -> Result<(), Error>,
+        total: &Total,
     ) -> Result<Object, Error> {
         let mut deltas = Vec::new();
         let (kind, size, data) = loop {
@@ -190,23 +189,23 @@ impl Opened<'_> {
             }
             match entry {
                 Entry::Whole(kind) => {
-                    take(size)?;
+                    total.take(size)?;
                     break (kind, size, data);
                 }
                 Entry::Delta { base } => {
-                    let result = self.result_size(data)?;
+                    let result = self.result_size(data, size, total)?;
                     if result > limit {
                         return Err(self.bad("has a delta whose result is larger than the limit"));
                     }
-                    take(size.saturating_add(result))?;
+                    total.take(size.saturating_add(result))?;
                     deltas.push((size, data, result));
                     offset = base;
                 }
             }
         };
-        let mut data = self.inflate(data, size)?;
+        let mut data = self.inflate(data, size, total)?;
         while let Some((size, at, result)) = deltas.pop() {
-            let delta = self.inflate(at, size)?;
+            let delta = self.inflate(at, size, total)?;
             data = self.apply(&data, &delta, result)?;
         }
         Ok(Object { kind, data })
@@ -284,14 +283,14 @@ impl Opened<'_> {
     }
 
     /// Inflates the zlib stream at `at`, which must hold `size` bytes.
-    fn inflate(&self, at: u64, size: usize) -> Result<Vec<u8>, Error> {
+    fn inflate(&self, at: u64, size: usize, total: &Total) -> Result<Vec<u8>, Error> {
         // The size bounds the output, but isn't trusted with an allocation.
         let mut out = Vec::with_capacity(size.min(1 << 20));
         // A small object needs small buffers. Zlib adds a few bytes to data
         // it can't compress, and one byte more than the size is enough to
         // find an entry that is too long.
         let small = (size as u64).saturating_add(64).min(CHUNK) as usize;
-        let mut stream = Stream::new(&self.file, at, self.end, small);
+        let mut stream = Stream::new(&self.file, at, self.end, small, total);
         let mut output = vec![0; small];
         loop {
             let (written, ended) = stream.next(&mut output).map_err(|why| self.why(why))?;
@@ -311,18 +310,19 @@ impl Opened<'_> {
 
     fn why(&self, why: Why) -> Error {
         match why {
-            Why::Io(error) => Error::Io(error),
+            Why::Other(error) => error,
             Why::Short => self.bad("ends inside an entry"),
             Why::NotZlib => self.bad("has an entry that isn't zlib"),
         }
     }
 
-    /// The size of the result of the delta whose zlib data starts at `at`.
-    /// It inflates only the two sizes that start the delta.
-    fn result_size(&self, at: u64) -> Result<usize, Error> {
+    /// The size of the result of the delta whose zlib data starts at `at`,
+    /// which must hold `size` bytes. It inflates only the two sizes that
+    /// start the delta, and no more than `size` bytes to find them.
+    fn result_size(&self, at: u64, size: usize, total: &Total) -> Result<usize, Error> {
         // As git writes them, the sizes take at most 20 bytes.
         let mut piece = [0; 32];
-        let mut stream = Stream::new(&self.file, at, self.end, 64);
+        let mut stream = Stream::new(&self.file, at, self.end, 64, total);
         let (mut next, mut filled, mut ended) = (0, 0, false);
         let mut failed = None;
         let mut bytes = std::iter::from_fn(|| {
@@ -336,12 +336,13 @@ impl Opened<'_> {
             let byte = piece[..filled].get(next).copied();
             next += usize::from(byte.is_some());
             byte
-        });
-        let size = delta_size(&mut bytes).and_then(|_| delta_size(&mut bytes));
+        })
+        .take(size);
+        let result = delta_size(&mut bytes).and_then(|_| delta_size(&mut bytes));
         if let Some(why) = failed {
             return Err(self.why(why));
         }
-        size.and_then(|size| usize::try_from(size).ok())
+        (result.and_then(|result| usize::try_from(result).ok()))
             .ok_or_else(|| self.bad("has a bad delta"))
     }
 

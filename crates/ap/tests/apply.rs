@@ -3026,6 +3026,40 @@ fn an_object_of_yours_named_as_another_type_keeps_everything_pending() {
     }
 }
 
+/// A tree of the agent's names one object of its own as a file and as a
+/// directory, which it can't be both.
+// spec(SHARE): If the branch import fails, everything stays pending.
+#[test]
+fn an_object_named_as_two_types_keeps_everything_pending() {
+    let repository = Repository::new("two-types", true, &[]);
+    let guest = &repository.guest;
+    let blob = repo::run_with(guest, &["hash-object", "-w", "--stdin"], b"new\n");
+    let id = git::Id::from_hex(&blob).unwrap();
+    let entry = |mode, name: &[u8]| git::TreeEntry {
+        mode,
+        name: name.to_vec(),
+        id,
+    };
+    let tree = git::Object::tree(vec![entry(0o100644, b"a"), entry(0o40000, b"b")]);
+    let args = ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"];
+    let tree = repo::run_with(guest, &args, &tree.data);
+    plant_commit(
+        guest,
+        &format!(
+            "tree {tree}\nauthor A <a@example.com> 1 +0000\ncommitter C <c@example.com> 1 +0000\n\ntwo\n"
+        ),
+    );
+    repository.land();
+    let before = repository.objects_and_refs();
+
+    let output = repository.apply();
+
+    let error = format!(
+        "the agent's history names object {blob} as a blob, and as a tree, so everything stays pending"
+    );
+    repository.stays_pending(&output, &error, &before);
+}
+
 /// Git once wrote a symbolic ref as a symlink, and the run's copy of your
 /// `.git` keeps one as it is.
 #[test]
@@ -3809,6 +3843,30 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
         let error = format!("{why}, so everything stays pending");
         repository.stays_pending(&output, &error, &before);
     }
+}
+
+/// From #1844: the agent's pack is a few KiB, and holds 20 trees of 40 MiB
+/// that each name one blob 1.7 million times, and then the next tree. No
+/// pack holds the blob, and `ap apply` says so, within a fixed memory, which
+/// holds the largest of the trees, and not every entry of them all.
+// spec(SHARE): If the branch import fails, everything stays pending.
+#[test]
+fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
+    let repository = Repository::new("nested", true, &[]);
+    let missing = "1".repeat(40);
+    repo::commit_nested(&repository.guest, "nested", 20, &missing);
+    repository.land();
+    let before = repository.objects_and_refs();
+
+    let path = std::env::var_os("PATH").unwrap();
+    let mut command = repository.scratch.command(&["apply", &repository.run]);
+    repo::limit_cpu(command.env("PATH", path), 600);
+    repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    let error =
+        format!("the agent's history is missing object {missing}, so everything stays pending");
+    repository.stays_pending(&output, &error, &before);
 }
 
 /// From #832: the agent's `HEAD`, once its git checked out a new branch,

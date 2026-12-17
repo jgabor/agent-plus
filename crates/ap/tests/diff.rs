@@ -1048,6 +1048,71 @@ fn a_long_chain_of_large_deltas_is_said_first() {
     }
 }
 
+/// From #1844: the agent's pack is a few KiB, and holds 20 trees of 40 MiB
+/// that each name your `README` 1.7 million times, and then the next tree.
+/// `ap diff` counts the commits within a fixed memory, which holds the
+/// largest of the trees, and not every entry of them all.
+#[cfg(target_os = "linux")]
+#[test]
+fn commits_whose_nested_trees_name_one_file_many_times_are_counted() {
+    let scratch = Scratch::new("nested");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    let readme = repo::run(&guest, &["rev-parse", "HEAD:README"]);
+    repo::commit_nested(&guest, "nested", 20, &readme);
+    repo::land(&guest, share, &pending);
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_cpu(&mut command, 600);
+    repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected = format!("branch ap/notes/{run} would carry 1 commit\n");
+    assert_eq!(stdout(&output), expected);
+}
+
+/// From #1844: a tree of the agent's names more objects than `ap diff` could
+/// read within 64 GiB, since each counts as at least 16 KiB, so `ap diff`
+/// says so on the first line before it reads one of them. None exists.
+// spec(SHARE): They do the same when they would read more than 64 GiB of the agent's objects in all, to walk its history, or after that to read the tree of its `HEAD`.
+// spec(SHARE): Each object, with its delta, counts as at least 16 KiB.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tree_that_names_too_many_objects_is_said_first() {
+    // The commit and the tree count too.
+    let most = (64 << 30) / (16 << 10) - 2;
+    let first = |count: u64| {
+        let commit = |guest: &Path| {
+            let mut tree = Vec::new();
+            for n in 0..count {
+                tree.extend(b"1 a\0");
+                tree.extend([0; 12]);
+                tree.extend(n.to_be_bytes());
+            }
+            let args = ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"];
+            let tree = repo::run_with(guest, &args, &tree);
+            let commit = repo::run(guest, &["commit-tree", &tree, "-p", "HEAD", "-m", "many"]);
+            repo::run(guest, &["update-ref", "HEAD", &commit]);
+        };
+        let name = format!("too-many-objects-{count}");
+        first_line(&name, commit, |_| (), "gone", None)
+    };
+    let why = "branch ap/notes/<run>: its commits can't be counted: ";
+    let missing = format!("{why}the agent's history is missing object ");
+    let read = first(most);
+    assert!(read.starts_with(&missing), "{read}");
+    assert_eq!(
+        first(most + 1),
+        format!("{why}the objects take more than the limit in all to read")
+    );
+}
+
 /// From #832: the agent's `HEAD`, once its git checked out a new branch,
 /// its `refs/heads/main`, a loose ref, or its `packed-refs`, once its git
 /// packed its refs, is a byte more than 512 MiB long, or 10 GiB, which

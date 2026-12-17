@@ -68,9 +68,9 @@
 //! are its popups. Each shows where X has it, over its window, even when
 //! the window is raised, and follows X's moves until it unmaps. They stack
 //! over one another as X stacks them, which the compositor asks X on the
-//! connection that redirects the root window's children. None has an ID,
-//! so the tools don't list it, and a click on it leaves the keyboard where
-//! it was.
+//! connection that redirects the root window's children. Without that one,
+//! the last to map or move is on top. None has an ID, so the tools don't
+//! list it, and a click on it leaves the keyboard where it was.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;

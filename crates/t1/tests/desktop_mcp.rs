@@ -958,10 +958,11 @@ fn an_x11_app_s_menus_show_where_it_has_them_and_a_click_on_one_keeps_the_keyboa
         ["1 x11-client x11-client 0 0 300 200 true"]
     );
 
-    // The first menu moved and stayed under the second, the window shows
-    // again where it was, and then the client raised it over the second.
+    // The first menu moved and stayed under the second, and the window
+    // shows again where it was. Then the client moved it and raised it over
+    // the second at once.
     shows(&results[4], [(500, 180, first), (420, 120, second)]);
-    shows(&results[5], [(420, 120, second), (500, 180, first)]);
+    shows(&results[5], [(420, 120, second), (510, 190, first)]);
 }
 
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |

@@ -86,10 +86,11 @@
 //! first. Then it calls `focus` for window 1, `screenshot`, `click` at 400
 //! and 220, on the first menu, and `windows`. It has the client move the
 //! first menu to 500 and 180, under the second, and once X has the pointer
-//! in it there, calls `screenshot`. Then it has the client raise the first
-//! menu, and once X has the pointer in it where the two overlap, calls
-//! `screenshot` again. It prints each answer but `pointer_move`'s as above.
-//! The client keeps its windows until the machine powers off.
+//! in it there, calls `screenshot`. Then it has the client move the first
+//! menu to 510 and 190 and raise it, at once, and once X has the pointer in
+//! it there, calls `screenshot` again. It prints each answer but
+//! `pointer_move`'s as above. The client keeps its windows until the
+//! machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
@@ -444,11 +445,12 @@ fn x11_menu() -> Vec<u8> {
     windows_until(|said| said.contains(r#""title":"x11-client""#));
     // X has the pointer in a menu only once the compositor gives the menu's
     // surface the pointer, which takes a buffer the compositor has, and
-    // XWayland hears of it only after the compositor draws what it has. The
-    // points, `x` and `y` and the one beside it, are where no other surface
-    // takes the pointer once the menu is where X has it. Until XWayland
-    // hears, X has the pointer at the last point it heard of, which may be
-    // in the menu too, so the point counts as well.
+    // XWayland hears of it only after the compositor draws what it has.
+    // Until then X has the pointer at the last point it heard of, which may
+    // be in the menu too, so the point counts as well. X finds the menu
+    // under the point by its own places and stack, which change before the
+    // compositor's. So no surface may cover the points, `x` and `y` and the
+    // one beside it, until the compositor has the menu where X does.
     let pointed = |menu: u32, x: i16, y: i16| {
         for x in [x, x + 1].into_iter().cycle() {
             ask(&call("pointer_move", &format!(r#"{{"x":{x},"y":{y}}}"#)));
@@ -475,12 +477,14 @@ fn x11_menu() -> Vec<u8> {
         ask(&call("windows", "{}")),
         {
             moved(first, 500, 180, false);
-            pointed(first, 650, 250);
+            pointed(first, 640, 260);
             ask(&call("screenshot", "{}"))
         },
         {
-            moved(first, 500, 180, true);
-            pointed(first, 560, 200);
+            // X tells of both in one event, so the compositor that has
+            // moved the menu has raised it too.
+            moved(first, 510, 190, true);
+            pointed(first, 650, 285);
             ask(&call("screenshot", "{}"))
         },
     ] {

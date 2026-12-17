@@ -426,7 +426,8 @@ impl Work {
     /// remote names, even one that it didn't ask for. Git does that only in
     /// `git http-fetch`, with no setting to stop it, so it finds a program
     /// that fails in its place. The rest of git's programs it finds on
-    /// `PATH`.
+    /// `PATH`. Git puts the directory of that program on `PATH` as it is, so
+    /// a `:` in it would hide the program, and is an error.
     fn remote(&self, credentials: Credentials, url: &str) -> io::Result<Command> {
         let mut command = self.git(credentials);
         if credentials == Credentials::Off {
@@ -445,6 +446,15 @@ impl Work {
         key.push(".followRedirects");
 
         let programs = self.dir.join("programs");
+        if programs.as_os_str().as_bytes().contains(&b':') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "your git credentials can't be used while the path of the cache directory {} contains a `:`",
+                    printable(&self.dir.to_string_lossy())
+                ),
+            ));
+        }
         fs::create_dir(&programs)?;
         let refuses = programs.join("git-http-fetch");
         fs::write(&refuses, NO_HTTP_FETCH)?;

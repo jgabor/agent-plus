@@ -4523,6 +4523,33 @@ fn a_source_that_insists_on_a_packfile_uri_gets_none_of_your_credentials() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+/// A `:` in the path of your download cache would split the directory that
+/// keeps `git` from such a URI in two, so `git` fetches nothing there.
+// spec(Sources): With them, a fetch fails with an error when the path of your cache directory contains a `:`.
+#[test]
+fn a_cache_path_with_a_colon_gives_no_host_your_credentials() {
+    let scratch = Scratch::new("repo-cache-colon");
+    let (source, other) = private_source_and_other_host(&scratch, Access::PackfileUris(SIGNED_IN));
+    name_packfile_uri(&source, &other);
+    let url = &source.url;
+    let pinned = format!("{url}@{}", source.head());
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {pinned}\n")));
+    let cache = scratch.root.join("ca:che");
+    let output = scratch.ap_granting(
+        &dir,
+        &["build"],
+        &[("XDG_CACHE_HOME", &cache)],
+        &format!("CREDENTIALS {url}\n"),
+    );
+    assert_eq!(other.authorizations(), []);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains(cache.to_str().unwrap()) && message.contains("contains a `:`"),
+        "{message}"
+    );
+}
+
 /// Configures `source` to name a URI on `other` for its `README.md`.
 fn name_packfile_uri(source: &Remote, other: &common::git_server::GitServer) {
     let blob = common::repo::run(&source.bare, &["rev-parse", "HEAD:README.md"]);
@@ -4594,15 +4621,14 @@ fn a_source_that_names_a_promisor_remote_gets_none_of_your_credentials() {
     let after = source.advance(&format!("{lines}more\n"));
     let hook = scratch.root.join("pack-objects");
     let thin = format!(
-        "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' {after} ^{before} |\n  \
+        "cat > /dev/null\nprintf '%s\\n' {after} ^{before} |\n  \
          git --git-dir='{}/.git' pack-objects -q --revs --thin --stdout\n",
         source.work.display()
     );
     fs::write(&hook, thin).unwrap();
-    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     fs::write(
         scratch.root.join("served/gitconfig"),
-        format!("[uploadpack]\n\tpackObjectsHook = {}\n", hook.display()),
+        format!("[uploadpack]\n\tpackObjectsHook = sh {}\n", hook.display()),
     )
     .unwrap();
 

@@ -77,6 +77,29 @@ impl Scratch {
         self.command(args).output().unwrap()
     }
 
+    /// Runs `ap apply` on `run`, which must succeed, and returns `strace`'s
+    /// output of each program it ran and each rename, removal, and sync.
+    fn traced_apply(&self, run: &str) -> String {
+        let trace = self.root.join("trace");
+        let output = Command::new("strace")
+            .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
+            .arg("trace=execve,?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync,syncfs")
+            .arg("-o")
+            .arg(&trace)
+            .arg("--")
+            .arg(env!("CARGO_BIN_EXE_ap"))
+            .args(["apply", run])
+            .current_dir(&self.root)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .expect("this test runs `ap` under strace, which must be on PATH");
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        fs::read_to_string(&trace).unwrap()
+    }
+
     /// Builds an agent named `name`, which the store then has.
     fn agent(&self, name: &str) {
         let dir = self.root.join(name);
@@ -2182,27 +2205,10 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
     let share = &scratch.share;
     let (run, pending) = scratch.run("notes", 1);
     change(share, &pending, "new.txt", 0o644, b"new\n");
-    let trace = scratch.root.join("trace");
 
-    let output = Command::new("strace")
-        .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
-        .arg("trace=?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync,syncfs")
-        .arg("-o")
-        .arg(&trace)
-        .arg("--")
-        .arg(env!("CARGO_BIN_EXE_ap"))
-        .args(["apply", &run])
-        .current_dir(&scratch.root)
-        .env_clear()
-        .env("HOME", &scratch.home)
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .stdin(Stdio::null())
-        .output()
-        .expect("this test runs `ap` under strace, which must be on PATH");
+    let text = scratch.traced_apply(&run);
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(scratch.read("new.txt"), "new\n");
-    let text = fs::read_to_string(&trace).unwrap();
     let calls: Vec<_> = text.lines().filter_map(traced).collect();
     let file = share.join("new.txt");
     let renamed = (calls.iter())
@@ -2226,6 +2232,76 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
         _ => false,
     });
     assert!(synced, "{text}");
+}
+
+/// From #2179: what `ap apply` renames into a share's pending directory is
+/// on disk before the step that relies on it, and so is what it landed
+/// before the records let go of it. A crash at any step then leaves a
+/// state that the next `ap apply` goes on from.
+#[test]
+fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
+    let scratch = Scratch::new("synced-records");
+    let (run, pending) = scratch.run("notes", 1);
+    change(&scratch.share, &pending, "new.txt", 0o644, b"new\n");
+
+    let text = scratch.traced_apply(&run);
+
+    let expected = [
+        "rename new.txt",
+        "sync the share's filesystem",
+        "rename records",
+        "sync the pending directory",
+        "remove from the tree",
+    ];
+    assert_eq!(steps(&text, &scratch.share, &pending), expected, "{text}");
+}
+
+/// The same for a branch: the note of its commit is on disk before git
+/// writes it, and the branch is before the records let go of its changes.
+#[test]
+fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
+    let repository = Repository::new("synced-branch", true, &[]);
+    repository.commit("README", "hello, world\n");
+    repository.land();
+
+    let text = repository.scratch.traced_apply(&repository.run);
+
+    assert!(repository.has_branch());
+    let expected = [
+        "rename branch",
+        "sync the pending directory",
+        "git update-ref",
+        "sync the share's filesystem",
+        "rename records",
+        "sync the pending directory",
+        "remove from the tree",
+    ];
+    let steps = steps(&text, repository.share(), &repository.pending);
+    assert_eq!(steps, expected, "{text}");
+}
+
+/// The steps of an `ap apply` that `traced_apply` traced whose order
+/// matters after a crash, for a share and its pending directory, without
+/// one that repeats the step before it.
+fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
+    let step = |(name, paths): (&str, Vec<PathBuf>)| {
+        let path = paths.last()?;
+        match name {
+            "rename" | "renameat" | "renameat2" if [share, pending].contains(&path.parent()?) => {
+                Some(format!("rename {}", path.file_name()?.display()))
+            }
+            "unlink" | "unlinkat" | "rmdir" if path.starts_with(pending.join("tree")) => {
+                Some("remove from the tree".to_owned())
+            }
+            "fsync" if path == pending => Some("sync the pending directory".to_owned()),
+            "syncfs" if path == share => Some("sync the share's filesystem".to_owned()),
+            "execve" if paths.contains(&"update-ref".into()) => Some("git update-ref".to_owned()),
+            _ => None,
+        }
+    };
+    let mut steps: Vec<_> = text.lines().filter_map(traced).filter_map(step).collect();
+    steps.dedup();
+    steps
 }
 
 /// A line of `strace -y`'s output, as the call's name and each path it

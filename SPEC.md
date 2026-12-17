@@ -3916,8 +3916,8 @@ Each component of a `PLUGIN` goes where this table says:
   both.
 - A hook's command from a plugin read from `.codex-plugin/plugin.json` runs
   under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex
-  runs it. `ap` writes only the `export` before it, because Codex runs a hook
-  in the session's directory, as Claude Code does.
+  runs it. `ap` writes only the `export` before it, and no `cd`, because
+  Codex doesn't run a hook in the plugin's folder.
 - A hook handler from an Antigravity plugin with no `type` gets the type
   `command`, which is Antigravity's default, because Claude Code and Codex
   load no handler without one.

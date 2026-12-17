@@ -8311,7 +8311,7 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
 // spec(PLUGIN across harnesses): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
 // spec(PLUGIN across harnesses): A hook's command from a plugin read from `.codex-plugin/plugin.json` runs under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex runs it.
-// spec(PLUGIN across harnesses): `ap` writes only the `export` before it, because Codex runs a hook in the session's directory, as Claude Code does.
+// spec(PLUGIN across harnesses): `ap` writes only the `export` before it, and no `cd`, because Codex doesn't run a hook in the plugin's folder.
 #[test]
 fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     let scratch = Scratch::new("plugin-to-claude");

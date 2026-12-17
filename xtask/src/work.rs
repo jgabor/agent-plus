@@ -850,7 +850,6 @@ fn set_up(worktree: &Path) -> Result<(), Problem> {
     let couldnt = |why: &str| Problem(format!("couldn't set up {}: {why}", worktree.display()));
     let output = Command::new("sh")
         .arg(worktree.join("scripts/setup-worktree.sh"))
-        .env_remove("T3CODE_PROJECT_ROOT")
         .output()
         .map_err(|e| couldnt(&e.to_string()))?;
     if output.status.success() {

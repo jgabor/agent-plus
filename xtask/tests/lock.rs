@@ -1402,18 +1402,19 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
     git_init(&main, "main");
     git(&main, &["add", "--all"]);
     git(&main, &["commit", "-q", "-m", "x"]);
-    let worktree = main.join("target/7-x");
-    git(&main, &["worktree", "add", "-q", "-b", "7-x", "target/7-x"]);
+    let worktree = main.join("target/7 x");
+    git(&main, &["worktree", "add", "-q", "-b", "7-x", "target/7 x"]);
     for checkout in [&main, &worktree] {
         let status = Command::new("sh")
             .arg("scripts/setup-worktree.sh")
             .current_dir(checkout)
-            .env_remove("T3CODE_PROJECT_ROOT")
             .status()
             .unwrap();
         assert!(status.success());
     }
     assert!(!main.join(".cargo/worktree.toml").exists());
+    // The fixture's own, because it can be inside a worktree that has one too.
+    assert!(worktree.join(".cargo/worktree.toml").exists());
     let copy = main.join("target/copy");
     let status = Command::new("cp")
         .args(["-r", "--no-preserve=mode"])

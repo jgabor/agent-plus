@@ -6,7 +6,8 @@
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd -P)
-root=${T3CODE_PROJECT_ROOT:-$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")}
+common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)
+root=$(dirname "$common")
 if [ "$root" = "$here" ]; then
   exit 0
 fi
@@ -17,13 +18,14 @@ fi
 
 # .cargo/config.toml includes this file, which git ignores. The path is
 # absolute, because `cargo mutants` builds in a copy of the tree, whose scripts
-# can lack the permission to run.
+# can lack the permission to run. The runner is a list, because Cargo splits a
+# string at its spaces.
 if [ "$(uname)" = Linux ]; then
   cat > "$here/.cargo/worktree.toml" << END
 [build]
 rustc-wrapper = "$here/scripts/worktree-cargo.sh"
 
 [target.'cfg(target_os = "linux")']
-runner = "$here/scripts/worktree-cargo.sh"
+runner = ["$here/scripts/worktree-cargo.sh"]
 END
 fi

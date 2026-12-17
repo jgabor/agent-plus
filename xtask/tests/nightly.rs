@@ -2837,7 +2837,7 @@ fn each_test_of_mutants_is_a_job_of_its_own() {
     );
     repo.write(
         ".cargo/config.toml",
-        "[target.'cfg(target_os = \"linux\")']\nrunner = \"env\"\n",
+        "[target.'cfg(target_os = \"linux\")']\nrunner = [\"env\"]\n",
     );
     repo.set_mutants(TEST_WITH_RUNNER);
     repo.touch(&["ap"]);

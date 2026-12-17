@@ -86,9 +86,10 @@ const ELF_MAGIC: &[u8] = b"\x7fELF";
 const PT_INTERP: u32 = 3;
 const PROGRAM_HEADER_MIN: usize = 56;
 
-/// How long a computer-use request may take to arrive whole, from when the
-/// guest opens its connection. The vsock device holds a whole frame until
-/// the host reads it, so only a guest that stops sending one takes longer.
+/// How long a request to open a URL, or for a computer-use tool, may take to
+/// arrive whole, from when the guest opens its connection. The vsock device
+/// holds a whole frame until the host reads it, so only a guest that stops
+/// sending one takes longer.
 const ARRIVAL: Duration = Duration::from_secs(5);
 /// How long the guest may take to read the answer to a computer-use request,
 /// from when the host starts to send it. The vsock device takes a short
@@ -980,10 +981,10 @@ fn boot_machine(
     let waker = guest
         .input
         .map_or_else(Arc::default, |input| Arc::clone(&input.waker));
-    // Only a machine with a desktop waits for its screen, and offers the
-    // pixel-level tools that a computer-use request which never arrives
-    // whole, or an answer that is never read, would hold up.
-    let alarm = Alarm::start(Arc::clone(&waker), parts.display.is_some());
+    // Only a run, or a machine with a desktop, takes requests that have a
+    // time limit.
+    let rings = guest.input.is_some() || parts.display.is_some();
+    let alarm = Alarm::start(Arc::clone(&waker), rings);
     let mut machine = Machine::new(
         vm.memory(),
         lines,
@@ -1151,9 +1152,10 @@ struct Machine<'vm, F, I> {
     spares: VecDeque<Connection>,
     /// Each command's connection, and what it has sent of a frame so far.
     bound: BTreeMap<u32, (Connection, Vec<u8>)>,
-    /// The connection that asks to open a URL, and what it has sent of its
-    /// frame so far. There is one at a time.
-    opening: Option<(Connection, Vec<u8>)>,
+    /// The connection that asks to open a URL, what it has sent of its frame
+    /// so far, and the time the frame has to arrive whole by. There is one at
+    /// a time.
+    opening: Option<(Connection, Vec<u8>, Instant)>,
     /// The connection that asks for a computer-use tool, and how far the
     /// host has come with it. There is one at a time.
     computing: Option<(Connection, Computing)>,
@@ -1166,15 +1168,13 @@ struct Machine<'vm, F, I> {
     calling: Vec<(Connection, Calling)>,
     /// The id of the last call of an agent reported.
     called: u32,
-    /// What tells the time, and wakes the machine when a wait for the screen
-    /// to settle, for a computer-use request to arrive whole, or for its
-    /// answer to be read, has come to an end.
+    /// What tells the time, and wakes the machine when a wait that
+    /// [`Machine::next_limit`] gives has come to an end.
     clock: Box<dyn Clock + 'vm>,
 }
 
-/// The time, and an alarm, for a wait for the screen to settle, for a
-/// computer-use request to arrive whole, or for its answer to be read, which
-/// ends on time though the guest does nothing.
+/// The time, and an alarm, for a wait that ends on time though the guest does
+/// nothing.
 trait Clock {
     fn now(&self) -> Instant;
     /// Has [`Ports::woken`] run at `at`, or soon after, in place of any
@@ -1237,8 +1237,11 @@ impl Clock for Alarm {
 
     fn wake_at(&self, time: Option<Instant>) {
         let mut at = self.0.at.lock().unwrap_or_else(PoisonError::into_inner);
-        at.0 = time;
-        self.0.set.notify_all();
+        // Most calls change nothing, and shouldn't wake the alarm's thread.
+        if at.0 != time {
+            at.0 = time;
+            self.0.set.notify_all();
+        }
     }
 }
 
@@ -1437,7 +1440,8 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 KEYS_PORT if self.keys.is_none() => self.keys = Some(connection),
                 KEYS_PORT => self.vsock.close(connection),
                 OPEN_PORT if self.opening.is_none() => {
-                    self.opening = Some((connection, Vec::new()))
+                    let by = self.clock.now() + ARRIVAL;
+                    self.opening = Some((connection, Vec::new(), by));
                 }
                 OPEN_PORT => self.vsock.reset(connection),
                 COMPUTER_PORT => {
@@ -1517,10 +1521,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
 
     /// Reads the request to open a URL, once it has all come, and reports it.
     /// The connection is closed then, so the guest knows it was taken, and
-    /// one that sends anything else, or ends first, or comes while the
-    /// harness isn't running, is reset.
+    /// one that sends anything else, or ends first, or hasn't arrived whole
+    /// by its time, or comes while the harness isn't running, is reset.
     fn serve_open(&mut self) {
-        let Some((connection, mut frame)) = self.opening.take() else {
+        let Some((connection, mut frame, by)) = self.opening.take() else {
             return;
         };
         if !self.ready || self.run_frame.is_some() || self.finished {
@@ -1528,9 +1532,9 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             return;
         }
         if !read_frame(&mut self.vsock, connection, &mut frame) {
-            match self.vsock.guest_finished(connection) {
+            match self.vsock.guest_finished(connection) || self.clock.now() >= by {
                 true => self.vsock.reset(connection),
-                false => self.opening = Some((connection, frame)),
+                false => self.opening = Some((connection, frame, by)),
             }
             return;
         }
@@ -1541,6 +1545,35 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             }
             _ => self.vsock.reset(connection),
         }
+    }
+
+    /// Serves the guest's requests, as far as they can go now, and sets the
+    /// alarm for the next one that has to end by a time.
+    fn serve_requests(&mut self) {
+        self.serve_open();
+        self.serve_computer();
+        self.serve_calls();
+        self.clock.wake_at(self.next_limit());
+    }
+
+    /// When the first wait ends that ends though the guest does nothing: for
+    /// the request to open a URL or the computer-use request to arrive whole,
+    /// for the screen to settle, or for a computer-use answer to be read.
+    fn next_limit(&self) -> Option<Instant> {
+        let opening = self.opening.as_ref().map(|(_, _, by)| *by);
+        let computing = (self.computing.as_ref()).and_then(|(_, computing)| match computing {
+            Computing::Reading(_, by) | Computing::Answering(_, _, by) => Some(*by),
+            Computing::Pressing(_) => None,
+            Computing::Settling(settling) => {
+                let now = self.clock.now();
+                match settling.at(now) {
+                    Settle::Until(at) => Some(at),
+                    // It settled since it was last served.
+                    Settle::Settled | Settle::Unsettled => Some(now),
+                }
+            }
+        });
+        opening.into_iter().chain(computing).min()
     }
 
     /// Carries out the computer-use requests, one at a time in the order
@@ -1581,12 +1614,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                     let len = self.vsock.recv(connection, &mut buffer);
                     frame.extend_from_slice(&buffer[..len]);
                     match frame_is_complete(&frame, false) {
-                        true => {
-                            // A request that waited to arrive set the alarm,
-                            // which it needs no longer.
-                            self.clock.wake_at(None);
-                            self.carry_out(&frame)
-                        }
+                        true => self.carry_out(&frame),
                         false if len > 0 => Computing::Reading(frame, by),
                         false
                             if self.vsock.guest_finished(connection) || self.clock.now() >= by =>
@@ -1595,7 +1623,6 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                             return true;
                         }
                         false => {
-                            self.clock.wake_at(Some(by));
                             self.computing = Some((connection, Computing::Reading(frame, by)));
                             return false;
                         }
@@ -1612,8 +1639,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 Computing::Settling(settling) => match settling.at(self.clock.now()) {
                     Settle::Settled => self.answer(&[ToGuest::Done]),
                     Settle::Unsettled => self.answer(&[ToGuest::Unsettled]),
-                    Settle::Until(at) => {
-                        self.clock.wake_at(Some(at));
+                    Settle::Until(_) => {
                         self.computing = Some((connection, Computing::Settling(settling)));
                         return false;
                     }
@@ -1626,7 +1652,6 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                         self.vsock.reset(connection);
                         return true;
                     }
-                    self.clock.wake_at(Some(by));
                     self.computing = Some((connection, Computing::Answering(frames, sent, by)));
                     return false;
                 }
@@ -2128,7 +2153,7 @@ impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
             }
             // The device may have room now for the rest of a request.
             if matches!(self.computing, Some((_, Computing::Pressing(_)))) {
-                self.serve_computer();
+                self.serve_requests();
                 if self.vsock.service(self.memory) {
                     self.interrupt.pulse();
                 }
@@ -2142,9 +2167,7 @@ impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
         self.run_host();
         self.pass_input();
         self.serve_execs();
-        self.serve_open();
-        self.serve_computer();
-        self.serve_calls();
+        self.serve_requests();
         interrupt |= self.vsock.service(self.memory);
         if interrupt {
             self.interrupt.pulse();
@@ -2160,9 +2183,7 @@ impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
         self.pass_input();
         self.pass_events();
         self.serve_execs();
-        self.serve_open();
-        self.serve_computer();
-        self.serve_calls();
+        self.serve_requests();
         if self.vsock.service(self.memory) {
             self.interrupt.pulse();
         }
@@ -3806,23 +3827,90 @@ mod tests {
         assert_eq!(driver.seen(), [Seen::Open(b"b".to_vec())]);
     }
 
+    /// Asks to open a URL from [`OPENING`], stops part of the way, and returns
+    /// the rest of the request.
+    fn start_to_open(driver: &mut Driver) -> Vec<u8> {
+        let mut frame = Vec::new();
+        ToHost::Open(b"https://a.example".to_vec())
+            .write(&mut frame)
+            .unwrap();
+        let rest = frame.split_off(5);
+        driver.connect(OPENING, OPEN_PORT);
+        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame);
+        rest
+    }
+
     #[test]
     fn one_request_to_open_a_url_is_read_at_a_time() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started(&memory, &input);
         driver.seen();
-        let mut frame = Vec::new();
-        ToHost::Open(b"https://a.example".to_vec())
-            .write(&mut frame)
-            .unwrap();
-        driver.connect(OPENING, OPEN_PORT);
-        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame[..5]);
+        let rest = start_to_open(&mut driver);
         driver.connect(MORE_OPENING, OPEN_PORT);
         assert!(driver.was_reset(MORE_OPENING));
         assert_eq!(driver.seen(), []);
-        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame[5..]);
+        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &rest);
         assert_eq!(driver.seen(), [Seen::Open(b"https://a.example".to_vec())]);
+    }
+
+    // spec(Run): A program in the guest that starts to ask to open a URL, and hasn't finished asking 5 seconds later, is refused, so it blocks other requests to open one for 5 seconds at most.
+    #[test]
+    fn a_request_to_open_a_url_that_never_finishes_arriving_is_reset_at_the_limit() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        let started = driver.now();
+        assert_eq!(driver.alarm(), None);
+        start_to_open(&mut driver);
+        assert_eq!(ARRIVAL, Duration::from_secs(5));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        // Waking early changes nothing.
+        driver
+            .hands
+            .now
+            .set(started + ARRIVAL - Duration::from_nanos(1));
+        driver.woken();
+        assert!(!driver.was_reset(OPENING));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        driver.ring();
+        assert!(driver.was_reset(OPENING));
+        assert_eq!(driver.alarm(), None);
+        driver.connect(MORE_OPENING, OPEN_PORT);
+        driver.say(MORE_OPENING, OPEN_PORT, &[ToHost::Open(b"b".to_vec())]);
+        assert_eq!(driver.seen(), [Seen::Open(b"b".to_vec())]);
+        assert!(!driver.was_reset(MORE_OPENING));
+        assert_eq!(driver.alarm(), None);
+    }
+
+    #[test]
+    fn a_computer_use_request_does_not_move_the_limit_on_a_request_to_open_a_url() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        driver.seen();
+        let started = driver.now();
+        start_to_open(&mut driver);
+        // The screen settles before the limit, which still comes after it.
+        ask(&mut driver, COMPUTING, Computer::PointerMove(at(1, 1)));
+        assert_eq!(driver.alarm(), Some(started + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
+        assert!(!driver.was_reset(OPENING));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        // Another tool's screen would settle only after the limit.
+        let sent = started + ARRIVAL - Duration::from_nanos(1);
+        driver.hands.now.set(sent);
+        ask(&mut driver, MORE_COMPUTING, Computer::PointerMove(at(2, 2)));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        driver.ring();
+        assert!(driver.was_reset(OPENING));
+        assert_eq!(driver.received(MORE_COMPUTING), []);
+        assert_eq!(driver.alarm(), Some(sent + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(MORE_COMPUTING), frames(&[ToGuest::Done]));
+        assert_eq!(driver.alarm(), None);
     }
 
     #[test]

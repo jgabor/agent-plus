@@ -102,11 +102,11 @@ enum Attack {
         stop_early: bool,
     },
     Scan,
-    /// Once the command runs, asks to open each URL, on a connection of its
-    /// own, and then ends the command. With `answer`, the host says yes to
-    /// each question.
+    /// Once the command runs, sends each frame on a connection of its own
+    /// that asks to open a URL, waits for the host to end it, and then ends
+    /// the command. With `answer`, the host says yes to each question.
     Open {
-        urls: Vec<Vec<u8>>,
+        frames: Vec<Vec<u8>>,
         answer: bool,
     },
     /// Once the command runs, sends each frame on a connection of its own
@@ -453,10 +453,14 @@ fn listening_sockets() -> usize {
 }
 
 fn open_case(name: &str, urls: Vec<Vec<u8>>, answer: bool, questions: usize) -> Case {
+    let requests = urls.len();
+    let frames = (urls.into_iter())
+        .map(|url| encoded(&ToHost::Open(url)))
+        .collect();
     Case {
         name: format!("open/{name}"),
-        marker: Some(opened(urls.len(), questions)),
-        attack: Attack::Open { urls, answer },
+        marker: Some(opened(requests, questions)),
+        attack: Attack::Open { frames, answer },
         command: true,
         expect: Expect::Status(0),
         short_timeout: false,
@@ -468,7 +472,17 @@ fn open_case(name: &str, urls: Vec<Vec<u8>>, answer: bool, questions: usize) -> 
 fn open_cases(tripwire: &Path) -> Vec<Case> {
     let path = tripwire.display();
     let urls = |urls: &[&str]| urls.iter().map(|url| url.as_bytes().to_vec()).collect();
+    let mut unfinished = encoded(&ToHost::Open(b"https://example.com".to_vec()));
+    unfinished.pop();
     vec![
+        // The run ends only once the host gives up on the request.
+        Case {
+            attack: Attack::Open {
+                frames: vec![unfinished],
+                answer: true,
+            },
+            ..open_case("unfinished", Vec::new(), true, 0)
+        },
         open_case(
             "other-scheme",
             urls(&[
@@ -1747,7 +1761,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 86] = [
+const REQUIRED_CASES: [&str; 87] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1774,6 +1788,7 @@ const REQUIRED_CASES: [&str; 86] = [
     "while-running/unknown-tag-6",
     "while-running/unknown-tag-255",
     "output/controls",
+    "open/unfinished",
     "open/other-scheme",
     "open/control-characters",
     "open/leading-dash",
@@ -1872,13 +1887,10 @@ fn write_case_files(directory: &Path, case: &Case) {
             fs::write(directory.join("await-run"), "").unwrap();
             fs::write(directory.join("scan"), "").unwrap();
         }
-        Attack::Open { urls, answer } => {
+        Attack::Open { frames, answer } => {
             fs::write(directory.join("before"), ready()).unwrap();
             fs::write(directory.join("await-run"), "").unwrap();
-            let requests: Vec<u8> = (urls.iter())
-                .flat_map(|url| encoded(&ToHost::Open(url.clone())))
-                .collect();
-            fs::write(directory.join("open"), requests).unwrap();
+            fs::write(directory.join("open"), frames.concat()).unwrap();
             fs::write(directory.join("after"), exited()).unwrap();
             if *answer {
                 fs::write(directory.join("answer"), "").unwrap();

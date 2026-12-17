@@ -268,37 +268,45 @@ fn commit_tree(dir: &Path, tree: &str, message: &str) {
     run(dir, &["update-ref", "HEAD", &commit]);
 }
 
+/// What `limit` limits.
+enum Resource {
+    Cpu,
+    Memory,
+    Files,
+}
+
 /// Limits the CPU time of the process `command` starts to `seconds`, past
 /// which it gets `SIGXCPU` and ends.
 pub fn limit_cpu(command: &mut Command, seconds: u64) {
-    // SAFETY: `setrlimit` is async-signal-safe, and touches nothing but the
-    // child.
-    unsafe {
-        command.pre_exec(move || {
-            let limit = libc::rlimit {
-                rlim_cur: seconds,
-                rlim_max: seconds,
-            };
-            match libc::setrlimit(libc::RLIMIT_CPU, &limit) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
-        });
-    }
+    limit(command, Resource::Cpu, seconds);
 }
 
 /// Limits a command's address space to `bytes`, so that it can't allocate
 /// the length of a sparse file.
 pub fn limit_memory(command: &mut Command, bytes: u64) {
+    limit(command, Resource::Memory, bytes);
+}
+
+/// Limits how many files a command can have open at once to `files`.
+pub fn limit_files(command: &mut Command, files: u64) {
+    limit(command, Resource::Files, files);
+}
+
+fn limit(command: &mut Command, resource: Resource, most: u64) {
+    let resource = match resource {
+        Resource::Cpu => libc::RLIMIT_CPU,
+        Resource::Memory => libc::RLIMIT_AS,
+        Resource::Files => libc::RLIMIT_NOFILE,
+    };
     // SAFETY: `setrlimit` is async-signal-safe, and touches nothing but the
     // child.
     unsafe {
         command.pre_exec(move || {
             let limit = libc::rlimit {
-                rlim_cur: bytes,
-                rlim_max: bytes,
+                rlim_cur: most,
+                rlim_max: most,
             };
-            match libc::setrlimit(libc::RLIMIT_AS, &limit) {
+            match libc::setrlimit(resource, &limit) {
                 0 => Ok(()),
                 _ => Err(std::io::Error::last_os_error()),
             }

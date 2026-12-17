@@ -734,6 +734,52 @@ fn a_history_that_can_t_be_read_still_shows_the_files() {
     assert!(shown.ends_with("+++ b/a\n@@ -0,0 +1 @@\n+a\n"), "{shown}");
 }
 
+/// From #1845: the agent leaves 100 packs that hold nothing, and a `HEAD`
+/// that names a commit none of them has, and `ap diff` may have 64 files
+/// open. It still looks in each pack, says why on the first line, and shows
+/// the agent's files.
+// spec(SHARE): If `ap` can't read the agent's history, the line says why instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_history_in_more_packs_than_can_be_open_still_shows_the_files() {
+    let scratch = Scratch::new("many-packs");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let pack = b"PACK\0\0\0\x02\0\0\0\0";
+    let checksum = sha1_smol::Sha1::from(pack).digest().bytes();
+    let pack = [&pack[..], &checksum].concat();
+    let index = [&b"\xfftOc\0\0\0\x02"[..], &[0; 256 * 4], &checksum].concat();
+    let own = sha1_smol::Sha1::from(&index).digest().bytes();
+    let index = [&index[..], &own].concat();
+    for n in 0..100 {
+        let path = format!(".git/objects/pack/pack-{n:040x}");
+        write(&pending, &format!("{path}.pack"), 0o444, &pack);
+        write(&pending, &format!("{path}.idx"), 0o444, &index);
+    }
+    let missing = "1".repeat(40);
+    let head = format!("{missing}\n");
+    write(&pending, ".git/HEAD", 0o644, head.as_bytes());
+    write(&pending, "a", 0o644, b"a\n");
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_files(&mut command, 64);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let shown = stdout(&output);
+    let first = shown.lines().next().unwrap();
+    assert_eq!(
+        first,
+        format!(
+            "branch ap/notes/{run}: its commits can't be counted: the agent's history is missing object {missing}"
+        )
+    );
+    assert!(shown.ends_with("+++ b/a\n@@ -0,0 +1 @@\n+a\n"), "{shown}");
+}
+
 /// The first line `ap diff` prints, within 20 seconds of CPU time, once the
 /// agent's git has run `commit` on a clone of your repository, `landed` has
 /// changed the share's pending directory once the agent's `.git` is in it,

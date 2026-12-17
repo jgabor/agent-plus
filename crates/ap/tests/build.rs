@@ -4380,6 +4380,22 @@ fn a_private_source_uses_the_credential_helper_in_your_system_configuration() {
     signs_in_with("repo-system-helper", Scratch::system_config, &helper);
 }
 
+/// The helper gives nothing unless both hold.
+// spec(Sources): With them, a credential helper finds git's own programs on its `PATH`, and not where `git --exec-path` says.
+#[test]
+fn a_credential_helper_finds_the_programs_of_git_on_its_path() {
+    let helper = format!(
+        "[credential]\n\thelper = \"!f() {{ command -v git-remote-https > /dev/null || exit 1; \
+         test ! -e $(git --exec-path)/git-remote-https || exit 1; \
+         echo username={USER}; echo password={PASSWORD}; }}; f\"\n"
+    );
+    signs_in_with(
+        "repo-helper-path",
+        |scratch| scratch.home.join(".gitconfig"),
+        &helper,
+    );
+}
+
 /// Checks that a build signs in with what `text`, at the end of the file
 /// that `file` names, gives, once you approve your git credentials, and not
 /// before.
@@ -4542,10 +4558,11 @@ fn a_cache_path_with_a_colon_gives_no_host_your_credentials() {
         &format!("CREDENTIALS {url}\n"),
     );
     assert_eq!(other.authorizations(), []);
+    assert!(source.server.authorizations().iter().all(Option::is_none));
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let message = stderr(&output);
     assert!(
-        message.contains(cache.to_str().unwrap()) && message.contains("contains a `:`"),
+        message.contains(&format!("{}/ap contains a `:`", cache.display())),
         "{message}"
     );
 }

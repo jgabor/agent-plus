@@ -447,11 +447,13 @@ impl Work {
 
         let programs = self.dir.join("programs");
         if programs.as_os_str().as_bytes().contains(&b':') {
+            // This is `<cache>/git/.partial.<pid>.<id>`, and goes.
+            let cache = self.dir.ancestors().nth(2).unwrap_or(&self.dir);
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
                     "your git credentials can't be used while the path of the cache directory {} contains a `:`",
-                    printable(&self.dir.to_string_lossy())
+                    printable(&cache.to_string_lossy())
                 ),
             ));
         }

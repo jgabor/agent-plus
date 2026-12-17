@@ -1283,7 +1283,9 @@ directory on the Linux machine.
 - The sandbox is a fork of the warm sandbox, a stopped one that holds the
   toolchain, a clone of the repository, and the target directory of a gate
   that passed on `main`. A fork is ready in seconds, whatever its disk
-  holds, so the gate there builds only what changed since. Only an error that
+  holds, so the gate there builds only what changed since. Every build in
+  either one runs with `CARGO_INCREMENTAL=0`, because rustc can crash on an
+  incremental cache that a fork gets from the warm sandbox. Only an error that
   can pass, such as a busy service, a lost connection, or a warm sandbox
   replaced by the nightly job, is tried again, up to the
   [tries](#isolation-and-limits), and each try looks for the warm sandbox

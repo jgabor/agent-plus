@@ -1741,7 +1741,9 @@ happen outside the guest. The pixel-level tools run one at a time, so a
 call that comes while another runs waits for it to return. A program in the
 guest that starts to ask for a pixel-level tool, and hasn't finished asking
 5 seconds later, gets no answer, so it holds up the calls after it for 5
-seconds at most.
+seconds at most. A program in the guest that hasn't read all of a pixel-level
+tool's answer 5 seconds after the host starts to send it may lose the rest, so
+an unread answer holds up the calls after it for 5 seconds at most.
 
 | Tool | Arguments | What it does |
 |---|---|---|

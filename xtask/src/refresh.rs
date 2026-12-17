@@ -8,9 +8,9 @@ use crate::work::{IN_PROGRESS, LAND_NEEDED};
 use crate::{Problem, Verdict, accepts, base, group, lock, merge, workspace};
 use std::collections::BTreeSet;
 use std::env;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -526,28 +526,67 @@ const MAIN_SECONDS: u64 = 30 * 60;
 /// Replaces the merge timeout, and this one with it.
 const MAIN_SECONDS_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";
 
-/// What failed in the gate of `main`, if anything did. The gate runs in a
-/// process group of its own, which everything it starts joins, and the group
-/// is stopped once it has run for the timeout.
+/// What failed in the gate of `main`, if anything did.
 fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
     let main = merge::fetch_main(root)?;
     let tree = merge::Tree::of_main(root, &main)?;
-    let program =
-        env::current_exe().map_err(|e| Problem(format!("couldn't find this program: {e}")))?;
     let seconds = env::var(MAIN_SECONDS_OVERRIDE)
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(MAIN_SECONDS);
-    let (mut child, watcher) = group::start(
-        Command::new(program)
-            .arg("gate")
-            .current_dir(&tree.path)
-            // Rustup sets this for its children, and it would outrank the
-            // toolchain file of `main`.
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .stdout(Stdio::piped()),
-    )
-    .map_err(|e| Problem(format!("couldn't start the gate: {e}")))?;
+    Ok(match gate_within(&tree.path, seconds)? {
+        Gated::Passed => None,
+        Gated::Failed(why) => Some(why),
+        Gated::TimedOut => Some(format!("its gate ran past the {seconds} second timeout")),
+    })
+}
+
+/// How a gate with a time limit ended.
+pub enum Gated {
+    Passed,
+    /// Why, as the checks that failed.
+    Failed(String),
+    TimedOut,
+}
+
+/// Runs the gate of `tree`, for at most `seconds`, which count its wait for a
+/// place.
+pub fn gate_within(tree: &Path, seconds: u64) -> Result<Gated, Problem> {
+    let mut command = Command::new(this_program()?);
+    command
+        .arg("gate")
+        .current_dir(tree)
+        // Rustup sets this for its children, and it would outrank the
+        // toolchain file of `tree`.
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .stdout(Stdio::piped());
+    let mut failed = Vec::new();
+    let (status, timed_out) = within(&mut command, seconds, |line| {
+        println!("{line}");
+        if let Some(check) = line.strip_prefix("fail ") {
+            failed.push(check.to_string());
+        }
+    })
+    .map_err(|e| Problem(format!("couldn't run the gate: {e}")))?;
+    Ok(match (status.success(), failed.is_empty()) {
+        // A gate that passed just as the timer fired did pass.
+        (true, _) => Gated::Passed,
+        (false, _) if timed_out => Gated::TimedOut,
+        (false, false) => Gated::Failed(format!("Failed: {}", failed.join(", "))),
+        (false, true) => Gated::Failed(format!("its gate stopped: {status}")),
+    })
+}
+
+/// Runs `command` in a process group of its own, which everything it starts
+/// joins, and stops the group once it has run for `seconds`. Gives `said` each
+/// line of its output, if that is piped. Returns how it ended, and whether
+/// the time was up.
+pub fn within(
+    command: &mut Command,
+    seconds: u64,
+    mut said: impl FnMut(&str),
+) -> io::Result<(ExitStatus, bool)> {
+    let (mut child, watcher) = group::start(command)?;
     let group = watcher.group();
     let (ended, end) = mpsc::channel::<()>();
     let timer = thread::spawn(move || {
@@ -558,31 +597,24 @@ fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
         }
         late
     });
-    let mut failed = Vec::new();
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            println!("{line}");
-            if let Some(check) = line.strip_prefix("fail ") {
-                failed.push(check.to_string());
-            }
+            said(&line);
         }
     }
-    // Until the watcher is reaped, the group is the gate's, so the timer and
-    // this stop nothing else. This stops what the gate left running, and the
-    // watcher, before its tree goes.
+    let status = child.wait();
+    // Until the watcher is reaped, the group is the command's, so the timer
+    // and this stop nothing else. This stops what the command left running,
+    // and the watcher, before the caller goes on.
     drop(ended);
     let timed_out = timer.join().unwrap_or(false);
     watcher.stop();
-    let status = child
-        .wait()
-        .map_err(|e| Problem(format!("couldn't wait for the gate: {e}")))?;
-    Ok(match (status.success(), failed.is_empty()) {
-        // A gate that passed just as the timer fired did pass.
-        (false, _) if timed_out => Some(format!("its gate ran past the {seconds} second timeout")),
-        (true, _) => None,
-        (false, false) => Some(format!("Failed: {}", failed.join(", "))),
-        (false, true) => Some(format!("its gate stopped: {status}")),
-    })
+    Ok((status?, timed_out))
+}
+
+/// This binary, to run as a process of its own.
+pub fn this_program() -> Result<PathBuf, Problem> {
+    env::current_exe().map_err(|e| Problem(format!("couldn't find this program: {e}")))
 }
 
 /// Its own process, so that one PR's timeout or crash ends only that PR. It
@@ -591,9 +623,7 @@ fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
 /// A PR that waits has none, because the worker's `prepare` didn't prove it,
 /// so its bench runs.
 fn prepare(root: &Path, number: u64, turn: &Hold) -> Result<bool, Problem> {
-    let program =
-        env::current_exe().map_err(|e| Problem(format!("couldn't find this program: {e}")))?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(this_program()?);
     turn.pass_turn_to(&mut command);
     let status = command
         .args(["prepare", &number.to_string(), "--keep-budgets"])

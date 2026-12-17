@@ -44,6 +44,7 @@ case "$1 $2" in
   "pr comment") cat >> "$d/pr-comment"; echo "https://github.com/o/r/pull/$3#issuecomment-6" ;;
   "pr edit") cat > "$d/pr-body-$3" ;;
   "pr view")
+    if [ -e "$d/hang" ]; then sleep "$(cat "$d/hang")"; : > "$d/ran-on"; fi
     if [ ! -e "$d/pr.json" ]; then echo "no such PR" >&2; exit 1; fi
     case "$*" in
       *autoMergeRequest*) echo '{"state":"OPEN","headRefOid":"0","autoMergeRequest":null}' ;;
@@ -244,8 +245,14 @@ impl Repo {
     }
 
     fn nightly(&self) -> Output {
+        self.nightly_of("6600")
+    }
+
+    /// A night whose whole limit is `seconds`.
+    fn nightly_of(&self, seconds: &str) -> Output {
         self.command(env!("CARGO_BIN_EXE_xtask"))
             .arg("nightly")
+            .env("XTASK_NIGHTLY_SECONDS", seconds)
             .output()
             .unwrap()
     }
@@ -286,7 +293,7 @@ fn a_planted_break_is_bisected_and_reverted() {
         stdout(&output)
     );
     assert!(
-        stdout(&output).contains("nightly: filed #78\n"),
+        stdout(&output).contains("nightly: filed #77\n"),
         "{}",
         stdout(&output)
     );
@@ -297,11 +304,11 @@ fn a_planted_break_is_bisected_and_reverted() {
         "{calls}"
     );
     assert!(calls.contains("## Definition of done"), "{calls}");
-    let branch = format!("78-revert-{short}");
+    let branch = format!("77-revert-{short}");
     let create =
         format!("pr create --base main --head {branch} --title Revert \"Plant the break\" ");
     assert!(calls.contains(&create), "{calls}");
-    assert!(calls.contains("Closes #78."), "{calls}");
+    assert!(calls.contains("Closes #77."), "{calls}");
     assert!(calls.contains("Hill: none, "), "{calls}");
 
     let shown = format!("{branch}:crates/ap/src/main.rs");
@@ -318,7 +325,7 @@ fn a_planted_break_is_bisected_and_reverted() {
         "{message}"
     );
 
-    let comment = repo.comment(78);
+    let comment = repo.comment(77);
     assert!(comment.contains(&format!("`{bad}`")), "{comment}");
     assert!(comment.contains("#90"), "{comment}");
     assert_eq!(repo.leftovers(), Vec::<String>::new());
@@ -332,11 +339,11 @@ fn the_revert_is_prepared_after_the_issue_hears_of_it() {
     let repo = Repo::new("prepared", FAST);
     let bad = repo.plant(2, 0);
     let short = repo.git(&["rev-parse", "--short", &bad]);
-    let branch = format!("78-revert-{short}");
+    let branch = format!("77-revert-{short}");
     fs::write(
         repo.bin.join("pr.json"),
         format!(
-            "{{\"number\":90,\"state\":\"OPEN\",\"url\":\"https://github.com/o/r/pull/90\",\"isCrossRepository\":false,\"headRefName\":\"{branch}\",\"baseRefName\":\"main\",\"body\":\"Hill: none, this is a revert.\\n\\nCloses #78.\\n\",\"labels\":[],\"closingIssuesReferences\":[{{\"number\":78,\"url\":\"https://github.com/o/r/issues/78\"}}],\"reviews\":[]}}\n"
+            "{{\"number\":90,\"state\":\"OPEN\",\"url\":\"https://github.com/o/r/pull/90\",\"isCrossRepository\":false,\"headRefName\":\"{branch}\",\"baseRefName\":\"main\",\"body\":\"Hill: none, this is a revert.\\n\\nCloses #77.\\n\",\"labels\":[],\"closingIssuesReferences\":[{{\"number\":77,\"url\":\"https://github.com/o/r/issues/77\"}}],\"reviews\":[]}}\n"
         ),
     )
     .unwrap();
@@ -345,20 +352,20 @@ fn the_revert_is_prepared_after_the_issue_hears_of_it() {
     let tip = repo.origin_git(&["rev-parse", &format!("refs/heads/{branch}")]);
     assert_eq!(
         repo.origin_git(&["diff-tree", "--no-commit-id", "--name-only", "-r", &tip]),
-        "harness/ledger/78.toml"
+        "harness/ledger/77.toml"
     );
     let calls = repo.calls();
-    let told = calls.find("issue comment 78").expect("the issue was told");
+    let told = calls.find("issue comment 77").expect("the issue was told");
     let read = calls.find("pr view 90").expect("the PR was read");
     assert!(told < read, "{calls}");
     let status = format!("statuses/{tip} -f state=success -f context=xtask/gate");
     let green = calls.find(&status).expect("prepare posted a green");
     let labeled = calls
-        .find("api -X POST repos/{owner}/{repo}/issues/78/labels -f labels[]=land-needed")
-        .expect("issue 78 got land-needed");
+        .find("api -X POST repos/{owner}/{repo}/issues/77/labels -f labels[]=land-needed")
+        .expect("issue 77 got land-needed");
     assert!(green < labeled, "{calls}");
     assert!(!calls.contains("pr merge"), "{calls}");
-    assert_eq!(repo.comment(78).matches("Couldn't").count(), 0);
+    assert_eq!(repo.comment(77).matches("Couldn't").count(), 0);
     let accepted = fs::read_to_string(repo.bin.join("pr-comment")).unwrap();
     assert!(accepted.contains("exact revert"), "{accepted}");
 }
@@ -374,15 +381,75 @@ fn a_failed_prepare_leaves_the_response_and_says_how_to_run_it() {
         "{}",
         stdout(&output)
     );
-    let comment = repo.comment(78);
+    let comment = repo.comment(77);
     assert!(
         comment.starts_with("<!-- nightly response -->\n"),
         "{comment}"
     );
     assert!(comment.contains(&format!("`{bad}`")), "{comment}");
     assert!(comment.contains("cargo xtask prepare 90"), "{comment}");
-    assert_eq!(repo.calls().matches("issue comment 78").count(), 2);
+    assert_eq!(repo.calls().matches("issue comment 77").count(), 2);
     assert!(!repo.calls().contains("land-needed"), "{}", repo.calls());
+}
+
+/// A night of 600 seconds is all the report's, so nothing is left to bisect
+/// with, and the issue hears which commits are left.
+#[test]
+fn a_bisect_with_no_time_left_says_which_commits_it_leaves() {
+    let repo = Repo::new("bisect-late", FAST);
+    let bad = repo.plant(3, 0);
+    let output = repo.nightly_of("600");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment(77);
+    assert!(
+        comment.starts_with("<!-- nightly response -->\nThe bisect ran out of time"),
+        "{comment}"
+    );
+    let left = format!("one of the 3 from `{bad}` to `{}`", repo.head());
+    assert!(comment.contains(&left), "{comment}");
+    assert!(!repo.calls().contains("pr create"), "{}", repo.calls());
+    assert_eq!(repo.leftovers(), Vec::<String>::new());
+}
+
+/// A range of one commit needs no bisect, so its revert opens however late it
+/// is. Nothing is left to prepare it with, and the issue hears that.
+#[test]
+fn a_revert_with_no_time_left_to_prepare_it_opens_and_says_so() {
+    let repo = Repo::new("prepare-late", FAST);
+    let bad = repo.plant(1, 0);
+    let output = repo.nightly_of("600");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment(77);
+    assert!(comment.contains(&format!("`{bad}`")), "{comment}");
+    assert!(
+        comment.contains("Couldn't prepare #90 before the night's limit"),
+        "{comment}"
+    );
+    assert!(comment.contains("cargo xtask prepare 90"), "{comment}");
+    assert!(!repo.calls().contains("pr view 90"), "{}", repo.calls());
+}
+
+/// A `prepare` that hangs stops at the night's limit, before its hang ends.
+/// However much of the night the gate took, the issue hears the same.
+#[test]
+fn a_prepare_that_hangs_ends_at_the_night_s_limit() {
+    let repo = Repo::new("prepare-hangs", FAST);
+    repo.plant(1, 0);
+    let seconds = common::LIMIT.as_secs().to_string();
+    fs::write(repo.bin.join("hang"), seconds).unwrap();
+    let output = repo.nightly_of("630");
+    assert!(
+        !repo.bin.join("ran-on").exists(),
+        "`prepare` ran past the limit"
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment(77);
+    assert!(
+        comment.contains("Couldn't prepare #90 before the night's limit"),
+        "{comment}"
+    );
+    assert!(comment.contains("add `land-needed`"), "{comment}");
+    assert!(!repo.calls().contains("labels[]=land-needed"));
 }
 
 #[test]
@@ -398,7 +465,7 @@ fn the_break_is_found_wherever_it_is() {
         let bad = repo.plant(count, position);
         let output = repo.nightly();
         assert_eq!(output.status.code(), Some(1), "{name}: {}", stderr(&output));
-        let comment = repo.comment(78);
+        let comment = repo.comment(77);
         assert!(comment.contains(&format!("`{bad}`")), "{name}: {comment}");
     });
 }
@@ -421,9 +488,9 @@ fn the_bisect_starts_at_the_newest_passing_nightly() {
     let output = repo.nightly();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        repo.comment(78).contains(&format!("`{bad}`")),
+        repo.comment(77).contains(&format!("`{bad}`")),
         "{}",
-        repo.comment(78)
+        repo.comment(77)
     );
     let calls = repo.calls();
     assert!(
@@ -478,9 +545,9 @@ fn no_passing_nightly_is_said_and_reverts_nothing() {
     let output = repo.nightly();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        repo.comment(78).contains("no passing"),
+        repo.comment(77).contains("no passing"),
         "{}",
-        repo.comment(78)
+        repo.comment(77)
     );
     assert!(!repo.calls().contains("pr create"), "{}", repo.calls());
 }
@@ -496,9 +563,9 @@ fn the_search_for_a_passing_nightly_is_bounded() {
     let output = repo.nightly();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        repo.comment(78).contains("no passing"),
+        repo.comment(77).contains("no passing"),
         "{}",
-        repo.comment(78)
+        repo.comment(77)
     );
     let calls = repo.calls();
     assert_eq!(calls.matches("/status\n").count(), 200, "{calls}");
@@ -519,9 +586,9 @@ fn a_revert_that_conflicts_is_said_and_opens_nothing() {
     let output = repo.nightly();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        repo.comment(78).contains("Couldn't"),
+        repo.comment(77).contains("Couldn't"),
         "{}",
-        repo.comment(78)
+        repo.comment(77)
     );
     assert!(!repo.calls().contains("pr create"), "{}", repo.calls());
     assert_eq!(repo.leftovers(), Vec::<String>::new());
@@ -535,9 +602,9 @@ fn a_commit_that_passed_on_an_earlier_night_is_still_bisected() {
     let output = repo.nightly();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        repo.comment(78).contains(&format!("`{bad}`")),
+        repo.comment(77).contains(&format!("`{bad}`")),
         "{}",
-        repo.comment(78)
+        repo.comment(77)
     );
 }
 
@@ -607,7 +674,7 @@ fn a_response_from_someone_else_doesnt_count() {
 fn a_report_that_cant_be_posted_still_gets_a_response() {
     let repo = Repo::new("no-report", FAST);
     let bad = repo.plant(1, 0);
-    fs::write(repo.bin.join("no-comments-on-77"), "").unwrap();
+    fs::write(repo.bin.join("no-comments-on-78"), "").unwrap();
     let output = repo.nightly();
     assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
     assert!(
@@ -617,9 +684,9 @@ fn a_report_that_cant_be_posted_still_gets_a_response() {
     );
     assert!(repo.calls().contains("pr create"), "{}", repo.calls());
     assert!(
-        repo.comment(78).contains(&format!("`{bad}`")),
+        repo.comment(77).contains(&format!("`{bad}`")),
         "{}",
-        repo.comment(78)
+        repo.comment(77)
     );
 }
 

@@ -20,6 +20,8 @@ mod common;
 
 const BUDGETS: &str = "[[budget]]\nkey = \"version_ms\"\nname = \"Boot\"\ntarget = 150.0\n\n[[budget]]\nkey = \"binary_bytes\"\nname = \"Size\"\n";
 const JOURNEY: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"first\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 2\nname = \"model\"\nmilestone = \"m\"\nneeds = [1]\nscript = \"harness/journey/ok.sh\"\nspend = true\n\n[[step]]\nid = 3\nname = \"after the model\"\nmilestone = \"m\"\nneeds = [2]\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 4\nname = \"last\"\nmilestone = \"m\"\nneeds = [1]\nscript = \"harness/journey/bad.sh\"\n";
+/// An `ap` whose one test fails, so that the gate does.
+const BROKEN: &str = "fn main() {}\n\n#[test]\nfn broken() {\n    panic!();\n}\n";
 const NO_ISSUES: &str = "[]";
 const REPORT_ISSUE: &str =
     "[{\"number\":12,\"title\":\"Nightly report\",\"labels\":[],\"isPinned\":true}]";
@@ -128,7 +130,12 @@ case "$1 $2" in
     cat "$(dirname "$0")/mcp-$(basename "${2%%\?*}")" 2>/dev/null && exit
     if [ -e "$(dirname "$0")/mcp-releases" ]; then echo "gh: Not Found (HTTP 404)" >&2; else echo "error connecting to api.github.com" >&2; fi
     exit 1 ;;
-  "api repos/"*) echo '{"statuses":[]}' ;;
+  "api repos/"*)
+    if grep -qx "$(echo "$2" | cut -d/ -f5)" "$(dirname "$0")/passing" 2>/dev/null; then
+      echo '{"statuses":[{"context":"xtask/nightly","state":"success"}]}'
+    else
+      echo '{"statuses":[]}'
+    fi ;;
   "api -X")
     case "$4" in search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;; esac ;;
   "issue pin") ;;
@@ -555,8 +562,14 @@ impl Repo {
         self.lines("calls")
     }
 
+    /// The report that the night posted. One whose gate fails can comment on
+    /// that first.
+    #[track_caller]
     fn comment(&self) -> String {
-        fs::read_to_string(self.bin.join("comment-1")).unwrap()
+        (1..)
+            .map_while(|n| fs::read_to_string(self.bin.join(format!("comment-{n}"))).ok())
+            .find(|body| body.starts_with("# Nightly report for "))
+            .expect("the night posted no report")
     }
 
     fn xtask(&self, args: &[&str]) -> Output {
@@ -1203,11 +1216,7 @@ fn a_roadmap_that_cant_be_written_is_an_error() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failing_gate_still_posts_the_report() {
-    let repo = Repo::with(
-        "gate-fails",
-        "fn main() {}\n\n#[test]\nfn broken() {\n    panic!();\n}\n",
-        &[],
-    );
+    let repo = Repo::with("gate-fails", BROKEN, &[]);
     let head = repo.git(&["rev-parse", "HEAD"]);
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
@@ -1226,6 +1235,106 @@ fn a_failing_gate_still_posts_the_report() {
         "{}",
         stdout(&output)
     );
+}
+
+/// The gate of the bisect's first step hangs, and so does the fuzzer, so only
+/// the night's limit ends this night in time. The bisect goes first and stops
+/// there, and what comes after it still runs: the issue hears how far the
+/// bisect got, the report goes out, and the roadmap is written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_night_whose_gate_fails_ends_its_response_and_its_roadmap_within_its_limit() {
+    let seconds = common::LIMIT.as_secs();
+    let repo = with_fuzz(
+        "gate-fails-late",
+        &format!(
+            "fn main() {{\n    std::thread::sleep(std::time::Duration::from_secs({seconds}));\n}}\n"
+        ),
+    );
+    repo.set_issues(REPORT_ISSUE);
+    repo.set_roadmap_issues("OPEN", "typed by hand", Some("written last night"));
+    repo.set_mutants("exit 0\n");
+    let passing = format!("{}\n", repo.git(&["rev-parse", "HEAD"]));
+    fs::write(repo.bin.join("passing"), passing).unwrap();
+    repo.write(
+        "crates/ap/src/main.rs",
+        &format!(
+            "fn main() {{}}\n\n#[test]\nfn hangs() {{\n    std::thread::sleep(std::time::Duration::from_secs({seconds}));\n    std::fs::write({:?}, \"\").unwrap();\n}}\n",
+            repo.bin.join("ran-on")
+        ),
+    );
+    repo.commit("Hang", 2);
+    let hangs = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("crates/ap/src/main.rs", BROKEN);
+    repo.commit("Break the gate", 1);
+    repo.sync();
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_NIGHTLY_SECONDS", "630")
+        .output()
+        .unwrap();
+    assert_stopped(&repo.bin);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stdout(&output).ends_with("nightly: fail\n"),
+        "{}",
+        stdout(&output)
+    );
+
+    // The fake GitHub gives each new issue the number 77.
+    assert_eq!(repo.read_bin("created-title"), "`main` fails the gate");
+    let mut comments = repo.calls();
+    comments.retain(|call| call.starts_with("issue comment"));
+    assert_eq!(
+        comments,
+        [
+            "issue comment 77 --body-file -",
+            "issue comment 12 --body-file -"
+        ]
+    );
+    let response = repo.read_bin("comment-1");
+    assert!(
+        response.starts_with("<!-- nightly response -->\nThe bisect ran out of time"),
+        "{response}"
+    );
+    assert!(
+        response.contains(&format!("from `{hangs}` to `")),
+        "{response}"
+    );
+    let report = repo.comment();
+    assert_eq!(check_state(&report, "gate"), "fail", "{report}");
+    assert_eq!(check_state(&report, "fuzz"), "skip", "{report}");
+    assert_eq!(check_state(&report, "mutation"), "skip", "{report}");
+    assert_eq!(
+        repo.edits(),
+        [
+            "issue edit 159 --body-file -",
+            "issue edit 158 --body-file -"
+        ]
+    );
+}
+
+/// Once an issue says how a response ended, the nights after it fuzz and
+/// mutate again, because they respond to nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_night_whose_failing_gate_has_its_response_still_fuzzes_and_mutates() {
+    let repo = with_fuzz("gate-fails-again", "fn main() {}\n");
+    repo.set_mutants("exit 0\n");
+    repo.write("crates/ap/src/main.rs", BROKEN);
+    repo.commit("Break the gate", 1);
+    repo.sync();
+    repo.set_issues(
+        "[{\"number\":50,\"title\":\"`main` fails the gate\",\"labels\":[],\"isPinned\":false}]",
+    );
+    repo.set_report_comments(&[("o", "<!-- nightly response -->\nBisected.")]);
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "gate"), "fail", "{comment}");
+    assert_eq!(check_state(&comment, "fuzz"), "pass", "{comment}");
+    assert_eq!(check_state(&comment, "mutation"), "pass", "{comment}");
 }
 
 #[test]
@@ -3497,6 +3606,37 @@ fn a_night_mutation_failed_is_tried_again_from_a_checks_line() {
                 &failed,
                 "**Failed: mutation.**",
                 "1 passed, 1 failed (`mutation`), 1 skipped (`t3`)",
+            ),
+        ),
+    ]);
+    let output = repo.xtask(&["nightly"]);
+    assert_mutation_ran(&repo, &output, 0, "pass");
+    assert!(repo.bin.join("mutants-calls").exists());
+}
+
+/// A night that bisects a failing gate skips its mutation step, so the next
+/// night covers what that one didn't.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_night_mutation_was_skipped_is_tried_again() {
+    let repo = Repo::new("mutation-skipped");
+    repo.set_mutants("exit 0\n");
+    let start = repo.short("HEAD");
+    repo.write("crates/ap/note.txt", "changed\n");
+    repo.commit("Touch ap", 48);
+    repo.sync();
+    let skipped = repo.short("HEAD");
+    let posted = |commit: &str, checks: &str| {
+        format!("# Nightly report for `{commit}`\n\nspec 1 of 7\n\nChecks: {checks}\n")
+    };
+    repo.set_issues(REPORT_ISSUE);
+    repo.set_report_comments(&[
+        ("o", &posted(&start, "2 passed")),
+        (
+            "o",
+            &posted(
+                &skipped,
+                "1 passed, 1 failed (`gate`), 2 skipped (`t3`, `mutation`)",
             ),
         ),
     ]);

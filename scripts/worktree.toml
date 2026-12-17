@@ -1,6 +1,6 @@
 # Cargo's settings for a worker's worktree on Linux. `cargo xtask claim` and
 # setup-worktree.sh copy this to .cargo/worktree.toml, which git ignores and
-# .cargo/config.toml includes when it exists. So no other checkout has them.
+# .cargo/config.toml includes when it exists.
 [build]
 rustc-wrapper = "scripts/worktree-cargo.sh"
 

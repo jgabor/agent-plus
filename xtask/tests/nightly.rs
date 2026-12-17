@@ -2728,7 +2728,8 @@ fn a_surviving_mutant_opens_an_issue() {
     assert_eq!(
         mutants,
         format!(
-            "mutants --colors never --no-shuffle --cargo-arg=--config=target.'cfg(all())'.runner=[{:?}] -o target/mutants -p ap",
+            "mutants --colors never --no-shuffle --cargo-arg=--config=target.{}-unknown-linux-gnu.runner=[{:?}] -o target/mutants -p ap",
+            env::consts::ARCH,
             runner.display().to_string()
         )
     );
@@ -2824,7 +2825,8 @@ echo $? > "$d/tested"
 /// `RUNAWAY` names a directory to say so in.
 const RUNAWAY_TEST: &str = include_str!("fixtures/nightly/runaway.rs");
 
-/// `cargo mutants` gives `cargo` the runner for each test binary.
+/// `cargo mutants` gives `cargo` the runner for each test binary, which comes
+/// before the runner that a worker's worktree has.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_test_of_mutants_is_a_job_of_its_own() {
@@ -2833,9 +2835,23 @@ fn each_test_of_mutants_is_a_job_of_its_own() {
         "fn main() {}\n",
         &[("crates/ap/tests/runaway.rs", RUNAWAY_TEST)],
     );
+    fs::create_dir(repo.root.join("scripts")).unwrap();
+    common::write_tool(
+        &repo.root.join("scripts/worktree-cargo.sh"),
+        include_str!("../../scripts/worktree-cargo.sh"),
+    );
+    repo.write(
+        ".cargo/config.toml",
+        include_str!("../../scripts/worktree.toml"),
+    );
     repo.set_mutants(TEST_WITH_RUNNER);
     repo.touch(&["ap"]);
-    let output = repo.xtask(&["nightly"]);
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .arg("nightly")
+        .env("XTASK_STARTED", "1")
+        .output()
+        .unwrap();
     assert_mutation_ran(&repo, &output, 0, "pass");
     assert_eq!(repo.read_bin("tested"), "0");
     let calls = repo.read_bin("systemd-calls");

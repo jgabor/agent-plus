@@ -561,16 +561,21 @@ fn gate_waits_for_a_running_bench() {
     assert_blocked_until_released(child, || bench.unlock().unwrap());
 }
 
-/// Makes `root` a repository on `branch`, with no commit.
-fn git_init(root: &Path, branch: &str) {
+fn git(root: &Path, args: &[&str]) {
     let status = Command::new("git")
-        .args(["init", "-q", "-b", branch])
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
         .current_dir(root)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .status()
         .unwrap();
-    assert!(status.success());
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Makes `root` a repository on `branch`, with no commit.
+fn git_init(root: &Path, branch: &str) {
+    git(root, &["init", "-q", "-b", branch]);
 }
 
 #[test]
@@ -1392,21 +1397,10 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
     common::crates(&main, &[("xtask", ""), ("demo", "#[test]\nfn one() {}\n")]);
     fs::remove_file(main.join("xtask/src/lib.rs")).unwrap();
     git_init(&main, "main");
-    let git = |args: &[&str]| {
-        let status = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .current_dir(&main)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    };
-    git(&["add", "--all"]);
-    git(&["commit", "-q", "-m", "x"]);
+    git(&main, &["add", "--all"]);
+    git(&main, &["commit", "-q", "-m", "x"]);
     let worktree = main.join("target/7-x");
-    git(&["worktree", "add", "-q", "-b", "7-x", "target/7-x"]);
+    git(&main, &["worktree", "add", "-q", "-b", "7-x", "target/7-x"]);
     for checkout in [&main, &worktree] {
         let status = Command::new("sh")
             .arg("scripts/setup-worktree.sh")

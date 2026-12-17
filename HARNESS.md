@@ -698,18 +698,20 @@ the run starts no more until they have ended, so it lets nothing go while one
 runs. The nightly job does the same between its checks. A proof under the
 slot keeps both, and so does a run whose parent passed its place down.
 
-**A build outside `xtask`.** In a worker's worktree on Linux, Cargo refuses
-to compile, lint, or run what it built unless `cargo xtask` started it, and
-names `cargo xtask run`. So a plain `cargo build`, `cargo test`, or `cargo
-clippy` never runs beside the places, uncounted. Cargo starts each compiler
-and each program it built through `scripts/worktree-cargo.sh`, which lets
-them run when `xtask` is above them. It also lets Cargo build `xtask` itself.
-It refuses, and doesn't wait for a place, because it ends with each compiler,
-and a place is held for Cargo's whole run. A command that only reads, such as
-`cargo fmt` or `cargo metadata`, goes on. `cargo xtask claim` turns this on,
-and so does `scripts/setup-worktree.sh`, with a copy of
-`scripts/worktree.toml` at `.cargo/worktree.toml`. Git ignores the copy, and
-`.cargo/config.toml` includes it when it exists. So nothing changes on macOS,
+**A build outside `xtask`.** In a worker's worktree on Linux, Cargo refuses to
+compile, lint, or run what it built unless `cargo xtask` started it, and names
+`cargo xtask run`. So a plain `cargo build`, `cargo test`, or `cargo clippy`
+can't run beside the places, uncounted. Cargo starts each compiler and each
+program it built through `scripts/worktree-cargo.sh`, which lets them run when
+`xtask` is above them. It also lets Cargo build `xtask` itself. Cargo runs
+`rustdoc` without it, so it refuses a doc test only as the test starts. It
+refuses, and doesn't wait for a place, because it ends with each compiler, and a
+place is held for Cargo's whole run. A command that only reads, such as `cargo
+fmt` or `cargo metadata`, goes on. `cargo xtask claim` turns this on, and so
+does `scripts/setup-worktree.sh`, with a copy of `scripts/worktree.toml` at
+`.cargo/worktree.toml`. Git ignores the copy, and `.cargo/config.toml` includes
+it when it exists. A checkout inside such a worktree has these settings too,
+because Cargo reads them from every parent directory. Nothing changes on macOS,
 where there are no places to wait for, or in the main checkout, a clone, a
 merge's tree, or a sandbox.
 

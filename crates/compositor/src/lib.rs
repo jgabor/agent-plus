@@ -81,6 +81,7 @@ pub mod atspi;
 pub mod blit;
 pub mod input;
 pub mod screen;
+mod text_input;
 pub mod typing;
 
 use atspi::{App, Element};
@@ -159,6 +160,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{iter, mem, slice};
+use text_input::TextInputs;
 use typing::Part;
 use vmm::gpu::{
     MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
@@ -1086,7 +1088,7 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             // How many characters the window may not have read yet.
             let mut unread = 0;
             for part in typing::parts(&text) {
-                let length = part.codes.len();
+                let length = part.keys.len();
                 if unread + length > typing::MOST {
                     handle.drawn.settled();
                     unread = 0;
@@ -1186,6 +1188,7 @@ struct State {
     /// What the keyboard goes back to before the next key that isn't a
     /// text's, once it has typed one.
     before_typing: Option<BeforeTyping>,
+    text_inputs: TextInputs,
     seat: Seat<Self>,
     pointer: PointerHandle<Self>,
     output: Output,
@@ -1279,6 +1282,7 @@ impl State {
             keyboard,
             keymap: None,
             before_typing: None,
+            text_inputs: TextInputs::new(&handle),
             seat,
             pointer,
             output,
@@ -1490,7 +1494,9 @@ impl State {
     /// keyboard must catch up before the next part. An X11 app reads a key
     /// by the keymap that X has when the app asks for it, and not by the one
     /// it was pressed with, as a Wayland client does. Caps Lock is off
-    /// meanwhile, so it changes no character.
+    /// meanwhile, so it changes no character. A character past U+FFFF goes
+    /// to an app that takes text as text, because Chromium cuts the one a
+    /// key gives to 16 bits. The others go as keys, which a page can act on.
     fn type_part(&mut self, part: &Part) -> Result<bool, String> {
         let keyboard = self.keyboard.clone();
         if self.before_typing.is_none() {
@@ -1507,11 +1513,19 @@ impl State {
         // As evdev has it, whose clock is the system's.
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let time = now.unwrap_or_default().as_millis() as u32;
-        for code in &part.codes {
+        let focus = keyboard.current_focus();
+        let surface = focus.as_ref().and_then(|Focus(window)| surface_of(window));
+        for (character, code) in &part.keys {
+            if *character > '\u{ffff}'
+                && let Some(surface) = &surface
+                && (self.text_inputs).give(surface, &character.to_string())
+            {
+                continue;
+            }
             self.key(*code, KeyState::Pressed, time);
             self.key(*code, KeyState::Released, time);
         }
-        Ok((keyboard.current_focus()).is_some_and(|Focus(window)| window.is_x11()))
+        Ok(focus.is_some_and(|Focus(window)| window.is_x11()))
     }
 
     /// Gives the keyboard back the keymap it had before
@@ -2736,6 +2750,7 @@ impl KeyboardTarget<State> for Focus {
         match self.0.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 KeyboardTarget::enter(toplevel.wl_surface(), seat, state, keys, serial);
+                state.text_inputs.enter(toplevel.wl_surface());
             }
             WindowSurface::X11(x11) => KeyboardTarget::enter(x11, seat, state, keys, serial),
         }
@@ -2745,6 +2760,7 @@ impl KeyboardTarget<State> for Focus {
         match self.0.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 KeyboardTarget::leave(toplevel.wl_surface(), seat, state, serial);
+                state.text_inputs.leave(toplevel.wl_surface());
             }
             WindowSurface::X11(x11) => KeyboardTarget::leave(x11, seat, state, serial),
         }

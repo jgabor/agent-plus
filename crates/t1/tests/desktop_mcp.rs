@@ -1370,3 +1370,64 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
     let stderr = String::from_utf8_lossy(&titled.stderr);
     assert_eq!(stdout, "title Pressed 1 - Chromium\n", "{stderr}");
 }
+
+/// A page that is one text field, which puts what it holds in the page's
+/// title. Once the field has the keyboard, the title is `Focused`, two
+/// frames later, so Chromium has told the compositor of the field first.
+const FIELD: &str = "data:text/html,<title>Ready</title>\
+    <textarea style=position:fixed;inset:0 oninput=document.title=value \
+    onfocus=requestAnimationFrame(()=>requestAnimationFrame(()=>document.title='Focused'))>\
+    </textarea>";
+
+/// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`FIELD`]: it
+/// clicks the field, types into it, selects all of that with a shortcut,
+/// and types over it. It prints the page's title after each.
+const WRITE: &str = r#"
+console.log(`title ${await title(1, "Ready - Chromium")}`);
+const { x, y, width, height } = JSON.parse((await call("windows", {})).content[0].text)[0];
+await call("click", { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) });
+console.log(`title ${await title(1, "Focused - Chromium")}`);
+await call("type", { text: "漢字 😀 ok" });
+console.log(`title ${await title(1, "漢字 😀 ok - Chromium")}`);
+await call("key", { keys: "ctrl+a" });
+await call("type", { text: "a👩‍💻" });
+console.log(`title ${await title(1, "a👩‍💻 - Chromium")}`);
+"#;
+
+// spec(OS): While an app takes text without keys, as Chromium does while a text field has the keyboard, it gets each character past U+FFFF as text, and not from its key.
+#[test]
+fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
+    let scratch = scratch("writer");
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build("writer", agentfile);
+    let Run {
+        process: mut run,
+        name,
+        ..
+    } = Run::start(
+        &scratch,
+        &mut scratch.command(&["run", "writer", "-p", "Write."]),
+    );
+
+    let script = format!("{CALLS}{LAUNCH}{WRITE}");
+    let node = ["exec", &name, "node", "--input-type=module", "-e"];
+    let wrote = scratch.ap(&[&node[..], &[script.as_str(), FIELD]].concat());
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+    let stdout = String::from_utf8_lossy(&wrote.stdout);
+    let stderr = String::from_utf8_lossy(&wrote.stderr);
+    let titles: Vec<&str> = (stdout.lines())
+        .filter_map(|line| line.strip_prefix("title "))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Ready - Chromium",
+            "Focused - Chromium",
+            "漢字 😀 ok - Chromium",
+            "a👩‍💻 - Chromium",
+        ],
+        "{stdout}{stderr}"
+    );
+}

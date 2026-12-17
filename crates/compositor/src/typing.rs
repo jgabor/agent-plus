@@ -26,8 +26,8 @@ fn keys() -> impl Iterator<Item = u16> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Part {
     pub keymap: String,
-    /// The evdev code of the key that types each character, in order.
-    pub codes: Vec<u16>,
+    /// Each character, in order, and the evdev code of the key that types it.
+    pub keys: Vec<(char, u16)>,
 }
 
 /// The parts of `text`, in order. Each is as long as the keys it can give
@@ -38,7 +38,7 @@ pub fn parts(text: &str) -> Vec<Part> {
     while !rest.is_empty() {
         let mut free = keys();
         let mut given: Vec<(char, u16)> = Vec::new();
-        let mut codes = Vec::new();
+        let mut keyed = Vec::new();
         let mut taken = 0;
         for character in rest.chars().take(MOST) {
             let known = given.iter().find(|(known, _)| *known == character);
@@ -54,12 +54,12 @@ pub fn parts(text: &str) -> Vec<Part> {
                     code
                 }
             };
-            codes.push(code);
+            keyed.push((character, code));
             taken += character.len_utf8();
         }
         parts.push(Part {
             keymap: keymap(&given),
-            codes,
+            keys: keyed,
         });
         rest = &rest[taken..];
     }

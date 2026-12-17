@@ -379,9 +379,9 @@ fn each_name_that_vmm_lists_is_libxkbcommon_s() {
 fn typed(text: &str) -> String {
     let mut typed = String::new();
     for part in typing::parts(text) {
-        assert!((1..=typing::MOST).contains(&part.codes.len()));
+        assert!((1..=typing::MOST).contains(&part.keys.len()));
         let state = xkb::State::new(&common::compiled(&part.keymap));
-        for code in part.codes {
+        for (_, code) in part.keys {
             assert!(KEYS.contains(&code), "{code}");
             typed += &state.key_get_utf8(keycode(code));
         }

@@ -36,6 +36,8 @@ use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{self, ZwpTextInputV3};
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity, XdgPositioner};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
@@ -51,6 +53,8 @@ struct Opened {
     wl_compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     wm_base: XdgWmBase,
+    seat: WlSeat,
+    text_inputs: ZwpTextInputManagerV3,
     surface: WlSurface,
     xdg_surface: XdgSurface,
     /// The configure that the window hasn't acknowledged yet.
@@ -74,6 +78,7 @@ impl Opened {
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).unwrap();
         let wm_base: XdgWmBase = globals.bind(&handle, 1..=6, ()).unwrap();
         let seat: WlSeat = globals.bind(&handle, 1..=5, ()).unwrap();
+        let text_inputs: ZwpTextInputManagerV3 = globals.bind(&handle, 1..=1, ()).unwrap();
         let _: WlOutput = globals.bind(&handle, 1..=4, ()).unwrap();
         seat.get_pointer(&handle, ());
         seat.get_keyboard(&handle, ());
@@ -100,6 +105,8 @@ impl Opened {
             wl_compositor,
             subcompositor,
             wm_base,
+            seat,
+            text_inputs,
             surface,
             xdg_surface,
             serial,
@@ -451,6 +458,67 @@ fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layou
     compositor.windows();
     window.queue.roundtrip(&mut window.client).unwrap();
     assert_eq!(window.client.typed, expected);
+
+    compositor.stop();
+}
+
+// spec(OS): While an app takes text without keys, as Chromium does while a text field has the keyboard, it gets each character past U+FFFF as text, and not from its key.
+#[test]
+fn an_app_gets_a_character_past_u_ffff_as_text_while_it_takes_text() {
+    let compositor = Compositor::start("compositor-text-input");
+    let directory = &compositor.directory.link;
+    let mut window = Opened::new(&compositor, "text", None);
+    // What `window` got of the text, and what its text input heard.
+    let typed = |window: &mut Opened, text: &str| {
+        let typed = ask(&compositor, ToCompositor::Type(text.to_owned()));
+        assert_eq!(typed, Ok(Carried::Settled));
+        window.queue.roundtrip(&mut window.client).unwrap();
+        let client = &mut window.client;
+        (
+            mem::take(&mut client.typed),
+            mem::take(&mut client.text_input).join(" "),
+        )
+    };
+    let got = |typed: &str, heard: &str| (typed.to_owned(), heard.to_owned());
+
+    // One of its text inputs is there before the window has the keyboard,
+    // and the other comes after. It takes no text until it asks.
+    let input = (window.text_inputs).get_text_input(&window.seat, &window.handle, ());
+    window.show(&directory.join("text"), 100, 50, 0);
+    let late = (window.text_inputs).get_text_input(&window.seat, &window.handle, ());
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(typed(&mut window, "漢😀"), got("漢😀", "enter enter"));
+    late.destroy();
+
+    // It asks with its first commit, and its second changes nothing.
+    input.enable();
+    input.commit();
+    input.commit();
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(typed(&mut window, "漢😀a𠀀"), got("漢<😀>a<𠀀>", "2 2"));
+
+    // Another app's window, which has no text input, takes the keyboard.
+    // What the first asks for meanwhile counts for nothing, and it asks
+    // again once the keyboard is back.
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 40, 40, 0);
+    input.enable();
+    input.commit();
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(typed(&mut other, "😀"), got("😀", ""));
+    let focused = ask(&compositor, ToCompositor::Focus(1));
+    assert_eq!(focused, Ok(Carried::Settled));
+    assert_eq!(typed(&mut window, "😀"), got("😀", "leave enter"));
+    input.enable();
+    input.commit();
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(typed(&mut window, "😀"), got("<😀>", "4"));
+
+    // It takes no more.
+    input.disable();
+    input.commit();
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(typed(&mut window, "😀"), got("😀", ""));
 
     compositor.stop();
 }
@@ -1067,8 +1135,14 @@ struct Client {
     /// The keyboard, under the keymap it last got, with the modifiers and
     /// the layout it was last told of.
     keyboard: Option<xkb::State>,
-    /// What the keys pressed in the window type, as libxkbcommon has it.
+    /// What the keys pressed in the window type, as libxkbcommon has it,
+    /// and, in angle brackets, each text it got with no key.
     typed: String,
+    /// The text that the next `done` gives the window.
+    committed: String,
+    /// What the window's text input heard: `enter`, `leave`, and the serial
+    /// of each `done`.
+    text_input: Vec<String>,
     /// The time the compositor gave when it last said the window may draw
     /// again, until it is read.
     told: Option<u32>,
@@ -1196,6 +1270,30 @@ impl Dispatch<WlKeyboard, ()> for Client {
     }
 }
 
+impl Dispatch<ZwpTextInputV3, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => client.text_input.push("enter".into()),
+            zwp_text_input_v3::Event::Leave { .. } => client.text_input.push("leave".into()),
+            zwp_text_input_v3::Event::CommitString { text } => {
+                client.committed = text.unwrap_or_default();
+            }
+            zwp_text_input_v3::Event::Done { serial } => {
+                client.typed += &format!("<{}>", mem::take(&mut client.committed));
+                client.text_input.push(serial.to_string());
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<XdgToplevel, ()> for Client {
     fn event(
         client: &mut Self,
@@ -1256,6 +1354,7 @@ impl Dispatch<XdgSurface, ()> for Client {
 }
 
 delegate_noop!(Client: WlCompositor);
+delegate_noop!(Client: ZwpTextInputManagerV3);
 delegate_noop!(Client: WlSubcompositor);
 delegate_noop!(Client: WlSubsurface);
 delegate_noop!(Client: XdgPositioner);

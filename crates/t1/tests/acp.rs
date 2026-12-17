@@ -3,18 +3,22 @@
 //! two sessions, takes two turns in the first, and then ends its input, as
 //! an editor that quits does. Then the check starts `ap acp` itself, and a
 //! signal ends it twice: once as an editor sends it, and once as a Ctrl-C
-//! at your terminal would.
+//! at your terminal would. Another check ends `ap acp`'s input while it
+//! holds a session's VM back from booting.
 
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
 use std::io::{self, PipeReader, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ap::fetch;
+use ap::store::Store;
 use extensions::json;
 use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
 use t1::scratch::Scratch;
@@ -83,9 +87,7 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     client.hang_up();
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
     // `ap acp` stopped each run, as `ap stop` would, and the session
-    // recorded how it ended: the harness's status after `SIGTERM`. The
-    // second run took no turn, so its stop can come while its VM boots, and
-    // waits for that.
+    // recorded how it ended: the harness's status after `SIGTERM`.
     for session in &sessions {
         assert_eq!(ended(&scratch, session), ["exited", "143"]);
     }
@@ -146,6 +148,67 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     // A session that the signal ended would leave no status, and `?` in its
     // place.
     assert_eq!(ended(&scratch, &last), ["exited", "143"], "{errors}");
+}
+
+// A stop that comes before the VM has booted counts none of the boot against
+// the harness, which still ends on `SIGTERM`.
+// spec(ap stop): If the VM hasn't booted yet, the harness gets `SIGTERM` once it has, and the 10 seconds count from then.
+#[test]
+fn a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm() {
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "acp-boot", os::put, TIMEOUT);
+    scratch.build("sessions", AGENTFILE);
+    let held = Held::new(&scratch);
+    let (mut client, pipe) = start_acp(&scratch, "sessions", |_| {});
+    let session = client.new_session("sessions", &scratch.root);
+    held.wait_for_a_reader();
+
+    // The client ends `ap acp`'s input, which stops the run, and waits for
+    // `ap acp` to end. The VM can't boot until long after the 10 seconds
+    // that a harness has.
+    let (tell, ends) = mpsc::channel();
+    thread::spawn(move || tell.send(client.end()));
+    let early = ends.recv_timeout(PAST_THE_GRACE);
+    assert_eq!(early, Err(RecvTimeoutError::Timeout));
+    drop(held);
+    let status = ends.recv_timeout(LINE_WAIT).expect("ap acp to end");
+    let errors = all(pipe);
+    assert_eq!(status.code(), Some(0), "{status:?}: {errors}");
+    assert_eq!(ended(&scratch, &session), ["exited", "143"], "{errors}");
+}
+
+/// How long the check holds a VM back from booting once its run was
+/// stopped: past the 10 seconds that a harness has to exit after `SIGTERM`,
+/// and well within the 60 that the VM has to boot, and the 45 for which
+/// Linux lets a lease hold a reader.
+const PAST_THE_GRACE: Duration = Duration::from_secs(15);
+
+/// A write lease on the kernel in a scratch's store, which holds each
+/// process that opens that file until this drops, so that no VM boots.
+struct Held(File);
+
+impl Held {
+    fn new(scratch: &Scratch) -> Held {
+        /// Which signal says that a lease is wanted, from `fcntl.h`.
+        const F_SETSIG: libc::c_int = 10;
+        let store = Store::new(scratch.home.join(".local/share/ap"));
+        let kernel = File::open(store.path(fetch::kernel().sha256).unwrap()).unwrap();
+        // `SIGURG` does nothing, where the default, `SIGIO`, would end this
+        // process.
+        for (command, value) in [(F_SETSIG, libc::SIGURG), (libc::F_SETLEASE, libc::F_WRLCK)] {
+            // SAFETY: `kernel` is open, and each command takes an integer.
+            let set = unsafe { libc::fcntl(kernel.as_raw_fd(), command, value) };
+            assert_eq!(set, 0, "{}", io::Error::last_os_error());
+        }
+        Held(kernel)
+    }
+
+    /// Waits until a process is held, which Linux shows as the lease that
+    /// this one should change to.
+    fn wait_for_a_reader(&self) {
+        // SAFETY: the file is open, and the command takes nothing more.
+        let lease = || unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE) };
+        wait_until(|| lease() != libc::F_WRLCK, "no run read the kernel");
+    }
 }
 
 /// Starts `ap acp` for `agent` in `scratch`, with no `timeout` around it,
@@ -216,9 +279,14 @@ fn send(to: libc::pid_t, signal: libc::c_int) {
 
 /// Waits until every thread of process `id` has stopped or ended.
 fn wait_stopped_or_ended(id: u32) {
+    wait_until(|| stopped(id), &format!("process {id} didn't stop or end"));
+}
+
+/// Waits until `met` holds, or fails with `failure`.
+fn wait_until(met: impl Fn() -> bool, failure: &str) {
     let deadline = Instant::now() + LINE_WAIT;
-    while !stopped(id) {
-        assert!(Instant::now() < deadline, "process {id} didn't stop or end");
+    while !met() {
+        assert!(Instant::now() < deadline, "{failure}");
         #[expect(
             clippy::disallowed_methods,
             reason = "polls for the condition it waits for"

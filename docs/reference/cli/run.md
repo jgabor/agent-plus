@@ -203,7 +203,7 @@ and its network. It goes on when `ap run` resumes.
 |---|---|
 | the harness's | The harness exited, such as at the end of a headless run |
 | 125 | `ap` failed before the harness started, such as on a missing secret, a refused approval, or `--gui` for an agent without the `desktop` tier |
-| 137 | [`ap stop`](stop.md) powered the VM off, because the harness hadn't exited 10 seconds after `SIGTERM` |
+| 137 | [`ap stop`](stop.md) powered the VM off, because the harness hadn't exited 10 seconds after `SIGTERM`, or the VM hadn't booted 60 seconds after the stop |
 
 ## Examples
 

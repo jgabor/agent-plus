@@ -25,6 +25,9 @@ ap stop <run>
 `ap stop` sends the harness `SIGTERM`, so it can exit cleanly. If the
 harness hasn't exited 10 seconds later, `ap stop` powers the VM off.
 
+- If the VM hasn't booted yet, the harness gets `SIGTERM` once it has, and
+  the 10 seconds count from then. If the VM hasn't booted 60 seconds after
+  the stop, `ap stop` powers it off.
 - If the run's `ap run` is suspended by job control, `ap stop` resumes it,
   so the run can stop. It resumes nothing else in that `ap run`'s job.
 - Once `ap stop` has reached the run, its `ap run` no longer waits to be in

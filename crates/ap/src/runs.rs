@@ -220,9 +220,9 @@ pub const RESUME_EVERY: Duration = Duration::from_millis(10);
 /// How long a harness has to exit after `SIGTERM`, before `ap stop` powers
 /// the VM off.
 const GRACE: Duration = Duration::from_secs(10);
-/// How long a guest that is still booting when `ap stop` reaches its run has
-/// to come up, before `ap stop` powers the VM off: far past the slowest boot
-/// seen, so that only a guest that hangs runs out of it.
+/// How long a guest that isn't up yet when `ap stop` reaches its run has to
+/// come up, before `ap stop` powers the VM off: far past the slowest boot
+/// seen. A run that still downloads the kernel can run out of it too.
 const BOOT: Duration = Duration::from_secs(60);
 /// The status the run process exits with when `ap stop` powers the VM off,
 /// and `ap run` too, as if the harness had been sent `SIGKILL`. No other
@@ -2315,7 +2315,7 @@ mod tests {
     }
 
     // spec(ap stop): It sends the harness `SIGTERM`, and powers the VM off if the harness hasn't exited 10 seconds later.
-    // spec(ap stop): If the VM is still booting, the harness gets `SIGTERM` once it has booted, and the 10 seconds count from then.
+    // spec(ap stop): If the VM hasn't booted yet, the harness gets `SIGTERM` once it has, and the 10 seconds count from then.
     // spec(ap stop): If the VM hasn't booted 60 seconds after the stop, `ap stop` powers it off.
     #[test]
     fn the_grace_of_a_stop_counts_from_the_boot_that_it_waited_for() {

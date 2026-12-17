@@ -412,6 +412,20 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             None => events.push((event, vec![group])),
         }
     }
+    // Claude Code and Codex write a tool's hook `tool_name` and `tool_input`,
+    // and take a denial as `permissionDecision` or exit code 2. Antigravity
+    // 1.5.30 writes it `toolCall`, and denies a call only for an answer in
+    // its own form, as the hooks guide it carries says.
+    if harness == Harness::Antigravity {
+        let grouped = |(event, _): &&(&str, _)| plugin::ANTIGRAVITY_GROUPED.contains(event);
+        for (event, _) in events.iter().filter(grouped) {
+            warn(format!(
+                "{shown} has its own form for a hook's tool call and answer, so the plugin \
+                 `{name}`'s `{event}` hooks still run, but one written only for another harness \
+                 can't read or deny the call"
+            ));
+        }
+    }
     // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
     // each `SKILL.md` below `skills/` as a skill, so a skill that Codex lists
     // inside another, copied one folder below `skills/`, comes with it.

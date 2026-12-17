@@ -8821,6 +8821,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
          hooks on `PreToolUse`",
         "Antigravity never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks \
          on it",
+        &tool_hook_warning("PreToolUse"),
     ];
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
@@ -8940,6 +8941,8 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
 // spec(PLUGIN under Antigravity): Each other part that `ap` knows no tool for, such as `Skill`, `mcp__github__.*`, or `Web(Fetch|Search)`, is left out with a build warning that names it, and a group whose matcher has no other part is left out too.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
 // spec(PLUGIN under Antigravity): A fraction of a second is rounded up, and a `timeout` above 2147483647 becomes that, because Antigravity loads no hooks from a file that has either.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a hook on `PreToolUse` or `PostToolUse` gets a build warning that names the event, because a script written only for Claude Code can't read the call, which Antigravity gives it in `toolCall` and not in `tool_name` and `tool_input`, and can't deny it with a `permissionDecision` or with exit code 2.
+// spec(PLUGIN under Antigravity): `ap` doesn't translate the call or the answer, and keeps the hook, because one that needs neither, such as one that formats the whole project, still works.
 #[test]
 fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
     let scratch = Scratch::new("plugin-hooks-to-antigravity");
@@ -9099,6 +9102,11 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
                  out the plugin `tools`'s `PreToolUse` hooks for it\n"
             )
         })
+        // Not for `Stop`, which has no tool call.
+        .chain(
+            ["PreToolUse", "PostToolUse"]
+                .map(|event| format!("Agentfile:3: warning: {}\n", tool_hook_warning(event))),
+        )
         .collect();
     assert_eq!(stderr(&output), expected);
     let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
@@ -9129,6 +9137,16 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         format!("[{{\"hooks\": [{handlers}]}}]")
     );
     assert_eq!(text("Stop"), format!("[{handlers}]"));
+}
+
+/// The build warning for the hooks on `event` that the plugin `tools` keeps
+/// for Antigravity.
+fn tool_hook_warning(event: &str) -> String {
+    format!(
+        "Antigravity has its own form for a hook's tool call and answer, so the plugin `tools`'s \
+         `{event}` hooks still run, but one written only for another harness can't read or deny \
+         the call"
+    )
 }
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher, read the same way, doesn't match `startup` is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
@@ -9263,6 +9281,11 @@ fn a_hook_handler_with_an_if_is_left_out_for_antigravity() {
              plugin `tools`'s `prompt` hooks on `PostToolUse`\n"
                 .to_string(),
             left_out("Stop", "Bash(git *)"),
+            // `PostToolUse` keeps no hook.
+            format!(
+                "Agentfile:3: warning: {}\n",
+                tool_hook_warning("PreToolUse")
+            ),
         ]
         .concat()
     );

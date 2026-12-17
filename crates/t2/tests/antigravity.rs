@@ -1312,6 +1312,7 @@ fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<Stri
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, the hooks go under one hook named after the plugin, in `hooks.json`.
 // spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` gets Antigravity's names for the tools that its matcher names in Claude Code: `run_command` for `Bash`, `view_file|read_file` for `Read`, `write_to_file|write_file` for `Write`, `replace_file_content|edit_file` for `Edit`, `multi_replace_file_content|edit_file` for `MultiEdit`, `notebook_edit` for `NotebookEdit`, `find_by_name` for `Glob`, `grep_search` for `Grep`, `list_dir` for `LS`, `read_url_content` for `WebFetch`, `search_web` for `WebSearch`, and `invoke_subagent` for `Agent` and `Task`.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a hook on `PreToolUse` or `PostToolUse` gets a build warning that names the event, because a script written only for Claude Code can't read the call, which Antigravity gives it in `toolCall` and not in `tool_name` and `tool_input`, and can't deny it with a `permissionDecision` or with exit code 2.
 #[test]
 fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let scratch = Scratch::new("antigravity-plugins");
@@ -1326,7 +1327,9 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
 
-    // A Claude Code plugin with one of each component.
+    // A Claude Code plugin with one of each component. The fake model gives
+    // the subagent the same call, so the hook on `Task` writes only once, and
+    // the end of the run can't cut off a second write.
     let tools = dir.join("tools");
     write(
         &tools.join(".claude-plugin/plugin.json"),
@@ -1361,7 +1364,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
                 "hooks": [{"type": "command", "command": "echo '{}'", "timeout": 5}]}],
             "PreToolUse": [
                 {"matcher": "Task", "hooks": [
-                    {"type": "command", "command": "touch /home/agent/fired/task; echo '{}'"}]},
+                    {"type": "command", "command": "[ -e /home/agent/fired/task ] || cat > /home/agent/fired/task; echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"No.\"}}'"},
+                    {"type": "command", "command": "touch /home/agent/fired/task-exit; echo No. >&2; exit 2"}]},
                 {"matcher": "Edit|Write", "hooks": [
                     {"type": "command", "command": "touch /home/agent/fired/edit; echo '{}'"}]}],
             "Stop": [{"hooks": [
@@ -1462,7 +1466,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         );
     }
 
-    // A subagent starts, with the tools that its own became.
+    // A subagent starts, with the tools that its own became, though both of
+    // the hooks on that call deny it as Claude Code's do.
     let call = r#"{"name":"invoke_subagent","args":{"TypeName":"reviewer","Role":"Reviewer","Prompt":"Start."}}"#;
     set_tool(&upstream, Some(call));
     let ran = headless(&scratch, &upstream, "plugged");
@@ -1474,11 +1479,23 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     assert!(offers("read_file") && offers("run_command"), "{asked}");
     assert!(!offers("write_file") && !offers("search_web"), "{asked}");
 
-    // That call fired the hook on Claude Code's `Task`, and no other.
-    let fired: Vec<_> = (fs::read_dir(&fired).unwrap())
+    // That call fired the hooks on Claude Code's `Task`, and no other.
+    let mut names: Vec<_> = (fs::read_dir(&fired).unwrap())
         .map(|hook| hook.unwrap().file_name())
         .collect();
-    assert_eq!(fired, ["task"]);
+    names.sort();
+    assert_eq!(names, ["task", "task-exit"]);
+    // They got the call in Antigravity's form, and not in Claude Code's.
+    let given = fs::read_to_string(fired.join("task")).unwrap();
+    let given = json::parse(&given).unwrap_or_else(|| panic!("{given}"));
+    let call = given.get("toolCall").unwrap_or_else(|| panic!("{given:?}"));
+    let name = call.get("name").and_then(Value::as_str);
+    assert_eq!(name, Some("invoke_subagent"), "{given:?}");
+    let role = call.get("args").and_then(|args| args.get("TypeName"));
+    assert_eq!(role.and_then(Value::as_str), Some("reviewer"), "{given:?}");
+    for key in ["tool_name", "tool_input"] {
+        assert!(given.get(key).is_none(), "{given:?}");
+    }
 
     // Antigravity's own import of the Claude Code plugin, with its subagents
     // as `ap` wrote them, lists the same components, and its command as a

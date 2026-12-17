@@ -1,0 +1,38 @@
+issue = 2699
+pr = 2770
+commit = "b75cf61b747b64ec5f44207ab8f250dcdad12d58"
+base = "0ab2d76c71015c207d8979236b1c2733acc014cb"
+date = "2026-12-17"
+host = "linux-x86_64"
+spec = { proven = 1727, promises = 2040 }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12162000
+boot_ms = 118.09
+desktop_idle_mib = 0.21
+idle_mib = 55.63
+kernel_bytes = 15655304
+noop_build_ms = 1.54
+os_bytes = 183574528
+run_ms = 142.71
+spec_general = 1697
+spec_promises = 2040
+spec_unproven = 313
+version_ms = 0.26
+
+[seconds]
+slot = 5058.1
+place = 0.0
+activity_lock = 0.0
+handoff = 53.1
+start = 10.0
+lint = 53.8
+tests = 732.8
+steps = {  }
+programs = [{ package = "t1", name = "tests/desktop_mcp.rs", seconds = 171.0, tests = 14, longest = { name = "the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt", seconds = 171.0 }, sum = 1472.8 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 110.3, tests = 14, longest = { name = "a_recording_is_whole_when_the_harness_exits_and_absent_without_a_desktop", seconds = 110.3 }, sum = 1461.0 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 108.4, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 108.4 }, sum = 108.4 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 104.8, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 104.8 }, sum = 797.4 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 101.9 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 100.0, tests = 7, longest = { name = "floor_hidden_secret_opencode_leaves_x_goog_api_key_unswapped", seconds = 100.0 }, sum = 424.0 }, { package = "t1", name = "tests/connects.rs", seconds = 100.0, tests = 15, longest = { name = "a_url_rule_decides_each_https_request_to_your_host", seconds = 100.0 }, sum = 1312.2 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 97.1, tests = 74, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 58.7 }, sum = 1275.6 }, { package = "t1", name = "tests/calling_agents.rs", seconds = 96.6, tests = 5, longest = { name = "a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t", seconds = 96.5 }, sum = 477.7 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 94.2, tests = 84, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 52.3 }, sum = 1305.3 }]
+
+[downloads]
+layers = 0
+files = 0

@@ -17,6 +17,10 @@
 )]
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../git/tests/plant/mod.rs"]
+#[allow(dead_code, reason = "the tests here plant only packs")]
+mod plant;
 
 use common::repo;
 
@@ -748,12 +752,10 @@ fn a_history_in_more_packs_than_can_be_open_still_shows_the_files() {
     repo::commit(share, "README", "hello\n", "start");
     let (run, pending) = scratch.run("notes", 1);
     repo::capture(share, &pending);
-    let pack = b"PACK\0\0\0\x02\0\0\0\0";
-    let checksum = sha1_smol::Sha1::from(pack).digest().bytes();
-    let pack = [&pack[..], &checksum].concat();
-    let index = [&b"\xfftOc\0\0\0\x02"[..], &[0; 256 * 4], &checksum].concat();
-    let own = sha1_smol::Sha1::from(&index).digest().bytes();
-    let index = [&index[..], &own].concat();
+    plant::plant_pack(&scratch.root, &[]);
+    let planted = scratch.root.join(".git/objects/pack/pack-planted");
+    let pack = fs::read(planted.with_extension("pack")).unwrap();
+    let index = fs::read(planted.with_extension("idx")).unwrap();
     for n in 0..100 {
         let path = format!(".git/objects/pack/pack-{n:040x}");
         write(&pending, &format!("{path}.pack"), 0o444, &pack);

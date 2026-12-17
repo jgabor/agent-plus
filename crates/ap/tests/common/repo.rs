@@ -268,7 +268,8 @@ fn commit_tree(dir: &Path, tree: &str, message: &str) {
     run(dir, &["update-ref", "HEAD", &commit]);
 }
 
-/// What `limit` limits.
+/// What `limit` limits. The type of libc's own names for these isn't the
+/// same on each platform.
 enum Resource {
     Cpu,
     Memory,

@@ -29,7 +29,7 @@ const MIN_DELTA: usize = 4;
 pub(crate) struct Pack {
     pub(crate) index: Vec<u8>,
     count: usize,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     name: String,
 }
 
@@ -83,20 +83,12 @@ impl Pack {
             path: idx.with_extension("pack"),
             name,
         };
-        Ok(pack.file()?.is_some().then_some(pack))
+        Ok(pack.opened()?.is_some().then_some(pack))
     }
 
-    /// The pack with its file open, to read an object from. Git removes a
-    /// pack once it has packed its objects again, so it may be gone since
-    /// its index was read.
-    pub(crate) fn opened(&self) -> Result<Opened<'_>, Error> {
-        let opened = self.file()?;
-        opened.ok_or_else(|| corrupt(format!("{} is gone", self.path.display())))
-    }
-
-    /// The pack with its file open, or `None` if it has none. The file must
+    /// The pack with its file open, or `None` if it is gone. The file must
     /// be the one the index is of, each time it is opened.
-    fn file(&self) -> Result<Option<Opened<'_>>, Error> {
+    pub(crate) fn opened(&self) -> Result<Option<Opened<'_>>, Error> {
         let Some((file, len)) = crate::open(&self.path)? else {
             return Ok(None);
         };

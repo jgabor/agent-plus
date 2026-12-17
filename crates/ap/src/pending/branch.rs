@@ -1064,15 +1064,18 @@ mod tests {
     /// From #819: the agent's `HEAD` holds `d`, a chain of 40 trees above 4
     /// that each name the one below twice. The agent deleted `d/a/.../a`,
     /// the directory 40 below `d`, or made its own in its place. Each walk
-    /// of that `HEAD` reads every path beneath it, and looks up no path in
-    /// the records twice, so a path costs time in its length, not its depth
-    /// squared.
+    /// of that `HEAD` reads every path beneath it, and looks up each
+    /// once with `view_under`, or not at all beneath a deleted directory. So
+    /// a path costs time in its length, not its depth squared.
     #[test]
     fn a_walk_of_the_agent_s_head_looks_up_each_path_once() {
         let deep = format!("d{}", "/a".repeat(40));
-        for record in [
-            format!("DELETE \"{deep}\"\n"),
-            format!("DIR \"{deep}\" 755 opaque\n"),
+        // `d` and 40 directories, then 2, 4, 8, and 16, and 16 files.
+        let above = 1 + 40;
+        let paths = above + 30 + 16;
+        for (record, looked_up) in [
+            (format!("DELETE \"{deep}\"\n"), above),
+            (format!("DIR \"{deep}\" 755 opaque\n"), paths),
         ] {
             let records = Records::read(record.as_bytes()).unwrap();
             let nowhere = Path::new("/nonexistent");
@@ -1108,11 +1111,8 @@ mod tests {
             agent.replacing = agent.replacing_in(&ignore, Some(head)).unwrap();
             agent.left(&host, &ignore, Some(head)).unwrap();
 
-            // `d`, 40 directories, then 2, 4, 8, and 16, and 16 files.
-            let paths = 1 + 40 + 30 + 16;
             assert_eq!(agent.read.get().0, 2 * paths, "{record}");
-            let looked_up = records.looked_up.get();
-            assert!(looked_up <= 2 * paths, "{looked_up} lookups: {record}");
+            assert_eq!(records.looked_up.get(), 2 * looked_up, "{record}");
         }
     }
 }

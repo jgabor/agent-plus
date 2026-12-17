@@ -79,8 +79,13 @@ const LOG_FILE: &str = "sandbox.log";
 /// the fetch needs no secret. This, [`XTASK`], and [`CLEAN`] are one line
 /// each, so that each reads as one in the fake `boat`'s record of its calls.
 const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\"";
-/// Runs `cargo xtask` in the clone, with the arguments given.
-const XTASK: &str = "cd \"$HOME/agent-plus\" && exec cargo xtask \"$@\"";
+/// Runs `cargo xtask` in the clone, with the arguments given. It turns off
+/// rustc's incremental cache, because rustc can crash on the one that a fork
+/// gets from the warm sandbox, and can fail to write one in a fork. The warm
+/// sandbox's gate runs with it off too, because Cargo builds again what was
+/// built with another setting.
+const XTASK: &str =
+    "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 && exec cargo xtask \"$@\"";
 /// Trims disposable test scratch directories and non-cache leftovers from
 /// `target/` before `boat stop` snapshots the warm sandbox, keeping compiled
 /// Cargo directories (`.cargo-lock` inside the directory or up to two levels

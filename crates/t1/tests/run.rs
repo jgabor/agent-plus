@@ -1254,11 +1254,18 @@ fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     normal.wait_until("the run's screen", |shown| {
         drawn(shown, screen) == drawn(&run.screen(), screen)
     });
+    // It leaves the screen of the older mode 1047 all the same, and ends a
+    // title that the harness hasn't, which a terminal would add the rest to.
+    let unfinished = "\x1b[?1047h\x1b]0;half a title";
+    run.type_line(unfinished);
+    normal.wait_for(unfinished);
     normal.controller.write_all(b"\x1d").unwrap();
     assert_eq!(normal.exit_status().code(), Some(0));
     normal.wait_until("a new terminal's modes", |shown| modes(shown) == new);
     let shown = normal.screen();
     assert!(!shown.contains("\x1b[?1049l"), "{shown:?}");
+    let (_, after) = shown.rsplit_once("half a title").unwrap();
+    assert!(after.trim_start().starts_with("\x1b\\"), "{shown:?}");
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));

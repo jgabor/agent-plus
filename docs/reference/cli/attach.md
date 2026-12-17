@@ -46,7 +46,6 @@ For an interactive run:
   the size of yours.
 - When the guest asks to open a URL, only `ap run`'s terminal asks you.
   Keys from `ap attach` still reach the harness while it asks.
-
 - When `ap attach` ends, your terminal leaves the alternate screen, shows
   its cursor, and turns off mouse and focus reports, bracketed paste, and
   the application cursor keys and keypad.

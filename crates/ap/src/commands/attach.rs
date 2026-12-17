@@ -12,7 +12,7 @@
 //! keys do, and your terminal, if your input is one, is put in raw mode for
 //! as long as `ap attach` lasts, as `ap run` puts its own. The run's
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
-//! up, as closing its terminal would, and exits 0. However it ends, it first
+//! up, as closing its terminal would, and exits 0. However it ends, it
 //! turns off what the harness turned on in your terminal, because the harness
 //! goes on and won't. For a headless run, and a session, `ap attach` reads
 //! none of your input.
@@ -46,6 +46,11 @@ use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signal
 /// Set once you have typed the key that leaves.
 static LEFT: AtomicBool = AtomicBool::new(false);
 
+/// Ends a string, such as a title, that the harness has begun and not ended,
+/// in which a terminal would ignore what comes after. A terminal that isn't
+/// in one ignores it.
+const END_STRING: &[u8] = b"\x1b\\";
+
 /// Leaves the alternate screen. On the normal screen, it would move the
 /// cursor to wherever a program last left that screen.
 const LEAVE_ALTERNATE: &[u8] = b"\x1b[?1049l";
@@ -54,8 +59,11 @@ const LEAVE_ALTERNATE: &[u8] = b"\x1b[?1049l";
 /// cursor keys (1) and keypad, mouse reports (9, 1000, 1002, and 1003) and
 /// how they are written (1005, 1006, 1015, and 1016), focus reports (1004),
 /// and bracketed paste (2004). It shows the cursor too. Each is named,
-/// because some terminals keep each mouse mode apart.
-const MODES_OFF: &[u8] = b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;2004l\x1b>\x1b[?25h";
+/// because some terminals keep each mouse mode apart. It also leaves an
+/// alternate screen entered with mode 1047, which `vt100` doesn't follow.
+/// That one changes nothing on the normal screen.
+const MODES_OFF: &[u8] =
+    b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h";
 
 /// What an interactive run's harness has drawn on your terminal, or `None`
 /// once [`put_back`] has put your terminal back, and nothing more is drawn.
@@ -124,7 +132,11 @@ fn attach(args: &Args) -> Result<u8, String> {
     }
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|_| lost())?));
     let terminal = interactive && io::stdin().is_terminal();
-    if interactive {
+    // What the harness draws goes to a file or a pipe as it is.
+    let drawn = (interactive && output::stdout().is_terminal())
+        .then(|| Arc::new(Mutex::new(Some(vt100::Parser::default()))));
+    let signals = terminal || drawn.is_some();
+    if signals {
         // Blocked before any thread starts, the window's too, so the thread
         // that takes them gets them, and a signal that ends `ap attach` puts
         // your terminal back.
@@ -149,18 +161,17 @@ fn attach(args: &Args) -> Result<u8, String> {
             return Err(format!("can't set up your terminal: {error}"));
         }
     };
-    let drawn = interactive.then(|| Arc::new(Mutex::new(Some(vt100::Parser::default()))));
-    if let Some(drawn) = &drawn {
-        let drawn = Arc::clone(drawn);
-        take_signals(None, move || put_back(&drawn));
+    if signals {
+        let drawn = drawn.clone();
+        take_signals(None, move || put_back(drawn.as_deref()));
+    }
+    if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }
     let end = relay(&mut stream, drawn.as_deref());
+    put_back(drawn.as_deref());
     // SPEC.md's `ap attach`: ending `ap attach` closes its window.
     close_window(window);
-    if let Some(drawn) = &drawn {
-        put_back(drawn);
-    }
     drop(raw);
     if let Some((status, reason)) = end {
         output::eprintln(format_args!("ap: {reason}"));
@@ -212,14 +223,16 @@ fn read_screen(_stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io:
 
 /// Leaves the alternate screen, if the harness is on it, and turns off the
 /// modes it may have turned on, once. Write errors are ignored, because a
-/// terminal that went away has nothing to put back.
-fn put_back(drawn: &Drawn) {
+/// terminal that went away has nothing to put back, and neither has output
+/// that isn't a terminal, which has no `drawn`.
+fn put_back(drawn: Option<&Drawn>) {
     // Held until it is all written, so that no output comes after it.
-    let mut drawn = drawn.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(terminal) = drawn.take() else {
+    let mut drawn = drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
+    let Some(terminal) = drawn.as_mut().and_then(|drawn| drawn.take()) else {
         return;
     };
     let mut stdout = output::stdout();
+    let _ = stdout.write_all(END_STRING);
     if terminal.screen().alternate_screen() {
         let _ = stdout.write_all(LEAVE_ALTERNATE);
     }
@@ -228,9 +241,9 @@ fn put_back(drawn: &Drawn) {
 }
 
 /// Writes the run's output to this process's until `ap run` hangs up, and
-/// returns how `ap attach` failed if `ap run` cut it off first. For an
-/// interactive run, it is drawn on `drawn` too, and once your terminal has
-/// been put back, a signal is ending `ap attach`, and the rest is dropped.
+/// returns how `ap attach` failed if `ap run` cut it off first. With
+/// `drawn`, it is drawn there too, and once your terminal has been put back,
+/// a signal is ending `ap attach`, and the rest is dropped.
 /// Write errors are ignored, as `ap run`'s are.
 fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<(u8, String)> {
     loop {

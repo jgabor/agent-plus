@@ -860,8 +860,8 @@ pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
 }
 
 /// Runs `hook` with each descriptor that a sync on this thread syncs,
-/// before it syncs it, until it is set again. A test sees what an fsync
-/// syncs with it.
+/// before it syncs it, until it is set again. A test sees what an fsync or
+/// a rename syncs with it.
 #[doc(hidden)]
 pub fn when_a_descriptor_syncs(hook: Option<Syncing>) {
     SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
@@ -1533,8 +1533,8 @@ impl Cow {
     }
 
     /// Syncs the name that a move gave the copy now at `path`, before a
-    /// record says that the tree shows the move. A sync of the records
-    /// makes that last, whatever else is on disk.
+    /// record says that the tree shows the move. Any later sync of the
+    /// records puts that record on disk, whether the move is there or not.
     fn sync_moved(&mut self, path: &[u8]) -> Result<(), i32> {
         match self.is_shared(path) {
             true => self.sync_directory(split(path).0),

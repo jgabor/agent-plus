@@ -179,6 +179,34 @@ fn a_file_the_host_replaced_with_another_kind_is_one_the_guest_cant_open() {
     assert!(tree.join("dir/inside").is_file());
 }
 
+// A rename syncs the copy it moves, and moves what your host put in its
+// place all the same.
+#[test]
+fn a_file_the_host_replaced_with_another_kind_is_renamed() {
+    let dir = state("another-kind-renamed");
+    let names = ["dir", "link", "pipe", "socket"];
+    let mut guest = serve(&dir);
+    make(&mut guest, &names.map(|name| (name, Some("kept"))));
+    let tree = dir.join("tree");
+    for name in names {
+        fs::remove_file(tree.join(name)).unwrap();
+    }
+    fs::create_dir(tree.join("dir")).unwrap();
+    std::os::unix::fs::symlink("gone", tree.join("link")).unwrap();
+    for (name, kind) in [("pipe", libc::S_IFIFO), ("socket", libc::S_IFSOCK)] {
+        let path = CString::new(tree.join(name).as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is NUL-terminated and outlives the call.
+        assert_eq!(unsafe { libc::mknod(path.as_ptr(), kind | 0o600, 0) }, 0);
+    }
+
+    for name in names {
+        let moved = format!("{name}-moved");
+        let renamed = guest.rename(1, name.as_bytes(), 1, moved.as_bytes(), 0);
+        assert_eq!(renamed, 0, "{name}");
+        assert!(fs::symlink_metadata(tree.join(&moved)).is_ok(), "{name}");
+    }
+}
+
 // The server that starts makes each whiteout a stopped one left out, but not
 // one whose directory your host removed or replaced with a file.
 #[test]

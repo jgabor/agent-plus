@@ -32,7 +32,8 @@ fn assert_passes(input: &[u8]) {
 /// The bodies of the sequences in `input` that the filter must remove, as
 /// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
 /// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
-/// kitty only logs a title report, but this counts it.
+/// kitty only logs a title report, but this counts it. This also reads the
+/// body of an APC or a PM, which kitty ignores.
 fn kitty_obeys(input: &[u8]) -> Vec<String> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
@@ -42,7 +43,6 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
         Csi,
         Osc,
         Dcs,
-        Other,
     }
     let mut obeyed = Vec::new();
     let mut state = State::Ground;
@@ -59,9 +59,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                 matches!(character, '\x07' | '\u{9c}')
                     || (character == '\\' && body.ends_with('\x1b'))
             }
-            State::Dcs | State::Other => {
-                character == '\u{9c}' || (character == '\\' && body.ends_with('\x1b'))
-            }
+            State::Dcs => character == '\u{9c}' || (character == '\\' && body.ends_with('\x1b')),
             State::Csi => matches!(character, '@'..='~'),
             _ => false,
         };
@@ -91,9 +89,6 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
                     (State::Ground, '\u{9b}') | (State::Escape, '[') => State::Csi,
                     (State::Ground, '\u{9d}') | (State::Escape, ']') => State::Osc,
                     (State::Ground, '\u{90}') | (State::Escape, 'P') => State::Dcs,
-                    (State::Ground, '\u{9e}' | '\u{9f}') | (State::Escape, '^' | '_') => {
-                        State::Other
-                    }
                     (State::Escape, ' ' | '#' | '%' | '('..='+' | '-'..='/') => State::Intermediate,
                     _ => State::Ground,
                 };
@@ -104,7 +99,7 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
             (State::Csi, _) => state = State::Ground,
             (State::Dcs, '\x1b' | ' '..='~') => body.push(character),
             (State::Dcs, _) | (_, '\0' | '\x7f') => {}
-            (State::Osc | State::Other, _) => body.push(character),
+            (State::Osc, _) => body.push(character),
         }
     }
     obeyed
@@ -391,7 +386,7 @@ fn a_character_cut_short_becomes_a_replacement_character() {
     assert_filters(b"\xc2\xc3\xa9", "\u{fffd}\u{e9}".as_bytes());
 }
 
-// spec(Run): Any other byte that isn't UTF-8 becomes U+FFFD too, unless it is an 8-bit control (0x80 to 0x9F), because kitty 0.32 and older drop such a byte and join what is on each side of it.
+// spec(Run): Any other byte that can't be part of a character where it stands becomes U+FFFD too, unless it is an 8-bit control (0x80 to 0x9F), because kitty 0.32 and older drop such a byte and join what is on each side of it.
 #[test]
 fn a_byte_that_isnt_utf8_becomes_a_replacement_character() {
     assert_filters(b"a\xffb\xa0c", "a\u{fffd}b\u{fffd}c".as_bytes());
@@ -405,7 +400,7 @@ fn a_byte_that_isnt_utf8_becomes_a_replacement_character() {
     assert_filters(b"\xe0\x9d52;c;aGk=\x07b", "\u{fffd}b".as_bytes());
 }
 
-// spec(Run): An ESC right before a character past ASCII is removed, because kitty 0.32 and older can skip that character and join the ESC to what follows it.
+// spec(Run): An ESC before a character past ASCII is removed, with any control characters between them, because kitty 0.32 and older can skip those characters and join the ESC to what follows them.
 #[test]
 fn an_escape_before_a_character_past_ascii_is_removed() {
     assert_filters("a\x1béb".as_bytes(), "aéb".as_bytes());

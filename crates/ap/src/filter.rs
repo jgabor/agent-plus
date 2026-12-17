@@ -168,6 +168,12 @@ impl Filter {
             self.discard();
             return;
         }
+        if byte >= 0x80 && matches!(self.state, State::Escape | State::Csi | State::Dcs) {
+            // The character ends the sequence. None of it is written, because
+            // kitty 0.32 and older can skip the character, and read what comes
+            // before it with what follows it.
+            self.discard();
+        }
         match self.state {
             State::Ground => out.push(byte),
             State::Escape => self.escape(byte, out),
@@ -191,13 +197,6 @@ impl Filter {
             }
             return;
         }
-        if byte >= 0x80 {
-            // kitty 0.32 and older can skip this character, and read the ESC
-            // with what follows it.
-            self.discard();
-            out.push(byte);
-            return;
-        }
         self.held.push(byte);
         match byte {
             b'[' => self.state = State::Csi,
@@ -217,10 +216,6 @@ impl Filter {
                 } else {
                     self.pass(out);
                 }
-            }
-            0x80.. => {
-                self.discard();
-                out.push(byte);
             }
             _ => {
                 if !self.hold(byte) {
@@ -289,10 +284,6 @@ impl Filter {
                     self.held.push(byte);
                     self.pass(out);
                 }
-            }
-            0x80.. => {
-                self.discard();
-                out.push(byte);
             }
             _ => {
                 if !self.hold(byte) {

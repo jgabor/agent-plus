@@ -180,8 +180,8 @@ desktop in a native window.
 - `ap acp <agent>`: expose an agent over the Agent Client Protocol, for
   editors such as Zed
 - `ap api`: serve the control API on a local socket
-- `ap mcp`: let apps on your host drive an agent's desktop (proposed, after
-  v0.1.0)
+- `ap mcp <run>`: let an app on your host, such as Claude Desktop or Cursor,
+  drive a running agent's desktop
 
 #### Distribution
 
@@ -389,14 +389,15 @@ far v0.1.0 is, and it updates every night.
   tools) with a native window and AV1 video recordings (`--record=<path>`),
   the control API with its ACP bridge, the built-in MCP server for agents
   calling agents, and run transcripts with their tokens and cost. `ap lint`
-  and `ap check` find wasted context and mistakes before a build.
+  and `ap check` find wasted context and mistakes before a build. `ap mcp`
+  lets apps on your host drive an agent's desktop.
 - **Next:** Windows, Claude Desktop as a harness, running inside the
   agent's VM, the remote viewer, registries (`ap push` and `ap pull`), and
   approval on first run for pulled images.
 - **Later** (*proposed*): VM snapshots for resuming mid-task, composition
   (reusing a base agent), a `RUN` escape hatch if demand for custom
-  toolchains fragments, `ap mcp`, which lets apps on your host drive an
-  agent's desktop, and ChatGPT Desktop as a harness, after Claude Desktop.
+  toolchains fragments, and ChatGPT Desktop as a harness, after Claude
+  Desktop.
 
 ## License
 

@@ -1118,19 +1118,14 @@ fn the_warm_sandbox_and_its_forks_compile_with_no_incremental_cache() {
 
     // Run each recorded gate command with a fake `cargo` that says what it got.
     for (repo, n) in [(&forked, 2), (&built, 3)] {
-        let home = repo.temp.join("sandbox-home");
-        fs::create_dir_all(home.join("agent-plus")).unwrap();
-        let bin = repo.temp.join("sandbox-bin");
-        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(repo.temp.join("home/agent-plus")).unwrap();
         common::write_tool(
-            &bin.join("cargo"),
+            &repo.bin.join("cargo"),
             "#!/bin/sh\necho \"${CARGO_INCREMENTAL-unset} $*\"\n",
         );
         let output = repo
             .command("sh")
             .args(["-c", &exec_script(repo, n), "sh", "gate"])
-            .env("HOME", &home)
-            .env("PATH", without_boat(Some(&bin)))
             .env_remove("CARGO_INCREMENTAL")
             .output()
             .unwrap();

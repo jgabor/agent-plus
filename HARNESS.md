@@ -1285,9 +1285,10 @@ directory on the Linux machine.
   that passed on `main`. A fork is ready in seconds, whatever its disk
   holds, so the gate there builds only what changed since. Every build in
   either one runs with `CARGO_INCREMENTAL=0`, because rustc can crash on an
-  incremental cache that a fork gets from the warm sandbox. Only an error that
-  can pass, such as a busy service, a lost connection, or a warm sandbox
-  replaced by the nightly job, is tried again, up to the
+  incremental cache that a fork gets from the warm sandbox, and can fail to
+  write one in a fork. Only an error that can pass, such as a busy service, a
+  lost connection, or a warm sandbox replaced by the nightly job, is tried
+  again, up to the
   [tries](#isolation-and-limits), and each try looks for the warm sandbox
   again. An error that a retry can't fix, such as a refused sign-in, payment,
   plan, or permission, falls back after one try.

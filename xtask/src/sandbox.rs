@@ -81,8 +81,9 @@ const LOG_FILE: &str = "sandbox.log";
 const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\"";
 /// Runs `cargo xtask` in the clone, with the arguments given. It turns off
 /// rustc's incremental cache, because rustc can crash on the one that a fork
-/// gets from the warm sandbox. The warm sandbox's gate runs with it off too,
-/// because Cargo builds again what was built with another setting.
+/// gets from the warm sandbox, and can fail to write one in a fork. The warm
+/// sandbox's gate runs with it off too, because Cargo builds again what was
+/// built with another setting.
 const XTASK: &str =
     "cd \"$HOME/agent-plus\" && export CARGO_INCREMENTAL=0 && exec cargo xtask \"$@\"";
 /// Trims disposable test scratch directories and non-cache leftovers from

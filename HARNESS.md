@@ -1789,9 +1789,9 @@ the queue, and the `prepare` that it runs leads none.
    A failure that `prepare` gave in words came from the PR and git: the branch
    doesn't rebase, or what the PR says changed during the proof. `refresh` takes
    each of those as the change's, and proves nothing on `main` for it. After the
-   first failure of any other kind, which is a failed check, `Stopped by an error`,
-   `Stopped at the timeout`, or `Not proven`, `refresh` runs its own gate on
-   the newest `main`, in a tree of its own, once per run.
+   first failure of any other kind, which is a failed check, `Stopped by an
+   error`, `Stopped at the timeout`, or `Not proven`, `refresh` runs its own gate
+   on the newest `main`, in a tree of its own, once per run.
    That gate gets the merge timeout, which here counts its wait for a place too.
    It is stopped there, with every command it started, and that counts as a
    `main` that fails. It is stopped the same way when the refresh itself stops.

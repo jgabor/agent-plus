@@ -26,8 +26,8 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, Scratch, UPSTREAM_LINES, extensions, listed,
-    native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_TOOL_HOOKED, Scratch, UPSTREAM_LINES,
+    extensions, listed, native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -746,6 +746,9 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
         format!("{plugin}\n{plugin}\n{data}\n"),
         "{native:?}"
     );
+    // So did its hook on `run_command`, for the model's commands.
+    let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_TOOL_HOOKED]);
+    assert_eq!(hooked.status.code(), Some(0), "{hooked:?}");
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the

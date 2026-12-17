@@ -8733,16 +8733,7 @@ fn gemini_plugin(dir: &Path, name: &str) {
 // spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin with no `type` gets the type `command`, which is Antigravity's default, because Claude Code and Codex load no handler without one.
 #[test]
 fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex() {
-    let claude = "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
-                  PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ";
-    for (agent, at, before) in [
-        ("claude", format!("{CLAUDE_PLUGINS}/1"), claude),
-        (
-            "codex:0.171.0",
-            format!("{CODEX_PLUGINS}/tools/local"),
-            "cd \"$PLUGIN_ROOT\" || exit 1; ",
-        ),
-    ] {
+    for (agent, at, before) in hook_folders() {
         let scratch = Scratch::new(&format!("plugin-antigravity-hook-{}", &agent[..5]));
         let line = "PLUGIN ./tools";
         let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
@@ -8769,11 +8760,262 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
                 "Stop": [{{"hooks": [{{"type": "command", "command":
                     "{before}./scripts/lint.sh \"$PLUGIN_DATA\" || true", "timeout": 10}}]}}],
                 "PreToolUse": [{{"matcher": "", "hooks": [{{"type": "command", "command":
-                    "{before}\"$PLUGIN_ROOT\"/check.sh"}}]}}]}}}}"#
+                    "{before}\"$PLUGIN_ROOT\"/check.sh", "timeout": 30}}]}}]}}}}"#
         ))
         .unwrap();
         assert_eq!(hooks, expected, "{agent}");
     }
+}
+
+#[test]
+fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
+    // Each matcher, and for Claude Code and for Codex, the one it becomes, and
+    // the tools that get a warning, after the harness that has none.
+    type Case<'a> = (&'a str, [(Option<&'a str>, &'a [(&'a str, &'a str)]); 2]);
+    let own = "Antigravity";
+    let cases: [Case; 35] = [
+        ("run_command", [(Some("Bash"), &[]), (Some("Bash"), &[])]),
+        (
+            "view_file",
+            [(Some("Read"), &[]), (None, &[("Codex", "view_file")])],
+        ),
+        (
+            "read_file",
+            [(Some("Read"), &[]), (None, &[("Codex", "read_file")])],
+        ),
+        (
+            "write_to_file",
+            [(Some("Write"), &[]), (Some("apply_patch"), &[])],
+        ),
+        (
+            "write_file",
+            [(Some("Write"), &[]), (Some("apply_patch"), &[])],
+        ),
+        (
+            "replace_file_content",
+            [(Some("Edit"), &[]), (Some("apply_patch"), &[])],
+        ),
+        (
+            "multi_replace_file_content",
+            [(Some("Edit"), &[]), (Some("apply_patch"), &[])],
+        ),
+        (
+            "edit_file",
+            [(Some("Edit"), &[]), (Some("apply_patch"), &[])],
+        ),
+        (
+            "notebook_edit",
+            [
+                (Some("NotebookEdit"), &[]),
+                (None, &[("Codex", "notebook_edit")]),
+            ],
+        ),
+        (
+            "find_by_name",
+            [(Some("Glob"), &[]), (None, &[("Codex", "find_by_name")])],
+        ),
+        (
+            "grep_search",
+            [(Some("Grep"), &[]), (None, &[("Codex", "grep_search")])],
+        ),
+        (
+            "read_url_content",
+            [
+                (Some("WebFetch"), &[]),
+                (None, &[("Codex", "read_url_content")]),
+            ],
+        ),
+        (
+            "search_web",
+            [(Some("WebSearch"), &[]), (None, &[("Codex", "search_web")])],
+        ),
+        (
+            "invoke_subagent",
+            [(Some("Agent"), &[]), (Some("spawn_agent"), &[])],
+        ),
+        (
+            "call_mcp_tool",
+            [(Some("^(mcp__.*)$"), &[]), (Some("^(mcp__.*)$"), &[])],
+        ),
+        // Claude Code 2.1.323 has no tool that only lists a folder.
+        (
+            "list_dir",
+            [
+                (None, &[("Claude Code", "list_dir")]),
+                (None, &[("Codex", "list_dir")]),
+            ],
+        ),
+        ("", [(Some(""), &[]), (Some(""), &[])]),
+        ("*", [(Some("*"), &[]), (Some("*"), &[])]),
+        (".*", [(Some(".*"), &[]), (Some(".*"), &[])]),
+        // Each alternative, and each tool once.
+        (
+            "run_command|grep_search",
+            [
+                (Some("Bash|Grep"), &[]),
+                (Some("Bash"), &[("Codex", "grep_search")]),
+            ],
+        ),
+        (
+            "write_to_file|edit_file|write_file",
+            [(Some("Write|Edit"), &[]), (Some("apply_patch"), &[])],
+        ),
+        (
+            "run_command|call_mcp_tool",
+            [
+                (Some("^(Bash|mcp__.*)$"), &[]),
+                (Some("^(Bash|mcp__.*)$"), &[]),
+            ],
+        ),
+        ("run_command|", [(Some("Bash"), &[]), (Some("Bash"), &[])]),
+        ("run_command|.*", [(Some("*"), &[]), (Some("*"), &[])]),
+        // Always the whole name.
+        ("^run_command$", [(Some("Bash"), &[]), (Some("Bash"), &[])]),
+        (
+            "^(run_command|edit_file)$",
+            [(Some("Bash|Edit"), &[]), (Some("Bash|apply_patch"), &[])],
+        ),
+        ("command", [(None, &[(own, "command")]); 2]),
+        // Each tool that a part matches.
+        (
+            "run_.*",
+            [
+                (Some("Bash"), &[("Claude Code", "run_workflow")]),
+                (Some("Bash"), &[("Codex", "run_workflow")]),
+            ],
+        ),
+        (
+            ".*_file",
+            [
+                (Some("Edit|Read|Write"), &[]),
+                (
+                    Some("apply_patch"),
+                    &[("Codex", "read_file"), ("Codex", "view_file")],
+                ),
+            ],
+        ),
+        (
+            "browser_.*",
+            [
+                (None, &[("Claude Code", "browser_subagent")]),
+                (None, &[("Codex", "browser_subagent")]),
+            ],
+        ),
+        // Names that Antigravity has no tool for, so it never runs these.
+        ("Bash", [(None, &[(own, "Bash")]); 2]),
+        (
+            "run_command, view_file",
+            [(None, &[(own, "run_command, view_file")]); 2],
+        ),
+        (
+            "run_command|mcp__github__.*",
+            [(Some("Bash"), &[(own, "mcp__github__.*")]); 2],
+        ),
+        (
+            "run_(command|tests)",
+            [(None, &[(own, "run_(command|tests)")]); 2],
+        ),
+        ("^$", [(None, &[(own, "^$")]); 2]),
+    ];
+    // Each timeout, and the one it becomes.
+    let timeouts = [
+        ("", "30"),
+        (", \"timeout\": null", "30"),
+        (", \"timeout\": 0", "30"),
+        (", \"timeout\": -1", "30"),
+        (", \"timeout\": \"5\"", "30"),
+        (", \"timeout\": 5", "5"),
+        (", \"timeout\": 600", "600"),
+        (", \"timeout\": 1.5", "2"),
+        (", \"timeout\": 1e99", "2147483647"),
+    ];
+    let group = |at: usize, matcher: &str, before: &str| {
+        format!(
+            "{{\"matcher\": \"{matcher}\", \"hooks\": [{{\"type\": \"command\", \"command\": \
+             \"{before}echo {at}\", \"timeout\": 9}}]}}"
+        )
+    };
+    let groups: Vec<String> = (cases.iter().enumerate())
+        .map(|(at, (matcher, _))| group(at, matcher, ""))
+        .collect();
+    let handlers: Vec<String> = (timeouts.iter())
+        .map(|(written, _)| format!("{{\"command\": \"true\"{written}}}"))
+        .collect();
+    let handlers = handlers.join(", ");
+    let written = format!(
+        "{{\"guard\": {{\"PreToolUse\": [{}], \"PostToolUse\": [{{\"hooks\": [{handlers}]}}], \
+         \"Stop\": [{handlers}]}}}}",
+        groups.join(", ")
+    );
+    for (index, (agent, at, before)) in hook_folders().into_iter().enumerate() {
+        let scratch = Scratch::new(&format!("plugin-antigravity-tools-{index}"));
+        let line = "PLUGIN ./tools";
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+        let manifest = dir.join("tools/.antigravity-plugin");
+        fs::create_dir_all(&manifest).unwrap();
+        fs::write(manifest.join("plugin.json"), "{\"name\": \"tools\"}\n").unwrap();
+        fs::write(dir.join("tools/hooks.json"), &written).unwrap();
+
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // One warning for each tool, though two matchers have it.
+        let mut unknown = Vec::new();
+        for tool in cases.iter().flat_map(|(_, to)| to[index].1) {
+            if !unknown.contains(&tool) {
+                unknown.push(tool);
+            }
+        }
+        let expected: String = (unknown.iter())
+            .map(|(harness, tool)| {
+                format!(
+                    "Agentfile:3: warning: `ap` knows no {harness} tool for `{tool}`, so it \
+                     leaves out the plugin `tools`'s `PreToolUse` hooks for it\n"
+                )
+            })
+            .collect();
+        assert_eq!(stderr(&output), expected, "{agent}");
+        let found = plugin_files(&scratch, "notes", line, &at);
+        let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
+        let before = before.replace('"', "\\\"");
+        let groups: Vec<String> = (cases.iter().enumerate())
+            .filter_map(|(at, (_, to))| Some(group(at, to[index].0?, &before)))
+            .collect();
+        let handlers: Vec<String> = (timeouts.iter())
+            .map(|(_, timeout)| {
+                format!(
+                    "{{\"type\": \"command\", \"command\": \"{before}true\", \
+                     \"timeout\": {timeout}}}"
+                )
+            })
+            .collect();
+        let handlers = handlers.join(", ");
+        let expected = extensions::json::parse(&format!(
+            "{{\"hooks\": {{\"PreToolUse\": [{}], \"PostToolUse\": [{{\"hooks\": \
+             [{handlers}]}}], \"Stop\": [{{\"hooks\": [{handlers}]}}]}}}}",
+            groups.join(", ")
+        ))
+        .unwrap();
+        assert_eq!(hooks, expected, "{agent}");
+    }
+}
+
+/// Claude Code and Codex, each with the folder of the plugin `tools` from an
+/// Agentfile's first `PLUGIN`, and what `ap` writes before the command of a
+/// hook from an Antigravity plugin.
+fn hook_folders() -> [(&'static str, String, &'static str); 2] {
+    [
+        (
+            "claude",
+            format!("{CLAUDE_PLUGINS}/1"),
+            "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
+             PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ",
+        ),
+        (
+            "codex:0.171.0",
+            format!("{CODEX_PLUGINS}/tools/local"),
+            "cd \"$PLUGIN_ROOT\" || exit 1; ",
+        ),
+    ]
 }
 
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity gets `.antigravity-plugin/plugin.json`, which Antigravity reads before a root `plugin.json` that the plugin keeps among its other files.

@@ -29,8 +29,8 @@ use t1::guest_binary;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, Scratch, UPSTREAM_LINES, extensions, listed,
-    native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_TOOL_HOOKED, Scratch, UPSTREAM_LINES,
+    extensions, listed, native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -431,10 +431,11 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
+    let line = native_hook(&scratch, "claude");
     scratch.build(
         "claude",
         &format!(
-            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}",
+            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}{line}",
             pin.version
         ),
         &pin.lock,
@@ -445,7 +446,8 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
     args.extend(["-p", "Run the tool.", "--output-format", "stream-json"]);
     args.push("--verbose");
-    let arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
+    let mut arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
+    arguments.extend(ap::adapter::claude::plugin_arguments(1));
     args.extend(arguments.iter().map(String::as_str));
     let ran = scratch.ap(&args);
     let output = String::from_utf8_lossy(&ran.stdout);
@@ -462,6 +464,9 @@ fn claude_code_runs_a_tool_in_the_guest() {
         "the tool ran\n",
         "{shown}"
     );
+    // So did the Antigravity plugin's hook on `run_command`.
+    let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_TOOL_HOOKED]);
+    assert_eq!(hooked.status.code(), Some(0), "{shown}");
     // The fake upstream kept the request that gave the model the tool's
     // result.
     let kept = requests(&upstream);

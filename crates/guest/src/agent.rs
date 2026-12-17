@@ -605,7 +605,7 @@ fn relay(port: u16, channel: &mut impl Split, relays: &Relays) -> Result<(), Pro
     // for `RELAY_WAIT` at most, and the guest powers off after it.
     let left = Left::UntilQuiet(usize::MAX);
     forward(connection, ToHost::Stdout, left, updates, ended);
-    drain(&received, channel)?;
+    drain(&received, |output| output.write(channel))?;
     ToHost::Exited(0).write(channel)
 }
 
@@ -1931,7 +1931,7 @@ fn report(
     transcripts: Option<&Transcripts>,
 ) -> Result<(), ProtocolError> {
     let mut printed = Vec::new();
-    let mut send = |output: ToHost, channel: &mut _| {
+    let mut send = |output: ToHost| {
         if let (Some(_), ToHost::Stdout(bytes)) = (transcripts, &output) {
             printed.extend_from_slice(bytes);
         }
@@ -1939,7 +1939,7 @@ fn report(
     };
     let status = loop {
         match received.recv() {
-            Ok(Update::Output(output)) => send(output, channel)?,
+            Ok(Update::Output(output)) => send(output)?,
             Ok(Update::Ended(status)) => break status?,
             // Only a session takes the host's ACP messages, and waits for
             // its servers, in `converse`.
@@ -1947,9 +1947,7 @@ fn report(
             Err(_) => return Err(io::Error::other("the program's waiter stopped").into()),
         }
     };
-    while let Ok(Update::Output(output)) = received.recv() {
-        send(output, channel)?;
-    }
+    drain(received, send)?;
     if let (Some(transcripts), true) = (transcripts, status.success()) {
         for rest in transcripts.unprinted(&printed).chunks(MAX_OUTPUT) {
             ToHost::Stdout(rest.to_vec()).write(channel)?;
@@ -1961,10 +1959,13 @@ fn report(
     ToHost::Exited(status_of_exit(status)).write(channel)
 }
 
-/// Sends what the forwarding threads send, until they finish.
-fn drain(received: &Receiver<Update>, channel: &mut impl Write) -> Result<(), ProtocolError> {
+/// Passes to `send` what the forwarding threads send, until they finish.
+fn drain(
+    received: &Receiver<Update>,
+    mut send: impl FnMut(ToHost) -> Result<(), ProtocolError>,
+) -> Result<(), ProtocolError> {
     while let Ok(Update::Output(output)) = received.recv() {
-        output.write(channel)?;
+        send(output)?;
     }
     Ok(())
 }
@@ -2862,7 +2863,7 @@ mod tests {
 
     fn delivered(received: &Receiver<Update>) -> usize {
         let mut channel = Vec::new();
-        drain(received, &mut channel).unwrap();
+        drain(received, |output| output.write(&mut channel)).unwrap();
         let mut total = 0;
         let mut frames = channel.as_slice();
         while let Some(report) = ToHost::read(&mut frames).unwrap() {

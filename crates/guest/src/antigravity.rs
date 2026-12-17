@@ -1,10 +1,10 @@
 //! What the model answered in a headless run of Antigravity, which its
 //! print mode can leave out.
 //!
-//! When a turn ends, print mode prints what its own copy of the turn holds.
-//! The updates of that copy come on another thread, so on a busy machine the
-//! copy can miss the last of them, and the run then exits 0 with an answer
-//! that is cut short, or with none. The conversation's transcript is written
+//! Print mode prints the answer from its own copy of the turn, until the turn
+//! ends. The updates of that copy come on another thread, so on a busy
+//! machine the copy can miss the last of them, and the run then exits 0 with
+//! an answer that is cut short, or with none. The conversation's transcript is written
 //! before the turn ends, so it has every answer.
 //!
 //! A transcript has a JSON object to a line, one for each step. A turn
@@ -194,6 +194,7 @@ mod tests {
         let whole = format!("First I look.\n{ANSWER}");
         assert_eq!(unprinted(&run, ""), whole);
         assert_eq!(unprinted(&run, "First I look.\n"), ANSWER);
+        assert_eq!(unprinted(&run, "First I lo"), whole["First I lo".len()..]);
         assert_eq!(unprinted(&run, &whole), "");
         // What was printed isn't what the transcript says, so it can't tell
         // what is missing.

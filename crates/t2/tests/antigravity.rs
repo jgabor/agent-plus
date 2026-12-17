@@ -361,13 +361,17 @@ sub ptrace {
     syscall(101, @_) != -1 or die "ptrace $_[0]: $!";
 }
 if (code() eq $call) {
-    my @threads = map { /(\d+)$/ ? $1 + 0 : () } glob "/proc/$pid/task/*";
-    for my $thread (@threads) {
-        ptrace(16, $thread, 0, 0);
-        waitpid($thread, 0x40000000) == $thread or die "wait: $!";
+    my %stopped;
+    my $tasks = "/proc/$pid/task";
+    while (my @new = grep { !$stopped{$_} } map { /(\d+)$/ ? $1 + 0 : () } glob "$tasks/*") {
+        for my $thread (@new) {
+            next if syscall(101, 16, $thread, 0, 0) == -1 && !-e "$tasks/$thread";
+            waitpid($thread, 0x40000000) == $thread or die "wait: $!";
+            $stopped{$thread} = 1;
+        }
     }
     ptrace(5, $pid, $at + $_, unpack 'q', substr(pack('H*', $sleep), $_, 8)) for (0, 5);
-    ptrace(17, $_, 0, 0) for @threads;
+    ptrace(17, $_ + 0, 0, 0) for keys %stopped;
 }
 code() eq $sleep or die 'Antigravity has other code here: ', code();
 open my $held, '>', '/home/agent/held/held' or die "held: $!";

@@ -67,9 +67,8 @@ pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 /// `mcpServers` object whose parts between `/` are each a file name, so not
 /// empty, `.`, or `..`. None, if `config` isn't JSON with such an object.
 ///
-/// A server of the plugin in the directory `plugin` is `<plugin>_<name>`, as
-/// Antigravity 1.5.30 names it, with a `_` for each character of `plugin`
-/// but an ASCII letter or digit, `_`, and `-`.
+/// A server of the plugin in the directory `plugin` has the name that
+/// [`plugin_server`] gives.
 pub fn server_names(config: &[u8], plugin: Option<&str>) -> Vec<String> {
     let names = named_servers(config, plugin)
         .into_iter()
@@ -86,14 +85,24 @@ pub fn server_names(config: &[u8], plugin: Option<&str>) -> Vec<String> {
 /// name that [`server_names`] says Antigravity gives it, or none, if
 /// `config` isn't JSON with such an object.
 pub fn named_servers(config: &[u8], plugin: Option<&str>) -> Vec<(String, Value)> {
-    let prefix = plugin.map_or_else(String::new, |plugin| {
-        let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-        let plugin = plugin.chars().map(|c| if kept(c) { c } else { '_' });
-        plugin.chain(['_']).collect()
-    });
     (members(config, "mcpServers").into_iter())
-        .map(|(name, server)| (format!("{prefix}{name}"), server))
+        .map(|(name, server)| {
+            let name = match plugin {
+                Some(plugin) => plugin_server(plugin, &name),
+                None => name,
+            };
+            (name, server)
+        })
         .collect()
+}
+
+/// The name that Antigravity 1.5.30 gives the MCP server `name` of the
+/// plugin in the directory `plugin`: `<plugin>_<name>`, with a `_` for each
+/// character of `plugin` but an ASCII letter or digit, `_`, and `-`.
+pub fn plugin_server(plugin: &str, name: &str) -> String {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let plugin = plugin.chars().map(|c| if kept(c) { c } else { '_' });
+    plugin.chain(['_']).chain(name.chars()).collect()
 }
 
 /// Each server in `config`, the `mcp_config.json` of the plugin `plugin` at

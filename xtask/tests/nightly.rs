@@ -2835,23 +2835,13 @@ fn each_test_of_mutants_is_a_job_of_its_own() {
         "fn main() {}\n",
         &[("crates/ap/tests/runaway.rs", RUNAWAY_TEST)],
     );
-    fs::create_dir(repo.root.join("scripts")).unwrap();
-    common::write_tool(
-        &repo.root.join("scripts/worktree-cargo.sh"),
-        include_str!("../../scripts/worktree-cargo.sh"),
-    );
     repo.write(
         ".cargo/config.toml",
-        include_str!("../../scripts/worktree.toml"),
+        "[target.'cfg(target_os = \"linux\")']\nrunner = \"env\"\n",
     );
     repo.set_mutants(TEST_WITH_RUNNER);
     repo.touch(&["ap"]);
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("nightly")
-        .env("XTASK_STARTED", "1")
-        .output()
-        .unwrap();
+    let output = repo.xtask(&["nightly"]);
     assert_mutation_ran(&repo, &output, 0, "pass");
     assert_eq!(repo.read_bin("tested"), "0");
     let calls = repo.read_bin("systemd-calls");

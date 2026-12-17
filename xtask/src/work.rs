@@ -4,8 +4,8 @@ use crate::forge::{Comment, Forge, Gh, Issue, LISTED_COMMENTS};
 use crate::json::quoted;
 use crate::{Problem, Verdict, base, lock, workspace};
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LEASE_SECONDS: i64 = 12 * 3600;
@@ -844,39 +844,20 @@ fn comes_first(rival: Issue, owner: &str, now: i64, fresh: bool, mine: u64) -> b
         .all(|status| fresh && status.id > mine)
 }
 
-/// Sets up a new worktree as `scripts/setup-worktree.sh` does, because a
-/// worktree that `t3_thread_launch` or `git worktree add` makes skips
-/// `t3.json`. Safe to repeat.
+/// Runs `scripts/setup-worktree.sh`, because a worktree that
+/// `t3_thread_launch` or `git worktree add` makes skips `t3.json`.
 fn set_up(worktree: &Path) -> Result<(), Problem> {
-    let common = base::git_text(
-        worktree,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let resolve = |path: &Path| {
-        path.canonicalize()
-            .map_err(|e| Problem(format!("couldn't resolve {}: {e}", path.display())))
-    };
-    let common = resolve(Path::new(common.trim()))?;
-    let Some(main) = common.parent() else {
-        return Ok(());
-    };
-    let here = resolve(worktree)?;
-    if main == here {
-        return Ok(());
+    let couldnt = |why: &str| Problem(format!("couldn't set up {}: {why}", worktree.display()));
+    let output = Command::new("sh")
+        .arg(worktree.join("scripts/setup-worktree.sh"))
+        .env_remove("T3CODE_PROJECT_ROOT")
+        .output()
+        .map_err(|e| couldnt(&e.to_string()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(couldnt(String::from_utf8_lossy(&output.stderr).trim()))
     }
-    let settings = here.join("scripts/worktree.toml");
-    if cfg!(target_os = "linux") && settings.is_file() {
-        let copy = here.join(".cargo/worktree.toml");
-        fs::copy(&settings, &copy)
-            .map_err(|e| Problem(format!("couldn't write {}: {e}", copy.display())))?;
-    }
-    let notes = main.join("notes");
-    let link = here.join("notes");
-    if !notes.is_dir() || fs::symlink_metadata(&link).is_ok() {
-        return Ok(());
-    }
-    std::os::unix::fs::symlink(&notes, &link)
-        .map_err(|e| Problem(format!("couldn't link {}: {e}", link.display())))
 }
 
 pub fn run_claim(number: &str, thread: Option<&str>) -> Result<Verdict, Problem> {
@@ -1996,6 +1977,8 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
+    const SETUP: &str = include_str!("../../scripts/setup-worktree.sh");
+
     /// A main checkout with one commit, and a new worktree of it.
     fn checkout(name: &str) -> (PathBuf, PathBuf) {
         let top = std::env::temp_dir().join(format!("xtask-work-{}-{name}", std::process::id()));
@@ -2003,7 +1986,15 @@ mod tests {
         let main = top.join("main");
         fs::create_dir_all(&main).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
-        git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        for (directory, name, text) in [
+            ("scripts", "setup-worktree.sh", SETUP),
+            (".cargo", "config.toml", ""),
+        ] {
+            fs::create_dir(main.join(directory)).unwrap();
+            fs::write(main.join(directory).join(name), text).unwrap();
+        }
+        git(&main, &["add", "--all"]);
+        git(&main, &["commit", "-q", "-m", "x"]);
         git(&main, &["worktree", "add", "-q", "-b", "7-x", "../7-x"]);
         (main, top.join("7-x"))
     }
@@ -2060,18 +2051,16 @@ mod tests {
 
     /// On macOS there are no places to wait for, so Cargo stays as it is.
     #[test]
-    fn claim_gives_a_worktree_on_linux_the_settings_that_refuse_a_plain_cargo() {
+    fn claim_has_cargo_refuse_a_plain_build_in_a_worktree_on_linux() {
         let (main, worktree) = checkout("settings");
-        for checkout in [&main, &worktree] {
-            fs::create_dir(checkout.join("scripts")).unwrap();
-            fs::create_dir(checkout.join(".cargo")).unwrap();
-            fs::write(checkout.join("scripts/worktree.toml"), "new").unwrap();
-            set_up(checkout).unwrap();
-            set_up(checkout).unwrap();
-        }
-        let copy = fs::read_to_string(worktree.join(".cargo/worktree.toml")).ok();
-        let expected = cfg!(target_os = "linux").then_some("new");
-        assert_eq!(copy.as_deref(), expected);
+        set_up(&main).unwrap();
+        set_up(&worktree).unwrap();
+        set_up(&worktree).unwrap();
+        let settings = fs::read_to_string(worktree.join(".cargo/worktree.toml"));
+        assert_eq!(
+            settings.is_ok_and(|text| text.contains("scripts/worktree-cargo.sh")),
+            cfg!(target_os = "linux")
+        );
         assert!(!main.join(".cargo/worktree.toml").exists());
         fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }

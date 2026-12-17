@@ -107,6 +107,11 @@ impl Repo {
             "[workspace]\nresolver = \"3\"\n",
         )
         .unwrap();
+        common::write(
+            &repo.root,
+            "scripts/setup-worktree.sh",
+            include_str!("../../scripts/setup-worktree.sh"),
+        );
         repo.git(&["init", "-q", "-b", "main"]);
         repo.set_issues(issues);
         repo.write_gh();

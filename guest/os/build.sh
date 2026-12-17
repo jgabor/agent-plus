@@ -26,11 +26,11 @@ epoch=$(date -u -d "$epoch" +%s)
 
 # Builds the root of the tier $1 into $out/$1. The tar comes back on stdout,
 # so the container writes nothing here. The image names several platforms,
-# and this script builds the x86-64 root. In a worker's worktree, the cargo in
-# the container is refused without the XTASK_STARTED that xtask gives this.
+# and this script builds the x86-64 root. An empty RUSTC_WRAPPER leaves out the
+# one that a worker's worktree sets, whose path isn't in the container.
 root() {
   docker run --rm -i --platform linux/amd64 --env SOURCE_DATE_EPOCH="$epoch" \
-    --env DEBIAN_FRONTEND=noninteractive --env XTASK_STARTED \
+    --env DEBIAN_FRONTEND=noninteractive --env RUSTC_WRAPPER= \
     --volume "$here:/os:ro" --volume "$here/../..:/src:ro" "$image" \
     sh /os/debian.sh "$1" "$snapshot" "$releases" > "$out/$1.tar.part"
   mv "$out/$1.tar.part" "$out/$1.tar"

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Cargo starts each compiler, and each program that it built, through this in
-# a worker's worktree, as worktree.toml says. Under `cargo xtask`, which takes
-# a place or the activity lock for what it builds, this runs them. Otherwise
-# it refuses, so that no build or test runs uncounted.
+# Cargo starts each compiler, and each program that it built, through this in a
+# worker's worktree, as setup-worktree.sh has it do. Under `cargo xtask`, which
+# takes a place or the activity lock for what it builds, this runs them.
+# Otherwise it refuses, so that no build or test runs uncounted.
 #
 # It can't wait for a place instead, because it ends with each compiler, and a
 # place is held for Cargo's whole run. It needs bash, because dash drops a

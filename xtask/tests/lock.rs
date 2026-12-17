@@ -1373,15 +1373,18 @@ fn plain_cargo(worktree: &Path, args: &[&str]) -> Output {
 /// In a worker's worktree, a `cargo` that `xtask` didn't start is refused
 /// before it compiles, lints, or runs a test, even one that is already built,
 /// and takes no place. One under `cargo xtask run` takes that run's place and
-/// no other. Setting up the main checkout changes nothing there.
+/// no other. The same holds in a copy of the worktree whose files lost their
+/// permission to run, as `cargo mutants` makes on btrfs. Setting up the main
+/// checkout changes nothing there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
     let main = workspace("plain-cargo");
     let ours = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    for path in [".cargo/config.toml", ".gitignore", "scripts/worktree.toml"] {
+    for path in [".cargo/config.toml", ".gitignore"] {
         common::write(&main, path, &fs::read_to_string(ours.join(path)).unwrap());
     }
+    fs::create_dir(main.join("scripts")).unwrap();
     for path in ["scripts/setup-worktree.sh", "scripts/worktree-cargo.sh"] {
         common::write_tool(
             &main.join(path),
@@ -1411,6 +1414,13 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
         assert!(status.success());
     }
     assert!(!main.join(".cargo/worktree.toml").exists());
+    let copy = main.join("target/copy");
+    let status = Command::new("cp")
+        .args(["-r", "--no-preserve=mode"])
+        .args([&worktree, &copy])
+        .status()
+        .unwrap();
+    assert!(status.success());
 
     let takes = || {
         let lines = record(&main.join(".git/xtask"));
@@ -1419,8 +1429,8 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
             .filter(|line| line.contains("\"take\":"))
             .count()
     };
-    let refused = |args: &[&str]| {
-        let output = plain_cargo(&worktree, args);
+    let refused = |checkout: &Path, args: &[&str]| {
+        let output = plain_cargo(checkout, args);
         let err = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(!output.status.success(), "cargo {args:?} ran: {err}");
         assert!(err.contains("`cargo xtask run`"), "{args:?}: {err}");
@@ -1433,7 +1443,8 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
         &["test", "--package", "xtask"],
         &["clippy", "--package", "xtask"],
     ] {
-        refused(args);
+        refused(&worktree, args);
+        refused(&copy, args);
     }
     assert_eq!(takes(), 0);
 
@@ -1446,7 +1457,12 @@ fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
     assert!(said.contains("test one ... ok"), "{said}");
     assert_eq!(takes(), 1);
 
-    let err = refused(&["test", "--package", "demo"]);
+    let in_copy = format!("cd {} && cargo test --package demo", copy.display());
+    let output = plain_cargo(&worktree, &["xtask", "run", "sh", "-c", &in_copy]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(takes(), 2);
+
+    let err = refused(&worktree, &["test", "--package", "demo"]);
     assert!(!err.contains("Compiling"), "it was built already: {err}");
-    assert_eq!(takes(), 1);
+    assert_eq!(takes(), 2);
 }

@@ -896,7 +896,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 // spec(OS): As an X11 app moves or restacks its menus and tooltips, they move and restack on the screen.
 // spec(OS): A click on an X11 app's menu or tooltip leaves the keyboard where it was.
 // spec(OS): A capture holds the window's popups too, as far as they lie over the window.
-// spec(OS): An X11 app's menu or tooltip is a popup of the window that the app makes it transient for, directly or through other menus.
+// spec(OS): An X11 app's menu or tooltip is a popup of the window that the app makes it transient for, directly or through other open menus.
 // spec(OS): When the app names no window that is open, it is a popup of each of the app's windows.
 #[test]
 fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one_keeps_the_keyboard()
@@ -913,7 +913,7 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
-        (Some(0), 11, &b""[..]),
+        (Some(0), 12, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -994,6 +994,10 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one
     shows(&results[9], 300, 200, &[window]);
     let expected = [small, first(200, 120), second(230, 140)];
     shows(&results[10], 280, 180, &expected);
+
+    // Once the second is transient for the root window, which isn't one of
+    // the client's, a capture of each of the client's windows holds it.
+    shows(&results[11], 300, 200, &[window, second(220, 160)]);
 }
 
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |

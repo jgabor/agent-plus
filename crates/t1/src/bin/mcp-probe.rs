@@ -94,8 +94,11 @@
 //! first menu transient for window 3, and the second for the first menu, has
 //! the client move the first to 200 and 120, and then the second to 230 and
 //! 140, over the first, and once X has the pointer in each there, calls
-//! `capture` for windows 2 and 3. It prints each answer but `pointer_move`'s
-//! as above. The clients keep their windows until the machine powers off.
+//! `capture` for windows 2 and 3. Then it makes the second menu transient for
+//! the root window, has the client move it to 220 and 160, and once X has the
+//! pointer in it there, calls `capture` for window 2. It prints each answer
+//! but `pointer_move`'s as above. The clients keep their windows until the
+//! machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
@@ -525,6 +528,12 @@ fn x11_menu() -> Vec<u8> {
             capture(2)
         },
         capture(3),
+        {
+            transient(second, root);
+            moved(second, 220, 160, false);
+            pointed(second, 410, 250);
+            capture(2)
+        },
     ] {
         stdout.extend(framed("answer", &answer));
     }

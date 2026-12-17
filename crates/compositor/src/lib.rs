@@ -73,7 +73,8 @@
 //! list it, and a click on it leaves the keyboard where it was. A capture
 //! holds it for the window that its `WM_TRANSIENT_FOR` names, or that the
 //! menu it names is for. One that names no window is for each window of the
-//! same X client, which that connection's setup tells by their X IDs.
+//! same X client, which that connection's setup tells by their X IDs, and
+//! without that connection, for none.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;

@@ -2,11 +2,14 @@
 //! one window of 300 by 200 pixels on the display that `DISPLAY` names,
 //! titled `x11-client`, of the class `x11-client`, and filled with
 //! `0x3366cc`, and keeps it until the display hangs up. Like many X11 apps,
-//! it doesn't name its process in `_NET_WM_PID`. With `<x> <y> <width>
-//! <height>` as its arguments, it then opens an override-redirect window
-//! there, as an app opens a menu, filled with `0xcc6633`. Once it has asked
-//! X to map its windows, it prints `window <id>`, with the window's ID in
-//! decimal, and `menu <id>` for the menu. Then it prints `key <code>
+//! it doesn't name its process in `_NET_WM_PID`. For each `<x> <y> <width>
+//! <height>` in its arguments, it then opens an override-redirect window
+//! there, as an app opens a menu, the first filled with `0xcc6633`, and the
+//! second with `0x66cc33`. Once it has asked X to map its windows, it prints
+//! `window <id>`, with the window's ID in decimal, and `menu <id>` for each
+//! menu. When a client message for a menu reaches it, it moves that menu to
+//! the x and y that the message's data starts with, and raises it over the
+//! others if the number after them isn't 0. It prints `key <code>
 //! <state> <character>` for each key that reaches the window, with the
 //! evdev code, which is X's keycode less 8, 1 for a press or 0 for a
 //! release, and the Latin-1 character that the key types with no modifier by
@@ -24,16 +27,20 @@ fn main() {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass,
+        AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, PropMode,
+        StackMode, WindowClass,
     };
     use x11rb::wrapper::ConnectionExt as _;
 
     const NAME: &[u8] = b"x11-client";
-    let menu: Vec<u16> = (std::env::args().skip(1))
+    let numbers: Vec<u16> = (std::env::args().skip(1))
         .map(|number| number.parse().expect("a number"))
         .collect();
-    let menu = (!menu.is_empty())
-        .then(|| <[u16; 4]>::try_from(menu).expect("usage: x11-client [x y width height]"));
+    let (menus, rest) = numbers.as_chunks::<4>();
+    assert!(
+        menus.len() <= 2 && rest.is_empty(),
+        "usage: x11-client [x y width height [x y width height]]"
+    );
     let (connection, screen) = x11rb::connect(None).unwrap_or_else(|error| {
         eprintln!("x11-client: can't connect to the display: {error}");
         std::process::exit(2);
@@ -90,18 +97,21 @@ fn main() {
         b"x11-client\0x11-client\0",
     );
     connection.map_window(window).unwrap();
-    // The menu maps after the window, so X stacks it over the window.
-    let menu = menu.map(|place| {
-        let aux = CreateWindowAux::new()
-            .background_pixel(0x00cc_6633)
-            .override_redirect(1);
-        let menu = open(place, &aux);
-        connection.map_window(menu).unwrap();
-        menu
-    });
+    // Each menu opens after the window and the menu before it, so X stacks
+    // it over them.
+    let menus: Vec<u32> = (menus.iter().zip([0x00cc_6633, 0x0066_cc33]))
+        .map(|(place, color)| {
+            let aux = CreateWindowAux::new()
+                .background_pixel(color)
+                .override_redirect(1);
+            let menu = open(*place, &aux);
+            connection.map_window(menu).unwrap();
+            menu
+        })
+        .collect();
     connection.flush().unwrap();
     println!("window {window}");
-    if let Some(menu) = menu {
+    for menu in &menus {
         println!("menu {menu}");
     }
     let say = |keycode: u8, state: u8| {
@@ -123,6 +133,16 @@ fn main() {
             Event::KeyPress(key) => say(key.detail, 1),
             Event::KeyRelease(key) => say(key.detail, 0),
             Event::ButtonRelease(_) => return,
+            Event::ClientMessage(message) if menus.contains(&message.window) => {
+                let [x, y, raise, ..] = message.data.as_data32();
+                let [x, y] = [x, y].map(|at| i32::try_from(at).unwrap());
+                let mut to = ConfigureWindowAux::new().x(x).y(y);
+                if raise != 0 {
+                    to = to.stack_mode(StackMode::ABOVE);
+                }
+                connection.configure_window(message.window, &to).unwrap();
+                connection.flush().unwrap();
+            }
             _ => {}
         }
     }

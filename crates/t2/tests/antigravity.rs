@@ -119,7 +119,7 @@ impl fmt::Debug for Ran {
 }
 
 impl Ran {
-    /// What the tools told the model, an error too, which the fake one then
+    /// What the tools told the model, errors included. The fake model then
     /// answers.
     fn told(&self) -> Vec<Value> {
         (self.requests.iter())
@@ -127,8 +127,8 @@ impl Ran {
             .collect()
     }
 
-    /// Checks that the result of the tool's call reached the model, an error
-    /// too, and that the run printed the model's answer, and nothing else.
+    /// Checks that the result of the tool's call, or its error, reached the
+    /// model, and that the run printed the model's answer, and nothing else.
     fn assert_answered(&self, what: &str) {
         assert_eq!(self.code, Some(0), "{what}: {self:?}");
         assert!(!self.told().is_empty(), "{what}: {self:?}");
@@ -166,7 +166,8 @@ fn function_responses(request: &str) -> Vec<Value> {
 /// Gives the agent `name` one headless turn, against the fake Gemini model
 /// in `upstream`. It can have the secret `NOTES_TOKEN`.
 ///
-/// The turn has a VM of its own. Two `agy` that start in one home both write
+/// The turn has a VM of its own. Two `agy` 1.5.30 that start at the same time
+/// in one home both write
 /// `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json.tmp` and rename it, and
 /// the one whose rename fails doesn't offer the model `call_mcp_tool`.
 fn headless(scratch: &Scratch, upstream: &Path, name: &str) -> Ran {

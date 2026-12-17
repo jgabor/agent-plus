@@ -358,7 +358,8 @@ pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str 
 /// no `type`. The script writes three lines to [`NATIVE_HOOKED`]: where it
 /// runs, its `PLUGIN_ROOT`, and the data directory. It renames the file into
 /// place whole, because the harness of the run itself runs the hook too, beside
-/// the one a test starts. Returns the line that installs it.
+/// the one a test starts. Its `PreToolUse` hook on `run_command` makes the file
+/// [`NATIVE_TOOL_HOOKED`]. Returns the line that installs it.
 pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch.root.join(name).join("native");
@@ -367,7 +368,11 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     }
     let manifest = r#"{"name":"native"}"#;
     fs::write(dir.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
-    let hooks = r#"{"note":{"SessionStart":[{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}]}}"#;
+    let hooks = format!(
+        r#"{{"note":{{"SessionStart":[{{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}}],
+            "PreToolUse":[{{"matcher":"run_command",
+                "hooks":[{{"command":"touch {NATIVE_TOOL_HOOKED}"}}]}}]}}}}"#
+    );
     fs::write(dir.join("hooks.json"), hooks).unwrap();
     let script = dir.join("scripts/start.sh");
     let text = format!(
@@ -379,8 +384,12 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     "PLUGIN ./native\n"
 }
 
-/// The file in the guest that the hook of [`native_hook`] writes.
+/// The file in the guest that the `SessionStart` hook of [`native_hook`]
+/// writes.
 pub const NATIVE_HOOKED: &str = "/tmp/native-hooked";
+
+/// The file in the guest that the `PreToolUse` hook of [`native_hook`] makes.
+pub const NATIVE_TOOL_HOOKED: &str = "/tmp/native-tool-hooked";
 
 /// Waits until `ap ps` lists the run that `run` started, and returns its
 /// name. Fails if `ap run` exits first, or the run never starts.

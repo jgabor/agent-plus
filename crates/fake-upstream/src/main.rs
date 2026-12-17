@@ -43,8 +43,8 @@
 //!
 //! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
 //! call of Claude Code's `Bash` tool while the request holds no tool's
-//! result, and then a message. When a line of the prompt's text blocks starts
-//! with `calls: `, the rest of that line is a JSON array of the calls it makes
+//! result, and then a message. When a line of the prompt's text starts with
+//! `calls: `, the rest of that line is a JSON array of the calls it makes
 //! instead, all at once, each with the `name` and the `input` of a tool. So a
 //! subagent makes the calls that its own prompt names. With `calls once
 //! offered: ` in its place, it first runs `sleep 1` in OpenCode's `shell` tool
@@ -422,9 +422,12 @@ const PATIENCE: usize = 300;
 fn named_calls(messages: &[Value], prefix: &str) -> Option<Vec<(String, String)>> {
     let calls = (messages.iter())
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .filter_map(|message| message.get("content")?.as_array())
-        .flatten()
-        .filter_map(|block| block.get("text")?.as_str())
+        .filter_map(|message| message.get("content"))
+        .flat_map(|content| {
+            let blocks = content.as_array().unwrap_or_default().iter();
+            let texts = blocks.filter_map(|block| block.get("text")?.as_str());
+            content.as_str().into_iter().chain(texts)
+        })
         .flat_map(str::lines)
         .find_map(|line| json::parse(line.strip_prefix(prefix)?))?;
     (calls.as_array()?.iter())

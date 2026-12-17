@@ -274,6 +274,62 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     }
 }
 
+/// A plugin that takes ten seconds, as [`SLOW_PLUGIN`] does, and gives you the
+/// command `own`, which names a model of its own, as a command's file can.
+const COMMAND_PLUGIN: &str = r#"export default {
+  id: "command",
+  setup: async ({ command, session }) => {
+    const execute = async ({ sessionID }) => {
+      await session.switchModel({ sessionID, model: { providerID: "fake", id: "other" } })
+      await session.prompt({ sessionID, text: "its own words" })
+    }
+    await command.transform((commands) => commands.add({ name: "own", execute }))
+    await new Promise((resolve) => setTimeout(resolve, 10000))
+  },
+}
+"#;
+
+// spec(MODEL under OpenCode): When an interactive OpenCode run starts with a prompt, that prompt goes to `MODEL`, even if OpenCode lists another provider's models first.
+// spec(MODEL under OpenCode): If the prompt is a slash command that names its own model, that model gets it.
+#[test]
+fn an_interactive_opencode_runs_first_prompt_reaches_model_beside_another_providers_key() {
+    let scratch = Scratch::new("opencode-second-key");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("command.js"), COMMAND_PLUGIN).unwrap();
+    // OpenCode lists Anthropic's models at once, because of the key, which is
+    // made up, and `fake` only once the plugin is ready.
+    build_with_provider(
+        &scratch,
+        port,
+        "fake",
+        "ADD ./command.js ~/.opencode/plugins/command.js\nMODEL fake/fake\n\
+         ENV ANTHROPIC_API_KEY made-up\n",
+    );
+    for (given, prompt, model) in [
+        ("hello there", "hello there", "fake"),
+        ("/own", "its own words", "other"),
+    ] {
+        let mut command = reaching(scratch.run("opencode"), &upstream);
+        command.args(["-i", "-p", given]);
+        let mut run = Interactive::start(command);
+        let name = listed(&scratch, &mut run);
+        run.wait_until("the model's answer", WITHIN, |shown| {
+            plain_text(shown).contains(ANSWER)
+        });
+        let taken = turns(&upstream, prompt, "");
+        let turn = (model.to_owned(), None);
+        assert!(!taken.is_empty(), "{:?}", requests(&upstream));
+        assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+        // No rule opens the other provider's host, so a request to it shows.
+        let logs = scratch.ap(&["logs", &name]);
+        let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
+        assert!(!logs.contains("api.anthropic.com"), "{logs}");
+    }
+}
+
 /// Finds the private server of the run, its port, and its password.
 const FIND_SERVER: &str = r#"
 for process in /proc/[0-9]*; do

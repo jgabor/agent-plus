@@ -1630,8 +1630,8 @@ MCP server.
   error and exits with status 125.
 - When `ap mcp` can't serve for any other reason, it says why on standard
   error and exits with status 125.
-- When its standard input closes, `ap mcp` answers each request it has read,
-  and exits 0.
+- When its standard input closes, `ap mcp` answers each request it has read
+  that the app hasn't cancelled, and exits 0.
 - Ending `ap mcp` leaves the run running.
 - More than one `ap mcp` can be attached to a run at once.
 
@@ -3733,8 +3733,10 @@ the guest's browser can't use it. It speaks MCP's versions `2026-07-28`,
 `2025-11-25`, and `2025-06-18`, and picks one for each request as
 [ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header
 names `2026-07-28`. Such a request is served or refused as that version says,
-whatever its `_meta` names. In each version, the server advertises MCP's
-`tools` capability, and no other capability or extension.
+whatever its `_meta` names. A request whose header names a version that the
+server doesn't speak is refused with HTTP status 400. In each version, the
+server advertises MCP's `tools` capability, and no other capability or
+extension.
 
 | Tool | Arguments | What it does |
 |---|---|---|

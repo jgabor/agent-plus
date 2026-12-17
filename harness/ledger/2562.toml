@@ -1,0 +1,39 @@
+issue = 2562
+pr = 2734
+commit = "5428af222f51b5f6f584d58113f9727ce63833a9"
+base = "212d17c5b7da23f49842e12824b9230e2753487a"
+date = "2026-12-17"
+host = "linux-x86_64"
+spec = { proven = 1728, promises = 2041 }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12162000
+boot_ms = 116.72
+desktop_idle_mib = 0.2
+idle_mib = 55.65
+kernel_bytes = 15655304
+noop_build_ms = 1.5
+os_bytes = 183574528
+run_ms = 142.3
+spec_general = 1698
+spec_promises = 2041
+spec_unproven = 313
+version_ms = 0.25
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 1.7
+start = 8.1
+lint = 41.5
+tests = 642.0
+bench = 93.3
+own_xtask = 263.2
+steps = {  }
+programs = [{ package = "xtask", name = "tests/merge_timeout.rs", seconds = 124.6, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 124.6 }, sum = 861.9 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 119.8, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 102.5 }, sum = 1022.2 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 113.2, tests = 86, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 85.6 }, sum = 1521.3 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 106.2, tests = 74, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 63.3 }, sum = 1382.8 }, { package = "xtask", name = "tests/gate.rs", seconds = 99.8, tests = 49, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 68.3 }, sum = 687.5 }, { package = "ap", name = "tests/apply.rs", seconds = 94.6, tests = 94, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 94.6 }, sum = 235.4 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 87.4, tests = 42, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 60.4 }, sum = 898.4 }, { package = "ap", name = "unittests src/lib.rs", seconds = 86.0, tests = 205, longest = { name = "window::tests::a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints", seconds = 84.3 }, sum = 202.8 }, { package = "ap", name = "tests/build.rs", seconds = 67.7, tests = 232, longest = { name = "a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 65.4 }, sum = 325.3 }, { package = "t1", name = "tests/acp.rs", seconds = 63.1, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 63.1 }, sum = 112.6 }]
+
+[downloads]
+layers = 0
+files = 0

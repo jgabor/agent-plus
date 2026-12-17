@@ -1671,10 +1671,12 @@ fn changed_during_proof(
         }
         Decision::Ready { pr, issue, actions } => {
             let was = scoring.pr;
+            // What the proof accepted covers an action that was done since.
+            let new_action = actions.iter().any(|now| !scoring.actions.contains(now));
             if issue != scoring.issue
                 || pr.head_ref != was.head_ref
                 || pr.body != was.body
-                || actions != scoring.actions
+                || new_action
             {
                 return Ok(Some(pr_changed(number)));
             }

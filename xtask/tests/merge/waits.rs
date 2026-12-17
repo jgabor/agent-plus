@@ -578,6 +578,48 @@ fn an_approval_covers_an_owner_action_only_if_it_listed_it() {
     }
 }
 
+/// The owner can arm auto-merge first and do the action while the refresh
+/// proves the PR, which leaves the approval covering all that is left.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_owner_action_done_during_the_proof_doesnt_stop_the_merge() {
+    use super::refresh::{falling, merged};
+    let repo = falling("refresh-action-done-during-proof");
+    repo.set_body(WITH_ACTION);
+    repo.approved(&[ACTION_REASON, "journey fell from 2 to 1"]);
+    let issue = repo.bin.join("api-issue-12.json");
+    let done = repo.bin.join("done.json");
+    repo.set_action("completed", &["action-needed"]);
+    fs::rename(&issue, &done).unwrap();
+    repo.set_action("open", &["action-needed"]);
+    repo.git(&["checkout", "-q", "main"]);
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("RUN_ON", "cargo clippy")
+            .env(
+                "RUN_COMMAND",
+                format!("mv '{}' '{}'", done.display(), issue.display()),
+            ),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let calls = repo.calls();
+    assert!(calls.contains(&merged(9, &repo.head())), "{calls}");
+    // The proof read the action before it was done.
+    assert!(
+        repo.pr_comments().contains(&format!("- {ACTION_REASON}\n")),
+        "{}",
+        repo.pr_comments()
+    );
+    assert!(!done.exists(), "{calls}");
+}
+
 /// Running `prepare` again at the same head posts the same list no second
 /// time.
 #[cfg(target_os = "linux")]

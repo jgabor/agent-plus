@@ -11,15 +11,20 @@
 //! that the neutral model didn't read, and puts the model's components
 //! there instead.
 //!
+//! OpenCode has no format for a plugin, so each component goes where it reads
+//! one of that kind, and the plugin's files stay in a directory that it reads
+//! nothing from.
+//!
 //! A component the harness has no equivalent for is a warning that names
 //! it.
 
 use agentfile::Harness;
 use extensions::json::{Layout, Value, string as json};
 use extensions::mcp::{Server, Transport};
-use extensions::plugin::{self, Agent, Format, LeftOut, Part, Plugin};
+use extensions::plugin::{self, Agent, Body, Command, Format, LeftOut, Part, Plugin};
 
-use super::{antigravity, claude, codex};
+use super::opencode::{Action, Limits};
+use super::{antigravity, claude, codex, opencode};
 
 /// The places Claude Code reads a plugin's components from by default,
 /// relative to the plugin, as
@@ -104,6 +109,50 @@ const ANTIGRAVITY_TOOLS: [(&str, &[&str]); 9] = [
     ("Bash", &["run_command", "manage_task"]),
     ("WebSearch", &["search_web"]),
     ("WebFetch", &["search_web"]),
+];
+
+/// The permission that OpenCode 2.5.1 asks for each tool that a subagent's
+/// `tools` names, as `packages/core/src/tool/plugin` in its source has them:
+/// Claude Code's tools, and then Antigravity's, whose `read_file` and
+/// `search_web` are each what [`ANTIGRAVITY_TOOLS`] says. Its tools that edit
+/// share one.
+const OPENCODE_TOOLS: [(&str, &[&str]); 36] = [
+    ("Read", &["read"]),
+    ("NotebookRead", &["read"]),
+    ("LS", &["read"]),
+    ("Glob", &["glob"]),
+    ("Grep", &["grep"]),
+    ("Edit", &["edit"]),
+    ("MultiEdit", &["edit"]),
+    ("Write", &["edit"]),
+    ("NotebookEdit", &["edit"]),
+    ("Bash", &["shell"]),
+    ("WebFetch", &["webfetch"]),
+    ("WebSearch", &["websearch"]),
+    ("Task", &["subagent"]),
+    ("Agent", &["subagent"]),
+    ("Skill", &["skill"]),
+    ("AskUserQuestion", &["question"]),
+    ("TodoWrite", &["todowrite"]),
+    ("ListMcpResourcesTool", &["opencode_list_mcp_resources"]),
+    ("ReadMcpResourceTool", &["opencode_read_mcp_resource"]),
+    ("read_file", &["read", "glob", "grep"]),
+    ("view_file", &["read"]),
+    ("list_dir", &["read"]),
+    ("find_by_name", &["glob"]),
+    ("grep_search", &["grep"]),
+    ("edit_file", &["edit"]),
+    ("write_file", &["edit"]),
+    ("write_to_file", &["edit"]),
+    ("replace_file_content", &["edit"]),
+    ("multi_replace_file_content", &["edit"]),
+    ("notebook_edit", &["edit"]),
+    ("run_command", &["shell"]),
+    ("manage_task", &["shell"]),
+    ("search_web", &["websearch", "webfetch"]),
+    ("read_url_content", &["webfetch"]),
+    ("invoke_subagent", &["subagent"]),
+    ("ask_question", &["question"]),
 ];
 
 /// What a hook's matcher names each of Claude Code's tools by in Antigravity
@@ -275,8 +324,9 @@ pub fn own_warnings(harness: Harness, plugin: &Plugin) -> Vec<String> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Rendering {
     /// The directories and files to copy, each from where it is in the
-    /// plugin as written to where it goes, both relative to the plugin. They
-    /// are copied before anything is taken out.
+    /// plugin as written to where it goes. Both are relative to the plugin, but
+    /// where one goes can be an absolute path in the guest instead. They are
+    /// copied before anything is taken out.
     pub copied: Vec<(String, String)>,
     /// The front matter of each copied Markdown file that gets a new one,
     /// with where the file went, and where the rest of it starts.
@@ -287,9 +337,12 @@ pub struct Rendering {
     pub root: Option<String>,
     /// What to take out, relative to the plugin, each a file or a folder.
     pub removed: Vec<&'static str>,
-    /// The files to write, relative to the plugin, with their content, once
-    /// the rest is done.
-    pub written: Vec<(&'static str, Vec<u8>)>,
+    /// The files to write, each at a path as in `copied`, with their content,
+    /// once the rest is done.
+    pub written: Vec<(String, Vec<u8>)>,
+    /// The plugin's servers, for a harness that reads them in the file that the
+    /// adapter writes, beside those from `MCP`.
+    pub registered: Option<Vec<Server>>,
     /// Each component the harness has no equivalent for, and each value the
     /// harness won't expand.
     pub warnings: Vec<String>,
@@ -297,6 +350,13 @@ pub struct Rendering {
     /// skill of its own, as [`extensions::skill::codex_find`] finds them:
     /// in a plugin rendered with `.codex-plugin/plugin.json`.
     pub nested: bool,
+}
+
+impl Rendering {
+    /// Has the file at `path`, relative to the plugin, hold `content`.
+    fn write(&mut self, path: &str, content: Vec<u8>) {
+        self.written.push((path.to_string(), content));
+    }
 }
 
 /// Renders `plugin`, read in another harness's format, for `harness`, or
@@ -442,7 +502,13 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                         && extensions::skill::codex_lists(&skill.directory, &other.directory, 1)
                 })
         })
-        .map(|skill| (skill.directory.clone(), format!("skills/{}", skill.name)))
+        .map(|skill| {
+            let to = match harness {
+                Harness::OpenCode => format!("{}/{name}/{}", opencode::SKILLS, skill.name),
+                _ => format!("skills/{}", skill.name),
+            };
+            (skill.directory.clone(), to)
+        })
         .collect();
     let places = codex_plugin.then(|| codex_places(name));
     let mut servers = Vec::new();
@@ -481,15 +547,33 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
                 Err(why) => rendering.warnings.push(left_out(why)),
             },
-            Harness::OpenCode => {}
+            Harness::OpenCode => servers.push(for_opencode(server, plugin.format, name)),
         }
     }
-    if harness != Harness::Claude {
-        for command in &plugin.commands {
-            rendering.warnings.push(format!(
+    for command in &plugin.commands {
+        match harness {
+            Harness::Claude => {}
+            Harness::Codex | Harness::Antigravity => rendering.warnings.push(format!(
                 "{shown} has no commands, so `ap` leaves out the plugin `{name}`'s command `{}`",
                 command.name
-            ));
+            )),
+            Harness::OpenCode if !names_file(&command.name) => rendering.warnings.push(format!(
+                "{shown} names a command after its file, and the plugin `{name}` has one named \
+                 `{0}`, so `ap` leaves out its command `{0}`",
+                command.name
+            )),
+            Harness::OpenCode => {
+                let to = format!("{}/{name}/{}.md", opencode::COMMANDS, command.name);
+                let (front, warnings) = opencode_command(command, name);
+                match &command.body {
+                    Body::File(file, text) => {
+                        rendering.copied.push((file.clone(), to.clone()));
+                        rendering.fronts.push((to, front, *text));
+                    }
+                    Body::Inline(text) => (rendering.written).push((to, (front + text).into())),
+                }
+                rendering.warnings.extend(warnings);
+            }
         }
     }
     for (agent, why) in agents(harness, plugin).filter(|_| harness != Harness::Codex) {
@@ -501,9 +585,16 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
             continue;
         }
-        let to = format!("agents/{}", agent_file(agent));
-        if harness == Harness::Antigravity {
-            let (front, warnings) = antigravity_front(agent, name);
+        let to = match harness {
+            Harness::OpenCode => format!("{}/{name}/{}.md", opencode::AGENTS, agent.name),
+            _ => format!("agents/{}", agent_file(agent)),
+        };
+        let front = match harness {
+            Harness::Antigravity => Some(antigravity_front(agent, name)),
+            Harness::OpenCode => Some(opencode_agent(agent, plugin)),
+            Harness::Claude | Harness::Codex => None,
+        };
+        if let Some((front, warnings)) = front {
             (rendering.fronts).push((to.clone(), front, agent.body));
             rendering.warnings.extend(warnings);
         }
@@ -519,9 +610,10 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 ));
             }
             rendering.removed = CLAUDE_LOCATIONS.to_vec();
-            rendering.written.push(claude::manifest(name));
+            let (path, manifest) = claude::manifest(name);
+            rendering.write(path, manifest);
             if !servers.is_empty() {
-                rendering.written.push((".mcp.json", claude::mcp(&servers)));
+                rendering.write(".mcp.json", claude::mcp(&servers));
             }
         }
         Harness::Codex => {
@@ -543,9 +635,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 rendering.removed = CODEX_PLUGIN_LOCATIONS.to_vec();
                 rendering.nested = true;
                 let manifest = format!("{{\n  \"name\": {}\n}}\n", json(name));
-                (rendering.written).push((plugin::CODEX, manifest.into_bytes()));
+                rendering.write(plugin::CODEX, manifest.into_bytes());
                 if !servers.is_empty() {
-                    (rendering.written).push((".mcp.json", codex_mcp(&servers, true)));
+                    rendering.write(".mcp.json", codex_mcp(&servers, true));
                 }
             } else {
                 rendering.removed = CODEX_LOCATIONS.to_vec();
@@ -554,9 +646,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                     json(plugin::SCHEMA),
                     json(name)
                 );
-                (rendering.written).push(("plugin.json", manifest.into_bytes()));
+                rendering.write("plugin.json", manifest.into_bytes());
                 if !servers.is_empty() {
-                    (rendering.written).push(("mcp.json", codex_mcp(&servers, false)));
+                    rendering.write("mcp.json", codex_mcp(&servers, false));
                 }
             }
         }
@@ -573,34 +665,52 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 .map(|version| format!(",\n  \"version\": {}", json(version)))
                 .unwrap_or_default();
             let manifest = format!("{{\n  \"name\": {}{version}\n}}\n", json(name));
-            (rendering.written).push((plugin::ANTIGRAVITY, manifest.into_bytes()));
+            rendering.write(plugin::ANTIGRAVITY, manifest.into_bytes());
             if !servers.is_empty() {
-                (rendering.written).push(("mcp_config.json", antigravity::mcp(&servers)));
+                rendering.write("mcp_config.json", antigravity::mcp(&servers));
             }
             if !events.is_empty() {
-                (rendering.written).push(("hooks.json", antigravity_hooks(name, &events)));
+                rendering.write("hooks.json", antigravity_hooks(name, &events));
             }
         }
-        // `ap build` refuses `PLUGIN` for OpenCode.
-        Harness::OpenCode => {}
+        Harness::OpenCode => {
+            if !plugin::antigravity_name(name) || !opencode::reads_folder(name) {
+                return Err(format!(
+                    "the plugin `{name}` has a name that can't be the name of a folder that \
+                     OpenCode reads, which `ap` puts the plugin's components in"
+                ));
+            }
+            // OpenCode skips what it can't take in a skill's front matter.
+            for skill in plugin.skills.iter().filter(|it| it.allowed_tools.is_some()) {
+                rendering.warnings.push(format!(
+                    "{shown} ignores `allowed-tools` in the plugin `{name}`'s `{}`",
+                    extensions::skill::skill_md(&skill.directory)
+                ));
+            }
+            rendering.registered = Some(servers);
+        }
     }
     if !events.is_empty() && harness != Harness::Antigravity {
-        rendering.written.push(("hooks/hooks.json", hooks(&events)));
+        rendering.write("hooks/hooks.json", hooks(&events));
     }
     rendering.warnings.extend(hook_warnings);
     Ok(rendering)
 }
 
 /// The names that `harness` shows for the subagents of `plugin`, after the
-/// plugin's own where it shows that. Antigravity shows none for one that it
-/// doesn't load.
+/// plugin's own where it shows that. Antigravity and OpenCode show none for one
+/// that they don't load.
 pub fn agent_names(harness: Harness, plugin: &Plugin) -> Vec<&str> {
     match harness {
         Harness::Antigravity => (agents(harness, plugin))
             .filter(|(_, why)| why.is_none())
             .map(|(agent, _)| agent.own_name.as_str())
             .collect(),
-        Harness::Claude | Harness::Codex | Harness::OpenCode => (plugin.agents.iter())
+        Harness::OpenCode => (agents(harness, plugin))
+            .filter(|(_, why)| why.is_none())
+            .map(|(agent, _)| agent.name.as_str())
+            .collect(),
+        Harness::Claude | Harness::Codex => (plugin.agents.iter())
             .map(|agent| agent.name.as_str())
             .collect(),
     }
@@ -609,7 +719,7 @@ pub fn agent_names(harness: Harness, plugin: &Plugin) -> Vec<&str> {
 /// Each subagent of `plugin`, and for one that `harness` wouldn't load, why
 /// not, and what in the plugin is the cause. Each one's file goes directly in
 /// `agents/`, which Claude Code reads, and which is the only folder
-/// Antigravity reads subagents from. Codex loads none from a plugin, which
+/// Antigravity reads subagents from. OpenCode's is named after it. Codex loads none from a plugin, which
 /// is for the caller to handle.
 fn agents(
     harness: Harness,
@@ -620,7 +730,12 @@ fn agents(
     plugin.agents.iter().map(move |agent| {
         let file = agent_file(agent);
         let own = agent.own_name.as_str();
-        let why = if files.contains(&file) {
+        let why = if harness == Harness::OpenCode {
+            (!names_file(&agent.name)).then(|| {
+                let has = format!("one named `{}`", agent.name);
+                ("names a subagent after its file", has)
+            })
+        } else if files.contains(&file) {
             Some((
                 "reads subagents only from the files directly in `agents/`",
                 format!("two named `{file}`"),
@@ -647,6 +762,197 @@ fn agents(
 /// The name of `agent`'s file, without the folders it is in.
 fn agent_file(agent: &Agent) -> &str {
     agent.file.rsplit('/').next().unwrap_or(&agent.file)
+}
+
+/// Whether a Markdown file can be named `name`, with its `.md`.
+fn names_file(name: &str) -> bool {
+    plugin::antigravity_name(&format!("{name}.md")) && plugin::antigravity_name(name)
+}
+
+/// Front matter that OpenCode 2.5.1 takes in the file of a command, or with a
+/// `mode`, of an agent. An agent gets no `name`, because that would be its ID in
+/// place of its file's path.
+fn opencode_front(description: Option<&str>, mode: Option<&str>, model: Option<&str>) -> String {
+    let mut front = "---\n".to_string();
+    if let Some(description) = description {
+        front += &format!("description: {}\n", json(description));
+    }
+    if let Some(mode) = mode {
+        front += &format!("mode: {mode}\n");
+    }
+    if let Some(model) = model.filter(|model| opencode::takes_model(model)) {
+        front += &format!("model: {}\n", json(model));
+    }
+    front + "---\n"
+}
+
+/// The warning for the field `key` in `file` of the plugin named `plugin`,
+/// which OpenCode can't take for a `kind` of component, unless it is a `model`
+/// that OpenCode takes. Without one, OpenCode uses the conversation's model,
+/// which is what `inherit` asks for.
+fn opencode_left_out(
+    plugin: &str,
+    kind: &str,
+    (file, key): (&str, &str),
+    model: Option<&str>,
+) -> Option<String> {
+    let why = match (key, model) {
+        ("model", Some(model)) if model == "inherit" || opencode::takes_model(model) => {
+            return None;
+        }
+        ("model", _) => "it names no provider, as OpenCode's `<provider>/<model>` does".to_string(),
+        _ => format!("OpenCode has no such field for a {kind}"),
+    };
+    Some(format!(
+        "`ap` leaves out `{key}` in the plugin `{plugin}`'s `{file}`, because {why}"
+    ))
+}
+
+/// The front matter of `command`, from the plugin named `plugin`, for OpenCode,
+/// and a warning for each field that OpenCode can't take.
+fn opencode_command(command: &Command, plugin: &str) -> (String, Vec<String>) {
+    let model = command.model.as_deref();
+    let warnings = (command.fields.iter())
+        .filter(|(_, key)| key != "description")
+        .filter_map(|(file, key)| opencode_left_out(plugin, "command", (file, key), model))
+        .collect();
+    let front = opencode_front(command.description.as_deref(), None, model);
+    (front, warnings)
+}
+
+/// The front matter of `agent`, from `plugin`, for OpenCode, and a warning for
+/// each field, and each of its `tools`, that OpenCode can't take. What its
+/// `tools` and `disallowedTools` say is in [`opencode_limits`].
+fn opencode_agent(agent: &Agent, plugin: &Plugin) -> (String, Vec<String>) {
+    const TAKEN: [&str; 6] = [
+        "name",
+        "description",
+        "when_to_use",
+        "when-to-use",
+        "tools",
+        "disallowedTools",
+    ];
+    let model = agent.model.as_deref();
+    let mut warnings: Vec<String> = (agent.fields.iter())
+        .filter(|key| !TAKEN.contains(&key.as_str()))
+        .filter_map(|key| opencode_left_out(&plugin.name, "subagent", (&agent.file, key), model))
+        .collect();
+    warnings.extend(opencode_limits(agent, plugin).1.iter().map(|tool| {
+        format!(
+            "`ap` leaves out `{tool}` from `tools` in the plugin `{}`'s `{}`, because OpenCode \
+             has no such tool",
+            plugin.name, agent.file
+        )
+    }));
+    let front = opencode_front(agent.description.as_deref(), Some("subagent"), model);
+    (front, warnings)
+}
+
+/// Each subagent of `plugin` that OpenCode loads, by its ID, with its limits.
+pub fn opencode_subagents(plugin: &Plugin) -> Vec<(String, Limits)> {
+    (agents(Harness::OpenCode, plugin))
+        .filter(|(_, why)| why.is_none())
+        .map(|(agent, _)| {
+            let id = super::shown(
+                Harness::OpenCode,
+                &plugin.name,
+                plugin::Kind::Agent,
+                &agent.name,
+            );
+            (id, opencode_limits(agent, plugin).0)
+        })
+        .collect()
+}
+
+/// What the `tools` and `disallowedTools` of `agent`, from `plugin`, let it do
+/// in OpenCode, and each of its `tools` that OpenCode doesn't have. One that may
+/// use only some tools still needs the permission for a file outside OpenCode's
+/// workspace, as `explore` does. One written for Antigravity can't name an MCP
+/// server's tool, and has each server's, so it keeps its plugin's.
+fn opencode_limits<'a>(agent: &'a Agent, plugin: &Plugin) -> (Limits, Vec<&'a str>) {
+    let actions = |tool: &str| opencode_actions(tool, &plugin.name);
+    let mut unknown = Vec::new();
+    let allowed = agent.tools.as_ref().map(|tools| {
+        let mut allowed: Vec<Action> = vec!["external_directory".into()];
+        for tool in tools {
+            let actions = actions(tool);
+            if actions.is_empty() {
+                unknown.push(tool.as_str());
+            }
+            allowed.extend(actions);
+        }
+        if plugin.format == Format::Antigravity {
+            let servers = plugin
+                .servers
+                .iter()
+                .map(|server| server_action(&server.name, "*"));
+            allowed.extend(servers);
+        }
+        once_each(allowed)
+    });
+    let denied = agent.disallowed_tools.iter().flat_map(|tool| actions(tool));
+    let limits = Limits {
+        allowed,
+        denied: once_each(denied),
+    };
+    (limits, unknown)
+}
+
+/// `actions`, with each one only where it is first.
+fn once_each(actions: impl IntoIterator<Item = Action>) -> Vec<Action> {
+    let mut once = Vec::new();
+    for action in actions {
+        if !once.contains(&action) {
+            once.push(action);
+        }
+    }
+    once
+}
+
+/// The permissions that OpenCode asks for `tool`, as a subagent of the plugin
+/// named `plugin` names it, or none when OpenCode doesn't have it. Claude Code
+/// names a tool of an MCP server `mcp__<server>__<tool>`, and every one of a
+/// server without its tool, and has `plugin_<plugin>_` before the name of a
+/// plugin's server. It reads no more than the name of a tool with a rule in
+/// parentheses, such as `Bash(git:*)`.
+fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
+    let name = tool.split('(').next().unwrap_or_default();
+    let Some(of_server) = name.strip_prefix("mcp__") else {
+        let found = OPENCODE_TOOLS.iter().find(|(one, _)| *one == name);
+        return found.map_or(Vec::new(), |(_, actions)| {
+            actions.iter().map(|&action| action.into()).collect()
+        });
+    };
+    let (server, tool) = match of_server.split_once("__") {
+        Some((server, tool)) if !tool.is_empty() => (server, tool),
+        Some((server, _)) => (server, "*"),
+        None => (of_server, "*"),
+    };
+    let own = format!("plugin_{}_", opencode_name(plugin));
+    let server = server.strip_prefix(&own).unwrap_or(server);
+    match server {
+        "" | "*" => Vec::new(),
+        server => vec![server_action(server, tool)],
+    }
+}
+
+/// The permission that OpenCode 2.5.1 asks for `tool` of the MCP server named
+/// `server`, or with `*`, for each of its tools.
+fn server_action(server: &str, tool: &str) -> Action {
+    let tool = match tool {
+        "*" => tool.to_string(),
+        tool => opencode_name(tool),
+    };
+    format!("{}_{tool}", opencode_name(server)).into()
+}
+
+/// `name` as OpenCode 2.5.1, and Claude Code, have it in the name of a tool:
+/// with a `_` for each character but ASCII letters, digits, `_`, and `-`.
+fn opencode_name(name: &str) -> String {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    name.chars()
+        .map(|c| if kept(c) { c } else { '_' })
+        .collect()
 }
 
 /// The front matter of `agent`, from the plugin named `plugin`, as
@@ -1107,6 +1413,40 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
         name: server.name.clone(),
         transport,
     })
+}
+
+/// `server`, read from a plugin in `format` named `name`, as OpenCode gets it,
+/// with the plugin's directories in the guest in place of the variables that name
+/// them. Where it starts is as [`for_claude`] says.
+fn for_opencode(server: &Server, format: Format, name: &str) -> Server {
+    let places = [format!("{}/{name}", opencode::PLUGINS), opencode_data(name)];
+    let places = places.each_ref().map(String::as_str);
+    let mut transport = renamed(&server.transport, &CLAUDE_VARIABLES, &places);
+    transport = renamed(&transport, &AGENT_PLUGINS_VARIABLES, &places);
+    if let Transport::Stdio { command, cwd, .. } = &mut transport {
+        if let Some(path) = in_plugin(command) {
+            *command = join(places[0], &path);
+        }
+        *cwd = plugin_cwd(cwd.take(), format, places[0]).map(|cwd| match cwd.starts_with('/') {
+            true => format!("/{}", super::parts(&cwd).join("/")),
+            false => cwd,
+        });
+    }
+    Server {
+        name: server.name.clone(),
+        transport,
+    }
+}
+
+/// The data directory in the guest of the plugin named `name`, under OpenCode.
+fn opencode_data(name: &str) -> String {
+    format!("{}/{name}", opencode::PLUGIN_DATA)
+}
+
+/// The data directory in the guest that `ap build` makes for the plugin named
+/// `name`, for a harness that makes none itself.
+pub fn data_dir(harness: Harness, name: &str) -> Option<String> {
+    (harness == Harness::OpenCode).then(|| opencode_data(name))
 }
 
 /// The path in the plugin that a stdio server's `command` names after

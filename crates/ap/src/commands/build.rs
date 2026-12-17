@@ -1448,18 +1448,6 @@ fn plan(
         errors.dedup();
         return Err(errors);
     };
-    if let Some(message) = ap::adapter::plugins_unsupported(settings.agent.harness) {
-        let not_built: Vec<Error> = (instructions.iter())
-            .filter(|it| it.name == "PLUGIN")
-            .map(|it| fail(it.line, message.to_owned()))
-            .collect();
-        if !not_built.is_empty() {
-            resolved.stopped(&not_built);
-            errors.extend(not_built);
-            errors.sort_by_key(|error| error.line);
-            return Err(errors);
-        }
-    }
     let level = settings.compression.level();
     for image in cached.image {
         planned.push(Planned {
@@ -1690,8 +1678,8 @@ fn plan(
             content,
         });
     }
-    // The servers the harness registers.
-    let mut registered = Vec::new();
+    // The servers for the file that the adapter writes, each with its line.
+    let mut declared = Vec::new();
     // The plugin data directories, and the `cwd`s in them, that the image
     // has.
     let mut made = Vec::new();
@@ -1751,11 +1739,7 @@ fn plan(
                     let name = server.name.clone();
                     match in_source(server, &dir, &data, |file| layer.has_file(file)) {
                         Ok(server) => {
-                            if let Transport::Stdio { cwd: Some(cwd), .. } = &server.transport
-                                && Path::new(cwd).starts_with(&data)
-                            {
-                                made.push(cwd.clone());
-                            }
+                            made.extend(starts_below(&server, &data));
                             kept.push(server);
                         }
                         Err(problem) => errors.push(fail(
@@ -1785,32 +1769,13 @@ fn plan(
                 what: "an MCP server",
                 plugin: None,
             });
-            match ap::adapter::unregistered(harness, &server) {
-                Some(warning) => warnings.push(fail(line, warning)),
-                None => {
-                    // Without a locked version, `ap build` plans again once
-                    // it locks one.
-                    let unstarted = locked.and_then(|locked| {
-                        ap::adapter::unstarted(harness, &locked.version, &server)
-                    });
-                    if let Some(error) = unstarted {
-                        errors.push(fail(line, error));
-                        continue;
-                    }
-                    if let Some(warning) = ap::adapter::unexpanded(harness, &server) {
-                        warnings.push(fail(line, warning));
-                    }
-                    registered.push(server);
-                }
-            }
+            declared.push((line, server));
         }
     }
-    // Each plugin's name, in order.
+    // Each plugin, in order.
     let mut plugins = Vec::new();
     // What the URLs of the servers the harness registers reach.
-    let mut hosts: Vec<Blocked> = (registered.iter())
-        .filter_map(|server| reached(&server.transport))
-        .collect();
+    let mut hosts: Vec<Blocked> = Vec::new();
     for plugin in &sources.plugin {
         let line = plugin.line;
         let path = match &plugin.source {
@@ -1877,9 +1842,32 @@ fn plan(
                     plugin: Some(one.name.clone()),
                 });
             }
-            let started = (one.servers.iter())
-                .filter(|server| ap::adapter::unregistered(harness, server).is_none());
-            hosts.extend(started.filter_map(|server| reached(&server.transport)));
+            if let Some(data) = ap::adapter::plugin::data_dir(harness, &one.name) {
+                made.extend((one.servers.iter()).filter_map(|one| starts_below(one, &data)));
+                made.push(data);
+            }
+            match ap::adapter::registers_plugins(harness) {
+                true => declared.extend(one.servers.iter().map(|server| (line, server.clone()))),
+                false => {
+                    let started = (one.servers.iter())
+                        .filter(|server| ap::adapter::unregistered(harness, server).is_none());
+                    hosts.extend(started.filter_map(|server| reached(&server.transport)));
+                }
+            }
+            let hidden = names.iter().filter(|skill| {
+                skill.what == "a skill"
+                    && skill.plugin.is_none()
+                    && ap::adapter::hides_skills(harness, &skill.name, &one)
+            });
+            errors.extend(hidden.map(|skill| {
+                let message = format!(
+                    "the skill `{}` has the name of the plugin on line {line}, so {} would find \
+                     none of that plugin's skills",
+                    skill.name,
+                    ap::adapter::name(harness)
+                );
+                fail(skill.line, message)
+            }));
             names.push(Named {
                 space: Space::Plugin,
                 name: one.name.clone(),
@@ -1887,7 +1875,7 @@ fn plan(
                 what: "a plugin",
                 plugin: None,
             });
-            plugins.push(one.name);
+            plugins.push(one);
         }
         placed.push(Planned {
             line,
@@ -1896,6 +1884,26 @@ fn plan(
             level,
             content: Content::Add(layer),
         });
+    }
+    // The servers the harness registers.
+    let mut registered = Vec::new();
+    for (line, server) in declared {
+        if let Some(warning) = ap::adapter::unregistered(harness, &server) {
+            warnings.push(fail(line, warning));
+            continue;
+        }
+        // Without a locked version, `ap build` plans again once it locks one.
+        let unstarted =
+            locked.and_then(|locked| ap::adapter::unstarted(harness, &locked.version, &server));
+        if let Some(error) = unstarted {
+            errors.push(fail(line, error));
+            continue;
+        }
+        if let Some(warning) = ap::adapter::unexpanded(harness, &server) {
+            warnings.push(fail(line, warning));
+        }
+        hosts.extend(reached(&server.transport));
+        registered.push(server);
     }
     // The first of two components with one name is the one on the earlier
     // line.
@@ -1959,7 +1967,8 @@ fn plan(
         return Err(errors);
     }
     let line = text_line.unwrap_or(1);
-    let mcp = (!sources.mcp.is_empty()).then_some(registered.as_slice());
+    let some = !sources.mcp.is_empty() || !registered.is_empty();
+    let mcp = some.then_some(registered.as_slice());
     // `POLICY` has no errors here, or the plan has failed.
     let calls = policy.is_some_and(|policy| policy.allows_any());
     let image = configuration(
@@ -2390,6 +2399,17 @@ fn in_source(
     Ok(server)
 }
 
+/// The directory that `server` starts in, if that is in `data`, a plugin data
+/// directory, so `ap build` makes it.
+fn starts_below(server: &Server, data: &str) -> Option<String> {
+    match &server.transport {
+        Transport::Stdio { cwd: Some(cwd), .. } if Path::new(cwd).starts_with(data) => {
+            Some(cwd.clone())
+        }
+        _ => None,
+    }
+}
+
 /// The label of the layer that holds the harness's configuration files,
 /// which `ap run` reads one back from.
 pub const CONFIGURATION: &str = "harness configuration";
@@ -2397,10 +2417,9 @@ pub const CONFIGURATION: &str = "harness configuration";
 /// The harness configuration layer, as an uncompressed EROFS image, for
 /// the agent's `settings`, whose `POLICY` allows it to call an agent if
 /// `calls`: the files the harness's adapter renders, the MCP servers in the
-/// file the adapter manages when the Agentfile has an `MCP` line or the
-/// agent has `ap`'s own server, each empty directory in `made`, what turns
-/// on the `plugins`, by name, for a harness that is told in a file, and the
-/// prompt at [`PROMPT`]. What it puts in the agent's home is the agent's,
+/// file the adapter manages when there is an `MCP` line, a plugin's server in
+/// that file, or `ap`'s own, each empty directory in `made`, what the harness is
+/// told of the `plugins` in a file, and the prompt at [`PROMPT`]. What it puts in the agent's home is the agent's,
 /// so the harness can change it.
 fn configuration(
     (settings, calls): (&Settings, bool),
@@ -2408,7 +2427,7 @@ fn configuration(
     prompt: Option<&[u8]>,
     mcp: Option<&[Server]>,
     made: &[String],
-    plugins: &[String],
+    plugins: &[extensions::plugin::Plugin],
 ) -> io::Result<Vec<u8>> {
     let mut root = erofs::Dir {
         mode: 0o755,

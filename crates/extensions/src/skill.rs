@@ -315,17 +315,19 @@ pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
     Keys::read(yaml).ok()?.name
 }
 
-/// What a key in a Claude Code subagent's front matter holds.
+/// What a key in the front matter of a Claude Code subagent or command holds.
 pub(crate) enum Field {
     Text(String),
     /// The texts in a list.
     List(Vec<String>),
-    /// Nothing, a mapping, or an alias.
+    /// No value.
+    Empty,
+    /// A mapping or an alias.
     Other,
 }
 
-/// Each key in the front matter at the start of `bytes`, a Claude Code
-/// subagent's file, and where the file's body starts. It reads what Claude
+/// Each key in the front matter at the start of `bytes`, the file of a Claude
+/// Code subagent or command, and where the file's body starts. It reads what Claude
 /// Code 2.1.323 does: a byte order mark before the front matter is skipped,
 /// the last of two values of one key counts, and front matter that isn't YAML
 /// is read again as [`quoted`] writes it, and has no keys if that isn't YAML
@@ -362,7 +364,7 @@ fn read_fields(yaml: &str) -> Result<BTreeMap<String, Field>, Problem> {
             Event::Scalar(text, TScalarStyle::Plain, ..)
                 if matches!(&*text, "" | "~" | "null" | "Null" | "NULL") =>
             {
-                Field::Other
+                Field::Empty
             }
             Event::Scalar(text, ..) => Field::Text(text),
             Event::SequenceStart(..) => Field::List(events.texts()?),

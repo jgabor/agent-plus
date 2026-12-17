@@ -1,2 +1,2 @@
 share /home/agent keeps everything, over the image's
-share /home/agent shows the image's .config/opencode/AGENTS.md .config/opencode/skills
+share /home/agent shows the image's .config/opencode/AGENTS.md .config/opencode/skills .config/opencode/commands .config/opencode/agents

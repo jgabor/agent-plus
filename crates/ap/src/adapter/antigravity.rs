@@ -632,8 +632,6 @@ pub(super) const SIGN_IN_HOLDS_HISTORY: bool = false;
 pub(super) const SESSION_LOCK: SessionLock = SessionLock::Directory("an Antigravity agent");
 /// Where `ap run --resume` finds an Antigravity session to resume.
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
-/// Antigravity supports `PLUGIN`.
-pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = None;
 /// Empty directories the image holds for Antigravity's configuration, so a run
 /// can always place `mcp_config.json` there (including an empty one under
 /// `PERSIST home` after MCP lines are removed).

@@ -310,7 +310,7 @@ fn reads_the_claude_code_example() {
     assert_eq!(about.description.as_deref(), Some("Describe this plugin"));
     assert_eq!(
         plugin.commands[0].body,
-        Body::File("commands/status.md".into())
+        Body::File("commands/status.md".into(), 0)
     );
     // Its `lspServers` adds to `.lsp.json`, and its other keys replace
     // their folders, such as `themes/`.

@@ -303,7 +303,9 @@ impl Layer {
     /// plugin in the harness's own format is put there as it is, with the
     /// manifest the adapter gives one that needs it, and one in another
     /// format as [`crate::adapter::plugin::translate`] renders it, as
-    /// SPEC.md's `PLUGIN` says. A symlink where a plugin in the harness's
+    /// SPEC.md's `PLUGIN` says, which can put a component outside the plugins
+    /// directory, and can give the plugin the servers for the file that the
+    /// adapter writes. A symlink where a plugin in the harness's
     /// own format keeps a component is an error. The layer's warnings name
     /// each component the harness has no equivalent for.
     pub fn plugins(
@@ -334,7 +336,7 @@ impl Layer {
         let shown = host.path().display().to_string();
         let fail = |message: String| io::Error::other(format!("{shown}: {message}"));
         let (walk, mode, entries) = source_dir(host, limit)?;
-        let (children, read_plugins, all_texts, warnings) = {
+        let (children, outside, read_plugins, all_texts, warnings) = {
             let mut files = BTreeMap::new();
             list_files(&entries, &mut Vec::new(), &mut files);
             let reader = Reader::new(&files, &walk);
@@ -438,6 +440,8 @@ impl Layer {
                 }
             }
             let mut children = BTreeMap::new();
+            // What goes outside the adapter's plugins directory, from the root.
+            let mut outside = BTreeMap::new();
             let mut read_plugins = Vec::new();
             let mut all_texts = Vec::new();
             let mut warnings = Vec::new();
@@ -508,6 +512,10 @@ impl Layer {
                     for path in rendering.removed {
                         clear(&mut tree, path);
                     }
+                    let mut place = |path: &str, entry| match path.strip_prefix('/') {
+                        Some(path) => put(&mut outside, path, entry),
+                        None => put(&mut tree, path, entry),
+                    };
                     for (path, mut entry) in copied {
                         let front = rendering.fronts.iter().find(|(to, ..)| *to == path);
                         if let (Some((_, front, rest)), Entry::File(_, text)) = (front, &mut entry)
@@ -527,10 +535,13 @@ impl Layer {
                         if let (Some(text), Some(root)) = (text, &rendering.root) {
                             crate::adapter::plugin::name_root(text, root);
                         }
-                        put(&mut tree, &path, entry);
+                        place(&path, entry);
                     }
                     for (path, content) in rendering.written {
-                        put(&mut tree, path, Entry::File(0o644, content));
+                        place(&path, Entry::File(0o644, content));
+                    }
+                    if let Some(servers) = rendering.registered {
+                        plugin.servers = servers;
                     }
                     warnings.extend(rendering.warnings);
                     if rendering.nested {
@@ -581,10 +592,11 @@ impl Layer {
                 read_plugins.push(plugin);
                 all_texts.extend(plugin_texts);
             }
-            (children, read_plugins, all_texts, warnings)
+            (children, outside, read_plugins, all_texts, warnings)
         };
         let guest = crate::adapter::plugins(harness);
-        let mut layer = Layer::new(walk, guest, Some(Entry::Dir(PARENT, children)), |hash| {
+        let content = Some(Entry::Dir(PARENT, children));
+        let mut layer = Layer::with_outside(walk, guest, content, outside, |hash| {
             field(hash, b"PLUGIN");
             field(hash, source.as_bytes());
             hash.update(&(names.len() as u64).to_le_bytes());
@@ -621,6 +633,18 @@ impl Layer {
         content: Option<Entry>,
         head: impl FnOnce(&mut Sha256Context),
     ) -> Layer {
+        Layer::with_outside(walk, guest, content, BTreeMap::new(), head)
+    }
+
+    /// As [`Layer::new`], with the entries in `outside`, from the root, too,
+    /// which have no top-level directory in common with `guest`.
+    fn with_outside(
+        walk: Walk,
+        guest: &str,
+        content: Option<Entry>,
+        outside: BTreeMap<Vec<u8>, Entry>,
+        head: impl FnOnce(&mut Sha256Context),
+    ) -> Layer {
         let names: Vec<&str> = guest.split('/').filter(|name| !name.is_empty()).collect();
         let (last, parents) = names.split_last().expect("a layer lands below `/`");
         let content_at = names.join("/").into_bytes();
@@ -632,6 +656,7 @@ impl Layer {
             let dir = Entry::Dir(PARENT, root);
             root = BTreeMap::from([(name.as_bytes().to_vec(), dir)]);
         }
+        root.extend(outside);
 
         let mut hash = Sha256Context::new();
         head(&mut hash);

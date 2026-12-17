@@ -2874,24 +2874,6 @@ fn an_opencode_file_without_the_digest_its_release_lists_is_not_stored() {
     assert!(settling.cached().is_empty(), "{:?}", settling.cached());
 }
 
-/// The adapter doesn't write a `PLUGIN` for OpenCode yet. It fails the build,
-/// because an agent that silently ran without one would lack what its
-/// Agentfile gives it.
-#[test]
-fn a_plugin_is_not_built_for_opencode_yet_and_fails_on_its_line() {
-    let scratch = Scratch::new("opencode-not-built");
-    let dir = scratch.project(
-        "notes",
-        "AGENT opencode:2.5.1\nOS minimal\nMCP ./servers\nPLUGIN ./tools\nPOLICY +reviewer\n",
-    );
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        stderr(&output),
-        "Agentfile:4: `PLUGIN` is not built yet for OpenCode\n"
-    );
-}
-
 // spec(MODEL under OpenCode): A `MODEL` with no `/`, or with nothing before its first `/`, or between that `/` and a `#` or the end, is a build error under OpenCode, and the error names the line.
 // spec(EFFORT under OpenCode): A variant belongs to a model, so `EFFORT` with no `MODEL` is a build error under OpenCode, and the error says that `EFFORT` needs `MODEL`.
 // spec(EFFORT under OpenCode): `EFFORT` with a `MODEL` that already names a variant, after a `#`, is a build error under OpenCode too, and the error names both lines.
@@ -10182,6 +10164,317 @@ fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     let servers = file_text(&found, ".mcp.json");
     assert!(servers.contains("\"ap\""), "{servers}");
+}
+
+const OPENCODE_PLUGINS: &str = "/usr/local/lib/ap/plugins";
+const OPENCODE_FILES: &str = "/home/agent/.config/opencode";
+
+/// Writes the Claude Code plugin `tools` at `dir`, as [`claude_plugin`] does,
+/// with fields that OpenCode can't take: what a command allows and takes, a
+/// `model` with no provider, and a subagent's color. It has a hook, an output
+/// style, and a command in the manifest too.
+fn rich_plugin(dir: &Path) {
+    claude_plugin(dir, Some("tools"));
+    let files = [
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name": "tools", "commands": {
+  "hello": {"source": "./commands/hello.md", "argumentHint": "[who]"},
+  "about": {"content": "Say what `tools` does.", "description": "Says what it is.", "model": "anthropic/claude-haiku-5-5"}
+}}"#,
+        ),
+        (
+            "commands/hello.md",
+            "---\ndescription: Says hello.\nargument-hint: <name>\nallowed-tools: Read, Bash(git:*)\nmodel: sonnet\ncontext:\n---\nSay hello to $ARGUMENTS.\n",
+        ),
+        (
+            "skills/lint/SKILL.md",
+            "---\nname: lint\ndescription: Lints the code.\nallowed-tools: Read\n---\n\nRun the linter.\n",
+        ),
+        (
+            "agents/review.md",
+            "---\nname: reviewer\ndescription: Reviews.\nmodel: inherit\ncolor: blue\ntools: Read, Bash(git:*), KillShell, mcp__plugin_tools_notes__add\ndisallowedTools: Write, KillShell\n---\nReview it.\n",
+        ),
+        (
+            "agents/deep/look.md",
+            "---\ndescription: Looks.\nmodel: openai/gpt-6#high\n---\nLook.\n",
+        ),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#,
+        ),
+        ("output-styles/terse.md", "Be terse.\n"),
+        (
+            ".mcp.json",
+            r#"{"mcpServers": {
+  "notes": {"command": "./server.sh", "args": ["${CLAUDE_PLUGIN_DATA}/notes", "${WHERE:-here}"], "env": {"ROOT": "${CLAUDE_PLUGIN_ROOT}"}},
+  "docs": {"type": "http", "url": "https://mcp.example.com/mcp"},
+  "old": {"type": "sse", "url": "https://old.example.com/sse"}
+}}"#,
+        ),
+    ];
+    for (file, text) in files {
+        fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+// spec(PLUGIN under OpenCode): OpenCode has no format for a plugin of the components that [PLUGIN](#plugin) names, so for OpenCode, each component is written where OpenCode reads that kind of file.
+// spec(PLUGIN under OpenCode): Under OpenCode, a plugin keeps its other files in a directory of its own, and its MCP servers get its directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}`, and a data directory of its own, `~/.local/share/ap/plugins/<plugin>`, in place of `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`.
+// spec(PLUGIN under OpenCode): `ap build` makes that directory, empty, in the image, as it does for `MCP`.
+// spec(PLUGIN under OpenCode): Under OpenCode, every hook is a component with no equivalent, because OpenCode runs no hooks of this kind.
+// spec(PLUGIN under OpenCode): Under OpenCode, a field that OpenCode can't take, such as a `model` with no provider, or the tools that a command allows, gets a build warning that names the component's file and the field, and is left out.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): `ap build --strict` makes that an error.
+#[test]
+fn a_plugin_s_components_go_where_opencode_reads_them() {
+    let scratch = Scratch::new("plugin-to-opencode");
+    let dir = scratch.project(
+        "notes",
+        "AGENT opencode:2.5.1\nOS minimal\nPLUGIN ./tools\nPLUGIN ./more\n",
+    );
+    rich_plugin(&dir.join("tools"));
+    agent_plugin(&dir.join("more"), "more");
+    fs::remove_dir_all(dir.join("more/skills")).unwrap();
+    let servers = r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+  "below": {"type": "stdio", "command": "./server.sh"},
+  "kept": {"type": "stdio", "command": "cat", "args": ["${PLUGIN_ROOT}/a"], "cwd": "${PLUGIN_DATA}/cache/../index/"}
+}}"#;
+    fs::write(dir.join("more/mcp.json"), servers).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    let mut warnings: Vec<&str> = (message.lines())
+        .map(|line| {
+            line.strip_prefix("Agentfile:3: warning: ")
+                .expect("another line")
+        })
+        .collect();
+    warnings.sort_unstable();
+    assert_eq!(
+        warnings,
+        [
+            "OpenCode has no `sse` transport, so the MCP server `old` isn't registered",
+            "OpenCode has no default for a variable, so the MCP server `notes` gets its `${VAR:-default}` as it is",
+            "OpenCode ignores `allowed-tools` in the plugin `tools`'s `skills/lint/SKILL.md`",
+            "OpenCode never fires `Stop`, so `ap` leaves out the plugin `tools`'s hooks on it",
+            "`ap` leaves out `KillShell` from `tools` in the plugin `tools`'s `agents/review.md`, because OpenCode has no such tool",
+            "`ap` leaves out `allowed-tools` in the plugin `tools`'s `commands/hello.md`, because OpenCode has no such field for a command",
+            "`ap` leaves out `argumentHint` in the plugin `tools`'s `.claude-plugin/plugin.json`, because OpenCode has no such field for a command",
+            "`ap` leaves out `color` in the plugin `tools`'s `agents/review.md`, because OpenCode has no such field for a subagent",
+            "`ap` leaves out `model` in the plugin `tools`'s `commands/hello.md`, because it names no provider, as OpenCode's `<provider>/<model>` does",
+            "`ap` leaves out the plugin `tools`'s output styles in `output-styles`, because `ap` renders none for OpenCode",
+        ],
+        "{message}"
+    );
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1));
+    assert_eq!(stderr(&strict), message.replace(": warning: ", ": "));
+
+    let label = "PLUGIN ./tools";
+    let found = plugin_files(&scratch, "notes", label, OPENCODE_FILES);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            "agents/tools/deep:look.md",
+            "agents/tools/reviewer.md",
+            "commands/tools/about.md",
+            "commands/tools/hello.md",
+            "skills/tools/lint/SKILL.md",
+        ]
+    );
+    for (path, expected) in [
+        (
+            "agents/tools/deep:look.md",
+            "---\ndescription: \"Looks.\"\nmode: subagent\nmodel: \"openai/gpt-6#high\"\n---\nLook.\n",
+        ),
+        (
+            "agents/tools/reviewer.md",
+            "---\ndescription: \"Reviews.\"\nmode: subagent\n---\nReview it.\n",
+        ),
+        (
+            "commands/tools/about.md",
+            "---\ndescription: \"Says what it is.\"\nmodel: \"anthropic/claude-haiku-5-5\"\n---\nSay what `tools` does.",
+        ),
+        (
+            "commands/tools/hello.md",
+            "---\ndescription: \"Says hello.\"\n---\nSay hello to $ARGUMENTS.\n",
+        ),
+    ] {
+        assert_eq!(file_text(&found, path), expected, "{path}");
+    }
+    let root = format!("{OPENCODE_PLUGINS}/tools");
+    let kept = plugin_files(&scratch, "notes", label, &root);
+    assert_eq!(
+        kept["server.sh"],
+        common::erofs::Entry::File(0o755, b"#!/bin/sh\nexec cat\n".to_vec())
+    );
+
+    let data = "/home/agent/.local/share/ap/plugins/tools";
+    let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no configuration");
+    let server = |name: &str| {
+        let server = json_server(&file, &["mcp", "servers"], name);
+        extensions::json::text(&server, extensions::json::Layout::Compact)
+    };
+    assert_eq!(
+        server("notes"),
+        format!(
+            r#"{{"type":"local","command":["{root}/server.sh","{data}/notes","${{WHERE:-here}}"],"environment":{{"ROOT":"{root}"}},"codemode":false}}"#
+        )
+    );
+    let more =
+        [OPENCODE_PLUGINS, "/home/agent/.local/share/ap/plugins"].map(|it| format!("{it}/more"));
+    let [more, more_data] = &more;
+    assert_eq!(
+        server("below"),
+        format!(
+            r#"{{"type":"local","command":["{more}/server.sh"],"cwd":"{more}","codemode":false}}"#
+        )
+    );
+    assert_eq!(
+        server("kept"),
+        format!(
+            r#"{{"type":"local","command":["cat","{more}/a"],"cwd":"{more_data}/index","codemode":false}}"#
+        )
+    );
+    assert!(server("docs").contains("https://mcp.example.com/mcp"));
+    assert!(!file.contains("\"old\""), "{file}");
+    let image = layer_image(&scratch, "notes", "harness configuration");
+    let (found, owners) = common::erofs::read_image(&image);
+    let made: Vec<&String> = (found.keys())
+        .filter(|path| path.starts_with("/home/agent/.local/share/ap/plugins/"))
+        .collect();
+    assert_eq!(made, [more_data, &format!("{more_data}/index"), data]);
+    let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
+    assert!(made.iter().all(|path| owners[*path] == agent), "{owners:?}");
+}
+
+// spec(PLUGIN under OpenCode): Under `AGENT opencode`, a plugin's skill can't share its name with another skill, because OpenCode shows a skill by its name alone.
+// spec(PLUGIN under OpenCode): A command shows as `/<plugin>/<name>`, and a subagent as `<plugin>/<name>`, so each may share its name with one from another plugin.
+// spec(PLUGIN under OpenCode): Under `AGENT opencode`, a `SKILL` with the name of a plugin that has skills is an error, because its folder would hide that plugin's skills from OpenCode.
+// spec(PLUGIN under OpenCode): Under `AGENT opencode`, a plugin's MCP server sharing its name with one from another plugin or from `MCP` is an error, because OpenCode shows it by its name alone.
+#[test]
+fn opencode_shows_a_plugin_s_skill_and_server_by_their_names_alone() {
+    let scratch = Scratch::new("plugin-names-opencode");
+    let dir = scratch.project(
+        "notes",
+        "AGENT opencode:2.5.1\nOS minimal\n\
+         PLUGIN ./tools\n\
+         PLUGIN ./tidy\n",
+    );
+    for name in ["tools", "tidy"] {
+        claude_plugin(&dir.join(name), Some(name));
+        fs::create_dir_all(dir.join(name).join("agents")).unwrap();
+        fs::write(dir.join(name).join("agents/look.md"), "Look.\n").unwrap();
+    }
+    // The two still have a command and a subagent of one name.
+    rename_components(&dir.join("tidy"));
+    fs::rename(
+        dir.join("tidy/commands/bye.md"),
+        dir.join("tidy/commands/hello.md"),
+    )
+    .unwrap();
+    scratch.build(&dir, &[]);
+
+    scratch.write_agentfile(
+        &dir,
+        "AGENT opencode:2.5.1\nOS minimal\n\
+         MCP ./servers\n\
+         SKILL ./skills/tidy\n\
+         SKILL ./lint\n\
+         PLUGIN ./tools\n\
+         PLUGIN ./more\n\
+         PLUGIN ./tidy\n\
+         PLUGIN ./empty\n\
+         SKILL ./skills/empty\n",
+    );
+    mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
+    for source in ["lint", "skills/tidy", "skills/empty"] {
+        skill(&dir.join(source));
+    }
+    claude_plugin(&dir.join("more"), Some("more"));
+    fs::remove_dir_all(dir.join("more/skills")).unwrap();
+    // It has no skills for the skill `empty` to hide.
+    fs::create_dir_all(dir.join("empty/commands")).unwrap();
+    fs::write(dir.join("empty/commands/hello.md"), "Hello.\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(
+        message.lines().collect::<Vec<_>>(),
+        [
+            "Agentfile:4: the skill `tidy` has the name of the plugin on line 8, so OpenCode would find none of that plugin's skills",
+            "Agentfile:6: a skill named `lint` comes from line 5 too",
+            "Agentfile:6: an MCP server named `notes` comes from line 3 too",
+            "Agentfile:7: an MCP server named `notes` comes from line 3 too",
+        ]
+    );
+}
+
+// spec(PLUGIN under OpenCode): Under `AGENT opencode`, a plugin's MCP server named `ap` fails the build in every tier, and the error names the server, its plugin, and its line, because `ap`'s own server has that name.
+#[test]
+fn a_plugin_s_mcp_server_named_ap_fails_under_opencode() {
+    for (tier, os) in TIERS {
+        let scratch = Scratch::new(&format!("plugin-server-ap-opencode-{tier}"));
+        let agentfile = format!("AGENT opencode:2.5.1\n{os}\nPLUGIN ./tools\n");
+        let dir = scratch.project("notes", &agentfile);
+        agent_plugin(&dir.join("tools"), "tools");
+        let file = dir.join("tools/mcp.json");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("\"notes\"", "\"ap\"")).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{os}");
+        let message = stderr(&output);
+        let error = "Agentfile:3: the MCP server `ap` in the plugin `tools` has the name of \
+                     `ap`'s own MCP server";
+        assert!(message.starts_with(error), "{os}: {message}");
+        assert_eq!(message.lines().count(), 1, "{os}: {message}");
+    }
+}
+
+// spec(PLUGIN under OpenCode): A plugin whose folder OpenCode wouldn't read, such as one named `.tools` or `node_modules`, is an error that names it.
+// spec(PLUGIN under OpenCode): A command or a subagent whose name can't be a file's, such as one with a `/`, gets a build warning that names it, and is left out.
+#[test]
+fn a_name_that_opencode_can_t_have_in_a_path_is_never_one() {
+    let scratch = Scratch::new("plugin-paths-opencode");
+    let dir = scratch.project(
+        "notes",
+        "AGENT opencode:2.5.1\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let tools = dir.join("tools");
+    for name in [".tools", "node_modules", "venv"] {
+        claude_plugin(&tools, Some(name));
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        let message = stderr(&output);
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        assert!(
+            message.contains(&format!("the plugin `{name}`")),
+            "{message}"
+        );
+    }
+
+    let manifest = r#"{"name": "tools", "commands": {"../../up": {"content": "Up."}, "on": {"content": "On."}}}"#;
+    fs::write(tools.join(".claude-plugin/plugin.json"), manifest).unwrap();
+    fs::create_dir_all(tools.join("agents")).unwrap();
+    fs::write(tools.join("agents/a.md"), "---\nname: a/../b\n---\nGo.\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert_eq!(
+        message.lines().collect::<Vec<_>>(),
+        [
+            "Agentfile:3: warning: OpenCode names a command after its file, and the plugin `tools` has one named `../../up`, so `ap` leaves out its command `../../up`",
+            "Agentfile:3: warning: OpenCode names a subagent after its file, and the plugin `tools` has one named `a/../b`, so `ap` leaves out its subagent `a/../b`",
+        ]
+    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", OPENCODE_FILES);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        ["commands/tools/on.md", "skills/tools/lint/SKILL.md"]
+    );
 }
 
 /// Writes a Claude Code plugin named `tools` at `dir`, as [`claude_plugin`]

@@ -656,8 +656,6 @@ pub(super) const SESSION_LOCK: SessionLock = SessionLock::Shared;
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
 /// Codex prints its own output, so the guest reads no transcripts.
 pub(super) const TRANSCRIPTS: Option<&str> = None;
-/// Codex supports `PLUGIN`.
-pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = None;
 /// Codex needs no extra empty configuration directories in the image.
 pub(super) const CONFIG_DIRS: &[&str] = &[];
 

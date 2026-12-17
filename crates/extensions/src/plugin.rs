@@ -30,8 +30,8 @@
 //!   them, and as its `agy plugin validate` and `agy plugin list` read them.
 //!
 //! Every byte comes from a stranger. Each JSON file may have no more than
-//! [`mcp::MAX_FILE`] bytes, a subagent's front matter no more than
-//! [`skill::MAX_FRONT_MATTER`], and a command's file is never read.
+//! [`mcp::MAX_FILE`] bytes, and the front matter of a subagent or a command
+//! no more than [`skill::MAX_FRONT_MATTER`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -192,18 +192,25 @@ pub struct Command {
     /// Its name after the plugin's, such as `db:migrate`.
     pub name: String,
     pub body: Body,
-    /// What an entry in the manifest's `commands` object sets.
+    /// What an entry in the manifest's `commands` object sets, or else, for
+    /// OpenCode, what the front matter of its file does.
     pub description: Option<String>,
-    pub argument_hint: Option<String>,
     pub model: Option<String>,
+    /// What only an entry in the manifest's `commands` object sets.
+    pub argument_hint: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
+    /// Each field that the command has, read as `description` is: the file
+    /// that sets it, and its name there.
+    pub fields: Vec<(String, String)>,
 }
 
 /// Where a command's Markdown is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
-    /// A file, relative to the plugin's root.
-    File(String),
+    /// A file, relative to the plugin's root, and where its text starts in
+    /// it, after its front matter. Only for OpenCode is the file read, and
+    /// for any other harness that is 0.
+    File(String, usize),
     /// Text in the manifest.
     Inline(String),
 }
@@ -224,6 +231,9 @@ pub struct Agent {
     pub tools: Option<Vec<String>>,
     /// The tools it may not use.
     pub disallowed_tools: Vec<String>,
+    pub model: Option<String>,
+    /// The name of each field that its front matter gives a value.
+    pub fields: Vec<String>,
     /// Where its prompt starts in its file, after its front matter.
     pub body: usize,
 }
@@ -234,10 +244,7 @@ impl Agent {
     /// rest is read: `when_to_use` is another name for `description`.
     fn read(file: &str, folders: &str, name: Option<String>, bytes: &[u8]) -> Agent {
         let (fields, body) = skill::fields(bytes);
-        let text = |key: &str| match fields.get(key) {
-            Some(Field::Text(text)) if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        };
+        let text = |key: &str| filled(&fields, key);
         let own_name = name.unwrap_or_else(|| {
             let name = text("name").filter(|name| name.chars().count() <= MAX_AGENT_NAME);
             name.unwrap_or(stem(file)).to_string()
@@ -257,9 +264,27 @@ impl Agent {
             disallowed_tools: (fields.get("disallowedTools"))
                 .and_then(tools)
                 .unwrap_or_default(),
+            model: text("model").map(|model| model.trim().to_string()),
+            fields: given(&fields),
             body,
         }
     }
+}
+
+/// The text that front matter gives `key`, if it isn't blank.
+fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Option<&'f str> {
+    match fields.get(key) {
+        Some(Field::Text(text)) if !text.trim().is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+/// The name of each of `fields` with a value.
+fn given(fields: &BTreeMap<String, Field>) -> Vec<String> {
+    (fields.iter())
+        .filter(|(_, field)| !matches!(field, Field::Empty))
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 /// The tools that a subagent's `tools` or `disallowedTools` lists, as text
@@ -269,7 +294,7 @@ fn tools(field: &Field) -> Option<Vec<String>> {
     let texts = match field {
         Field::Text(text) => std::slice::from_ref(text),
         Field::List(texts) => texts.as_slice(),
-        Field::Other => &[],
+        Field::Other | Field::Empty => &[],
     };
     let mut tools = Vec::new();
     for text in texts {
@@ -390,8 +415,8 @@ pub enum Problem {
 /// symlink, fails the plugin when it comes first, and a root `plugin.json`
 /// that it can't open could have either `$schema`. No more than
 /// [`mcp::MAX_FILE`]` + 1` bytes of a JSON file are read, and no more than
-/// [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's or a subagent's, so a file
-/// that is too long is never read whole.
+/// [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's, a subagent's, or a
+/// command's, so a file that is too long is never read whole.
 pub fn read<'a, R: io::Read>(
     directory: &str,
     paths: impl IntoIterator<Item = &'a str>,
@@ -400,6 +425,7 @@ pub fn read<'a, R: io::Read>(
 ) -> Result<Plugin, Error> {
     let mut source = Source {
         directory,
+        reads_commands: target == Harness::OpenCode,
         files: paths.into_iter().collect(),
         open,
         named: BTreeSet::new(),
@@ -463,6 +489,8 @@ pub fn read<'a, R: io::Read>(
 /// What a plugin's components are read from, and what has been read.
 struct Source<'a, O> {
     directory: &'a str,
+    /// Whether the front matter of a command's file is read.
+    reads_commands: bool,
     files: BTreeSet<&'a str>,
     open: O,
     /// The paths that manifests named. One named again adds nothing.
@@ -541,16 +569,17 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         }
 
         match key("commands") {
-            None => self.commands_in("commands"),
+            None => self.commands_in("commands")?,
             Some(Value::Object(entries)) => {
                 for (name, entry) in entries {
-                    let Some(command) = self.command(name, entry).map_err(at)? else {
+                    let Some(mut command) = self.command(name, entry).map_err(at)? else {
                         continue;
                     };
                     let file = match &command.body {
-                        Body::File(file) => file.clone(),
+                        Body::File(file, _) => file.clone(),
                         Body::Inline(_) => CLAUDE_CODE.to_string(),
                     };
+                    self.front_matter(&mut command)?;
                     self.parts.commands.push((command, file));
                 }
             }
@@ -560,12 +589,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                     let path = path(raw, false).map_err(at)?;
                     if self.is_dir(&path) {
                         if let Some(dir) = self.dir(raw, false).map_err(at)? {
-                            self.commands_in(&dir);
+                            self.commands_in(&dir)?;
                         }
                         continue;
                     }
                     if let Some(file) = self.markdown(raw).map_err(at)? {
-                        self.push_command(String::new(), file);
+                        self.push_command(String::new(), file)?;
                     }
                 }
             }
@@ -957,7 +986,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         };
         let body = match (text(entry, "source")?, text(entry, "content")?) {
             (Some(raw), None) => match self.markdown(raw)? {
-                Some(file) if self.taken.insert(file.clone()) => Body::File(file),
+                Some(file) if self.taken.insert(file.clone()) => Body::File(file, 0),
                 _ => return Ok(None),
             },
             (None, Some(content)) => Body::Inline(content.to_string()),
@@ -975,6 +1004,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             ),
             Some(_) => return Err(tools),
         };
+        let fields = (entry.as_object().unwrap_or_default().iter())
+            .filter(|(key, _)| !matches!(key.as_str(), "source" | "content"))
+            .map(|(key, _)| (CLAUDE_CODE.to_string(), key.clone()))
+            .collect();
         Ok(Some(Command {
             name: name.to_string(),
             body,
@@ -982,36 +1015,69 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             argument_hint: owned("argumentHint")?,
             model: owned("model")?,
             allowed_tools,
+            fields,
         }))
     }
 
     /// Each Markdown file in `dir` and below it is a command, named by its
     /// path from `dir`.
-    fn commands_in(&mut self, dir: &str) {
+    fn commands_in(&mut self, dir: &str) -> Result<(), Error> {
         for (folders, file) in self.markdown_in(dir) {
-            self.push_command(folders, file);
+            self.push_command(folders, file)?;
         }
+        Ok(())
     }
 
     /// The command in `file`, named after the folders it is in and its
     /// file's name, unless the file was read before.
-    fn push_command(&mut self, folders: String, file: String) {
+    fn push_command(&mut self, folders: String, file: String) -> Result<(), Error> {
         if !self.taken.insert(file.clone()) {
-            return;
+            return Ok(());
         }
         let name = match folders.as_str() {
             "" => stem(&file).to_string(),
             folders => format!("{folders}:{}", stem(&file)),
         };
-        let command = Command {
+        let mut command = Command {
             name,
-            body: Body::File(file.clone()),
+            body: Body::File(file.clone(), 0),
             description: None,
             argument_hint: None,
             model: None,
             allowed_tools: None,
+            fields: Vec::new(),
         };
+        self.front_matter(&mut command)?;
         self.parts.commands.push((command, file));
+        Ok(())
+    }
+
+    /// Gives `command` what the front matter of its file sets and the manifest
+    /// doesn't, for a harness that [`Source::reads_commands`] is for.
+    fn front_matter(&mut self, command: &mut Command) -> Result<(), Error> {
+        let Body::File(file, start) = &mut command.body else {
+            return Ok(());
+        };
+        if !self.reads_commands {
+            return Ok(());
+        }
+        let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
+        let (fields, body) = skill::fields(&bytes);
+        *start = body;
+        let text = |key| filled(&fields, key).map(|text| text.trim().to_string());
+        command.description = command.description.take().or_else(|| text("description"));
+        command.model = command.model.take().or_else(|| text("model"));
+        let set = |key: &str| {
+            (command.fields.iter()).any(|(_, set)| match set.as_str() {
+                "argumentHint" => key == "argument-hint",
+                "allowedTools" => key == "allowed-tools",
+                set => key == set,
+            })
+        };
+        let given = given(&fields).into_iter().filter(|key| !set(key));
+        let given: Vec<_> = given.map(|key| (file.clone(), key)).collect();
+        command.fields.extend(given);
+        Ok(())
     }
 
     /// The subagent in `file`, named after the folders it is in, then the

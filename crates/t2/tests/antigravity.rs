@@ -14,7 +14,6 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use agentfile::{Auth, Effort, Mode};
 use extensions::json::{self, Value};
 use t1::client::{Client, at};
 

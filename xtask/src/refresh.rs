@@ -5,7 +5,7 @@
 use crate::forge::{Gh, OpenPr};
 use crate::lock::Hold;
 use crate::work::{IN_PROGRESS, LAND_NEEDED};
-use crate::{Problem, Verdict, accepts, base, group, lock, merge, workspace};
+use crate::{Problem, Verdict, accepts, base, group, limit, lock, merge, workspace};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, BufRead, BufReader};
@@ -112,6 +112,7 @@ pub fn run() -> Result<Verdict, Problem> {
         let mut head = seen.clone();
         // Whether GitHub failed to say where the proof left the PR.
         let mut unread = false;
+        let ceilings = limit::ceilings_reached();
         if stale {
             proofs += 1;
             count = count.max(proofs);
@@ -206,6 +207,15 @@ pub fn run() -> Result<Verdict, Problem> {
         if why == merge::PROVEN_THEN_STOPPED || head != seen || unread {
             println!(
                 "refresh: PR {} keeps `{LAND_NEEDED}`, because its proof passed, its head moved, or GitHub didn't say, so the next run proves it again",
+                pr.number
+            );
+            continue;
+        }
+        // The kernel picks what to kill from everything under the ceiling,
+        // and `main` can pass once the rest of it has ended.
+        if machine_could_cause(&why) && limit::ceilings_reached() > ceilings {
+            println!(
+                "refresh: PR {} keeps `{LAND_NEEDED}`, because a memory ceiling was reached during its proof, so the next run proves it again",
                 pr.number
             );
             continue;

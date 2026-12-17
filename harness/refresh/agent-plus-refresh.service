@@ -8,6 +8,13 @@ Description=Agent+ refresh, which proves and merges the PRs the owner approved
 [Service]
 Type=oneshot
 WorkingDirectory=%h/agent-plus-refresh
+# Under the slice that T3 Code runs every agent in, so that the proofs share the
+# agents' memory ceiling and CPU weight. The jobs of a proof run beside this
+# service, not in it, so a limit set here would miss them.
+Slice=app-t3code-agents-refresh.slice
+# A process killed at the ceiling fails its check, as in a job of the proof,
+# and not the whole refresh.
+OOMPolicy=continue
 # Only into this checkout's FETCH_HEAD, so that it takes no lock in the shared
 # git directory that a merge needs.
 ExecStartPre=git fetch -q --no-tags --no-auto-maintenance --refmap= origin main

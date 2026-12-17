@@ -46,6 +46,8 @@ use std::time::{Duration, Instant};
 const MEMORY: &str = "8G";
 /// Replaces `MEMORY`, so that a test needn't allocate that much.
 const MEMORY_OVERRIDE: &str = "XTASK_MEMORY_MAX";
+/// Replaces `/sys/fs/cgroup`, so that a test needn't run out of memory.
+const CGROUPS_OVERRIDE: &str = "XTASK_CGROUPS";
 /// What a job gets to wind down, once the time limit has asked it to stop.
 pub const STOP_SECONDS: u64 = 30;
 
@@ -208,6 +210,24 @@ fn in_user_manager(cgroup: &str) -> bool {
                 .find(|part| !part.is_empty() && !part.ends_with(".slice"))
                 .is_some_and(|part| part.starts_with("user@") && part.ends_with(".service"))
         })
+}
+
+/// How many times the memory limit of this process's cgroup, or of one above it,
+/// was reached. A job has a cgroup beside this one, so its own limit doesn't
+/// count. There is none without cgroup v2, as on macOS.
+pub fn ceilings_reached() -> u64 {
+    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let own = cgroup.lines().find_map(|line| line.strip_prefix("0::/"));
+    let cgroups = env::var_os(CGROUPS_OVERRIDE).unwrap_or_else(|| "/sys/fs/cgroup".into());
+    own.map(|own| Path::new(&cgroups).join(own))
+        .iter()
+        .flat_map(|path| path.ancestors())
+        .filter_map(|path| fs::read_to_string(path.join("memory.events.local")).ok())
+        .filter_map(|events| {
+            let count = events.lines().find_map(|line| line.strip_prefix("oom "))?;
+            count.parse::<u64>().ok()
+        })
+        .sum()
 }
 
 /// Quotes `word` for `sh`.

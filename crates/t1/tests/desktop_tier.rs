@@ -42,7 +42,10 @@ const COMPOSITOR: &str = "/usr/lib/ap/compositor";
 /// window client.
 const WINDOW_CLIENT: &str = "/home/agent/client/window-client";
 const BTN_LEFT: u16 = 0x110;
+const BTN_RIGHT: u16 = 0x111;
 const KEY_A: u16 = 30;
+/// The key that types `y` in a US layout, and `z` in a German one.
+const KEY_Y: u16 = 21;
 /// The directories of the toolchains Debian doesn't ship, before the rest
 /// of `PATH`.
 const TOOLCHAINS: &str = "/home/agent/.cargo/bin:/home/agent/.local/bin:\
@@ -436,6 +439,88 @@ fn the_windows_of_ap_run_and_each_ap_attach_show_one_desktop() {
     display.stop().unwrap();
 }
 
+// spec(ap attach): With more than one window, the desktop uses the keyboard layout of the window that last opened, got your keyboard, was clicked, or changed its layout while it had your keyboard, even once that window closes.
+#[test]
+fn the_desktop_uses_the_layout_of_the_window_you_type_in() {
+    let scratch = scratch("window-layouts");
+    build_with_client(&scratch, "watched");
+    // Two sessions, each with a window, so each keeps its keyboard there
+    // while you type in the other.
+    let session = |socket: &str, layout: &str| {
+        let display = Headless::serve(Socket::bind(&scratch.runtime.join(socket)).unwrap());
+        display.layout(layout).unwrap();
+        display
+    };
+    let yours = session("wayland-0", "us");
+    let other = session("wayland-1", "fr");
+    let mut command = scratch.command(&["run", "watched", "--gui", "-p", "go"]);
+    command.env("WAYLAND_DISPLAY", "wayland-0");
+    let (mut run, name, _) = scratch.start(command);
+    wait_for_windows(&yours, 1);
+    // The window starts the desktop once it has sent it your keymap, so the
+    // client, which would start it too, hears of no other.
+    desktop_started(&scratch, &name);
+    let (_client, said) = show_client(&scratch, &name, 300);
+    let mut said = said.map(Result::unwrap);
+    let mut next = || said.next().unwrap();
+
+    let types = |next: &mut dyn FnMut() -> String, display: &Headless, code, types| {
+        display.input(vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)]);
+        for value in [1, 0] {
+            assert_eq!(next(), format!("key {code} {value} {types}"));
+        }
+    };
+    let attach = || {
+        let mut attach = scratch.command(&["attach", "--gui", &name]);
+        Started(attach.env("WAYLAND_DISPLAY", "wayland-1").spawn().unwrap())
+    };
+    // The window that opens last gives the desktop its layout, which it
+    // keeps once that window closes.
+    let mut closed = attach();
+    assert_eq!(next(), "keymap French");
+    types(&mut next, &other, KEY_A, "q");
+    other.close(wait_for_windows(&other, 1)[0].id);
+    wait_for_windows(&other, 0);
+    types(&mut next, &yours, KEY_A, "q");
+    // So does one whose own layout changes while it has your keyboard.
+    yours.layout("de").unwrap();
+    assert_eq!(next(), "keymap German");
+    types(&mut next, &yours, KEY_Y, "z");
+    let mut attached = attach();
+    assert_eq!(next(), "keymap French");
+    types(&mut next, &other, KEY_A, "q");
+
+    // And so does one you click in, each time you go to the other. The
+    // client ends once it hears a button let go, so each is held, and each
+    // is another. The click and the keymap take different ways into the
+    // guest, so either comes first.
+    for (display, button, layout, code, keysym) in [
+        (&yours, BTN_LEFT, "German", KEY_Y, "z"),
+        (&other, BTN_RIGHT, "French", KEY_A, "q"),
+    ] {
+        display.input(vec![
+            event(EV_ABS, ABS_X, 640),
+            event(EV_ABS, ABS_Y, 150),
+            event(EV_KEY, button, 1),
+            event(EV_SYN, SYN_REPORT, 0),
+        ]);
+        let mut heard = [next(), next()];
+        heard.sort();
+        let click = format!("button {button} 1 at 640 150");
+        assert_eq!(heard, [click, format!("keymap {layout}")]);
+        types(&mut next, display, code, keysym);
+    }
+
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let ran = run.0.wait().unwrap();
+    for attach in [&mut closed, &mut attached] {
+        assert_eq!(attach.0.wait().unwrap().code(), ran.code());
+    }
+    yours.stop().unwrap();
+    other.stop().unwrap();
+}
+
 /// Builds the agent `name` of [`AGENTFILE`], with a share that holds the
 /// window client, which its runs find at [`WINDOW_CLIENT`].
 fn build_with_client(scratch: &Scratch, name: &str) {
@@ -526,15 +611,19 @@ fn shows_client(display: &Headless, id: u32, height: u32) {
     }
 }
 
-/// Clicks in the client's window on `display`, and types `a`, and checks
-/// that the client `said` it got both.
-fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) {
-    let event = |kind, code, value| Event {
+/// An event of an input device on the host.
+fn event(kind: u16, code: u16, value: i32) -> Event {
+    Event {
         kind,
         code,
         value,
         time: 0,
-    };
+    }
+}
+
+/// Clicks in the client's window on `display`, and types `a`, and checks
+/// that the client `said` it got both.
+fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) {
     let report = event(EV_SYN, SYN_REPORT, 0);
     display.input(vec![
         event(EV_ABS, ABS_X, 640),

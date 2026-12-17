@@ -12,7 +12,10 @@
 //! keyboard and pointer. The keymap of your keyboard layout, which your
 //! session gives the window's keyboard, goes to the desktop too, and so
 //! does the layout of it that your session selects, so that those positions
-//! type what they type for you. Its title is the caller's alone.
+//! type what they type for you. Another window, on a session with another
+//! layout, may have sent its own since, so both go again each time the
+//! window gets your keyboard or a click, or you select another layout. Its
+//! title is the caller's alone.
 //!
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs
@@ -686,7 +689,8 @@ pub trait Desktop: Send + 'static {
     fn send(&self, device: Kind, events: &[InputEvent]);
     /// Gives the keyboard your layout's keymap, as XKB text of at most
     /// [`MAX_KEYMAP`] bytes, or its default layout for an empty one. A
-    /// keymap starts at its first layout.
+    /// keymap starts at its first layout, and one that the keyboard has
+    /// already changes nothing.
     fn keymap(&self, keymap: &[u8]);
     /// Selects the layout at `index`, from 0, of the keymap the keyboard
     /// last got, as your session selected it.
@@ -856,20 +860,37 @@ struct State {
     /// released.
     pressed: BTreeSet<u32>,
     buttons: BTreeSet<u16>,
-    /// What the pointer and the keys did, for the desktop.
-    events: Vec<(Kind, Vec<InputEvent>)>,
-    /// The keymap the window's keyboard last got, for the desktop, or why
-    /// the desktop doesn't take it.
-    keymap: Option<Result<Vec<u8>, String>>,
+    /// What the desktop has yet to hear, in order.
+    unsent: Vec<Unsent>,
+    /// The keymap the window's keyboard last got, as the desktop takes it,
+    /// which is empty for one it doesn't take.
+    keymap: Option<Vec<u8>>,
+    /// Why the desktop doesn't take it, until you hear it.
+    refused: Option<String>,
     /// The layout of the keymap that your session last selected, by its
-    /// index from 0, and whether the desktop has yet to hear it. A keymap
-    /// starts at its first, for the desktop as for the window.
-    layout: (u32, bool),
+    /// index from 0. A keymap starts at its first.
+    layout: u32,
+    /// Whether the window has your keyboard.
+    focused: bool,
     /// Whether the seat's pointer and keyboard are bound.
     seated: bool,
 }
 
+/// What a window has yet to send its desktop.
+enum Unsent {
+    /// Why the desktop doesn't take your keymap, for you.
+    Refused(String),
+    Keymap(Vec<u8>),
+    Layout(u32),
+    /// What the pointer or the keys did.
+    Events(Kind, Vec<InputEvent>),
+}
+
 impl State {
+    fn events(&mut self, device: Kind, events: Vec<InputEvent>) {
+        self.unsent.push(Unsent::Events(device, events));
+    }
+
     /// Lets go of each key and button the desktop has heard held, so none
     /// stays down there.
     fn let_go(&mut self) {
@@ -879,7 +900,7 @@ impl State {
                 code: button,
                 value: 0,
             };
-            self.events.push((Kind::Pointer, vec![event]));
+            self.events(Kind::Pointer, vec![event]);
         }
         for key in mem::take(&mut self.pressed) {
             let event = InputEvent {
@@ -887,41 +908,75 @@ impl State {
                 code: key as u16,
                 value: 0,
             };
-            self.events.push((Kind::Keyboard, vec![event]));
+            self.events(Kind::Keyboard, vec![event]);
         }
     }
 
     /// Takes the keymap the window's keyboard got, as [`read_keymap`]
-    /// read it, for the desktop.
+    /// read it. The desktop gets the first at once, so that it starts with
+    /// your layout, and a later one only while the window has your
+    /// keyboard, because another window may have it.
     fn keymap(&mut self, keymap: Result<Vec<u8>, String>) {
-        self.keymap = Some(keymap);
-        self.layout = (0, false);
+        let (keymap, refused) = match keymap {
+            Ok(keymap) => (keymap, None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
+        let first = self.keymap.replace(keymap).is_none();
+        self.refused = refused;
+        self.layout = 0;
+        if self.focused {
+            self.use_layout();
+        } else if first {
+            // Your session says which layout you selected only once the
+            // window has your keyboard.
+            self.use_keymap();
+        }
     }
 
     /// Takes the layout of the keymap at `index` that your session
     /// selected, for the desktop, when it is another.
     fn select_layout(&mut self, index: u32) {
-        if index != self.layout.0 {
-            self.layout = (index, true);
+        if index == self.layout {
+            return;
+        }
+        self.layout = index;
+        if self.focused {
+            // With its keymap, because the desktop may have another's.
+            self.use_layout();
         }
     }
 
-    /// Sends `desktop` your keymap, and the layout of it you selected, and
-    /// what the pointer and the keys did.
+    /// Takes your keyboard, for the window.
+    fn focus(&mut self) {
+        self.focused = true;
+        self.use_layout();
+    }
+
+    /// Has the desktop use your keymap, and the layout of it you selected,
+    /// in place of those of any other window.
+    fn use_layout(&mut self) {
+        if self.keymap.is_some() {
+            self.use_keymap();
+            self.unsent.push(Unsent::Layout(self.layout));
+        }
+    }
+
+    /// Has the desktop use your keymap, in place of that of any other
+    /// window, and tells you once if it doesn't take it.
+    fn use_keymap(&mut self) {
+        self.unsent.extend(self.refused.take().map(Unsent::Refused));
+        self.unsent.extend(self.keymap.clone().map(Unsent::Keymap));
+    }
+
+    /// Sends `desktop` what it has yet to hear.
     fn pass_on(&mut self, desktop: &dyn Desktop) {
-        match self.keymap.take() {
-            Some(Ok(keymap)) => desktop.keymap(&keymap),
-            Some(Err(why)) => {
-                desktop.tell(&why);
-                desktop.keymap(&[]);
+        for unsent in self.unsent.drain(..) {
+            match unsent {
+                Unsent::Refused(why) => desktop.tell(&why),
+                Unsent::Keymap(keymap) => desktop.keymap(&keymap),
+                Unsent::Layout(index) => desktop.select_layout(index),
+                Unsent::Events(device, events) => desktop.send(device, &events),
             }
-            None => {}
-        }
-        if mem::take(&mut self.layout.1) {
-            desktop.select_layout(self.layout.0);
-        }
-        for (device, events) in self.events.drain(..) {
-            desktop.send(device, &events);
         }
     }
 }
@@ -1209,6 +1264,12 @@ fn pointer(ctx: EventCtx<State, WlPointer>) {
                 _ => return,
             };
             let pressed = button.state == wl_pointer::ButtonState::Pressed;
+            if pressed {
+                // Your session may have given the window the keyboard long
+                // ago, as when each of two sessions has a window, so a
+                // click says too that you type here now.
+                state.use_layout();
+            }
             match pressed {
                 true => state.buttons.insert(code),
                 false => state.buttons.remove(&code),
@@ -1241,7 +1302,7 @@ fn pointer(ctx: EventCtx<State, WlPointer>) {
         }
         _ => return,
     };
-    state.events.push((Kind::Pointer, events));
+    state.events(Kind::Pointer, events);
 }
 
 fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
@@ -1260,10 +1321,14 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
                 code: key.key as u16,
                 value: i32::from(pressed),
             };
-            state.events.push((Kind::Keyboard, vec![event]));
+            state.events(Kind::Keyboard, vec![event]);
         }
+        wl_keyboard::Event::Enter(_) => state.focus(),
         // What is held as the window loses the keyboard is let go of.
-        wl_keyboard::Event::Leave(_) => state.let_go(),
+        wl_keyboard::Event::Leave(_) => {
+            state.focused = false;
+            state.let_go();
+        }
         wl_keyboard::Event::Keymap(keymap) => state.keymap(match keymap.format {
             wl_keyboard::KeymapFormat::XkbV1 => read_keymap(&File::from(keymap.fd), keymap.size),
             _ => Ok(Vec::new()),
@@ -1659,10 +1724,8 @@ mod tests {
             Ok(b"xkb_keymap {};".to_vec())
         );
         let kept = Kept::default();
-        let mut state = State {
-            keymap: Some(read_keymap(&file, keymap.len() as u32)),
-            ..State::default()
-        };
+        let mut state = State::default();
+        state.keymap(read_keymap(&file, keymap.len() as u32));
         state.pass_on(&kept);
         assert_eq!(*kept.0.lock().unwrap(), ["keymap xkb_keymap {};"]);
     }
@@ -1671,10 +1734,11 @@ mod tests {
     fn the_layout_you_select_reaches_the_desktop_after_its_keymap() {
         let kept = Kept::default();
         let mut state = State::default();
-        // A keymap starts at its first layout, so selecting that is no news.
+        // The first keymap goes before the window has your keyboard.
         state.keymap(Ok(b"one".to_vec()));
+        state.focus();
+        // A keymap starts at its first layout, so selecting that is no news.
         state.select_layout(0);
-        state.pass_on(&kept);
         state.select_layout(1);
         state.select_layout(1);
         state.pass_on(&kept);
@@ -1683,9 +1747,47 @@ mod tests {
         state.keymap(Ok(b"two".to_vec()));
         state.select_layout(1);
         state.pass_on(&kept);
+        state.pass_on(&kept);
+        // Each layout goes with its keymap, because another window may have
+        // sent the desktop its own since.
+        let told = [
+            "keymap one",
+            "keymap one",
+            "layout 0",
+            "keymap one",
+            "layout 1",
+            "keymap two",
+            "layout 0",
+            "keymap two",
+            "layout 1",
+        ];
+        assert_eq!(*kept.0.lock().unwrap(), told);
+    }
+
+    #[test]
+    fn a_window_without_your_keyboard_keeps_its_new_layout_until_it_has_it() {
+        let kept = Kept::default();
+        let mut state = State::default();
+        state.keymap(Ok(b"one".to_vec()));
+        state.pass_on(&kept);
+        kept.0.lock().unwrap().clear();
+        state.keymap(Ok(b"two".to_vec()));
         state.select_layout(1);
         state.pass_on(&kept);
-        let told = ["keymap one", "layout 1", "keymap two", "layout 1"];
+        assert!(kept.0.lock().unwrap().is_empty());
+        state.focus();
+        state.pass_on(&kept);
+        assert_eq!(*kept.0.lock().unwrap(), ["keymap two", "layout 1"]);
+        // So does why the desktop doesn't take one, which you hear once.
+        kept.0.lock().unwrap().clear();
+        state.focused = false;
+        state.keymap(Err("too large".to_owned()));
+        state.pass_on(&kept);
+        assert!(kept.0.lock().unwrap().is_empty());
+        state.focus();
+        state.use_layout();
+        state.pass_on(&kept);
+        let told = ["too large", "keymap ", "layout 0", "keymap ", "layout 0"];
         assert_eq!(*kept.0.lock().unwrap(), told);
     }
 
@@ -1706,10 +1808,8 @@ mod tests {
         let file = keymap_file(&vec![b'x'; MAX_KEYMAP + 1]);
         let read = read_keymap(&file, MAX_KEYMAP as u32 + 1);
         let kept = Kept::default();
-        let mut state = State {
-            keymap: Some(read),
-            ..State::default()
-        };
+        let mut state = State::default();
+        state.keymap(read);
         state.pass_on(&kept);
         assert_eq!(
             *kept.0.lock().unwrap(),

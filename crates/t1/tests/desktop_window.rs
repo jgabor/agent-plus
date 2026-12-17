@@ -465,9 +465,8 @@ fn check_selected_layout() {
         assert_eq!(next(), "key 21 1 y");
         assert_eq!(next(), "key 21 0 y");
 
-        // A window opened again sends the same keymap, which starts at its
-        // first layout, so the desktop leaves the second you selected
-        // before.
+        // A window opened again sends the same keymap, and the first layout,
+        // which you selected since, so the desktop leaves the second.
         compositor.select_layout(1);
         assert_eq!(next(), "layout German");
         compositor.close(1);

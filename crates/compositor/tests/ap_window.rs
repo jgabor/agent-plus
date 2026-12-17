@@ -53,6 +53,7 @@ fn placed() -> Vec<u8> {
 // spec(Run): The window's title is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
 // spec(Run): `ap` draws no title bar of its own, so where your desktop draws none, the window has none.
 // spec(Run): Nothing is copied between your clipboard and the guest's.
+// spec(ap attach): With more than one window, the desktop uses the keyboard layout of the window that last opened, got your keyboard, was clicked, or changed its layout while it had your keyboard, even once that window closes.
 #[test]
 fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run() {
     if let Some(role) = role() {
@@ -78,6 +79,9 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // when this test asks. Your keymap reaches the desktop before the
     // desktop starts.
     assert_eq!(window.next(), "keymap German");
+    // It goes again as the window gets the keyboard, because another window
+    // may have sent the desktop its own.
+    window.uses_layout("German");
     assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
     let shown = |id| {
@@ -126,6 +130,8 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // The window covers the screen at its own size, so the pointer lands
     // where it is.
     assert_eq!(window.next(), "Pointer 3 0 640, 3 1 400");
+    // And as you click in the window, before the click.
+    window.uses_layout("German");
     assert_eq!(window.next(), "Pointer 1 272 1");
     assert_eq!(window.next(), "Pointer 1 272 0");
     assert_eq!(window.next(), "Keyboard 1 30 1");
@@ -135,7 +141,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     assert_eq!(window.next(), "Pointer 2 8 2");
     // A new layout reaches the desktop while the window is open.
     compositor.layout("fr").unwrap();
-    assert_eq!(window.next(), "keymap French");
+    window.uses_layout("French");
 
     // At a size of its own, the window shows the screen scaled, each pixel
     // the screen's pixel under its center, and the pointer lands on the
@@ -169,6 +175,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
         report,
         event(EV_KEY, KEY_A, 1),
     ]);
+    window.uses_layout("French");
     assert_eq!(window.next(), "Pointer 1 272 1");
     assert_eq!(window.next(), "Keyboard 1 30 1");
     compositor.close(1);
@@ -180,6 +187,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // of the stream hangs up.
     window.go_on();
     assert_eq!(window.next(), "keymap French");
+    window.uses_layout("French");
     assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
     assert_eq!(compositor.windows(), shown(2));
@@ -248,8 +256,8 @@ fn a_second_window_never_takes_the_descriptor_that_wayland_socket_numbered() {
             .env("WAYLAND_DISPLAY", SOCKET)
             .stdin(OwnedFd::from(connected));
     });
-    let keymap = started.next();
-    assert!(keymap.starts_with("keymap "), "{keymap}");
+    assert_eq!(started.next(), "keymap English (US)");
+    started.uses_layout("English (US)");
     assert_eq!(started.next(), "open display");
     assert_eq!(started.next(), "open");
     assert_eq!(started.next(), "closed");
@@ -430,6 +438,13 @@ impl Started {
             }
         }
         panic!("it ended with {}", self.child.wait().unwrap());
+    }
+
+    /// Reads that the window has the desktop use the keymap `named`, in its
+    /// first layout.
+    fn uses_layout(&mut self, named: &str) {
+        assert_eq!(self.next(), format!("keymap {named}"));
+        assert_eq!(self.next(), "layout 0");
     }
 
     fn go_on(&mut self) {

@@ -93,6 +93,9 @@ pub struct Records {
     /// In an `ap apply`'s journal, each path beside your file where it
     /// made the agent's file before it renamed it into place.
     pub temps: Vec<Vec<u8>>,
+    /// How many paths `view_under` has looked up.
+    #[cfg(test)]
+    looked_up: std::cell::Cell<usize>,
 }
 
 /// What the agent sees at a path.
@@ -243,6 +246,8 @@ impl Records {
         if above == Above::Gone {
             return (View::Absent, above);
         }
+        #[cfg(test)]
+        self.looked_up.set(self.looked_up.get() + 1);
         match self.entries.get(path) {
             None if above == Above::Opaque => (View::Absent, above),
             None => (View::Yours, above),

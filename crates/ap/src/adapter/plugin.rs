@@ -590,7 +590,8 @@ pub fn agent_names(harness: Harness, plugin: &Plugin) -> Vec<&str> {
 /// Each subagent of `plugin`, and for one that `harness` wouldn't load, why
 /// not, and what in the plugin is the cause. Each one's file goes directly in
 /// `agents/`, which Claude Code reads, and which is the only folder
-/// Antigravity reads subagents from.
+/// Antigravity reads subagents from. Codex loads none from a plugin, which
+/// is for the caller to handle.
 fn agents(
     harness: Harness,
     plugin: &Plugin,

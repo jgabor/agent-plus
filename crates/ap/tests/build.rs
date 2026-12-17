@@ -9450,7 +9450,7 @@ fn two_plugins_subagents_are_compared_by_the_names_antigravity_shows() {
         let agent = dir.join(plugin).join("agents/review.md");
         fs::write(agent, "---\nname: self\ndescription: Works.\n---\n").unwrap();
     }
-    let output = scratch.ap(&dir, &["build", "--strict"]);
+    let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 

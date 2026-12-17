@@ -1001,12 +1001,13 @@ impl Import<'_> {
             .try_for_each(|dir| sync_at(dir))
     }
 
-    /// Syncs each directory where git may have written the branch, for this
-    /// `ap apply` or one that was stopped, so that a crash can't undo it.
+    /// Syncs the branch, as an older git can't, and each directory where git
+    /// may have written it, for this `ap apply` or one that was stopped, so
+    /// that a crash can't undo it.
     fn sync_ref(&self) -> io::Result<()> {
         let git = self.share.root.join(".git");
         let branch = git.join("refs").join("heads").join(&self.branch);
-        (branch.ancestors().skip(1))
+        (branch.ancestors())
             .take_while(|path| *path != git)
             .try_for_each(sync_at)?;
         sync_at(&git.join("reftable"))
@@ -1014,7 +1015,7 @@ impl Import<'_> {
 
     /// Makes the branch, which mustn't exist, or says why it couldn't. It
     /// notes the commit first, so the next `ap apply` knows the branch. Git
-    /// syncs what it writes only when it is told to.
+    /// syncs a ref only when it is told to.
     fn write_ref(&self) -> Result<(), String> {
         let Some(head) = self.head else {
             return Ok(());

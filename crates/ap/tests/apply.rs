@@ -2232,10 +2232,8 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
     assert!(synced, "{text}");
 }
 
-/// From #2179: each step of `ap apply` is on disk before the one that
-/// relies on it. What it landed, in each directory that it changed, is
-/// before the records let go of it, and the records are before their copies
-/// go.
+/// From #2179: what `ap apply` landed is on disk before the records let go
+/// of it, and the records are before their copies go.
 #[test]
 fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     let scratch = Scratch::new("synced-records");
@@ -2273,26 +2271,35 @@ fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     assert_eq!(steps(&text, share, &pending), expected, "{text}");
 }
 
-/// A stopped `ap apply` may have synced nothing that it landed, so the next
-/// one does.
+/// A stopped `ap apply` may have synced nothing that it changed, so the
+/// next one does, where it landed a file, deleted one, and left a partial
+/// copy.
 #[test]
 fn what_a_stopped_apply_landed_is_synced_by_the_next() {
     let scratch = Scratch::new("synced-later");
     let share = &scratch.share;
+    for dir in ["deleted", "partial"] {
+        fs::create_dir(share.join(dir)).unwrap();
+        fs::write(share.join(dir).join("yours"), "yours\n").unwrap();
+    }
+    fs::write(share.join("deleted/gone"), "gone\n").unwrap();
     let (run, pending) = scratch.run("notes", 1);
+    delete(share, &pending, "deleted/gone");
+    fs::remove_file(share.join("deleted/gone")).unwrap();
     change(share, &pending, "made/a", 0o644, b"a\n");
     fs::create_dir(share.join("made")).unwrap();
     fs::write(share.join("made/a"), "a\n").unwrap();
-    fs::write(
-        pending.join("landed"),
-        format!("{}\n", base(share, "made/a")),
-    )
-    .unwrap();
+    fs::write(share.join("partial/.ap-1"), "").unwrap();
+    let journal = format!("{}\nTEMP \"partial/.ap-1\"\n", base(share, "made/a"));
+    fs::write(pending.join("landed"), journal).unwrap();
 
     let text = scratch.traced_apply(&run);
 
     let expected = [
+        "remove partial/.ap-1",
+        "sync deleted",
         "sync made",
+        "sync partial",
         "rename pending records",
         "sync pending",
         "remove the pending tree",
@@ -2301,13 +2308,13 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
     assert_eq!(steps(&text, share, &pending), expected, "{text}");
 }
 
-/// The same for a branch: its objects and the note of its commit are on
-/// disk before git writes it, and the branch is before the records let go
-/// of its changes.
+/// A branch's objects, and the note of its commit, are on disk before git
+/// writes it, and the branch is before the records let go of its changes.
 #[test]
 fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
     let files = [
         "sync the ref",
+        "sync .git/refs/heads/ap/notes/RUN",
         "sync .git/refs/heads/ap/notes",
         "sync .git/refs/heads/ap",
         "sync .git/refs/heads",
@@ -2330,6 +2337,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 
         assert!(repository.has_branch());
         let before = [
+            "sync .git/objects/XX",
             "sync .git/objects",
             "rename pending branch",
             "sync pending",
@@ -2342,7 +2350,9 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
             "remove pending",
         ];
         let expected = [&before[..], refs, &after].concat();
-        let steps = steps(&text, repository.share(), &repository.pending);
+        let steps: Vec<_> = (steps(&text, repository.share(), &repository.pending).iter())
+            .map(|step| step.replace(&repository.run, "RUN"))
+            .collect();
         assert_eq!(steps, expected, "{text}");
     }
 }
@@ -2350,7 +2360,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 /// The steps of an `ap apply` that `traced_apply` traced whose order
 /// matters after a crash, for a share and its pending directory, without
 /// one that repeats the step before it. Git's own renames and removals
-/// aren't steps, and every directory of objects is the same one.
+/// aren't steps, and every directory that holds objects is the same one.
 fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
     let git = share.join(".git");
     let step = |(call, paths): (&str, Vec<PathBuf>)| {
@@ -2377,8 +2387,8 @@ fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
             // A temporary file, renamed or removed since.
             let refs = ["refs", "reftable"].map(|dir| git.join(dir));
             (refs.iter().any(|dir| path.starts_with(dir))).then(|| "the ref".to_owned())?
-        } else if path.starts_with(git.join("objects")) {
-            ".git/objects".to_owned()
+        } else if path.parent() == Some(&git.join("objects")) {
+            ".git/objects/XX".to_owned()
         } else {
             path.strip_prefix(share).ok()?.display().to_string()
         };

@@ -1203,8 +1203,10 @@ impl Share<'_> {
         }
         // What one stopped before it renamed the agent's file into place
         // left beside yours, which goes before anything looks at yours.
-        for temp in self.read(LANDED)?.temps {
-            let _ = host.remove(&temp);
+        let stopped = self.dir.join(LANDED).try_exists()?;
+        let temps = self.read(LANDED)?.temps;
+        for temp in &temps {
+            let _ = host.remove(temp);
         }
         let ignore = Gitignore::load(self.root)?;
         let mut applied = Applied {
@@ -1303,8 +1305,12 @@ impl Share<'_> {
         let journal = host.journal.take();
         let mut dirs = journal.map_or_else(BTreeSet::new, |journal| journal.into_inner().dirs);
         let landed = self.landed()?;
-        // One that was stopped may have synced nothing that it landed.
-        dirs.extend(landed.keys().map(|path| split(path).0.to_vec()));
+        // One that was stopped may have synced nothing that it changed, and
+        // its journal doesn't say what it deleted.
+        if stopped {
+            let changed = landed.keys().chain(&records.deleted).chain(&temps);
+            dirs.extend(changed.map(|path| split(path).0.to_vec()));
+        }
         host.sync(&dirs)?;
         host.seal(&records, &landed, &kept);
         applied.text = report.into_values().flatten().collect();

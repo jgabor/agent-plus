@@ -1375,8 +1375,8 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
 /// title. Once the field has the keyboard, the title is `Focused`, two
 /// frames later, so Chromium has told the compositor of the field first.
 const FIELD: &str = "data:text/html,<title>Ready</title>\
-    <textarea style=position:fixed;inset:0 oninput=document.title=value \
-    onfocus=requestAnimationFrame(()=>requestAnimationFrame(()=>document.title='Focused'))>\
+    <textarea style=\"position:fixed;inset:0\" oninput=\"document.title=value\" \
+    onfocus=\"requestAnimationFrame(()=>requestAnimationFrame(()=>document.title='Focused'))\">\
     </textarea>";
 
 /// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`FIELD`]: it

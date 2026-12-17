@@ -405,7 +405,7 @@ fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     let text = "Grüße 😀\t\n".repeat(200);
     assert_eq!(typed(&text), text.replace('\n', "\r"));
     let parts: Vec<usize> = (typing::parts(&text).iter())
-        .map(|part| part.codes.len())
+        .map(|part| part.keys.len())
         .collect();
     assert_eq!(parts, [typing::MOST, text.chars().count() - typing::MOST]);
     assert_eq!(typing::parts(""), []);

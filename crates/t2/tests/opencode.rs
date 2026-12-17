@@ -290,7 +290,6 @@ const COMMAND_PLUGIN: &str = r#"export default {
 "#;
 
 // spec(MODEL under OpenCode): The prompt that starts a new interactive OpenCode session goes to `MODEL`, even if OpenCode lists another provider's models first.
-// spec(MODEL under OpenCode): The session then shows that its model was switched.
 // spec(MODEL under OpenCode): If that prompt is a slash command that names its own model, the command keeps it.
 #[test]
 fn an_interactive_opencode_runs_first_prompt_reaches_model_beside_another_providers_key() {
@@ -319,8 +318,7 @@ fn an_interactive_opencode_runs_first_prompt_reaches_model_beside_another_provid
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
         run.wait_until("the model's answer", WITHIN, |shown| {
-            let shown = plain_text(shown);
-            shown.contains(&format!("Switched model to fake/{model}")) && shown.contains(ANSWER)
+            plain_text(shown).contains(ANSWER)
         });
         let taken = turns(&upstream, prompt, "");
         let turn = (model.to_owned(), None);

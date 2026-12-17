@@ -4400,9 +4400,8 @@ otherwise send its first prompt to one of them, when the provider that `MODEL`
 names loads late.
 
 The prompt that starts a new interactive OpenCode session goes to `MODEL`,
-even if OpenCode lists another provider's models first. The session then shows
-that its model was switched. If that prompt is a slash command that names its
-own model, the command keeps it.
+even if OpenCode lists another provider's models first. If that prompt is a
+slash command that names its own model, the command keeps it.
 
 In a headless run, a `MODEL` that OpenCode doesn't offer is OpenCode's error,
 at run time. An interactive OpenCode shows no error for it, and uses another

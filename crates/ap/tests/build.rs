@@ -10224,6 +10224,10 @@ fn rich_plugin(dir: &Path) {
 // spec(PLUGIN under OpenCode): `ap build` makes that directory, empty, in the image, as it does for `MCP`.
 // spec(PLUGIN under OpenCode): Under OpenCode, every hook is a component with no equivalent, because OpenCode runs no hooks of this kind.
 // spec(PLUGIN under OpenCode): Under OpenCode, a field that OpenCode can't take, such as a `model` with no provider, or the tools that a command allows, gets a build warning that names the component's file and the field, and is left out.
+// spec(PLUGIN under OpenCode): Under OpenCode, `ap` keeps a command's `description` and `model`, and a subagent's `description`, `model`, `tools`, and `disallowedTools`.
+// spec(PLUGIN under OpenCode): A `model` of `inherit` gets no warning, because OpenCode gives a command or a subagent with no `model` the conversation's.
+// spec(PLUGIN under OpenCode): A skill's folder is installed as it is, and the tools that its `SKILL.md` allows get a build warning, because OpenCode ignores them.
+// spec(PLUGIN under OpenCode): A tool in `tools` that OpenCode doesn't have gets a build warning, and is left out.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): `ap build --strict` makes that an error.
 #[test]

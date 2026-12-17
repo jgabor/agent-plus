@@ -327,12 +327,12 @@ pub(crate) enum Field {
 }
 
 /// Each key in the front matter at the start of `bytes`, the file of a Claude
-/// Code subagent or command, and where the file's body starts. It reads what Claude
-/// Code 2.1.323 does: a byte order mark before the front matter is skipped,
-/// the last of two values of one key counts, and front matter that isn't YAML
-/// is read again as [`quoted`] writes it, and has no keys if that isn't YAML
-/// either. YAML takes a tab between a key and its value, and the parser here
-/// doesn't, so a space replaces it.
+/// Code subagent or command, and where the file's body starts. It reads what
+/// Claude Code 2.1.323 does: a byte order mark before the front matter is
+/// skipped, the last of two values of one key counts, and front matter that
+/// isn't YAML is read again as [`quoted`] writes it, and has no keys if that
+/// isn't YAML either. YAML takes a tab between a key and its value, and the
+/// parser here doesn't, so a space replaces it.
 pub(crate) fn fields(bytes: &[u8]) -> (BTreeMap<String, Field>, usize) {
     let mark = "\u{feff}".as_bytes();
     let start = match bytes.starts_with(mark) {

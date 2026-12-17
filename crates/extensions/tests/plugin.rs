@@ -1636,6 +1636,68 @@ fn a_subagent_has_the_description_and_tools_of_its_front_matter() {
     );
 }
 
+// The manifest's entry for a command wins over the front matter of its file,
+// as in Claude Code.
+#[test]
+fn opencode_gets_what_a_command_s_front_matter_sets() {
+    let text = "---\ndescription: From its file.\nargument-hint: <a>\n\
+                model: anthropic/a\nallowed-tools: Read\ncontext:\n---\nGo.\n";
+    let manifest = r#"{"name": "tools", "commands": {
+        "both": {"source": "./both.md", "description": "From the entry.", "argumentHint": "<b>"},
+        "inline": {"content": "Go.\n", "model": "b"}
+    }}"#;
+    let source = Source::new(&[(CLAUDE_CODE, manifest), ("both.md", text)]);
+    let plugin = source.plugin(Harness::OpenCode);
+    let [both, inline] = &plugin.commands[..] else {
+        panic!("{:?}", plugin.commands);
+    };
+    assert_eq!(both.description.as_deref(), Some("From the entry."));
+    assert_eq!(both.model.as_deref(), Some("anthropic/a"));
+    let Body::File(file, start) = &both.body else {
+        panic!("{both:?}");
+    };
+    assert_eq!((&file[..], &text[*start..]), ("both.md", "Go.\n"));
+    let fields = |command: &plugin::Command| {
+        let mut fields = command.fields.clone();
+        fields.sort();
+        fields
+    };
+    let in_file = |(file, key): (&str, &str)| (file.to_string(), key.to_string());
+    let expected = [
+        (CLAUDE_CODE, "argumentHint"),
+        (CLAUDE_CODE, "description"),
+        ("both.md", "allowed-tools"),
+        ("both.md", "model"),
+    ];
+    assert_eq!(fields(both), expected.map(in_file));
+    assert_eq!(inline.model.as_deref(), Some("b"));
+    assert_eq!(fields(inline), [(CLAUDE_CODE, "model")].map(in_file));
+
+    let source = Source::new(&[("commands/go.md", text)]);
+    for (target, description) in [
+        (Harness::OpenCode, Some("From its file.")),
+        // Each of these gets the file as it is, or has no commands.
+        (Harness::Claude, None),
+        (Harness::Codex, None),
+        (Harness::Antigravity, None),
+    ] {
+        let command = source.plugin(target).commands.remove(0);
+        assert_eq!(command.description.as_deref(), description, "{target:?}");
+        assert_eq!(command.fields.is_empty(), description.is_none());
+    }
+}
+
+#[test]
+fn a_subagent_has_the_model_and_each_field_of_its_front_matter() {
+    let text =
+        "---\nname: a\nmodel: ' sonnet '\ncolor: blue\nhooks: {Stop: []}\ntools:\n---\nGo.\n";
+    let plugin = Source::new(&[("agents/a.md", text)]).plugin(Harness::OpenCode);
+    let agent = &plugin.agents[0];
+    assert_eq!(agent.model.as_deref(), Some("sonnet"));
+    // One with no value sets nothing.
+    assert_eq!(agent.fields, ["color", "hooks", "model", "name"]);
+}
+
 /// What the reader left out of `plugin`, as (part, file, key).
 fn left_out(plugin: &Plugin) -> Vec<(Part, &str, Option<&str>)> {
     (plugin.left_out.iter())

@@ -2419,8 +2419,8 @@ pub const CONFIGURATION: &str = "harness configuration";
 /// `calls`: the files the harness's adapter renders, the MCP servers in the
 /// file the adapter manages when there is an `MCP` line, a plugin's server in
 /// that file, or `ap`'s own, each empty directory in `made`, what the harness is
-/// told of the `plugins` in a file, and the prompt at [`PROMPT`]. What it puts in the agent's home is the agent's,
-/// so the harness can change it.
+/// told of the `plugins` in a file, and the prompt at [`PROMPT`]. What it puts
+/// in the agent's home is the agent's, so the harness can change it.
 fn configuration(
     (settings, calls): (&Settings, bool),
     system: &[Vec<u8>],

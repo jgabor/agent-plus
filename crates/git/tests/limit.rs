@@ -254,19 +254,36 @@ fn each_block_of_compressed_data_counts_toward_the_total() {
     let end = [&[1, 0, 0, 0xff, 0xff][..], &[0x04, 0x45, 0x01, 0xbd]].concat();
     let padded = |data| stored(&[&[&b""[..]; 100][..], &[data]].concat(), &end);
     let git = root.join(".git");
+    // A delta that inserts all it makes, whose sizes are past the blocks.
+    let delta = [delta_header(4, 2), vec![2, b'o', b'k']].concat();
+    let sum = [0x01, 0x70, 0x00, 0xe3];
+    let delta_end = [&[1, 0, 0, 0xff, 0xff][..], &sum].concat();
+    let delta = stored(&[&[&b""[..]; 100][..], &[&delta]].concat(), &delta_end);
     plant_pack(
         &root,
-        &[(id(1), [entry_header(3, 4), padded(b"four")].concat())],
+        &[
+            (id(1), [entry_header(3, 4), padded(b"four")].concat()),
+            (id(3), whole(3, b"four")),
+            (
+                id(4),
+                [entry_header(7, 5), id(3).0.to_vec(), delta].concat(),
+            ),
+        ],
     );
     let loose = loose_path(&git, &id(2));
     fs::create_dir_all(loose.parent().unwrap()).unwrap();
     let end = [&[1, 0, 0, 0xff, 0xff][..], &[0x15, 0xc9, 0x03, 0xb0]].concat();
     let blocks = [&[&b""[..]; 100][..], &[&b"blob 4\0four"[..]]].concat();
     fs::write(&loose, stored(&blocks, &end)).unwrap();
-    for id in [id(1), id(2)] {
-        let all = LEAST + 101 * BLOCK;
+    for (id, data, all) in [
+        (id(1), &b"four"[..], LEAST + 101 * BLOCK),
+        (id(2), b"four", LEAST + 101 * BLOCK),
+        // The blocks up to a delta's sizes are read once to find those, and
+        // again to inflate it.
+        (id(4), b"ok", 2 * LEAST + 2 * 101 * BLOCK),
+    ] {
         let read = |total| Repository::at(&git).with_total(total).object(&id);
-        assert_eq!(read(all).unwrap().unwrap().data, b"four");
+        assert_eq!(read(all).unwrap().unwrap().data, data);
         assert_corrupt(read(all - 1));
     }
 }

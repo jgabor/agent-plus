@@ -969,10 +969,11 @@ fn an_object_larger_than_the_limit_is_said_first() {
 
 /// From #1846: the agent's pack is less than 128 KiB, and holds an object
 /// at the end of a chain of 128 deltas that each make 512 MiB, so that to
-/// read it is to make 64 GiB, and to read the deltas. The agent's `HEAD` names it as a blob, or it
-/// has the name of your commit, which the walk of the history skips, and
-/// the read of the tree of `HEAD` doesn't. `ap diff` says why on the first
-/// line, and `ap apply` refuses the import, each within a fixed time.
+/// read it is to make 64 GiB, and to read the deltas. The agent's `HEAD`
+/// names it as a blob, or it has the name of your commit, which the walk of
+/// the history skips, and the read of the tree of `HEAD` doesn't. `ap diff`
+/// says why on the first line, and `ap apply` refuses the import, each
+/// within a fixed time.
 // spec(SHARE): They do the same when they would read more than 64 GiB of the agent's objects in all, to walk its history, or after that to read the tree of its `HEAD`.
 #[cfg(target_os = "linux")]
 #[test]

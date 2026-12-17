@@ -456,8 +456,10 @@ impl Repository {
     /// object takes its size. One that a pack holds as a delta also takes
     /// the size of each delta in its chain, and of what each is applied to.
     /// Each of these takes at least 16 KiB, and 4 KiB more for each block of
-    /// its zlib stream after the first. Their sizes are counted before any
-    /// is applied, or inflated past the sizes that start a delta.
+    /// its zlib stream after the first. The sizes that start a delta are
+    /// read before the rest of it, so the blocks up to them take that twice.
+    /// An object is refused for its sizes before any of it is applied, or
+    /// inflated past those that start its deltas.
     pub fn with_total(self, total: u64) -> Repository {
         let total = Total::new(total);
         Repository { total, ..self }
@@ -639,7 +641,9 @@ impl Repository {
         fs::create_dir_all(&dir)?;
         let mut raw = object.header();
         raw.extend_from_slice(&object.data);
-        let compressed = deflate::compress_to_vec_zlib(&raw, 6);
+        // As git does, because some contents take ten times as long at the
+        // usual level.
+        let compressed = deflate::compress_to_vec_zlib(&raw, 1);
         let (temp, mut file) = temp_file(&dir)?;
         let written = file
             .write_all(&compressed)

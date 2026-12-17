@@ -24,7 +24,8 @@ pub(crate) const CHUNK: u64 = 1 << 16;
 const LEAST: u64 = 16 << 10;
 const BLOCK: u64 = 4 << 10;
 
-/// How many more bytes reading objects may take, in all.
+/// How many more bytes reading objects may take, in all, where the most a
+/// number holds is no limit.
 pub(crate) struct Total(AtomicU64);
 
 impl Total {
@@ -39,7 +40,10 @@ impl Total {
     }
 
     fn take_exactly(&self, bytes: u64) -> Result<(), Error> {
-        let take = |left: u64| left.checked_sub(bytes);
+        let take = |left: u64| match left {
+            u64::MAX => Some(left),
+            _ => left.checked_sub(bytes),
+        };
         match (self.0).try_update(Ordering::Relaxed, Ordering::Relaxed, take) {
             Ok(_) => Ok(()),
             Err(_) => Err(corrupt(

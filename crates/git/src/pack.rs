@@ -322,7 +322,7 @@ impl Opened<'_> {
     fn result_size(&self, at: u64, size: usize, total: &Total) -> Result<usize, Error> {
         // As git writes them, the sizes take at most 20 bytes.
         let mut piece = [0; 32];
-        let mut stream = Stream::new(&self.file, at, self.end, 64, total);
+        let mut stream = Stream::new(&self.file, at, self.end, 512, total);
         let (mut next, mut filled, mut ended) = (0, 0, false);
         let mut failed = None;
         let mut bytes = std::iter::from_fn(|| {

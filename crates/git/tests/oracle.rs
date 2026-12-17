@@ -1158,6 +1158,28 @@ fn every_kind_of_object_is_named_as_git_hash_object_names_it() {
     }
 }
 
+/// A higher level takes far longer on some contents. The header of a zlib
+/// stream says how hard its writer tried.
+#[test]
+fn a_written_object_is_compressed_at_the_level_git_writes_it() {
+    let data = b"some text that compresses\n".repeat(500);
+    let theirs = init("level-theirs");
+    let hex = output(&theirs, &["hash-object", "-w", "--stdin"], &data).stdout;
+    let hex = String::from_utf8(hex).unwrap().trim().to_owned();
+    let ours = init("level-ours");
+    let object = git::Object {
+        kind: Kind::Blob,
+        data,
+    };
+    let written = Repository::at(ours.join(".git")).write(&object).unwrap();
+    assert_eq!(written.to_string(), hex);
+    let header = |root: &Path| {
+        let path = root.join(".git/objects").join(&hex[..2]).join(&hex[2..]);
+        fs::read(path).unwrap()[..2].to_vec()
+    };
+    assert_eq!(header(&ours), header(&theirs));
+}
+
 #[test]
 fn every_written_object_reads_as_git_reads_it_and_passes_fsck() {
     let source = every_kind("source");

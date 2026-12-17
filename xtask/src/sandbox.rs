@@ -1537,7 +1537,9 @@ impl Guard {
         // command's session until it runs its script.
         let status = setsid.wait()?;
         if !status.success() || said.read_line(&mut String::new())? == 0 {
-            return Err(io::Error::other(format!("`setsid` ended with {status}")));
+            return Err(io::Error::other(format!(
+                "`setsid --fork` ended with {status}, and no guard started"
+            )));
         }
         Ok(Guard {
             input,

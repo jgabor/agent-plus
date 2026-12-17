@@ -891,6 +891,39 @@ fn a_truncated_pack_or_index_is_refused() {
     }
 }
 
+/// From #1845: a pack's file is open only while an object is read from it,
+/// so git can remove the pack, or put another in its place, once its index
+/// is read.
+#[test]
+fn a_pack_gone_or_changed_since_its_index_was_read_is_refused() {
+    let root = init("gone");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let (_, pack) = only_pack(&root);
+    let whole = fs::read(&pack).unwrap();
+    let repo = Repository::at(root.join(".git"));
+    let read = repo.packed_object(&ids[0]).unwrap();
+    let refused = |why: &str| {
+        let errors = [
+            repo.packed_object(&ids[0]).map(|_| ()),
+            repo.kind(&ids[0]).map(|_| ()),
+        ];
+        for error in errors {
+            match error {
+                Err(Error::Corrupt(said)) => assert!(said.ends_with(why), "{said}"),
+                other => panic!("{why}: {other:?}"),
+            }
+        }
+    };
+    fs::remove_file(&pack).unwrap();
+    refused(".pack is gone");
+    fs::write(&pack, &whole[..whole.len() - 1]).unwrap();
+    refused(".pack doesn't match its index");
+    fs::write(&pack, &whole).unwrap();
+    assert_eq!(repo.packed_object(&ids[0]).unwrap(), read);
+}
+
 #[test]
 fn a_changed_byte_in_a_pack_or_index_reads_as_git_reads_it_or_is_refused() {
     let root = init("flipped");

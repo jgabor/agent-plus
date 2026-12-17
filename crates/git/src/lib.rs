@@ -451,11 +451,11 @@ impl Repository {
     /// The object named `id` from the first pack that holds it, or `None`
     /// if no pack does. It finds the packs once, so a pack written after
     /// the first lookup needs a new `Repository`. A bad index or pack is an
-    /// error, where git would skip it.
+    /// error, where git would skip it, and so is a pack removed since.
     pub fn packed_object(&self, id: &Id) -> Result<Option<Object>, Error> {
         for pack in self.packs()? {
             if let Some(offset) = pack.find(id)? {
-                return pack.read(offset, self.limit).map(Some);
+                return pack.opened()?.read(offset, self.limit).map(Some);
             }
         }
         Ok(None)
@@ -472,7 +472,7 @@ impl Repository {
         }
         for pack in self.packs()? {
             if let Some(offset) = pack.find(id)? {
-                return pack.kind(offset).map(Some);
+                return pack.opened()?.kind(offset).map(Some);
             }
         }
         Ok(None)
@@ -522,14 +522,16 @@ impl Repository {
         // Every index with a pack is measured before any is read, since a
         // sparse file can say it is any length.
         let mut all: u64 = 0;
-        for index in &indexes {
+        let mut measured = Vec::new();
+        for index in indexes {
             if open(&index.with_extension("pack"))?.is_some()
-                && let Some((_, len)) = open(index)?
+                && let Some((_, len)) = open(&index)?
             {
                 if len > self.limit as u64 {
-                    return Err(larger(index));
+                    return Err(larger(&index));
                 }
                 all = all.saturating_add(len);
+                measured.push(index);
             }
         }
         if all > self.limit as u64 {
@@ -543,7 +545,7 @@ impl Repository {
         // ones before it left.
         let mut left = self.limit;
         let mut packs = Vec::new();
-        for index in indexes {
+        for index in measured {
             if let Some(pack) = Pack::open(&index, left)? {
                 left -= pack.index.len();
                 packs.push(pack);

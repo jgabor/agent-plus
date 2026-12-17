@@ -4090,6 +4090,25 @@ mod tests {
         assert_eq!(last, "38;2;255;255;255;48;2;0;0;0m", "{line:?}");
     }
 
+    // spec(Run): The question shows at once, even when the guest has begun a synchronized update, which holds back what your terminal draws.
+    #[test]
+    fn the_question_ends_the_guest_s_synchronized_update() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        // The guest begins an update and doesn't end it, which reaches your
+        // terminal.
+        let begun = b"\x1b[?2026hhalf a frame";
+        asking.show(false, &Filter::default().push(begun));
+        assert_eq!(stdout.take().as_bytes(), begun);
+
+        let url = "https://example.com/";
+        asking.ask(url.as_bytes(), SIZE);
+        let line = stdout.take();
+        let question = format!("ap: open in your browser? [y/N] {url}");
+        let (before, _) = line.split_once(&question).unwrap();
+        assert!(before.contains("\x1b[?2026l"), "{line:?}");
+    }
+
     #[test]
     fn a_question_wider_than_the_terminal_stops_before_its_last_column() {
         let (stdout, stderr) = (Sent::default(), Sent::default());

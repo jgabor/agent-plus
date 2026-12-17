@@ -3378,7 +3378,10 @@ adapter's allowlist that a request carries must hold the key's placeholder.
 There, an `Authorization` header holds only the placeholder, alone or after
 `Bearer` in any case, and any other header on the allowlist holds only the
 placeholder. So the proxy refuses `Basic` credentials there, because they can
-hold a second key. The other harness hosts stay an exfiltration path.
+hold a second key. The proxy also refuses a chunked request with trailers there,
+because they can hold a key of their own. The server can get what came before
+the last chunk of such a request, but never that chunk or the trailers. The
+other harness hosts stay an exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.

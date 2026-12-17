@@ -1874,7 +1874,8 @@ fn without_placeholder(host: &str) -> Vec<u8> {
 }
 
 /// A fake destination as [`destination`]'s, which notes the whole of each
-/// request: its head, and the body that its `Content-Length` gives.
+/// request: its head, and the body that its `Content-Length` gives. It notes
+/// a chunked request's head alone, and then its chunks and trailers.
 fn recording(tls: Option<Arc<ServerConfig>>) -> (u16, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -2285,6 +2286,46 @@ fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
     // Only the first requests reached the destination.
     let seen = settled(&seen);
     assert_eq!(seen.len(), alone.len(), "{seen:?}");
+}
+
+// spec(NETWORK): The proxy also refuses a chunked request with trailers there, because they can hold a key of their own.
+#[test]
+fn a_key_s_host_refuses_a_chunked_request_with_trailers() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let mut guest = Guest::injecting(&rules, vec![root], port, key_for(NAME));
+    let authority = guest.authority.clone();
+    let mut chunked = |trailers: &str| {
+        let request = format!(
+            "POST /files HTTP/1.1\r\nHost: {NAME}\r\nX-Api-Key: {PLACEHOLDER}\r\n\
+             Transfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n0\r\n{trailers}\r\n"
+        );
+        let handle = guest.connect();
+        let mut tls = Guest::tls(&authority);
+        guest.exchange(handle, Some(&mut tls), request.as_bytes())
+    };
+
+    let answer = chunked("");
+    assert!(answer.is_ok(), "{answer:?}");
+    let passed: Vec<_> = [
+        "Authorization: Bearer other\r\n",
+        "X-Api-Key: other\r\n",
+        "X-Sum: 1\r\n",
+    ]
+    .into_iter()
+    .filter(|trailers| chunked(trailers).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the request without trailers reached the destination.
+    let seen = settled(&seen);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(
+        seen[0].contains(&format!("X-Api-Key: {VALUE}\r\n")),
+        "{seen:?}"
+    );
+    assert_eq!(seen[1], "4\r\ndata\r\n0\r\n\r\n");
 }
 
 // spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).

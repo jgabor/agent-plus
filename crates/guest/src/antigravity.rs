@@ -68,7 +68,7 @@ fn lengths(directory: &Path) -> BTreeMap<PathBuf, u64> {
         .filter_map(|conversation| {
             let path = conversation.path().join(TRANSCRIPT);
             let metadata = path.symlink_metadata().ok()?;
-            metadata.is_file().then(|| (path, metadata.len()))
+            metadata.is_file().then_some((path, metadata.len()))
         })
         .collect()
 }

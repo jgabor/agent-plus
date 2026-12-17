@@ -2184,6 +2184,8 @@ mod tests {
         assert_eq!(status, Some(SIGNALED + 15));
     }
 
+    // spec(Run under Antigravity): When a headless Antigravity run exits 0 before it has printed all that the model answered, as it can on a busy machine, `ap run` prints the rest, from the transcript that Antigravity keeps of the conversation.
+    // spec(Run under Antigravity): Antigravity's warning that the run ended with no output can still be on standard error.
     #[test]
     fn what_a_harness_leaves_out_of_its_answer_comes_from_its_transcript_if_it_succeeds() {
         // The rest doesn't fit in one message.
@@ -2218,7 +2220,11 @@ mod tests {
             };
             let mut command = Command::new("sh");
             command
-                .args(["-c", r#"mv "$1" "$2"; printf %s "$3"; exit "$4""#, "sh"])
+                .args([
+                    "-c",
+                    r#"mv "$1" "$2"; printf %s "$3"; echo no output >&2; exit "$4""#,
+                    "sh",
+                ])
                 .args([root.join("made"), directory.join("made")])
                 .args([printed, &status.to_string()]);
             run(
@@ -2230,9 +2236,20 @@ mod tests {
                 Some(&transcripts),
             )
             .unwrap();
-            let (output, end) = output_then(host.received.as_slice());
+            let mut wire = host.received.as_slice();
+            let (mut output, mut warned, mut end) = (Vec::new(), Vec::new(), None);
+            while let Some(message) = ToHost::read(&mut wire).unwrap() {
+                // Nothing comes after the status.
+                assert_eq!(end, None);
+                match message {
+                    ToHost::Stdout(bytes) => output.extend(bytes),
+                    ToHost::Stderr(bytes) => warned.extend(bytes),
+                    message => end = Some(message),
+                }
+            }
             let output = String::from_utf8(output).unwrap();
             assert!(output == expected, "{printed:?}, {status}: {output:.80}");
+            assert_eq!(warned, b"no output\n");
             assert_eq!(end, Some(ToHost::Exited(status)));
         }
         fs::remove_dir_all(&root).unwrap();

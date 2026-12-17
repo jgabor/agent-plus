@@ -68,10 +68,12 @@
 //! `/window-client` asking for 640 by 200, window 2, and once it shows,
 //! calls `type` for `w`, and `focus` for window 1. Once X's input focus is
 //! on window 1 again, it calls `windows`, `type` for `Grüße`, `type` for
-//! `x`, `focus` for window 2, `type` for `Grüße`, `type` for `y`, and
-//! `click` at 710 and 310, on window 1, then at 10 and 10, on window 2.
-//! After each call that presses keys for window 1, it waits until
-//! `/x11-client` has printed them. It prints each answer as above, then
+//! the characters from `®` to `ÿ`, those from `a` to `n`, which makes 96,
+//! and `®` again, `type` for `x`, `focus` for window 2, `type` for `Grüße`,
+//! `type` for `y`, and `click` at 710 and 310, on window 1, then at 10 and
+//! 10, on window 2. It stops `/x11-client` during each call that presses
+//! keys for window 1, so the client reads the first only once the last has
+//! arrived, and then waits until the client has printed them. It prints each answer as above, then
 //! `x11`, its length, a newline, and what `/x11-client` printed after its
 //! window's ID, until it exited, then `wayland`, its length, a newline, and
 //! what `/window-client` printed after it showed, until it closed its
@@ -368,19 +370,33 @@ fn x11_keys() -> Vec<u8> {
         while display.get_input_focus().unwrap().reply().unwrap().focus != window {}
     };
     windows_until(|said| said.contains(r#""title":"x11-client""#));
-    // A keymap that changes changes what the keys before it type too, so each
-    // call waits until the client has asked X about the last one's keys, a
-    // press and a release each, unless the call failed.
+    let pid = libc::pid_t::try_from(x11.id()).unwrap();
+    let signal = |signal| {
+        // SAFETY: this takes no pointer, and the client isn't reaped yet, so
+        // the PID is still its own.
+        let sent = unsafe { libc::kill(pid, signal) };
+        assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
+    };
+    // The desktop's keymap comes back before a key, and changes what the
+    // keys before it type too, so each call waits until the client has asked
+    // X about the last one's keys, a press and a release of each but Shift,
+    // unless the call failed.
     let mut printed = String::new();
     let mut typed = |tool: &str, arguments: &str, count: usize| {
+        signal(libc::SIGSTOP);
         let answer = ask(&call(tool, arguments));
+        signal(libc::SIGCONT);
         if !String::from_utf8_lossy(&answer).contains("isError") {
-            for line in keys.by_ref().lines().take(2 * count) {
-                printed += &(line.unwrap() + "\n");
+            let mut left = 2 * count;
+            while left > 0 {
+                let from = printed.len();
+                assert_ne!(keys.read_line(&mut printed).unwrap(), 0);
+                left -= usize::from(!printed[from..].starts_with("key 42 "));
             }
         }
         answer
     };
+    let many: String = ('®'..='ÿ').chain('a'..='n').chain(['®']).collect();
     let mut stdout = Vec::new();
     for answer in [
         ask(&call("move", r#"{"window":1,"x":700,"y":300}"#)),
@@ -401,6 +417,7 @@ fn x11_keys() -> Vec<u8> {
             ask(&call("windows", "{}"))
         },
         typed("type", r#"{"text":"Grüße"}"#, 5),
+        typed("type", &format!(r#"{{"text":"{many}"}}"#), 97),
         typed("type", r#"{"text":"x"}"#, 1),
         ask(&call("focus", r#"{"window":2}"#)),
         ask(&call("type", r#"{"text":"Grüße"}"#)),

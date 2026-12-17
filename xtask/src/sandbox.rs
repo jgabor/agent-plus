@@ -87,12 +87,15 @@ const XTASK: &str = "cd \"$HOME/agent-plus\" && exec cargo xtask \"$@\"";
 /// below it, i.e. `-maxdepth 3` in `find`, matching `merge::builds_in`),
 /// `target/guest/`, and `target/tmp/t2-cache/`.
 const CLEAN: &str = "set -e; t=\"$HOME/agent-plus/target\"; [ -d \"$t\" ] || exit 0; rm_any() { rm -rf -- \"$1\" 2>/dev/null || { chmod -R u+rwX -- \"$1\" 2>/dev/null || true; rm -rf -- \"$1\"; }; }; if [ -d \"$t/tmp\" ]; then for p in \"$t/tmp\"/* \"$t/tmp\"/.[!.]* \"$t/tmp\"/..?*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; if [ \"${p##*/}\" = t2-cache ]; then continue; fi; rm_any \"$p\"; done; fi; for p in \"$t\"/*; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; case \"${p##*/}\" in guest|tmp|CACHEDIR.TAG) continue ;; esac; if [ -d \"$p\" ] && [ -n \"$(find \"$p\" -maxdepth 3 -name .cargo-lock -print -quit 2>/dev/null)\" ]; then continue; fi; rm_any \"$p\"; done";
-/// What a guard runs: it reads the id of a fork, if one is made, deletes it
-/// once its input ends, and removes the active fork metadata file in `$1` if
-/// one was given. Redirecting `boat`'s output lets `xtask` wait on the
-/// shell's stdout pipe for EOF with a timeout, without causing `SIGPIPE` if
-/// `xtask` dies first.
-const GUARD: &str = "read -r fork || exit 0; cat > /dev/null; boat delete \"$fork\" --yes --json >/dev/null 2>&1; status=$?; [ -n \"$1\" ] && rm -f -- \"$1\"; exit $status";
+/// What a guard runs: it says that it has started, reads the id of a fork, if
+/// one is made, and deletes the fork once its input ends, in at most `$2`
+/// seconds. Then it removes the active fork metadata file in `$1`, if one was
+/// given, and prints the delete's exit status, last, because `xtask` may be
+/// gone and the write then ends the guard. Only the guard's own lines go to
+/// its stdout, so a `boat` that outlives its limit can't hold `xtask`.
+const GUARD: &str = "echo started; read -r fork || exit 0; cat > /dev/null; timeout -s KILL \"$2\" boat delete \"$fork\" --yes --json >/dev/null 2>&1; status=$?; [ -n \"$1\" ] && rm -f -- \"$1\"; echo $status";
+/// The status that `timeout -s KILL` gives a command that ran out of time.
+const KILLED: &str = "137";
 
 pub fn gate() -> Result<Verdict, Problem> {
     sandboxed(&["gate"], gate::run)
@@ -601,7 +604,7 @@ fn in_a_fork(
                 continue;
             }
         };
-        let mut guard = Guard::start(fork_path.as_deref()).map_err(|e| {
+        let mut guard = Guard::start(fork_path.as_deref(), call_limit).map_err(|e| {
             (
                 last_fork.clone(),
                 format!("couldn't start the guard that deletes a fork: {e}"),
@@ -632,7 +635,7 @@ fn in_a_fork(
             }
             Err(fail) => Err(fail),
         };
-        guard.end(lifetime, call_limit);
+        guard.end(lifetime);
         drop(active_fork);
         match ended {
             Ok((fork, Ok(code))) => return Ok((fork, code)),
@@ -1501,74 +1504,71 @@ fn lines(out: impl Read) -> impl Iterator<Item = String> {
 }
 
 /// Deletes a fork once `xtask` is done with it, or dies, however it dies. A
-/// worker's harness can stop each process in the command's session, so the
-/// guard runs in a session of its own, as a merge's supervisor does. Only
-/// `xtask` holds the other end of its input, so the input ends when `xtask`
-/// does. If the machine stops as well, the fork's lifetime ends it.
+/// worker's harness can stop each process in the command's session, and each
+/// process that descends from the command by parent, so the guard runs in a
+/// session of its own and outside the command's process tree, as a merge's
+/// supervisor does. Only `xtask` holds the other end of its input, so the
+/// input ends when `xtask` does. If the machine stops as well, the fork's
+/// lifetime ends it.
 struct Guard {
-    process: Child,
-    input: Option<ChildStdin>,
-    done: mpsc::Receiver<()>,
+    input: ChildStdin,
+    said: BufReader<ChildStdout>,
+    /// How many seconds the delete gets.
+    timeout: u64,
     fork: Option<String>,
 }
 
 impl Guard {
-    /// Starts before the fork, so that no fork is made unguarded.
-    fn start(fork_file: Option<&Path>) -> io::Result<Guard> {
-        let mut process = Command::new("setsid")
-            .args(["sh", "-c", GUARD, "sh"])
+    /// Starts before the fork, and returns once the guard is out of reach of
+    /// what stops the command, so that no fork is made unguarded.
+    fn start(fork_file: Option<&Path>, timeout: u64) -> io::Result<Guard> {
+        let mut setsid = Command::new("setsid")
+            .args(["--fork", "sh", "-c", GUARD, "sh"])
             .arg(fork_file.unwrap_or(Path::new("")))
+            .arg(timeout.to_string())
             .env(NO_UPDATE, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let input = process.stdin.take();
-        let mut stdout = process.stdout.take().expect("stdout is piped");
-        let (tx, done) = mpsc::channel();
-        thread::spawn(move || {
-            let mut buf = [0u8; 64];
-            while matches!(stdout.read(&mut buf), Ok(n) if n > 0) {}
-            let _ = tx.send(());
-        });
+        let input = setsid.stdin.take().expect("stdin is piped");
+        let mut said = BufReader::new(setsid.stdout.take().expect("stdout is piped"));
+        // The guard descends from `xtask` until `setsid` ends, and is in the
+        // command's session until it runs its script.
+        let status = setsid.wait()?;
+        if !status.success() || said.read_line(&mut String::new())? == 0 {
+            return Err(io::Error::other(format!("`setsid` ended with {status}")));
+        }
         Ok(Guard {
-            process,
             input,
-            done,
+            said,
+            timeout,
             fork: None,
         })
     }
 
     fn watch(&mut self, fork: &str) {
-        if let Some(input) = &mut self.input {
-            let _ = input.write_all(format!("{fork}\n").as_bytes());
-        }
+        let _ = self.input.write_all(format!("{fork}\n").as_bytes());
         self.fork = Some(fork.to_string());
     }
 
-    /// Deletes the fork, if one was made, and waits up to `timeout` seconds
-    /// for it to finish.
-    fn end(mut self, lifetime: u64, timeout: u64) {
-        drop(self.input.take());
-        let timed_out = self
-            .done
-            .recv_timeout(Duration::from_secs(timeout))
-            .is_err();
-        if timed_out {
-            group::stop(self.process.id());
-        }
-        let deleted = !timed_out && self.process.wait().is_ok_and(|status| status.success());
-        if timed_out {
-            let _ = self.process.wait();
-        }
-        if let Some(fork) = self.fork
-            && !deleted
-        {
-            let how = if timed_out {
-                format!("timed out after {timeout} seconds")
-            } else {
-                "failed".to_string()
-            };
+    /// Deletes the fork, if one was made, and waits until the guard is done.
+    fn end(self, lifetime: u64) {
+        let Guard {
+            input,
+            mut said,
+            timeout,
+            fork,
+        } = self;
+        drop(input);
+        let mut status = String::new();
+        let _ = said.read_to_string(&mut status);
+        let how = match status.trim() {
+            "0" => return,
+            KILLED => format!("timed out after {timeout} seconds"),
+            _ => "failed".to_string(),
+        };
+        if let Some(fork) = fork {
             say(&format!(
                 "`boat delete {fork}` {how}, so if {fork} is still there, its lifetime of {lifetime} seconds ends it"
             ));

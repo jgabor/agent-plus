@@ -281,6 +281,10 @@ pub struct Rendering {
     /// The front matter of each copied Markdown file that gets a new one,
     /// with where the file went, and where the rest of it starts.
     pub fronts: Vec<(String, String, usize)>,
+    /// The plugin's directory in the guest, for a harness that leaves
+    /// `${CLAUDE_PLUGIN_ROOT}` as written in what it copies, so that
+    /// [`name_root`] puts it there.
+    pub root: Option<String>,
     /// What to take out, relative to the plugin, each a file or a folder.
     pub removed: Vec<&'static str>,
     /// The files to write, relative to the plugin, with their content, once
@@ -563,6 +567,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                      Antigravity keeps each plugin in"
                 ));
             }
+            rendering.root = Some(antigravity::plugin_root(name));
             rendering.removed = ANTIGRAVITY_LOCATIONS.to_vec();
             let version = (plugin.version.as_deref())
                 .map(|version| format!(",\n  \"version\": {}", json(version)))
@@ -1091,8 +1096,7 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
     );
     if let Transport::Stdio { command, cwd, .. } = &mut transport {
         if let Some(path) = plugin_path(command) {
-            let dir = antigravity::plugin_dir(name);
-            *command = format!("{}/{dir}/{path}", antigravity::PLUGINS);
+            *command = join(&antigravity::plugin_root(name), &path);
         }
         *cwd = match format {
             Format::ClaudeCode => cwd.take(),
@@ -1159,6 +1163,18 @@ fn codex_places(name: &str) -> [String; 2] {
         format!("{}/{}", codex::PLUGINS, codex::plugin_dir(name)),
         format!("{}/data/{name}-{}", codex::PLUGIN_STATE, codex::MARKETPLACE),
     ]
+}
+
+/// Puts `root`, the plugin's directory in the guest, in place of each
+/// `${CLAUDE_PLUGIN_ROOT}` in `text`, a subagent's file or a skill's
+/// `SKILL.md`. Claude Code 2.1.323 does that, only for the variable in
+/// braces. Antigravity 1.5.30 gives the model both texts as written, and sets
+/// the variable for none of the model's commands.
+pub fn name_root(text: &mut Vec<u8>, root: &str) {
+    let written = String::from_utf8_lossy(text);
+    if written.contains(CLAUDE_VARIABLES[0]) {
+        *text = written.replace(CLAUDE_VARIABLES[0], root).into_bytes();
+    }
 }
 
 /// `text`, with each variable in `from` as the one at its place in `to`.

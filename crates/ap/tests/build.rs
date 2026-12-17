@@ -9504,6 +9504,54 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
     }
 }
 
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's path in the guest, `/home/agent/.gemini/config/plugins/<plugin>`, because Antigravity gives the model each of them as written, and sets no such variable for the model's commands.
+// spec(PLUGIN under Antigravity): `$CLAUDE_PLUGIN_ROOT`, with no braces, stays as written there, as under Claude Code, and so does every variable in a skill's other files.
+#[test]
+fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
+    let scratch = Scratch::new("plugin-texts-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\n",
+    );
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::create_dir_all(tools.join("agents")).unwrap();
+    // Claude Code replaces the variable only in braces.
+    let text = |name: &str, root: &str| {
+        format!(
+            "---\nname: {name}\ndescription: Runs {root}/a.sh.\n---\n\
+             Run {root}/a.sh in {root}, not $CLAUDE_PLUGIN_ROOT/b.sh.\n"
+        )
+    };
+    let files = [
+        ("agents/helper.md", "helper"),
+        ("skills/lint/SKILL.md", "lint"),
+        ("skills/lint/more.md", "more"),
+    ];
+    let variable = "${CLAUDE_PLUGIN_ROOT}";
+    for (file, name) in files {
+        fs::write(tools.join(file), text(name, variable)).unwrap();
+    }
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let at = format!("{ANTIGRAVITY_PLUGINS}/tools");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let helper = file_text(&found, "agents/helper.md");
+    let (front, prompt) = helper.split_once("\n---\n").unwrap();
+    let description = format!("\ndescription: \"Runs {at}/a.sh.\"\n");
+    assert!(front.contains(&description), "{helper}");
+    assert!(
+        text("helper", &at).ends_with(&format!("\n---\n{prompt}")),
+        "{helper}"
+    );
+    assert_eq!(file_text(&found, "skills/lint/SKILL.md"), text("lint", &at));
+    assert_eq!(
+        file_text(&found, "skills/lint/more.md"),
+        text("more", variable)
+    );
+}
+
 // spec(PLUGIN under Antigravity): Under `AGENT antigravity`, two plugins that each have a subagent of one name, even in different folders, are an error, because Antigravity shows a subagent by its own name, without its plugin or its folder.
 // spec(PLUGIN under Antigravity): A subagent that `ap` leaves out, or whose name Antigravity keeps for one of its own, doesn't count.
 #[test]

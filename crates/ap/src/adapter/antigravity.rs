@@ -470,9 +470,14 @@ pub fn plugin_dir(name: &str) -> String {
     name.to_owned()
 }
 
+/// The path in the guest of the plugin named `name`.
+pub fn plugin_root(name: &str) -> String {
+    format!("{PLUGINS}/{}", plugin_dir(name))
+}
+
 /// Where Antigravity reads the MCP servers of the plugin named `name`.
 pub fn plugin_mcp_config(name: &str) -> String {
-    format!("{PLUGINS}/{}/mcp_config.json", plugin_dir(name))
+    format!("{}/mcp_config.json", plugin_root(name))
 }
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in Antigravity's

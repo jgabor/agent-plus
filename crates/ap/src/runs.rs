@@ -725,7 +725,7 @@ fn push_call_frame(message: &mut Vec<u8>, id: u32, call: &Call) -> io::Result<()
 
 /// Reads what the run process sends next. The end of the stream before the
 /// run ended is `None`. The reason a run failed for is for your terminal,
-/// so each control character in it is `?`.
+/// so [`agentfile::printable`] escapes it.
 pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
     let Some((tag, body)) = read_frame(stream)? else {
         return Ok(None);
@@ -740,7 +740,8 @@ pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         (STDERR, _) => FromRun::Stderr(body),
         (EXITED, [status]) => FromRun::End(End::Exited(*status)),
         (FAILED, [status, message @ ..]) => {
-            FromRun::End(End::Failed(*status, boot::shown(message)))
+            let reason = agentfile::printable(&String::from_utf8_lossy(message));
+            FromRun::End(End::Failed(*status, reason))
         }
         (FOR_EXEC, [a, b, c, d, tag, rest @ ..]) => {
             FromRun::ForExec(u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest.to_vec())
@@ -2001,9 +2002,9 @@ impl Drop for Said {
     }
 }
 
-/// Writes on `terminal` what `said` holds, a line at a time, with each
-/// control character as `?`, until each process that writes there has
-/// ended. A line longer than [`LONGEST_SAID`] shows in parts. A write that
+/// Writes on `terminal` what `said` holds, a line at a time, as
+/// [`agentfile::printable`] escapes it, until each process that writes there
+/// has ended. A line longer than [`LONGEST_SAID`] shows in parts. A write that
 /// fails is dropped, and the reading goes on, so that no process waits to
 /// write.
 fn show_said(said: impl Read, mut terminal: impl Write) {
@@ -2016,7 +2017,8 @@ fn show_said(said: impl Read, mut terminal: impl Write) {
             Ok(_) => {}
         }
         let text = line.strip_suffix(b"\n").unwrap_or(&line);
-        let _ = terminal.write_all(format!("{}\n", boot::shown(text)).as_bytes());
+        let text = agentfile::printable(&String::from_utf8_lossy(text));
+        let _ = terminal.write_all(format!("{text}\n").as_bytes());
     }
 }
 

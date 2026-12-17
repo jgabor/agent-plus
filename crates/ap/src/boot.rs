@@ -1838,7 +1838,8 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 self.hang_up(connection);
             }
             Ok(Some(ToHost::Failed(reason))) if running => {
-                self.give_up(connection, shown(&reason));
+                let reason = String::from_utf8_lossy(&reason);
+                self.give_up(connection, agentfile::printable(&reason));
             }
             _ => self.give_up(
                 connection,
@@ -2078,15 +2079,6 @@ pub fn computer_reports(
         Computer::Key(keys) => each_key(layout.key_events(keys)?),
         Computer::Type(text) => each_key(layout.type_events(text).ok_or(Unfit::NoKey)?),
     })
-}
-
-/// A reason the guest gave, for the user's terminal. Control characters
-/// become `?`, so the guest can't send the terminal an escape sequence.
-pub(crate) fn shown(reason: &[u8]) -> String {
-    String::from_utf8_lossy(reason)
-        .chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
 }
 
 /// The release in a guest's `Ready` frame. It reaches the user's terminal, so

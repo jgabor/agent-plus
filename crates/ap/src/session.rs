@@ -113,7 +113,10 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
     let mut stdout = BufReader::new(stdout);
     let started = match runs::read_frame(&mut stdout) {
         Ok(Some((STARTED, body))) => read_started(&body),
-        Ok(Some((REFUSED, why))) => Err(error(Error::INVALID_PARAMS, crate::boot::shown(&why))),
+        Ok(Some((REFUSED, why))) => {
+            let why = agentfile::printable(&String::from_utf8_lossy(&why));
+            Err(error(Error::INVALID_PARAMS, why))
+        }
         Ok(Some((tag, body))) => Err(failed(ended(runs::from_run(tag, body).map(Some)))),
         Ok(None) | Err(_) => Err(failed(
             "the session's process ended before its run started".to_owned(),

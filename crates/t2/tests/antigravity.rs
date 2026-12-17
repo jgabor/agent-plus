@@ -1327,7 +1327,9 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
 
-    // A Claude Code plugin with one of each component.
+    // A Claude Code plugin with one of each component. The fake model gives
+    // the subagent the same call, so the hook on `Task` writes only once, and
+    // the end of the run can't cut off a second write.
     let tools = dir.join("tools");
     write(
         &tools.join(".claude-plugin/plugin.json"),
@@ -1362,7 +1364,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
                 "hooks": [{"type": "command", "command": "echo '{}'", "timeout": 5}]}],
             "PreToolUse": [
                 {"matcher": "Task", "hooks": [
-                    {"type": "command", "command": "cat > /home/agent/fired/task; echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"No.\"}}'"},
+                    {"type": "command", "command": "[ -e /home/agent/fired/task ] || cat > /home/agent/fired/task; echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"No.\"}}'"},
                     {"type": "command", "command": "touch /home/agent/fired/task-exit; echo No. >&2; exit 2"}]},
                 {"matcher": "Edit|Write", "hooks": [
                     {"type": "command", "command": "touch /home/agent/fired/edit; echo '{}'"}]}],

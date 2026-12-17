@@ -33,6 +33,7 @@ use vmm::confine::Changes;
 
 use crate::landlock::Access;
 use crate::namespace;
+use crate::root::{DOT_GIT, bare, bare_entry, fold, fold_str, is_dot_git};
 use crate::sys;
 use crate::{Mode, Root};
 
@@ -153,9 +154,6 @@ const FATTR_MTIME_NOW: u32 = 1 << 8;
 /// configured commands, folded.
 const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir", "hooks"];
 const AGENTFILES: [&str; 2] = ["agentfile", "agentfile.lock"];
-const DOT_GIT: &str = ".git";
-/// The entries git finds a bare repository by, folded.
-const BARE: [&str; 4] = ["head", "objects", "refs", "commondir"];
 
 /// Where a file sits, for what an `rw` share protects. It follows from the
 /// place of the directory above, and the file's name.
@@ -196,7 +194,7 @@ impl Place {
     /// The place of the file `name` is, with the file's own mode: a `.git`
     /// that isn't a directory can't be changed.
     fn of_file(self, name: &[u8], mode: u32) -> Place {
-        let dot_git = fold(name).as_deref() == Some(DOT_GIT);
+        let dot_git = is_dot_git(name);
         match self.of(name) {
             Place::Git { .. } if dot_git && !is(mode, libc::S_IFDIR) => Place::Fixed,
             place => place,
@@ -206,22 +204,21 @@ impl Place {
     /// Whether the entry `name` in a directory at this place can't be made,
     /// removed, or renamed.
     fn fixes(self, name: &[u8]) -> bool {
-        self.of(name) == Place::Fixed || fold(name).as_deref() == Some(DOT_GIT)
+        self.of(name) == Place::Fixed || is_dot_git(name)
     }
 
     /// Whether the entry `name` in a directory at this place can't be
     /// removed, or moved out of it. A bare repository keeps what git finds
     /// it by.
     fn keeps(self, name: &[u8]) -> bool {
-        self.fixes(name)
-            || self == Place::Bare && fold(name).is_some_and(|name| BARE.contains(&name.as_str()))
+        self.fixes(name) || self == Place::Bare && bare_entry(name).is_some()
     }
 
     /// Whether making the entry `name` in `directory`, at this place, makes
     /// it a bare repository, as git finds one. Its entries match folded, and
     /// a directory that can't be listed counts as one that would be.
     fn completes(self, directory: BorrowedFd, name: &[u8]) -> bool {
-        let Some(made) = fold(name).filter(|name| BARE.contains(&name.as_str())) else {
+        let Some(made) = bare_entry(name) else {
             return false;
         };
         if !matches!(self, Place::Plain | Place::Holder) {
@@ -231,8 +228,7 @@ impl Place {
             return true;
         };
         bare(|entry| {
-            let entry = fold(entry.to_bytes()).unwrap_or_default();
-            entry == made || held.contains(&entry)
+            bare_entry(entry.to_bytes()).is_some_and(|entry| entry == made || held.contains(entry))
         })
     }
 
@@ -244,13 +240,6 @@ impl Place {
         let leads = is(mode, libc::S_IFDIR) || is(mode, libc::S_IFLNK);
         !leads || self.of(name) == Place::Plain
     }
-}
-
-/// Whether a directory holds what git finds a bare repository by: `HEAD`,
-/// and either `commondir` or both `objects` and `refs`. `holds` says
-/// whether it holds an entry.
-fn bare(holds: impl Fn(&CStr) -> bool) -> bool {
-    holds(c"HEAD") && (holds(c"commondir") || holds(c"objects") && holds(c"refs"))
 }
 
 /// Whether `directory` holds the entry `name`, of any kind. An entry that
@@ -300,78 +289,15 @@ fn visit_entries<T>(
 
 /// Which of the entries git finds a bare repository by `directory` holds,
 /// folded, or `None` if it can't be listed.
-fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<String>> {
+fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<&'static str>> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY;
     let fd = sys::open_beneath(directory, c".", flags).ok()?;
     let mut names = BTreeSet::new();
     visit_entries(fd.as_fd(), MAX_READ, None, |name| {
-        let name = fold(name.to_bytes()).unwrap_or_default();
-        if BARE.contains(&name.as_str()) {
-            names.insert(name);
-        }
+        names.extend(bare_entry(name.to_bytes()));
         std::ops::ControlFlow::<()>::Continue(())
     })?;
     Some(names)
-}
-
-/// Appends `name` as a case-insensitive filesystem compares it: Unicode
-/// lowercase, the characters that fold to ASCII letters or sequences of
-/// them, and without Unicode `Default_Ignorable_Code_Point`s that HFS+,
-/// APFS, and Linux casefold ignore.
-fn fold_str(name: &str, out: &mut Vec<u8>) {
-    let mut utf8 = [0; 4];
-    for c in name.chars() {
-        match c {
-            // Unicode `Default_Ignorable_Code_Point` ranges.
-            '\u{00ad}'
-            | '\u{034f}'
-            | '\u{061c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fff8}'
-            | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e0fff}' => {}
-            // The Kelvin sign, the long s, sharp s, and final sigma.
-            '\u{212a}' => out.push(b'k'),
-            '\u{017f}' => out.push(b's'),
-            '\u{00df}' | '\u{1e9e}' => out.extend_from_slice(b"ss"),
-            '\u{03c2}' => out.extend_from_slice("\u{03c3}".as_bytes()),
-            // Ligatures that fold to more than one letter.
-            '\u{fb00}' => out.extend_from_slice(b"ff"),
-            '\u{fb01}' => out.extend_from_slice(b"fi"),
-            '\u{fb02}' => out.extend_from_slice(b"fl"),
-            '\u{fb03}' => out.extend_from_slice(b"ffi"),
-            '\u{fb04}' => out.extend_from_slice(b"ffl"),
-            '\u{fb05}' | '\u{fb06}' => out.extend_from_slice(b"st"),
-            c => {
-                for lower in c.to_lowercase() {
-                    out.extend_from_slice(lower.encode_utf8(&mut utf8).as_bytes());
-                }
-            }
-        }
-    }
-}
-
-/// A name as a case-insensitive filesystem compares it, as far as the names
-/// protected here go, without trailing dots, which vfat and exFAT ignore.
-/// `None` for a name that isn't UTF-8, which is none of them.
-fn fold(name: &[u8]) -> Option<String> {
-    let name = std::str::from_utf8(name).ok()?;
-    let mut out = Vec::with_capacity(name.len());
-    fold_str(name, &mut out);
-    while out.last() == Some(&b'.') {
-        out.pop();
-    }
-    String::from_utf8(out).ok()
 }
 
 /// `name` folded for case-insensitive comparison, keeping any non-UTF-8

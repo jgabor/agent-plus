@@ -2991,6 +2991,9 @@ those can run commands.
     have there and what the agent made there, with the agent's names
     matched case-insensitively, so nothing the agent wrote becomes a bare
     repository.
+  - As in an `rw` share, a name matches `.git` or one of those entries
+    without its trailing dots, and without the code points that macOS
+    filesystems ignore.
   - Symlinks are never followed. A symlink is applied only if its target
     stays inside the share. Special files are never applied.
   - Git-ignored files are neither shown nor applied. `ap diff` and

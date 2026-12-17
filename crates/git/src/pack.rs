@@ -166,10 +166,17 @@ impl Opened<'_> {
     }
 
     /// The object whose entry starts at `offset`, with its deltas applied.
-    /// An entry or a result larger than `limit` is refused before it is
-    /// inflated or applied. The deltas are inflated and applied one at a
-    /// time, from the base, so a long chain holds only one of them.
-    pub(crate) fn read(&self, mut offset: u64, limit: usize) -> Result<Object, Error> {
+    /// An entry or a result larger than `limit` is refused before any is
+    /// inflated or applied, and so is an object when `take` refuses the size
+    /// of an entry in its chain and of its result. The deltas are inflated
+    /// and applied one at a time, from the base, so a long chain holds only
+    /// one of them.
+    pub(crate) fn read(
+        &self,
+        mut offset: u64,
+        limit: usize,
+        take: &dyn Fn(usize) -> Result<(), Error>,
+    ) -> Result<Object, Error> {
         let mut deltas = Vec::new();
         let (kind, size, data) = loop {
             // An offset delta's base comes before it, but a delta by id can
@@ -182,17 +189,25 @@ impl Opened<'_> {
                 return Err(self.bad(format!("has an entry at {offset} larger than the limit")));
             }
             match entry {
-                Entry::Whole(kind) => break (kind, size, data),
+                Entry::Whole(kind) => {
+                    take(size)?;
+                    break (kind, size, data);
+                }
                 Entry::Delta { base } => {
-                    deltas.push((size, data));
+                    let result = self.result_size(data)?;
+                    if result > limit {
+                        return Err(self.bad("has a delta whose result is larger than the limit"));
+                    }
+                    take(size.saturating_add(result))?;
+                    deltas.push((size, data, result));
                     offset = base;
                 }
             }
         };
         let mut data = self.inflate(data, size)?;
-        while let Some((size, at)) = deltas.pop() {
+        while let Some((size, at, result)) = deltas.pop() {
             let delta = self.inflate(at, size)?;
-            data = self.apply(&data, &delta, limit)?;
+            data = self.apply(&data, &delta, result)?;
         }
         Ok(Object { kind, data })
     }
@@ -279,11 +294,7 @@ impl Opened<'_> {
         let mut stream = Stream::new(&self.file, at, self.end, small);
         let mut output = vec![0; small];
         loop {
-            let (written, ended) = stream.next(&mut output).map_err(|why| match why {
-                Why::Io(error) => Error::Io(error),
-                Why::Short => self.bad("ends inside an entry"),
-                Why::NotZlib => self.bad("has an entry that isn't zlib"),
-            })?;
+            let (written, ended) = stream.next(&mut output).map_err(|why| self.why(why))?;
             // Checked before the output grows, so it never holds more.
             if written > size - out.len() {
                 return Err(self.bad("has an entry longer than its header says"));
@@ -298,9 +309,45 @@ impl Opened<'_> {
         }
     }
 
-    /// Applies `delta` to `base`, as git's `patch_delta` does.
-    /// A result larger than `limit` is refused before anything is copied.
-    fn apply(&self, base: &[u8], delta: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    fn why(&self, why: Why) -> Error {
+        match why {
+            Why::Io(error) => Error::Io(error),
+            Why::Short => self.bad("ends inside an entry"),
+            Why::NotZlib => self.bad("has an entry that isn't zlib"),
+        }
+    }
+
+    /// The size of the result of the delta whose zlib data starts at `at`.
+    /// It inflates only the two sizes that start the delta.
+    fn result_size(&self, at: u64) -> Result<usize, Error> {
+        // As git writes them, the sizes take at most 20 bytes.
+        let mut piece = [0; 32];
+        let mut stream = Stream::new(&self.file, at, self.end, 64);
+        let (mut next, mut filled, mut ended) = (0, 0, false);
+        let mut failed = None;
+        let mut bytes = std::iter::from_fn(|| {
+            if next == filled && !ended {
+                next = 0;
+                (filled, ended) = stream.next(&mut piece).unwrap_or_else(|why| {
+                    failed = Some(why);
+                    (0, true)
+                });
+            }
+            let byte = piece[..filled].get(next).copied();
+            next += usize::from(byte.is_some());
+            byte
+        });
+        let size = delta_size(&mut bytes).and_then(|_| delta_size(&mut bytes));
+        if let Some(why) = failed {
+            return Err(self.why(why));
+        }
+        size.and_then(|size| usize::try_from(size).ok())
+            .ok_or_else(|| self.bad("has a bad delta"))
+    }
+
+    /// Applies `delta` to `base`, as git's `patch_delta` does. Its result
+    /// must be `size` bytes long.
+    fn apply(&self, base: &[u8], delta: &[u8], size: usize) -> Result<Vec<u8>, Error> {
         let bad = || self.bad("has a bad delta");
         if delta.len() < MIN_DELTA {
             return Err(bad());
@@ -310,10 +357,10 @@ impl Opened<'_> {
         if from != base.len() as u64 {
             return Err(bad());
         }
-        let size = delta_size(&mut bytes).ok_or_else(bad)?;
-        let size = usize::try_from(size).map_err(|_| bad())?;
-        if size > limit {
-            return Err(self.bad("has a delta whose result is larger than the limit"));
+        // The size was read before, and the agent may have written the pack
+        // again since.
+        if delta_size(&mut bytes) != Some(size as u64) {
+            return Err(bad());
         }
         let mut out = Vec::with_capacity(size.min(1 << 24));
         while let Some(op) = bytes.next() {

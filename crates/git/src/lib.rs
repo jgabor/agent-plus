@@ -275,7 +275,13 @@ pub struct Repository {
     /// The most bytes of contents an object may hold, and the longest file
     /// read whole.
     limit: usize,
+    /// How many more bytes reading objects may take, in all.
+    left: AtomicU64,
 }
+
+/// What an entry of a pack, or a loose object, counts for at least, however
+/// small it is, because finding it and starting to inflate it takes time.
+const LEAST_READ: u64 = 16 << 10;
 
 /// How many symbolic refs `resolve` follows, as git's `SYMREF_MAXDEPTH`.
 const MAX_DEPTH: usize = 5;
@@ -425,6 +431,7 @@ impl Repository {
             packs: OnceLock::new(),
             again: OnceLock::new(),
             limit: usize::MAX,
+            left: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -444,8 +451,29 @@ impl Repository {
         Repository { limit, ..self }
     }
 
-    pub fn with_total(self, _total: u64) -> Repository {
-        self
+    /// The same repository, refusing as corrupt a read of an object that
+    /// would take what its reads take from now on past `total` bytes. An
+    /// object takes its size. One that a pack holds as a delta also takes
+    /// the size of each delta in its chain, and of what each is applied to.
+    /// An entry that takes less than 16 KiB takes 16 KiB. An object is refused
+    /// before any of it is inflated or applied, so a chain of small deltas
+    /// that each make a large object costs nothing to refuse.
+    pub fn with_total(self, total: u64) -> Repository {
+        let left = AtomicU64::new(total);
+        Repository { left, ..self }
+    }
+
+    /// Counts `bytes` that are about to be read toward the total.
+    fn take(&self, bytes: usize) -> Result<(), Error> {
+        let bytes = (bytes as u64).max(LEAST_READ);
+        let take = |left: u64| left.checked_sub(bytes);
+        match (self.left).try_update(Ordering::Relaxed, Ordering::Relaxed, take) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(corrupt(format!(
+                "the objects in {} take more than the limit in all to read",
+                self.git_dir.display()
+            ))),
+        }
     }
 
     /// The object named `id`, loose or packed, or `None` if there is none.
@@ -462,7 +490,9 @@ impl Repository {
     /// `Repository`. A bad index or pack is an error, where git would skip
     /// it.
     pub fn packed_object(&self, id: &Id) -> Result<Option<Object>, Error> {
-        self.packed(id, |pack, offset| pack.read(offset, self.limit))
+        self.packed(id, |pack, offset| {
+            pack.read(offset, self.limit, &|bytes| self.take(bytes))
+        })
     }
 
     /// What `read` gives for the object named `id`, from the first pack that
@@ -600,6 +630,7 @@ impl Repository {
         if loose.size > self.limit {
             return Err(corrupt(format!("{hex} is larger than the limit")));
         }
+        self.take(loose.size)?;
         let kind = loose.kind;
         let data = loose.contents(&hex)?;
         Ok(Some(Object { kind, data }))

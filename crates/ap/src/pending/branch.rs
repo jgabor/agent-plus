@@ -54,6 +54,11 @@ const MAX_PATH: usize = 1024;
 /// file can say it holds far more than this. It is git's
 /// `core.bigFileThreshold`, above which git stores a blob whole.
 pub(super) const MAX_OBJECT: usize = 512 << 20;
+/// How many bytes of the agent's objects `ap` reads, at most, to walk its
+/// history, and again to read the tree of its `HEAD`. A small pack can hold
+/// a chain of deltas that copies far more than the agent wrote. This is
+/// five times what the 80,000 objects of Agent+'s own history take.
+const MAX_OBJECTS: u64 = 64 << 30;
 /// The author and committer of the last commit.
 const IDENTITY: &str = "Agent+ <ap@localhost>";
 
@@ -83,7 +88,9 @@ impl<'a> Agent<'a> {
         Agent {
             records,
             dir: share.dir,
-            written: Repository::at(share.dir.join("tree").join(".git")).with_limit(MAX_OBJECT),
+            written: Repository::at(share.dir.join("tree").join(".git"))
+                .with_limit(MAX_OBJECT)
+                .with_total(MAX_OBJECTS),
             yours: Repository::at(share.root.join(".git")),
             made: RefCell::default(),
             replacing: Replacing::default(),
@@ -792,6 +799,8 @@ impl Share<'_> {
                 Ok(())
             }))
             .map_err(read_failed)?;
+            // As `ap diff` does, the rest reads within a total of its own.
+            agent.written = agent.written.with_total(MAX_OBJECTS);
             tree = Some(
                 agent
                     .object(&head)

@@ -180,11 +180,12 @@ fn a_chain_of_deltas_that_makes_more_than_the_total_is_refused_before_it_applies
 }
 
 /// Each read counts, so a chain counts again for each object in it, and an
-/// entry that makes less than 4 KiB counts as 4 KiB.
-// spec(SHARE): An object that a pack holds as a delta counts with that delta and every object and delta beneath it, each time it is read, and what counts for less than 4 KiB counts as 4 KiB.
+/// entry that makes less than 16 KiB counts as 16 KiB.
+// spec(SHARE): An object that a pack holds as a delta counts with that delta and every object and delta beneath it, each time it is read.
+// spec(SHARE): Each object, with its delta, counts as at least 16 KiB.
 #[test]
 fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
-    const LEAST: u64 = 4 << 10;
+    const LEAST: u64 = 16 << 10;
     let root = scratch("total");
     let delta = [delta_header(4, 4), vec![0x90, 4]].concat();
     plant_pack(
@@ -193,14 +194,14 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
             (id(1), whole(3, b"four")),
             (id(2), ref_delta(&id(1), &delta)),
             (id(3), ref_delta(&id(2), &delta)),
-            (id(4), whole(3, &[7; 5000])),
+            (id(4), whole(3, &[7; 20_000])),
         ],
     );
     let git = root.join(".git");
     let loose = Repository::at(&git)
         .write(&Object {
             kind: Kind::Blob,
-            data: vec![7; 5001],
+            data: vec![7; 20_001],
         })
         .unwrap();
     let reads = [
@@ -208,8 +209,8 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
         (id(2), 2 * LEAST),
         (id(3), 3 * LEAST),
         (id(3), 3 * LEAST),
-        (id(4), 5000),
-        (loose, 5001),
+        (id(4), 20_000),
+        (loose, 20_001),
     ];
     let mut all = 0;
     for (n, (last, counts)) in reads.iter().enumerate() {

@@ -15,8 +15,10 @@ use t1::{guest_binary, kernel, value};
 use vmm::boot::{COMMAND_LINE_ADDRESS, START_INFO_ADDRESS, START_INFO_MAGIC};
 use vmm::deadline::Deadline;
 
-/// A guard against a hang, far past the few seconds a boot takes.
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// A guard against a hang, far past the slowest run seen. The guest fills
+/// 640 MiB, and where the host is a VM itself, its page faults make that take
+/// seconds on an idle machine, and over a minute on a busy one.
+const TIMEOUT: Duration = Duration::from_secs(600);
 /// What SPEC.md's Run section gives every run's VM at boot.
 const BOOT_MEMORY: usize = 512 << 20;
 const MIB: usize = 1 << 20;

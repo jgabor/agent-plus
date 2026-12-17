@@ -493,7 +493,7 @@ impl<'a> Agent<'a> {
             let mut inner = path.to_vec();
             join(&mut inner, &name);
             // Git keeps no `.git`, and the agent's history comes as commits.
-            let left = match name.eq_ignore_ascii_case(b".git") {
+            let left = match is_dot_git(&name) {
                 true => head,
                 false => self.left_at(host, ignore, &inner, within, head, removed)?,
             };

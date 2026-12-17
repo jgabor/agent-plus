@@ -576,7 +576,7 @@ fn nothing_is_applied_under_git() {
     assert_eq!(
         stdout(&output),
         concat!(
-            "skipped hfs/.g\u{200c}it/config: it is under .git\n",
+            "skipped \"hfs/.g\\342\\200\\214it/config\": it is under .git\n",
             "skipped old/lib/.git/HEAD: it is under .git\n",
             "skipped sub/.Git: it is under .git\n",
             "skipped vendor/lib/.GIT/config: it is under .git\n",
@@ -2622,8 +2622,8 @@ fn the_last_commit_keeps_what_is_under_git() {
     let output = repository.apply();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let skipped = format!("skipped {path}: it is under .git\n");
-    assert!(stdout(&output).contains(&skipped), "{}", stdout(&output));
+    let skipped = "skipped \"sub/.g\\342\\200\\214it/config\": it is under .git\n";
+    assert!(stdout(&output).contains(skipped), "{}", stdout(&output));
     let show = |path: &str| {
         let file = format!("{}:{path}", repository.branch());
         repo::run(repository.share(), &["show", &file])

@@ -285,11 +285,12 @@ pub(crate) fn join(path: &mut Vec<u8>, name: &[u8]) {
 /// Finds the directories of a share that are bare repositories, as git
 /// finds one: a directory that holds `HEAD`, and either `commondir` or both
 /// `objects` and `refs`. It counts each of yours, and each entry the agent
-/// made, matched folded as the share server does, so that nothing the agent wrote completes one.
-/// It also says whether the share's root is in a `.git` directory.
+/// made, matched folded as the share server matches it, so that nothing the
+/// agent wrote completes one. It also says whether the share's root is in a
+/// `.git` directory.
 struct Bare<'a> {
-    /// Which of the entries git finds one by the agent made in each directory
-    /// it made one in, with each directory its records put a path beneath.
+    /// The entries git finds a bare repository by that the agent made in
+    /// each directory, with each directory its records put a path beneath.
     made: BTreeMap<&'a [u8], BTreeSet<&'static str>>,
     /// Whether a directory above the share's root is one.
     above: bool,

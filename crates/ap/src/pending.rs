@@ -927,6 +927,23 @@ fn unlink(dir: &OwnedFd, name: &[u8], flags: i32) -> io::Result<()> {
     }
 }
 
+/// Puts everything written so far to the filesystem that holds `file` on
+/// disk.
+#[cfg(target_os = "linux")]
+fn sync_filesystem(file: &File) -> io::Result<()> {
+    // SAFETY: the call takes only a descriptor, which `file` holds open.
+    match unsafe { libc::syncfs(file.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// macOS has no `syncfs`, and nothing lands there yet.
+#[cfg(target_os = "macos")]
+fn sync_filesystem(_file: &File) -> io::Result<()> {
+    Err(crate::not_on_macos())
+}
+
 /// The directory above `path`, `""` for the share's root, and its name.
 fn split(path: &[u8]) -> (&[u8], &[u8]) {
     match path.iter().rposition(|&byte| byte == b'/') {
@@ -1271,7 +1288,9 @@ impl Share<'_> {
     }
 
     /// Rewrites the share's records to hold only the paths in `kept`, each
-    /// with the `BASE` record given, and removes the rest of the tree.
+    /// with the `BASE` record given, and removes the rest of the tree. What
+    /// landed is on disk first, renames and all, because the records can
+    /// reach the disk without it.
     fn keep(
         &self,
         records: &Records,
@@ -1308,6 +1327,7 @@ impl Share<'_> {
             }
             entry_record(&mut out, path, &entry);
         }
+        sync_filesystem(&File::open(self.root)?)?;
         self.replace(RECORDS, &out)?;
         // The journal keeps only the directories it made above what stays,
         // so a later `ap apply` gives them the agent's mode.
@@ -1333,7 +1353,7 @@ impl Share<'_> {
 
 impl Share<'_> {
     /// Replaces the file `name` in the share's pending directory with one
-    /// that holds `text`.
+    /// that holds `text`, which is on disk once this returns.
     fn replace(&self, name: &str, text: &[u8]) -> io::Result<()> {
         let new = self.dir.join(format!("{name}.new"));
         let mut file = fs::OpenOptions::new()
@@ -1344,7 +1364,8 @@ impl Share<'_> {
             .open(&new)?;
         io::Write::write_all(&mut file, text)?;
         file.sync_all()?;
-        fs::rename(&new, self.dir.join(name))
+        fs::rename(&new, self.dir.join(name))?;
+        File::open(self.dir)?.sync_all()
     }
 }
 

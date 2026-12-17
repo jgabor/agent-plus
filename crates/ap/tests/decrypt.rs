@@ -2318,7 +2318,9 @@ fn a_key_s_host_refuses_a_chunked_request_with_trailers() {
     .collect();
     assert!(passed.is_empty(), "{passed:?}");
 
-    // Only the request without trailers reached the destination.
+    // Only the request without trailers reached the destination, which
+    // answers its head before it notes its chunks.
+    until_noted(&mut guest, &seen, 2);
     let seen = settled(&seen);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert!(

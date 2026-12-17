@@ -2515,13 +2515,18 @@ fn opencode_gets_the_images_servers_at_every_start() {
     }
 }
 
-// spec(MODEL under OpenCode): The prompt that starts a new interactive OpenCode session goes to `MODEL`, even if OpenCode lists another provider's models first.
-// spec(MODEL under OpenCode): If that prompt is a slash command that names its own model, the command keeps it.
+// spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
+// spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 #[test]
 fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     // This is the adapter's share: OpenCode loads the plugin from a directory
-    // that is there, and the plugin is all that the run adds, so no command
-    // changes. Real OpenCode proves what the plugin does in T2.
+    // that is there, and the plugin acts on the run's own prompt alone. Real
+    // OpenCode proves what follows from that in T2.
+    let plugin = opencode::first_prompt(b"say \"hi\" \\\n");
+    let plugin = String::from_utf8(plugin).unwrap();
+    let (given, rest) = plugin.split_once('\n').unwrap();
+    assert_eq!(given, r#"const given = "say \"hi\" \\\u000a""#);
+    assert!(rest.contains("prompt.text !== given) return"), "{rest}");
     assert_eq!(
         Path::new(opencode::PLUGIN),
         Path::new(opencode::CONFIG_DIR).join("index.js")

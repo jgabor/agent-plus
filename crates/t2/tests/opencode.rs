@@ -274,60 +274,78 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     }
 }
 
-/// A plugin that takes ten seconds, as [`SLOW_PLUGIN`] does, and gives you the
-/// command `own`, which names a model of its own, as a command's file can.
-const COMMAND_PLUGIN: &str = r#"export default {
-  id: "command",
-  setup: async ({ command, session }) => {
-    const execute = async ({ sessionID }) => {
-      await session.switchModel({ sessionID, model: { providerID: "fake", id: "other" } })
-      await session.prompt({ sessionID, text: "its own words" })
-    }
-    await command.transform((commands) => commands.add({ name: "own", execute }))
-    await new Promise((resolve) => setTimeout(resolve, 10000))
-  },
-}
-"#;
+/// A slash command that names a model of its own.
+const COMMAND: &str = "---\nmodel: fake/other\n---\nthe command's own words\n";
 
-// spec(MODEL under OpenCode): The prompt that starts a new interactive OpenCode session goes to `MODEL`, even if OpenCode lists another provider's models first.
-// spec(MODEL under OpenCode): If that prompt is a slash command that names its own model, the command keeps it.
+// spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
+// spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 #[test]
-fn an_interactive_opencode_runs_first_prompt_reaches_model_beside_another_providers_key() {
+fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_key() {
     let scratch = Scratch::new("opencode-second-key");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("command.js"), COMMAND_PLUGIN).unwrap();
+    fs::write(dir.join("slow.js"), SLOW_PLUGIN).unwrap();
+    fs::write(dir.join("own.md"), COMMAND).unwrap();
     // OpenCode lists Anthropic's models at once, because of the key, which is
     // made up, and `fake` only once the plugin is ready.
     build_with_provider(
         &scratch,
         port,
         "fake",
-        "ADD ./command.js ~/.opencode/plugins/command.js\nMODEL fake/fake\n\
+        "ADD ./slow.js ~/.opencode/plugins/slow.js\n\
+         ADD ./own.md ~/.opencode/commands/own.md\nMODEL fake/fake\n\
          ENV ANTHROPIC_API_KEY made-up\n",
     );
-    for (given, prompt, model) in [
-        ("hello there", "hello there", "fake"),
-        // OpenCode would show its menu for a command with nothing after it.
-        ("/own it", "its own words", "other"),
-    ] {
+    let start = |prompt| {
         let mut command = reaching(scratch.run("opencode"), &upstream);
-        command.args(["-i", "-p", given]);
+        command.args(["-i", "-p", prompt]);
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
-        run.wait_until("the model's answer", WITHIN, |shown| {
-            plain_text(shown).contains(ANSWER)
+        (run, name)
+    };
+    let reaches = |run: &mut Interactive, prompt, model: &str| {
+        run.wait_until("the prompt to reach the model", WITHIN, |_| {
+            !turns(&upstream, prompt, "").is_empty()
         });
         let taken = turns(&upstream, prompt, "");
         let turn = (model.to_owned(), None);
-        assert!(!taken.is_empty(), "{:?}", requests(&upstream));
         assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
-        // No rule opens the other provider's host, so a request to it shows.
-        let logs = scratch.ap(&["logs", &name]);
-        let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
-        assert!(!logs.contains("api.anthropic.com"), "{logs}");
+    };
+
+    let (mut run, name) = start("hello there");
+    reaches(&mut run, "hello there", "fake");
+    // No rule opens the other provider's host, so a request to it shows.
+    let logs = scratch.ap(&["logs", &name]);
+    let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
+    assert!(!logs.contains("api.anthropic.com"), "{logs}");
+    drop(run);
+
+    // OpenCode opens a menu for this one, and sends no prompt. The requests
+    // are those that it makes for a prompt that you type with a model that you
+    // picked, and for a command.
+    let (mut run, name) = start("/models");
+    for (picked, request, prompt) in [
+        (
+            "other",
+            r#"prompt --data '{"text":"typed words"}'"#,
+            "typed words",
+        ),
+        (
+            "fake",
+            r#"command --data '{"name":"own","text":""}'"#,
+            "the command's own words",
+        ),
+    ] {
+        let create = format!(
+            r#"api session.create --data '{{"model":{{"providerID":"fake","id":"{picked}"}}}}'"#
+        );
+        let session = ask_server(&scratch, &name, "~", &create);
+        let id = field(session.get("data").unwrap(), "id");
+        let send = format!("api session.{request} --param sessionID={id}");
+        server(&scratch, &name, "~", &send);
+        reaches(&mut run, prompt, "other");
     }
 }
 

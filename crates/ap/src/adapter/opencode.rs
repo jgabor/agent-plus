@@ -17,7 +17,7 @@
 //! configuration, so each key there wins. The image's holds the MCP servers,
 //! from [`mcp`], which each start keeps beside what only a run knows. A headless
 //! run gets the model as `--model` too. The other starts have no such option, so
-//! an interactive run's prompt needs [`FIRST_PROMPT`] to reach it.
+//! an interactive run's prompt needs [`first_prompt`] to reach it.
 //!
 //! OpenCode appends the permission rules of each file to those of its agents,
 //! and the last one that matches wins: first every file's top level, and then
@@ -54,7 +54,7 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
-/// The file of [`FIRST_PROMPT`] or [`resume_prompt`]. A plugin in [`CONFIG`] is
+/// The file of [`first_prompt`] or [`resume_prompt`]. A plugin in [`CONFIG`] is
 /// a directory, whose `index.js` OpenCode loads.
 pub const PLUGIN: &str = "/etc/opencode/index.js";
 
@@ -140,38 +140,39 @@ pub fn resume_prompt(prompt: &[u8]) -> Vec<u8> {
     format!("const given = {given}\nconst file = {file}\n{RESUME_PROMPT}").into_bytes()
 }
 
-/// The plugin that gives a new session's first prompt to the model of its
-/// agent, which is `MODEL`. OpenCode 2.5.1 starts the session and sends
-/// `--prompt` to it as soon as it lists any model. One that a key in the
-/// environment adds comes before the plugins of a project and your home load,
-/// and one that a configuration adds comes after. OpenCode calls this hook once
-/// all of them have loaded, and before it takes the prompt.
-///
-/// Only the run's first prompt is `--prompt`, and OpenCode can load this file
-/// again, so `globalThis` keeps that it came. A command can have made the
-/// session that it prompts, or switched the model, which is then in the
-/// session's context, so this leaves both alone. It leaves a `MODEL` that
-/// OpenCode doesn't offer alone too, and drops a variant that the model lacks,
-/// because the turn would fail with either.
-pub const FIRST_PROMPT: &str = r#"export default {
+/// What [`PLUGIN`] holds after the prompt that it waits for, which is `given`.
+const SWITCH: &str = r#"export default {
   id: "ap.first-prompt",
   setup: ({ agent, model, session }) =>
-    session.hook("prompt", async ({ sessionID }) => {
-      if (globalThis.apPrompted) return
+    session.hook("prompt", async ({ sessionID, prompt }) => {
+      if (globalThis.apPrompted || prompt.text !== given) return
       globalThis.apPrompted = true
-      const { agent: agentID, parentID } = await session.get({ sessionID })
-      const context = await session.context({ sessionID })
-      if (parentID || context.length > 0) return
-      const named = (await agent.get({ agentID })).data.model
-      const offered = (await model.list()).data.find(
-        ({ providerID, id }) => providerID === named?.providerID && id === named.id,
-      )
-      if (!offered) return
+      const its = await session.get({ sessionID })
+      const named = (await agent.get({ agentID: its.agent })).data.model
+      const is = (one) => one?.providerID === named?.providerID && one?.id === named?.id
+      const offered = (await model.list()).data.find(is)
+      if (!offered || is(its.model)) return
       const variant = offered.variants.find(({ id }) => id === named.variant)?.id
       await session.switchModel({ sessionID, model: { ...named, variant } })
     }),
 }
 "#;
+/// The plugin that gives `prompt`, the one of [`prompt`], to the model of its
+/// session's agent, which is `MODEL`. OpenCode 2.5.1 starts the session and
+/// sends the prompt as soon as it lists any model. One that a key in the
+/// environment adds comes before the plugins of a project and your home load,
+/// and one that a configuration adds comes after. OpenCode calls this hook once
+/// all of them have loaded, and before it takes the prompt.
+///
+/// You can send another prompt first, to a model that you picked, so this knows
+/// its own by the text, which OpenCode changes only for a slash command. OpenCode
+/// can load the file again, so `globalThis` keeps that it came. A turn with a
+/// model that OpenCode doesn't offer, or a variant that the model lacks, would
+/// fail, so this switches to neither.
+pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
+    let given = json::string(&String::from_utf8_lossy(prompt));
+    format!("const given = {given}\n{SWITCH}").into_bytes()
+}
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
 
@@ -626,7 +627,7 @@ pub(super) fn prepare_run(
         if context.resume {
             Some(resume_prompt(prompt))
         } else if context.settings.model.is_some() {
-            Some(FIRST_PROMPT.as_bytes().to_vec())
+            Some(first_prompt(prompt))
         } else {
             None
         }

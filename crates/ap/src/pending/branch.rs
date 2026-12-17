@@ -1148,4 +1148,29 @@ mod tests {
             assert_eq!(records.looked_up.get(), 2 * looked_up, "{record}");
         }
     }
+
+    /// From #1844: the walk of the agent's history holds the name of no more
+    /// objects than it could read within 64 GiB, and says so at the next
+    /// one. One named again counts once.
+    // spec(SHARE): They do the same when they would read more than 64 GiB of the agent's objects in all, to walk its history, or after that to read the tree of its `HEAD`.
+    // spec(SHARE): Each object, with its delta, counts as at least 16 KiB.
+    #[test]
+    fn a_history_that_names_more_objects_than_the_limit_holds_is_refused() {
+        let yours = Repository::at("/nonexistent");
+        let mut named = Named {
+            yours: &yours,
+            kinds: HashMap::new(),
+            others: (64 << 30) / (16 << 10) - 1,
+            unread: Vec::new(),
+        };
+        let id = |byte| Id([byte; 20]);
+
+        named.add(id(1), Kind::Blob).unwrap();
+        named.add(id(1), Kind::Blob).unwrap();
+        let refused = named.add(id(2), Kind::Blob).unwrap_err();
+
+        assert_eq!(named.unread, [(id(1), Kind::Blob)]);
+        let why = "the objects take more than the limit in all to read";
+        assert_eq!(refused.to_string(), why);
+    }
 }

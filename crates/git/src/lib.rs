@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use miniz_oxide::deflate;
 
-use pack::Pack;
+use pack::{Opened, Pack};
 use reftable::Reftable;
 use stream::{CHUNK, Stream, Why};
 
@@ -270,6 +270,8 @@ pub struct Repository {
     git_dir: PathBuf,
     /// The packs, found when an object is first looked for in one.
     packs: OnceLock<Vec<Pack>>,
+    /// The packs, found again when one of those was first gone.
+    again: OnceLock<Vec<Pack>>,
     /// The most bytes of contents an object may hold, and the longest file
     /// read whole.
     limit: usize,
@@ -421,6 +423,7 @@ impl Repository {
         Repository {
             git_dir: git_dir.into(),
             packs: OnceLock::new(),
+            again: OnceLock::new(),
             limit: usize::MAX,
         }
     }
@@ -434,8 +437,9 @@ impl Repository {
     /// file read whole, a pack index, `packed-refs`, or a loose ref, is
     /// refused as corrupt when it is longer than `limit` too, and so are
     /// the pack indexes, before any is read, when they are longer than
-    /// that in all. Without a limit, an object can be as large as its
-    /// header says, and a file as long as it says.
+    /// that in all. Packs found again, once one is gone, are held beside
+    /// the first, and can be as long once more. Without a limit, an object
+    /// can be as large as its header says, and a file as long as it says.
     pub fn with_limit(self, limit: usize) -> Repository {
         Repository { limit, ..self }
     }
@@ -449,16 +453,42 @@ impl Repository {
     }
 
     /// The object named `id` from the first pack that holds it, or `None`
-    /// if no pack does. It finds the packs once, so a pack written after
-    /// the first lookup needs a new `Repository`. A bad index or pack is an
-    /// error, where git would skip it.
+    /// if no pack does. It finds the packs once, and once more when one is
+    /// gone, so a pack written after the first lookup needs a new
+    /// `Repository`. A bad index or pack is an error, where git would skip
+    /// it.
     pub fn packed_object(&self, id: &Id) -> Result<Option<Object>, Error> {
-        for pack in self.packs()? {
-            if let Some(offset) = pack.find(id)? {
-                return pack.read(offset, self.limit).map(Some);
+        self.packed(id, |pack, offset| pack.read(offset, self.limit))
+    }
+
+    /// What `read` gives for the object named `id`, from the first pack that
+    /// holds it, or `None` if no pack does. Git removes a pack once another
+    /// holds its objects, so when one is gone, the packs are found again.
+    /// That is done once, so an agent that keeps removing packs can't keep
+    /// the read going.
+    fn packed<T>(
+        &self,
+        id: &Id,
+        read: impl Fn(&Opened, u64) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        let mut gone = None;
+        for found in [&self.packs, &self.again] {
+            for pack in self.packs_in(found)? {
+                if let Some(offset) = pack.find(id)? {
+                    match pack.opened()? {
+                        Some(opened) => return read(&opened, offset).map(Some),
+                        None => gone = Some(&pack.path),
+                    }
+                }
+            }
+            if gone.is_none() {
+                break;
             }
         }
-        Ok(None)
+        match gone {
+            Some(path) => Err(corrupt(format!("{} is gone", path.display()))),
+            None => Ok(None),
+        }
     }
 
     /// The type of the object named `id`, loose or packed, or `None` if
@@ -470,12 +500,7 @@ impl Repository {
         if let Some((file, len)) = open(&path)? {
             return Loose::header(&file, len, &hex).map(|loose| Some(loose.kind));
         }
-        for pack in self.packs()? {
-            if let Some(offset) = pack.find(id)? {
-                return pack.kind(offset).map(Some);
-            }
-        }
-        Ok(None)
+        self.packed(id, |pack, offset| pack.kind(offset))
     }
 
     /// Whether the repository has the object named `id`, loose or packed,
@@ -491,7 +516,7 @@ impl Repository {
 
     /// Whether a pack holds the object named `id`.
     fn is_packed(&self, id: &Id) -> Result<bool, Error> {
-        for pack in self.packs()? {
+        for pack in self.packs_in(&self.packs)? {
             if pack.find(id)?.is_some() {
                 return Ok(true);
             }
@@ -499,16 +524,22 @@ impl Repository {
         Ok(false)
     }
 
-    /// Every pack with an index in `objects/pack`, in the order of their
-    /// names. An index with no pack is left out, as git leaves it out.
-    fn packs(&self) -> Result<&[Pack], Error> {
-        if let Some(packs) = self.packs.get() {
+    /// The packs in `found`, which are found now if they weren't before.
+    fn packs_in<'a>(&self, found: &'a OnceLock<Vec<Pack>>) -> Result<&'a [Pack], Error> {
+        if let Some(packs) = found.get() {
             return Ok(packs);
         }
+        let packs = self.find_packs()?;
+        Ok(found.get_or_init(|| packs))
+    }
+
+    /// Every pack with an index in `objects/pack`, in the order of their
+    /// names. An index with no pack is left out, as git leaves it out.
+    fn find_packs(&self) -> Result<Vec<Pack>, Error> {
         let dir = self.git_dir.join("objects").join("pack");
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(e) if is_missing(&e) => return Ok(self.packs.get_or_init(Vec::new)),
+            Err(e) if is_missing(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
         let mut indexes = Vec::new();
@@ -522,14 +553,16 @@ impl Repository {
         // Every index with a pack is measured before any is read, since a
         // sparse file can say it is any length.
         let mut all: u64 = 0;
-        for index in &indexes {
+        let mut measured = Vec::new();
+        for index in indexes {
             if open(&index.with_extension("pack"))?.is_some()
-                && let Some((_, len)) = open(index)?
+                && let Some((_, len)) = open(&index)?
             {
                 if len > self.limit as u64 {
-                    return Err(larger(index));
+                    return Err(larger(&index));
                 }
                 all = all.saturating_add(len);
+                measured.push(index);
             }
         }
         if all > self.limit as u64 {
@@ -543,13 +576,13 @@ impl Repository {
         // ones before it left.
         let mut left = self.limit;
         let mut packs = Vec::new();
-        for index in indexes {
+        for index in measured {
             if let Some(pack) = Pack::open(&index, left)? {
                 left -= pack.index.len();
                 packs.push(pack);
             }
         }
-        Ok(self.packs.get_or_init(|| packs))
+        Ok(packs)
     }
 
     /// The loose object named `id`, or `None` if there is no loose object.

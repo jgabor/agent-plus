@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::stream::{CHUNK, Stream, Why};
 use crate::{Error, Id, Kind, Object, corrupt};
@@ -23,14 +23,22 @@ const PACK_HEADER: u64 = 12;
 /// The shortest delta git applies, as `DELTA_SIZE_MIN`.
 const MIN_DELTA: usize = 4;
 
-/// A pack, with its index read into memory.
+/// A pack, with its index read into memory. Its own file is open only while
+/// an object is read from it, so a repository can have more packs than a
+/// process can have files open.
 pub(crate) struct Pack {
     pub(crate) index: Vec<u8>,
     count: usize,
+    pub(crate) path: PathBuf,
+    name: String,
+}
+
+/// A pack with its file open.
+pub(crate) struct Opened<'a> {
+    pack: &'a Pack,
     file: File,
     /// Where the pack's checksum starts, after its last entry.
     end: u64,
-    name: String,
 }
 
 /// An entry in a pack: an object whole, or a delta against another entry.
@@ -43,9 +51,6 @@ impl Pack {
     /// The pack beside the index at `idx`, or `None` if there is no pack.
     pub(crate) fn open(idx: &Path, limit: usize) -> Result<Option<Pack>, Error> {
         let name = idx.display().to_string();
-        let Some((file, len)) = crate::open(&idx.with_extension("pack"))? else {
-            return Ok(None);
-        };
         let Some(index) = crate::read(idx, limit)? else {
             return Ok(None);
         };
@@ -72,35 +77,45 @@ impl Pack {
         if index.len() < least || index.len() > most || (index.len() - least) % 8 != 0 {
             return Err(bad("has the wrong length"));
         }
-        let pack_bad =
-            |why: &str| corrupt(format!("{} {why}", idx.with_extension("pack").display()));
+        let pack = Pack {
+            index,
+            count,
+            path: idx.with_extension("pack"),
+            name,
+        };
+        Ok(pack.opened()?.is_some().then_some(pack))
+    }
+
+    /// The pack with its file open, or `None` if it is gone. The file must
+    /// be the one the index is of, each time it is opened.
+    pub(crate) fn opened(&self) -> Result<Option<Opened<'_>>, Error> {
+        let Some((file, len)) = crate::open(&self.path)? else {
+            return Ok(None);
+        };
+        let bad = |why: &str| corrupt(format!("{} {why}", self.path.display()));
         if len < PACK_HEADER + 20 {
-            return Err(pack_bad("is too short"));
+            return Err(bad("is too short"));
         }
         let mut header = [0; PACK_HEADER as usize];
         file.read_exact_at(&mut header, 0)?;
         let version = be32(&header, 4);
         if &header[..4] != b"PACK" || !(version == 2 || version == 3) {
-            return Err(pack_bad("isn't a pack"));
+            return Err(bad("isn't a pack"));
         }
-        if be32(&header, 8) as usize != count {
-            return Err(pack_bad(
-                "holds a different number of objects than its index",
-            ));
+        if be32(&header, 8) as usize != self.count {
+            return Err(bad("holds a different number of objects than its index"));
         }
         // As git does, the pack's checksum must be the one its index names.
         // Neither is computed.
         let mut checksum = [0; 20];
         file.read_exact_at(&mut checksum, len - 20)?;
-        if checksum[..] != index[index.len() - TRAILER..][..20] {
-            return Err(pack_bad("doesn't match its index"));
+        if checksum[..] != self.index[self.index.len() - TRAILER..][..20] {
+            return Err(bad("doesn't match its index"));
         }
-        Ok(Some(Pack {
-            index,
-            count,
+        Ok(Some(Opened {
+            pack: self,
             file,
             end: len - 20,
-            name,
         }))
     }
 
@@ -143,6 +158,12 @@ impl Pack {
         let high = u64::from(be32(&self.index, at));
         Ok(high << 32 | u64::from(be32(&self.index, at + 4)))
     }
+}
+
+impl Opened<'_> {
+    fn bad(&self, why: impl std::fmt::Display) -> Error {
+        self.pack.bad(why)
+    }
 
     /// The object whose entry starts at `offset`, with its deltas applied.
     /// An entry or a result larger than `limit` is refused before it is
@@ -153,7 +174,7 @@ impl Pack {
         let (kind, size, data) = loop {
             // An offset delta's base comes before it, but a delta by id can
             // name any entry, so a longer chain than there are entries loops.
-            if deltas.len() > self.count {
+            if deltas.len() > self.pack.count {
                 return Err(self.bad("has a delta chain that loops"));
             }
             let (entry, size, data) = self.entry(offset)?;
@@ -179,7 +200,7 @@ impl Pack {
     /// The type of the object whose entry starts at `offset`: its own, or
     /// that of the base its chain of deltas ends in. It inflates nothing.
     pub(crate) fn kind(&self, mut offset: u64) -> Result<Kind, Error> {
-        for _ in 0..=self.count {
+        for _ in 0..=self.pack.count {
             match self.entry(offset)?.0 {
                 Entry::Whole(kind) => return Ok(kind),
                 Entry::Delta { base } => offset = base,
@@ -236,7 +257,7 @@ impl Pack {
                     *byte = bytes.next().ok_or_else(short)?;
                 }
                 // As git does, the base must be in the same pack.
-                let base = self.find(&Id(id))?.ok_or_else(|| {
+                let base = self.pack.find(&Id(id))?.ok_or_else(|| {
                     self.bad(format!("has a delta whose base {} isn't in it", Id(id)))
                 })?;
                 Entry::Delta { base }

@@ -17,6 +17,10 @@
 )]
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../git/tests/plant/mod.rs"]
+#[allow(dead_code, reason = "the tests here plant only packs")]
+mod plant;
 
 use common::repo;
 
@@ -731,6 +735,50 @@ fn a_history_that_can_t_be_read_still_shows_the_files() {
     let first = shown.lines().next().unwrap();
     let expected = format!("branch ap/notes/{run}: its commits can't be counted: ");
     assert!(first.starts_with(&expected), "{shown}");
+    assert!(shown.ends_with("+++ b/a\n@@ -0,0 +1 @@\n+a\n"), "{shown}");
+}
+
+/// From #1845: the agent leaves 100 packs that hold nothing, and a `HEAD`
+/// that names a commit none of them has, and `ap diff` may have 64 files
+/// open. It still looks in each pack, says why on the first line, and shows
+/// the agent's files.
+// spec(SHARE): If `ap` can't read the agent's history, the line says why instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_history_in_more_packs_than_can_be_open_still_shows_the_files() {
+    let scratch = Scratch::new("many-packs");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    plant::plant_pack(&scratch.root, &[]);
+    let planted = scratch.root.join(".git/objects/pack/pack-planted");
+    let pack = fs::read(planted.with_extension("pack")).unwrap();
+    let index = fs::read(planted.with_extension("idx")).unwrap();
+    for n in 0..100 {
+        let path = format!(".git/objects/pack/pack-{n:040x}");
+        write(&pending, &format!("{path}.pack"), 0o444, &pack);
+        write(&pending, &format!("{path}.idx"), 0o444, &index);
+    }
+    let missing = "1".repeat(40);
+    let head = format!("{missing}\n");
+    write(&pending, ".git/HEAD", 0o644, head.as_bytes());
+    write(&pending, "a", 0o644, b"a\n");
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_files(&mut command, 64);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let shown = stdout(&output);
+    let first = shown.lines().next().unwrap();
+    assert_eq!(
+        first,
+        format!(
+            "branch ap/notes/{run}: its commits can't be counted: the agent's history is missing object {missing}"
+        )
+    );
     assert!(shown.ends_with("+++ b/a\n@@ -0,0 +1 @@\n+a\n"), "{shown}");
 }
 

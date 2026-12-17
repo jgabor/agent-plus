@@ -891,6 +891,71 @@ fn a_truncated_pack_or_index_is_refused() {
     }
 }
 
+/// What `repo` says of the object named `id`, which a pack it found holds,
+/// when it reads the object, and when it reads only its type.
+fn refused(repo: &Repository, id: &Id) -> [String; 2] {
+    let reads = [
+        repo.packed_object(id).map(|_| ()),
+        repo.kind(id).map(|_| ()),
+    ];
+    reads.map(|read| match read {
+        Err(Error::Corrupt(why)) => why,
+        other => panic!("{other:?}"),
+    })
+}
+
+/// From #1845: a pack's file is open only while an object is read from it,
+/// so git can pack its objects again, and remove it, once its index is
+/// read. The object is then read from the new pack, but only the first
+/// time, so that an agent can't keep the read going.
+#[test]
+fn an_object_git_packs_again_since_the_packs_were_found_still_reads() {
+    let root = init("packed-again");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let (_, first) = only_pack(&root);
+    let repo = Repository::at(root.join(".git"));
+    let objects: Vec<_> = (ids.iter())
+        .map(|id| repo.packed_object(id).unwrap().unwrap())
+        .collect();
+    let repack = |contents: &[u8]| {
+        commit(&root, "a", contents);
+        run(&root, &["repack", "-adf"]);
+        only_pack(&root).1
+    };
+    let second = repack(b"two\n");
+    assert!(second != first && !first.exists());
+    for (id, object) in ids.iter().zip(&objects) {
+        assert_eq!(repo.packed_object(id).unwrap().as_ref(), Some(object));
+        assert_eq!(repo.kind(id).unwrap(), Some(object.kind));
+    }
+    repack(b"three\n");
+    assert!(!second.exists());
+    let why = format!("{} is gone", second.display());
+    assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+}
+
+/// A pack that is gone, with no other that holds its objects, or cut short
+/// since its index was read, is refused.
+#[test]
+fn a_pack_lost_or_changed_since_its_index_was_read_is_refused() {
+    let root = init("pack-lost");
+    commit(&root, "a", b"one\n");
+    run(&root, &["repack", "-adf"]);
+    let ids = listed_ids(&root);
+    let (_, pack) = only_pack(&root);
+    let whole = fs::read(&pack).unwrap();
+    let repo = Repository::at(root.join(".git"));
+    repo.packed_object(&ids[0]).unwrap().unwrap();
+    fs::write(&pack, &whole[..whole.len() - 1]).unwrap();
+    let why = format!("{} doesn't match its index", pack.display());
+    assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+    fs::remove_file(&pack).unwrap();
+    let why = format!("{} is gone", pack.display());
+    assert_eq!(refused(&repo, &ids[0]), [why.clone(), why]);
+}
+
 #[test]
 fn a_changed_byte_in_a_pack_or_index_reads_as_git_reads_it_or_is_refused() {
     let root = init("flipped");

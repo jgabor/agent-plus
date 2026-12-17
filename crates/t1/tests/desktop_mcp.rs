@@ -780,6 +780,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): `type` is the exception, because it types any text.
 // spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
 // spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
+// spec(OS): An X11 app that is slow to read its keys still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
 fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {

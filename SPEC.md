@@ -1862,10 +1862,12 @@ no such keys for it, the compositor, and not the virtual keyboard, types the
 whole text in a layout of its own, which gives each character a key. The next
 key that isn't the text's is pressed in the desktop's layout again. `type`
 types a line feed, a carriage return, and the two together as one newline
-each, and refuses a text with any other control character but a tab. An X11 app
-that reads a text's keys late, but before the next input, still gets each
-character of a text with at most 96 different characters, besides spaces,
-tabs, and newlines.
+each, and refuses a text with any other control character but a tab. Once a text
+has more than 48 different characters, besides spaces, tabs, and newlines, the
+compositor's layout gives some keys a second character, with Shift. An X11 app
+that reads a text's keys late, but before the next input or change of layout,
+still gets each character of a text with at most 96 different characters,
+besides spaces, tabs, and newlines.
 
 The compositor knows more than pixels, so it adds tools that replace the
 usual loop of screenshot, guess, click, and sleep.

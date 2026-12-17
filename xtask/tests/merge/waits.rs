@@ -431,22 +431,19 @@ const ACTION_REASON: &str =
 const WITH_ACTION: &str = "Closes #7.\n\nHill: none, tooling.\n\nOwner action: #12\n";
 
 impl Repo {
-    /// The open issues: issue 7, which has `land-needed`, and issue 12, with
-    /// `labels`, unless it is closed.
-    fn set_action(&self, labels: Option<&[&str]>) {
-        let mut rows = vec![
-            "{\"number\":7,\"title\":\"t\",\"labels\":[{\"name\":\"land-needed\"}],\"isPinned\":false}"
-                .to_string(),
-        ];
-        if let Some(labels) = labels {
-            rows.push(format!(
-                "{{\"number\":12,\"title\":{},\"labels\":{},\"isPinned\":false}}",
-                quoted(ACTION),
-                labels_json(labels)
-            ));
-        }
-        let rows = format!("[{}]\n", rows.join(","));
-        fs::write(self.bin.join("issues.json"), rows).unwrap();
+    /// What GitHub's API says of issue 12, in `state`, which is `open` or the
+    /// reason that it closed for, with `labels`.
+    fn set_action(&self, state: &str, labels: &[&str]) {
+        let state = match state {
+            "open" => "\"open\",\"state_reason\":null".to_string(),
+            reason => format!("\"closed\",\"state_reason\":\"{reason}\""),
+        };
+        let issue = format!(
+            "{{\"number\":12,\"title\":{},\"state\":{state},\"labels\":{}}}\n",
+            quoted(ACTION),
+            labels_json(labels)
+        );
+        fs::write(self.bin.join("api-issue-12.json"), issue).unwrap();
     }
 
     fn set_body(&self, body: &str) {
@@ -468,7 +465,7 @@ fn a_pr_that_leaves_the_owner_an_action_waits() {
         &[(".github/workflows/x.yml", "name: x\n")],
     );
     repo.set_body(WITH_ACTION);
-    repo.set_action(Some(&["action-needed"]));
+    repo.set_action("open", &["action-needed"]);
     let output = repo.merge();
     assert!(
         stderr(&output).contains(ACTION_REASON),
@@ -488,18 +485,33 @@ fn a_pr_that_leaves_the_owner_an_action_waits() {
     );
 }
 
-/// The line names an issue that the owner has to act on, or it says nothing.
+/// The line names an issue that the owner has to act on, or has acted on, or
+/// it says nothing.
 #[test]
-fn an_owner_action_that_names_no_waiting_issue_is_refused() {
+fn an_owner_action_that_names_no_action_is_refused() {
     let repo = Repo::new("action-refused");
     repo.set_body(WITH_ACTION);
-    repo.set_action(Some(&[]));
     let unlabeled = "the `Owner action:` line of PR 9 names issue 12, which doesn't have the label `action-needed`";
-    assert_refused(&repo, &repo.merge(), unlabeled);
-    assert_refused(&repo, &repo.prepare(), unlabeled);
-    repo.set_action(None);
-    let closed = "the `Owner action:` line of PR 9 names issue 12, which isn't an open issue";
-    assert_refused(&repo, &repo.prepare(), closed);
+    for state in ["open", "completed"] {
+        repo.set_action(state, &[]);
+        assert_refused(&repo, &repo.merge(), unlabeled);
+        assert_refused(&repo, &repo.prepare(), unlabeled);
+    }
+    let neither = "the `Owner action:` line of PR 9 names issue 12, which is neither an open issue nor one closed as completed";
+    for state in ["not_planned", "duplicate"] {
+        repo.set_action(state, &["action-needed"]);
+        assert_refused(&repo, &repo.prepare(), neither);
+    }
+    let issue = repo.bin.join("api-issue-12.json");
+    // GitHub's API gives a PR as an issue too.
+    repo.set_action("open", &["action-needed"]);
+    let pr = fs::read_to_string(&issue)
+        .unwrap()
+        .replace("{\"number\"", "{\"pull_request\":{},\"number\"");
+    fs::write(&issue, pr).unwrap();
+    assert_refused(&repo, &repo.prepare(), neither);
+    fs::remove_file(&issue).unwrap();
+    assert_refused(&repo, &repo.prepare(), neither);
     repo.set_body("Closes #7.\n\nHill: none, tooling.\n\nOwner action: 12\n");
     assert_refused(
         &repo,
@@ -508,27 +520,43 @@ fn an_owner_action_that_names_no_waiting_issue_is_refused() {
     );
 }
 
+/// The owner closes the action's issue as completed once the action is done,
+/// so nothing is left to wait for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_whose_owner_action_is_done_merges() {
+    let repo = changing("free-action-done", &[], &[("a.txt", "a\n")]);
+    repo.set_body(WITH_ACTION);
+    repo.set_action("completed", &["action-needed"]);
+    assert_merged(&repo, &repo.merge());
+}
+
 /// An approval covers an owner action as it covers any other reason: only if
-/// the comment listed it when the owner armed auto-merge.
+/// the comment listed it when the owner armed auto-merge. An action that the
+/// owner did after that needs no approval, and the rest of the list stands.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_approval_covers_an_owner_action_only_if_it_listed_it() {
     use super::refresh::{falling, merged};
-    for (name, approved, merges) in [
-        (
-            "refresh-action-new",
-            &["journey fell from 2 to 1"][..],
-            false,
-        ),
+    let fell = "journey fell from 2 to 1";
+    for (name, approved, state, merges) in [
+        ("refresh-action-new", &[fell][..], "open", false),
         (
             "refresh-action-approved",
-            &[ACTION_REASON, "journey fell from 2 to 1"][..],
+            &[ACTION_REASON, fell][..],
+            "open",
+            true,
+        ),
+        (
+            "refresh-action-done",
+            &[ACTION_REASON, fell][..],
+            "completed",
             true,
         ),
     ] {
         let repo = falling(name);
         repo.set_body(WITH_ACTION);
-        repo.set_action(Some(&["action-needed"]));
+        repo.set_action(state, &["action-needed"]);
         repo.approved(approved);
         let (output, _) = repo.refresh_summed_up();
         assert_eq!(

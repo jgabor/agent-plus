@@ -977,6 +977,8 @@ maybe_kill before
   "api repos/"*/releases/tags/*) echo '{{"assets":[{{"name":"compositor.erofs","digest":"sha256:{LAYER_DIGEST}"}}]}}' ;;
   "api repos/"*/comments) case "$*" in *@json*) cat '{bin}/pr-acceptances' ;; *) cat '{bin}/pr-comments' ;; esac 2>/dev/null
     exit 0 ;;
+  "api repos/"*/issues/*) if [ -f "{bin}/api-issue-${{2##*/}}.json" ]; then cat "{bin}/api-issue-${{2##*/}}.json"
+    else echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi ;;
   "api repos/"*) if [ -f '{bin}/status-read-fails' ]; then echo 'no status to read' >&2; exit 1; fi
     posted="${{2#*/commits/}}"; posted="{bin}/status-${{posted%/status}}"
     if [ -f "$posted" ]; then cat "$posted"; else echo '{{"statuses":[]}}'; fi ;;

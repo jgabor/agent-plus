@@ -274,11 +274,7 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     }
 }
 
-/// A slash command that names a model of its own.
-const COMMAND: &str = "---\nmodel: fake/other\n---\nthe command's own words\n";
-
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
-// spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
 #[test]
 fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_key() {
     let scratch = Scratch::new("opencode-second-key");
@@ -287,46 +283,58 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("slow.js"), SLOW_PLUGIN).unwrap();
-    fs::write(dir.join("own.md"), COMMAND).unwrap();
     // OpenCode lists Anthropic's models at once, because of the key, which is
     // made up, and `fake` only once the plugin is ready.
     build_with_provider(
         &scratch,
         port,
         "fake",
-        "ADD ./slow.js ~/.opencode/plugins/slow.js\n\
-         ADD ./own.md ~/.opencode/commands/own.md\nMODEL fake/fake\n\
+        "ADD ./slow.js ~/.opencode/plugins/slow.js\nMODEL fake/fake\n\
          ENV ANTHROPIC_API_KEY made-up\n",
     );
-    let start = |prompt| {
-        let mut command = reaching(scratch.run("opencode"), &upstream);
-        command.args(["-i", "-p", prompt]);
-        let mut run = Interactive::start(command);
-        let name = listed(&scratch, &mut run);
-        (run, name)
-    };
-    let reaches = |run: &mut Interactive, prompt, model: &str| {
-        run.wait_until("the prompt to reach the model", WITHIN, |_| {
-            !turns(&upstream, prompt, "").is_empty()
-        });
-        let taken = turns(&upstream, prompt, "");
-        let turn = (model.to_owned(), None);
-        assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
-    };
-
-    let (mut run, name) = start("hello there");
-    reaches(&mut run, "hello there", "fake");
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["-i", "-p", "hello there"]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("the model's answer", WITHIN, |shown| {
+        plain_text(shown).contains(ANSWER)
+    });
+    let taken = turns(&upstream, "hello there", "");
+    let turn = ("fake".to_owned(), None);
+    assert!(!taken.is_empty(), "{:?}", requests(&upstream));
+    assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
     // No rule opens the other provider's host, so a request to it shows.
     let logs = scratch.ap(&["logs", &name]);
     let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
     assert!(!logs.contains("api.anthropic.com"), "{logs}");
-    drop(run);
+}
 
-    // OpenCode opens a menu for this one, and sends no prompt. The requests
-    // are those that it makes for a prompt that you type with a model that you
-    // picked, and for a command.
-    let (mut run, name) = start("/models");
-    for (picked, request, prompt) in [
+// spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
+#[test]
+fn opencode_picks_the_model_for_what_you_type() {
+    let scratch = Scratch::new("opencode-typed");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let command = "---\nmodel: fake/other\n---\nthe command's own words\n";
+    fs::write(dir.join("own.md"), command).unwrap();
+    build_with_provider(
+        &scratch,
+        port,
+        "fake",
+        "ADD ./own.md ~/.opencode/commands/own.md\nMODEL fake/fake\n",
+    );
+    // OpenCode opens a menu for this prompt, and sends none, so what you type
+    // comes first. This sends what OpenCode does then, after you pick `picked`.
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["-i", "-p", "/models"]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode to show the prompt", WITHIN, |shown| {
+        plain_text(shown).contains("/models")
+    });
+    for (picked, typed, prompt) in [
         (
             "other",
             r#"prompt --data '{"text":"typed words"}'"#,
@@ -343,9 +351,14 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
         );
         let session = ask_server(&scratch, &name, "~", &create);
         let id = field(session.get("data").unwrap(), "id");
-        let send = format!("api session.{request} --param sessionID={id}");
+        let send = format!("api session.{typed} --param sessionID={id}");
         server(&scratch, &name, "~", &send);
-        reaches(&mut run, prompt, "other");
+        run.wait_until("the prompt to reach the model", WITHIN, |_| {
+            !turns(&upstream, prompt, "").is_empty()
+        });
+        let turn = ("other".to_owned(), None);
+        let taken = turns(&upstream, prompt, "");
+        assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
     }
 }
 

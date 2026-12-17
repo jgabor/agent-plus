@@ -837,7 +837,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 
     // The X11 window got `a` and `b` as it opened with the keyboard, and
     // `Grüße` and `x` once focus gave the keyboard back to it, though the
-    // pointer was never over it, so only X's input focus sent them there.
+    // pointer wasn't over it yet, so only X's input focus sent them there.
     // The compositor gave the text's letters keys from `1` on, and `x` has
     // its own again.
     assert_eq!(
@@ -859,6 +859,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
             "key 6 0 e",
             "key 45 1 x",
             "key 45 0 x",
+            "click 10 10",
         ],
         "{stderr}"
     );
@@ -898,9 +899,9 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 // spec(OS): A capture holds the window's popups too, as far as they lie over the window.
 // spec(OS): An X11 app's menu or tooltip is a popup of the window that the app makes it transient for, directly or through other open menus.
 // spec(OS): When the app names no window that is open, it is a popup of each window that the app opened on the same connection to X.
+// spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
-fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one_keeps_the_keyboard()
- {
+fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_what_focus_raised() {
     let compositor = desktop::compositor(COMPOSITOR);
     let client = fs::read(guest_binary::build("x11-client")).unwrap();
     let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
@@ -911,9 +912,10 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one
     });
     let (status, stdout, stderr) = boot(true, "x11-menu", &files, None);
     let (answers, rest) = frames(&stdout, "answer");
+    let (x11, rest) = frames(rest, "x11");
     assert_eq!(
-        (status, answers.len(), rest),
-        (Some(0), 12, &b""[..]),
+        (status, answers.len(), x11.len(), rest),
+        (Some(0), 16, 1, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -998,6 +1000,16 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one
     // Once the second is transient for the root window, which isn't one of
     // the client's, a capture of the client's first window holds it again.
     shows(&results[11], 300, 200, &[window, second(220, 160)]);
+
+    // Window 1 opened under the other client's windows, moved 100 to the
+    // right and 50 down, and focus raised it over them. X sent the click
+    // where the windows and menus overlap to the top menu, and the one where
+    // only the windows do to window 1, as the screen shows them. Either of
+    // the other client's windows would have said `click 110 60`.
+    for result in &results[12..] {
+        assert_eq!(text(result, &["content", "0", "text"]), SETTLED);
+    }
+    assert_eq!(String::from_utf8_lossy(x11[0]), "click 10 10\n", "{stderr}");
 }
 
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |

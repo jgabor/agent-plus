@@ -542,7 +542,7 @@ fn a_file_you_changed_to_the_agent_s_or_can_t_read_is_still_reported() {
 }
 
 // spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
-// spec(SHARE): Trailing dots in a name are ignored when it is matched with `.git` and with those entries, as they are in an `rw` share.
+// spec(SHARE): As in an `rw` share, a name matches `.git` or one of those entries without its trailing dots, and without the code points that macOS filesystems ignore.
 #[test]
 fn nothing_is_applied_under_git() {
     let scratch = Scratch::new("git");
@@ -602,7 +602,7 @@ fn nothing_is_applied_under_git() {
 
 // spec(SHARE): Nothing is applied to your files at or beneath a directory that holds `HEAD`, and either `commondir` or both `objects` and `refs`, because that is how git finds a bare repository.
 // spec(SHARE): That counts what you have there and what the agent made there, with the agent's names matched case-insensitively, so nothing the agent wrote becomes a bare repository.
-// spec(SHARE): Trailing dots in a name are ignored when it is matched with `.git` and with those entries, as they are in an `rw` share.
+// spec(SHARE): As in an `rw` share, a name matches `.git` or one of those entries without its trailing dots, and without the code points that macOS filesystems ignore.
 #[test]
 fn nothing_is_applied_in_a_bare_repository() {
     let scratch = Scratch::new("bare");
@@ -644,9 +644,12 @@ fn nothing_is_applied_in_a_bare_repository() {
     dir(&pending, "ls/object\u{17f}", 0o755);
     dir(&pending, "ls/ref\u{17f}", 0o755);
     write(&pending, "ls/config", 0o644, b"[core]\n");
-    // Named with trailing dots, which vfat ignores.
+    // Named with trailing dots, which vfat ignores, and with a code point
+    // that HFS+ ignores.
     write(&pending, "vfat/HEAD.", 0o644, b"0000\n");
     write(&pending, "vfat/commondir.", 0o644, b"..\n");
+    write(&pending, "hfs/HEAD", 0o644, b"0000\n");
+    write(&pending, "hfs/common\u{200c}dir", 0o644, b"..\n");
     write(&pending, "notes/HEAD", 0o644, b"a note\n");
 
     let output = scratch.ap(&["apply", &run]);
@@ -655,6 +658,8 @@ fn nothing_is_applied_in_a_bare_repository() {
     assert_eq!(
         stdout(&output),
         concat!(
+            "skipped hfs/HEAD: it is in a bare repository\n",
+            "skipped \"hfs/common\\342\\200\\214dir\": it is in a bare repository\n",
             "skipped ls/HEAD: it is in a bare repository\n",
             "skipped ls/config: it is in a bare repository\n",
             "skipped repo.git/HEAD: it is in a bare repository\n",
@@ -678,6 +683,7 @@ fn nothing_is_applied_in_a_bare_repository() {
     assert_eq!(scratch.read("src/main.rs"), "fn main() {}\n");
     assert!(!scratch.exists("wt"));
     assert!(!scratch.exists("ls"));
+    assert!(!scratch.exists("hfs"));
     assert!(!scratch.exists("vfat"));
     assert_eq!(scratch.read("notes/HEAD"), "a note\n");
     // Left out on purpose, so none of it stays pending.

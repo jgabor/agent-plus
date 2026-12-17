@@ -1025,6 +1025,18 @@ fn a_planted_delta_reads_as_git_reads_it() {
         // A result shorter or longer than the header says.
         (&small, [delta_header(11, 2), vec![1, b'x']].concat()),
         (&small, [delta_header(11, 1), vec![2, b'x', b'y']].concat()),
+        // Sizes in far more bytes than they need.
+        (
+            &small,
+            [
+                &[0x80 | 11][..],
+                &[0x80; 70],
+                &[0, 0x81],
+                &[0x80; 70],
+                &[0, 1, b'x'],
+            ]
+            .concat(),
+        ),
         // Shorter than any delta git takes.
         (&small, delta_header(0, 0)),
     ];

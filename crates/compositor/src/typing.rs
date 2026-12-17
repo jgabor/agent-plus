@@ -159,7 +159,10 @@ pub fn parts(text: &str) -> Vec<Part> {
 
 /// The keymap, as XKB text, where each place of `given`, a key alone or with
 /// Shift, types the character beside it, and the keys in [`OWN`] and the left
-/// Shift key are themselves. An X11 app that doesn't use XKB takes a letter
+/// Shift key are themselves. Shift is there even when no character needs it:
+/// XWayland takes US English in place of a keymap with no compatibility map,
+/// and libxkbcommon writes only as much of one as the keys use, which is none
+/// without a modifier's key. An X11 app that doesn't use XKB takes a letter
 /// given once as its lowercase, and as its capital with Shift, so a key with
 /// one character gives its keysym twice.
 fn keymap(given: &[(char, (u16, bool))]) -> String {

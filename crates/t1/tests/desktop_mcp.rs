@@ -786,7 +786,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): `type` is the exception, because it types any text.
 // spec(OS): When a character of the text isn't printable ASCII, a newline, or a tab, or the desktop's layout has no such keys for it, the compositor, and not the virtual keyboard, types the whole text in a layout of its own, which gives each character a key.
 // spec(OS): The next key that isn't the text's is pressed in the desktop's layout again.
-// spec(OS): An X11 app that reads a text's keys late, but before the next input, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
+// spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
 fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {
@@ -868,8 +868,9 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
         "{stderr}"
     );
     assert_eq!(after, ["key 45 1 x", "key 45 0 x", "click 10 10"], "{stderr}");
-    // The client read none of the 96 before the last one's key had arrived,
-    // and still got each character, those that Shift gives too.
+    // The client read none of the 96 until the call had pressed the last
+    // one's key and settled, and still got each character, those that Shift
+    // gives too.
     let pressed: String = (many.iter())
         .filter_map(|line| line.strip_prefix("key ")?.split_once(" 1 "))
         .filter(|(code, _)| *code != "42")

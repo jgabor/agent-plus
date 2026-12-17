@@ -15,7 +15,7 @@ use compositor::typing::{self, Action, Part};
 use smithay::backend::input::KeyState;
 use smithay::input::keyboard::xkb::{self, KeyDirection, Keycode, Keysym};
 use std::collections::BTreeSet;
-use vmm::input::{EV_KEY, Event, KEYS, Layout};
+use vmm::input::{EV_KEY, Event, KEY_LEFTSHIFT, KEYS, Layout};
 
 /// Layouts, by their name, variant, and options, that between them put
 /// printable ASCII on each of the first four levels, put some of it on dead
@@ -422,12 +422,18 @@ fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     let many: String = ('\u{100}'..'\u{160}').collect();
     let shifting = many + &"\u{100}\u{15f}".repeat(1000);
     assert_eq!(typed(&shifting), shifting);
+    // An old character typed again in a full keymap keeps its key there.
+    let again: String = (['\u{200}', '\u{101}'].into_iter())
+        .chain('\u{201}'..'\u{260}')
+        .collect();
+    let again = ('\u{100}'..'\u{160}').collect::<String>() + &again;
+    assert_eq!(typed(&again), again);
     let text = "Grüße 😀\t\n".repeat(400);
     assert_eq!(typed(&text), text.replace('\n', "\r"));
     assert_eq!(typing::parts(""), []);
 }
 
-// spec(OS): An X11 app that reads a text's keys late, but before the next input, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
+// spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 #[test]
 fn a_key_that_is_read_by_a_later_part_s_keymap_still_gives_its_character() {
     // 96 characters besides those with a key of their own, in several parts.
@@ -439,14 +445,31 @@ fn a_key_that_is_read_by_a_later_part_s_keymap_still_gives_its_character() {
     let late: String = parts.iter().map(|part| read(part, last)).collect();
     assert_eq!(late, text.replace('\n', "\r"));
 
-    // With more, each part gives away the keys of the 48 typed longest ago.
-    let text: String = ('\u{100}'..'\u{200}').collect();
-    let parts = typing::parts(&text);
-    assert_eq!(parts.len(), 5);
-    for [part, next] in parts.array_windows() {
-        let typed: Vec<char> = read(part, &part.keymap).chars().collect();
-        let late: Vec<char> = read(part, &next.keymap).chars().collect();
-        assert!(typed.len() >= 48);
-        assert_eq!(late[late.len() - 48..], typed[typed.len() - 48..]);
+    // With more, each part gives away the keys of the 48 typed longest ago,
+    // also when one of those is typed again first.
+    let more: String = ('\u{100}'..'\u{200}').collect();
+    let again = more.replace('\u{160}', "\u{160}\u{101}");
+    for (text, count) in [(more, 5), (again, 5)] {
+        let parts = typing::parts(&text);
+        assert_eq!(parts.len(), count);
+        for [part, next] in parts.array_windows() {
+            let typed: Vec<char> = read(part, &part.keymap).chars().collect();
+            let late: Vec<char> = read(part, &next.keymap).chars().collect();
+            assert!(typed.len() >= 48);
+            assert_eq!(late[late.len() - 48..], typed[typed.len() - 48..]);
+        }
     }
+}
+
+// spec(OS): Once a text has more than 48 different characters, besides spaces, tabs, and newlines, the compositor's layout gives some keys a second character, with Shift.
+#[test]
+fn a_text_presses_shift_only_past_48_different_characters() {
+    let shifts = |text: &str| {
+        let parts = typing::parts(text);
+        let mut actions = parts.iter().flat_map(|part| part.actions(false));
+        actions.any(|action| matches!(action, Action::Key(KEY_LEFTSHIFT, _)))
+    };
+    let text: String = ('\u{100}'..'\u{130}').chain([' ', '\t', '\n']).collect();
+    assert!(!shifts(&text));
+    assert!(shifts(&(text + "\u{130}")));
 }

@@ -2024,7 +2024,7 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     let scratch = Scratch::new("antigravity-project-mcp");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    set_tool(&upstream, None);
+    set_tool(&upstream, Some(&mcp_tool_call("my_kit_jot", "note")));
     let project = scratch.root.join("project");
     let agents = project.join(".agents");
     let kit = agents.join("plugins/my.kit");
@@ -2054,17 +2054,19 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     forget_requests(&upstream);
     let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-project"));
     let session = client.new_session("agy-project", &project);
-    prompt_end_turn(&mut client, &session, "Say done.");
-    let first = requests(&upstream).concat();
+    prompt_end_turn(&mut client, &session, "Take a note.");
+    // Only what went out before the call's result, because Antigravity holds
+    // the call until its server has started, and so could list it by then.
+    let mut first = requests(&upstream);
+    first.retain(|request| !request.contains("functionResponse"));
+    let first = first.concat();
     assert!(lists_server(&first, "proj"), "{first}");
     assert!(lists_server(&first, "my_kit_jot"), "{first}");
     let config = ap::adapter::antigravity::MCP_CONFIG;
     let kept = scratch.ap(&["exec", &session, "test", "!", "-e", config]);
     assert_eq!(kept.status.code(), Some(0), "{kept:?}");
 
-    // The plugin's server answers a call, from the plugin's directory.
-    set_tool(&upstream, Some(&mcp_tool_call("my_kit_jot", "note")));
-    prompt_end_turn(&mut client, &session, "Take a note.");
+    // The plugin's server took the note, from the plugin's directory.
     let info = scratch.ap(&["exec", &session, "cat", "/tmp/notes-info.txt"]);
     let info = String::from_utf8_lossy(&info.stdout).into_owned();
     let folder = info.lines().next().unwrap_or_default();

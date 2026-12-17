@@ -6,7 +6,8 @@
 //! and the clipboard keys of iTerm2's OSC 1337), the title reports (CSI 20 t
 //! and CSI 21 t), and DECRQSS, whose replies can echo what the guest sent. It
 //! also removes every DCS whose final byte is `@`, which kitty reads as its
-//! own commands, such as remote control.
+//! own commands, such as remote control, and the Linux console's palette
+//! sequences (`ESC ] P` and `ESC ] R`), which could hide a question of `ap`'s.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -43,6 +44,8 @@ enum State {
     Osc,
     /// In an OSC 1337 or its alias 50, reading the key that says what it does.
     OscKey,
+    /// After a removed `ESC ] P`, holding the digits that belong to it.
+    Palette,
     Dcs,
     /// Inside a removed string, until whatever ends it.
     Removing,
@@ -180,6 +183,7 @@ impl Filter {
             State::Csi => self.csi(byte, out),
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
+            State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
                 if byte == BEL {
@@ -227,6 +231,16 @@ impl Filter {
     }
 
     fn osc(&mut self, byte: u8, out: &mut Vec<u8>) {
+        // The Linux console doesn't end an empty OSC at BEL, so what came next
+        // could still be a palette sequence.
+        if matches!(byte, b'P' | b'R' | BEL) && is_empty_osc(&self.held) {
+            self.close_string(out);
+            self.discard();
+            if byte == b'P' {
+                self.state = State::Palette;
+            }
+            return;
+        }
         if byte.is_ascii_digit() && is_interrupted(&self.held) {
             self.remove(out);
             return;
@@ -268,6 +282,23 @@ impl Filter {
             self.remove(out);
         } else if !ITERM2_CLIPBOARD_KEYS.iter().any(|k| k.starts_with(&key)) {
             self.pass(out);
+        }
+    }
+
+    /// The Linux console ends the sequence at its seventh digit, or at the
+    /// first character that is neither a digit nor a control.
+    fn palette(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if is_ignored_inside(byte) {
+            return;
+        }
+        if byte.is_ascii_hexdigit() {
+            self.held.push(byte);
+            if self.held.len() == 7 {
+                self.discard();
+            }
+        } else {
+            self.discard();
+            out.push(byte);
         }
     }
 
@@ -345,6 +376,12 @@ impl Filter {
 /// the sequence.
 fn is_ignored_inside(byte: u8) -> bool {
     byte < 0x20 || byte == DEL
+}
+
+/// Whether nothing but controls follows the OSC's introducer.
+fn is_empty_osc(held: &[u8]) -> bool {
+    let last = held.iter().rfind(|byte| !is_ignored_inside(**byte));
+    matches!(last, Some(&(b']' | C1_OSC)))
 }
 
 /// iTerm2 writes the clipboard for `Copy`, `CopyToClipboard`, and `EndCopy`,

@@ -595,10 +595,14 @@ directory) and writes an image into the local store.
   52), or that make your terminal reply with text the guest chose, such as
   a window title report, are removed. Commands for kitty (DCS sequences
   whose final byte is `@`) are removed too, because kitty's remote control
-  can run programs on your machine. Queries that only report your
-  terminal's own state, such as cursor position and colors, pass through,
-  because full-screen interfaces wait for the answers. A UTF-8 character
-  that another byte cuts short becomes U+FFFD, the replacement character,
+  can run programs on your machine. The sequences that set or reset the
+  Linux console's palette (ESC ] P with up to seven hexadecimal digits after
+  it, and ESC ] R) are removed, because they could hide the question about a
+  URL, and what follows them still passes. An ESC ] with a BEL right after it
+  is removed too, because that console reads on past the BEL. Queries that
+  only report your terminal's own state, such as cursor position and colors,
+  pass through, because full-screen interfaces wait for the answers. A UTF-8
+  character that another byte cuts short becomes U+FFFD, the replacement character,
   which is what your terminal would show for it. Any other byte that can't be
   part of a character where it stands becomes U+FFFD too, unless it is an
   8-bit control (0x80 to 0x9F), because kitty 0.32 and older drop such a byte

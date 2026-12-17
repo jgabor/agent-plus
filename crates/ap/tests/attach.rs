@@ -4,6 +4,8 @@
 //! socket. Two terminals on one run in a VM are checked in `t1`.
 
 #[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::net::Shutdown;
 #[cfg(target_os = "linux")]
 use std::os::unix::net::UnixListener;
@@ -17,6 +19,10 @@ use std::{fs, io, process, thread};
 #[cfg(target_os = "linux")]
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_attached, send_to_exec};
 use common::fake_run::Scratch;
+#[cfg(target_os = "linux")]
+use guest::linux::open_terminal;
+#[cfg(target_os = "linux")]
+use guest::protocol::Size;
 
 mod common;
 
@@ -162,6 +168,55 @@ fn an_attach_that_ap_run_cuts_off_says_why_and_fails_with_125() {
     assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
     assert_eq!(stderr, "ap: fell too far behind the run's output\n");
     run.join().unwrap();
+}
+
+/// All that `ap attach` adds to what a harness has drawn, when it leaves the
+/// run. `t1` checks it against a harness in a VM.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
+    let scratch = Scratch::new("put-back");
+    let size = Size {
+        rows: 24,
+        columns: 80,
+    };
+    let title = "\x1b]0;half a title";
+    let alternate = format!("\x1b[?1049h{title}");
+    for (drawn, leaves) in [(title, ""), (&alternate, "\x1b[?1049l")] {
+        let back = format!(
+            "\x1b\\{leaves}\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\
+             \x1b>\x1b[?25h"
+        );
+        for (in_terminal, added) in [(true, back.as_str()), (false, "")] {
+            let (name, _record, listener) = scratch.run();
+            let shown = FromRun::Stdout(drawn.as_bytes().to_vec());
+            let run = thread::spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                read_from_exec(&mut stream).unwrap();
+                let end = FromRun::End(End::Failed(FAILED, "cut off".to_owned()));
+                for message in [FromRun::Attached(true), shown, end] {
+                    send_to_exec(&mut stream, &message).unwrap();
+                }
+                stream.shutdown(Shutdown::Both).unwrap();
+            });
+            let (mut controller, terminal) = open_terminal(size).unwrap();
+            let mut command = scratch.command(&["attach", &name]);
+            command.stdin(process::Stdio::null());
+            if in_terminal {
+                command.stdout(terminal.try_clone().unwrap());
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
+            run.join().unwrap();
+            // With nothing left that holds the terminal, a read fails once
+            // it has returned all that was written.
+            drop((command, terminal));
+            let mut written = output.stdout;
+            let _ = controller.read_to_end(&mut written);
+            let written = String::from_utf8(written).unwrap();
+            assert_eq!(written, format!("{drawn}{added}"));
+        }
+    }
 }
 
 #[test]

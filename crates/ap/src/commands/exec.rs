@@ -106,10 +106,11 @@ fn exec(args: &Args) -> Result<u8, String> {
             let raw =
                 RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
             pass_keys(Arc::clone(&writer), false, None, None);
-            take_signals(Some(Box::new(move |size| {
+            let resize = move |size| {
                 let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
                 runs::send_resize(&mut *writer, size)
-            })));
+            };
+            take_signals(Some(Box::new(resize)), || {});
             Some(raw)
         }
         false => {

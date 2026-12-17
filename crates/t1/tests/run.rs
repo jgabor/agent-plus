@@ -4,6 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
@@ -1181,6 +1182,93 @@ fn ap_attach_shows_an_interactive_run_s_whole_screen_at_once() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
     assert_eq!(attached.exit_status().code(), Some(STATUS));
     assert_eq!(later.exit_status().code(), Some(STATUS));
+}
+
+/// What a full-screen harness turns on: the alternate screen, the application
+/// cursor keys and keypad, mouse and focus reports, and bracketed paste. It
+/// hides the cursor too.
+const FULL_SCREEN: &str = "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1003h\
+                           \x1b[?1006h\x1b[?1004h\x1b[?2004h";
+
+/// The private modes that are on in a terminal that has shown `shown`, and
+/// whether its keypad is the application's. A new terminal has only its
+/// cursor, 25.
+fn modes(shown: &str) -> (BTreeSet<u16>, bool) {
+    let mut on = BTreeSet::from([25]);
+    for sequence in shown.split("\x1b[?").skip(1) {
+        let end = sequence.find(|c: char| !c.is_ascii_digit() && c != ';');
+        let (modes, rest) = sequence.split_at(end.unwrap_or(sequence.len()));
+        for mode in modes.split(';').filter_map(|mode| mode.parse().ok()) {
+            match rest.chars().next() {
+                Some('h') => drop(on.insert(mode)),
+                Some('l') => drop(on.remove(&mode)),
+                _ => {}
+            }
+        }
+    }
+    let mut terminal = vt100::Parser::default();
+    terminal.process(shown.as_bytes());
+    (on, terminal.screen().application_keypad())
+}
+
+// spec(ap attach): When `ap attach` to an interactive run ends, your terminal leaves the alternate screen, shows its cursor, and turns off mouse and focus reports, bracketed paste, and the application cursor keys and keypad.
+#[test]
+fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
+    let scratch = scratch("attach-modes");
+    scratch.build("open", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["open"], screen);
+    run.wait_for_report();
+    let name = only_run(&scratch);
+    let new = modes("");
+
+    // The harness turns them on while one terminal is attached, and before
+    // the other attaches.
+    let mut left = Interactive::attach(&scratch, &name, screen);
+    run.type_line(FULL_SCREEN);
+    left.wait_for(FULL_SCREEN);
+    let mut ended = Interactive::attach(&scratch, &name, screen);
+    ended.wait_until("the harness's modes", |shown| {
+        let (on, keypad) = modes(shown);
+        keypad && on.is_superset(&BTreeSet::from([1, 1003, 1006, 1049, 2004])) && !on.contains(&25)
+    });
+
+    left.controller.write_all(b"\x1d").unwrap();
+    assert_eq!(left.exit_status().code(), Some(0));
+    left.wait_until("a new terminal's modes", |shown| modes(shown) == new);
+    signal("-TERM", ended.run.0.id());
+    let status = ended.exit_status();
+    assert_eq!(status.signal(), Some(15), "{status:?}");
+    ended.wait_until("a new terminal's modes", |shown| modes(shown) == new);
+    assert!(!ended.raw(), "{:?}", ended.screen());
+
+    // The run goes on, and its own terminal keeps them.
+    assert_eq!(only_run(&scratch), name);
+    assert!(modes(&run.screen()).0.contains(&1049));
+
+    // On the normal screen there is nothing to leave, and asking to would
+    // move the cursor.
+    run.type_line("\x1b[?1049l");
+    run.wait_for("\x1b[?1049l");
+    let mut normal = Interactive::attach(&scratch, &name, screen);
+    normal.wait_until("the run's screen", |shown| {
+        drawn(shown, screen) == drawn(&run.screen(), screen)
+    });
+    // It leaves the screen of the older mode 1047 all the same, and ends a
+    // title that the harness hasn't, which a terminal would add the rest to.
+    let unfinished = "\x1b[?1047h\x1b]0;half a title";
+    run.type_line(unfinished);
+    normal.wait_for(unfinished);
+    normal.controller.write_all(b"\x1d").unwrap();
+    assert_eq!(normal.exit_status().code(), Some(0));
+    normal.wait_until("a new terminal's modes", |shown| modes(shown) == new);
+    let shown = normal.screen();
+    assert!(!shown.contains("\x1b[?1049l"), "{shown:?}");
+    let (_, after) = shown.rsplit_once("half a title").unwrap();
+    assert!(after.trim_start().starts_with("\x1b\\"), "{shown:?}");
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
 // spec(ap attach): Only `ap run`'s terminal asks you about a URL that the guest asks to open, and keys from `ap attach` reach the harness while it does.

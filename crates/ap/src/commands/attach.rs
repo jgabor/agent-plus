@@ -12,8 +12,10 @@
 //! keys do, and your terminal, if your input is one, is put in raw mode for
 //! as long as `ap attach` lasts, as `ap run` puts its own. The run's
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
-//! up, as closing its terminal would, and exits 0. For a headless run, and a
-//! session, `ap attach` reads none of your input.
+//! up, as closing its terminal would, and exits 0. However it ends, it
+//! turns off what the harness turned on in your terminal, because the harness
+//! goes on and won't. For a headless run, and a session, `ap attach` reads
+//! none of your input.
 //!
 //! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
 //! no Wayland socket, before it connects. Otherwise it asks `ap run` for the
@@ -34,7 +36,7 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ap::output;
 use ap::runs::{self, End, FromRun};
@@ -43,6 +45,29 @@ use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signal
 
 /// Set once you have typed the key that leaves.
 static LEFT: AtomicBool = AtomicBool::new(false);
+
+/// Ends a string, such as a title, that the harness has begun and not ended,
+/// in which a terminal would ignore what comes after. A terminal that isn't
+/// in one ignores it.
+const END_STRING: &[u8] = b"\x1b\\";
+
+/// Leaves the alternate screen. On the normal screen, it would move the
+/// cursor to wherever a program last left that screen.
+const LEAVE_ALTERNATE: &[u8] = b"\x1b[?1049l";
+
+/// Turns off the modes that a harness may have turned on: the application
+/// cursor keys (1) and keypad, mouse reports (9, 1000, 1002, and 1003) and
+/// how they are written (1005, 1006, 1015, and 1016), focus reports (1004),
+/// and bracketed paste (2004). It shows the cursor too. Each is named,
+/// because some terminals keep each mouse mode apart. It also leaves an
+/// alternate screen entered with mode 1047, which `vt100` doesn't follow.
+/// That one changes nothing on the normal screen.
+const MODES_OFF: &[u8] =
+    b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h";
+
+/// What an interactive run's harness has drawn on your terminal, or `None`
+/// once [`put_back`] has put your terminal back, and nothing more is drawn.
+type Drawn = Mutex<Option<vt100::Parser>>;
 
 /// The arguments of `ap attach`.
 pub struct Args {
@@ -107,7 +132,11 @@ fn attach(args: &Args) -> Result<u8, String> {
     }
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|_| lost())?));
     let terminal = interactive && io::stdin().is_terminal();
-    if terminal {
+    // What the harness draws goes to a file or a pipe as it is.
+    let drawn = (interactive && output::stdout().is_terminal())
+        .then(|| Arc::new(Mutex::new(Some(vt100::Parser::default()))));
+    let signals = terminal || drawn.is_some();
+    if signals {
         // Blocked before any thread starts, the window's too, so the thread
         // that takes them gets them, and a signal that ends `ap attach` puts
         // your terminal back.
@@ -132,13 +161,15 @@ fn attach(args: &Args) -> Result<u8, String> {
             return Err(format!("can't set up your terminal: {error}"));
         }
     };
-    if terminal {
-        take_signals(None);
+    if signals {
+        let drawn = drawn.clone();
+        take_signals(None, move || put_back(drawn.as_deref()));
     }
     if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }
-    let end = relay(&mut stream);
+    let end = relay(&mut stream, drawn.as_deref());
+    put_back(drawn.as_deref());
     // SPEC.md's `ap attach`: ending `ap attach` closes its window.
     close_window(window);
     drop(raw);
@@ -190,13 +221,42 @@ fn read_screen(_stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io:
     (Err(ap::not_on_macos()), None)
 }
 
+/// Leaves the alternate screen, if the harness is on it, and turns off the
+/// modes it may have turned on, once. Write errors are ignored, because a
+/// terminal that went away has nothing to put back, and neither has output
+/// that isn't a terminal, which has no `drawn`.
+fn put_back(drawn: Option<&Drawn>) {
+    // Held until it is all written, so that no output comes after it.
+    let mut drawn = drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
+    let Some(terminal) = drawn.as_mut().and_then(|drawn| drawn.take()) else {
+        return;
+    };
+    let mut stdout = output::stdout();
+    let _ = stdout.write_all(END_STRING);
+    if terminal.screen().alternate_screen() {
+        let _ = stdout.write_all(LEAVE_ALTERNATE);
+    }
+    let _ = stdout.write_all(MODES_OFF);
+    let _ = stdout.flush();
+}
+
 /// Writes the run's output to this process's until `ap run` hangs up, and
-/// returns how `ap attach` failed if `ap run` cut it off first. Write errors
-/// are ignored, as `ap run`'s are.
-fn relay(stream: &mut UnixStream) -> Option<(u8, String)> {
+/// returns how `ap attach` failed if `ap run` cut it off first. With
+/// `drawn`, it is drawn there too, and once your terminal has been put back,
+/// a signal is ending `ap attach`, and the rest is dropped.
+/// Write errors are ignored, as `ap run`'s are.
+fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<(u8, String)> {
     loop {
         match runs::read_from_run(stream) {
             Ok(Some(FromRun::Stdout(bytes))) => {
+                let mut drawn =
+                    drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
+                if let Some(drawn) = &mut drawn {
+                    let Some(terminal) = drawn.as_mut() else {
+                        continue;
+                    };
+                    terminal.process(&bytes);
+                }
                 let mut stdout = output::stdout();
                 let _ = stdout.write_all(&bytes);
                 let _ = stdout.flush();

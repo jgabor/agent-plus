@@ -38,6 +38,8 @@ pub struct NameCheck {
     /// TLS that starts after text gets the hello check. Otherwise it is
     /// refused.
     later_tls: bool,
+    /// A chunked body may end in trailers.
+    trailers: bool,
 }
 
 /// The connection showed a name that disagrees, or bytes that can't be
@@ -87,6 +89,7 @@ impl NameCheck {
             state: State::First,
             any_host: false,
             later_tls: true,
+            trailers: true,
         }
     }
 
@@ -132,6 +135,13 @@ impl NameCheck {
             any_host: true,
             ..NameCheck::requests(name)
         }
+    }
+
+    /// Refuses an HTTP/1.1 request whose chunked body ends in trailers, from
+    /// now on, as a host does whose every request must carry a placeholder.
+    /// The last chunk passes only once no trailer follows it.
+    pub fn refuse_trailers(&mut self) {
+        self.trailers = false;
     }
 
     /// Takes `input`, which the guest sent next, and adds the bytes that may
@@ -225,7 +235,8 @@ impl NameCheck {
                     self.held.clear();
                     return fed;
                 }
-                State::Http(http) => match request(*http, host, &self.held, allows)? {
+                State::Http(http) => match request(*http, host, self.trailers, &self.held, allows)?
+                {
                     Some((taken, next)) => {
                         match *http {
                             Http::Head => rewrite(&self.held[..taken], out),
@@ -350,11 +361,22 @@ fn hello(
     }
 }
 
+/// Whether `held` starts with a line end, or `false` if more must come.
+fn line_end(held: &[u8]) -> Result<bool, Refused> {
+    match held {
+        [] | [b'\r'] => Ok(false),
+        [b'\r', b'\n', ..] => Ok(true),
+        _ => Err(Refused),
+    }
+}
+
 /// One step of a request from `held`, at `http`: how many bytes pass, and
-/// what comes after them, or `None` if more must come.
+/// what comes after them, or `None` if more must come. A chunked body may
+/// end in trailers only if `trailers`.
 fn request(
     http: Http,
     name: Option<&str>,
+    trailers: bool,
     held: &[u8],
     allows: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Option<(usize, State)>, Refused> {
@@ -400,18 +422,17 @@ fn request(
             {
                 Err(Refused)
             }
-            httparse::Status::Complete((taken, 0)) => {
+            httparse::Status::Complete((taken, 0)) if trailers => {
                 Ok(Some((taken, State::Http(Http::Trailers))))
+            }
+            httparse::Status::Complete((taken, 0)) => {
+                Ok(line_end(&held[taken..])?.then_some((taken + 2, State::Http(Http::Head))))
             }
             httparse::Status::Complete((taken, size)) => {
                 Ok(Some((taken, State::Http(Http::ChunkData(size)))))
             }
         },
-        Http::ChunkEnd => match held {
-            [] | [b'\r'] => Ok(None),
-            [b'\r', b'\n', ..] => Ok(Some((2, State::Http(Http::ChunkSize)))),
-            _ => Err(Refused),
-        },
+        Http::ChunkEnd => Ok(line_end(held)?.then_some((2, State::Http(Http::ChunkSize)))),
         Http::Trailers => {
             let mut headers = [httparse::EMPTY_HEADER; HEADERS];
             match httparse::parse_headers(held, &mut headers).map_err(|_| Refused)? {

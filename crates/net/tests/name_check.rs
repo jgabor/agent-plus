@@ -189,6 +189,34 @@ fn a_chunked_body_is_read_to_its_end() {
     passes(next.as_bytes());
 }
 
+// spec(NETWORK): The server can get what came before the last chunk of such a request, but never that chunk or the trailers.
+#[test]
+fn a_check_that_refuses_trailers_holds_the_last_chunk_until_none_follow() {
+    let fed = |input: &str, piece: usize| {
+        let mut check = NameCheck::injecting(NAME);
+        check.refuse_trailers();
+        let mut out = Vec::new();
+        let fed = (input.as_bytes().chunks(piece)).try_for_each(|part| check.feed(part, &mut out));
+        (String::from_utf8(out).unwrap(), fed, check.holding())
+    };
+    let before = "POST / HTTP/1.1\r\nHost: host.ap.internal\r\n\
+                  Transfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n";
+    let next = "GET / HTTP/1.1\r\nHost: host.ap.internal\r\n\r\n";
+    for piece in [usize::MAX, 1, 7] {
+        for last in ["0\r\n", "0;ext=1\r\n"] {
+            let whole = format!("{before}{last}\r\n{next}");
+            assert_eq!(fed(&whole, piece), (whole.clone(), Ok(()), false));
+            let held = format!("{before}{last}\r");
+            assert_eq!(fed(&held, piece), (before.to_owned(), Ok(()), true));
+            for trailers in ["Authorization: Bearer other\r\n\r\n", "X", "\n", "\rX"] {
+                let (out, result, _) = fed(&format!("{before}{last}{trailers}"), piece);
+                assert_eq!(result, Err(Refused), "{last:?} {trailers:?}");
+                assert_eq!(out, before, "{last:?} {trailers:?}");
+            }
+        }
+    }
+}
+
 // spec(NETWORK): The proxy refuses plain HTTP that it can't check request by request: a request with no `Host` header or more than one, a `CONNECT` request or one whose target names a host, an `Upgrade` request, and a body whose length a server could read another way.
 #[test]
 fn a_request_the_server_could_read_another_way_is_refused() {

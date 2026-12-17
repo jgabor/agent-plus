@@ -2932,6 +2932,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
+        transcripts: (harness == Harness::Antigravity && taking == Taking::Headless)
+            .then(|| ap::adapter::antigravity::TRANSCRIPTS.into()),
         prompt,
         terminal,
     };

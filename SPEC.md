@@ -4538,6 +4538,11 @@ provider, not their hosts.
 Under Antigravity, a project's `.agents/hooks.json` hooks and its
 `.agents/mcp_config.json` MCP servers run without a trust question.
 
+When a headless Antigravity run exits 0 before it has printed all that the
+model answered, as it can on a busy machine, `ap run` prints the rest, from
+the transcript that Antigravity keeps of the conversation. Antigravity's
+warning that the run ended with no output can still be on standard error.
+
 #### ap acp under Antigravity
 
 - For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.

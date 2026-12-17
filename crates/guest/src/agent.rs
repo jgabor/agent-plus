@@ -113,6 +113,7 @@
 //! [`exec_as_agent`] and then execs the harness, or as [`EXEC_AS_AGENT`]
 //! for a command beside it.
 
+use crate::antigravity::Transcripts;
 use crate::linux::{
     self, O_NOFOLLOW, O_NONBLOCK, bytes_waiting, program_has_ended, readable_within,
 };
@@ -314,7 +315,14 @@ pub fn serve(
                 let (program, args) = argv.split_first().ok_or(ProtocolError::Malformed)?;
                 let mut command = Command::new(OsStr::from_bytes(program));
                 command.args(args.iter().map(|arg| OsStr::from_bytes(arg)));
-                run(command, channel, FromHost::Nothing, exec_refused, None)?;
+                run(
+                    command,
+                    channel,
+                    FromHost::Nothing,
+                    exec_refused,
+                    None,
+                    None,
+                )?;
                 continue;
             }
             ToGuest::Start(start) => (start, None),
@@ -377,7 +385,16 @@ pub fn serve(
             (Ok((command, context)), None, None) => {
                 let from_host = FromHost::Stop(channel.split_reader()?);
                 let relays = Some(&context.relays);
-                return run(command, channel, from_host, harness_refused, relays);
+                let transcripts = (start.transcripts.as_deref())
+                    .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path))));
+                return run(
+                    command,
+                    channel,
+                    from_host,
+                    harness_refused,
+                    relays,
+                    transcripts.as_ref(),
+                );
             }
             (Ok((command, context)), Some(size), None) => {
                 let keys = connect
@@ -426,7 +443,7 @@ pub fn session(
     let from_host = channel.split_reader()?;
     let cwd = String::from_utf8_lossy(directory).into_owned();
     let from_host = FromHost::Session(from_host, driver, cwd);
-    run(command, channel, from_host, harness_refused, relays)
+    run(command, channel, from_host, harness_refused, relays, None)
 }
 
 /// What a command beside the harness shares with it.
@@ -598,7 +615,14 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
     match exec.terminal {
         None => {
             let input = channel.split_reader()?;
-            run(command, channel, FromHost::Input(input), exec_refused, None)
+            run(
+                command,
+                channel,
+                FromHost::Input(input),
+                exec_refused,
+                None,
+                None,
+            )
         }
         Some(size) => {
             let keys = channel.split_reader()?;
@@ -785,7 +809,7 @@ fn add_to_kept(
 
 /// Opens `path` to read, without following a symlink at its end, so an
 /// open of one fails with `ELOOP`, and without waiting on a FIFO.
-fn open_unfollowed(path: &Path) -> io::Result<File> {
+pub(crate) fn open_unfollowed(path: &Path) -> io::Result<File> {
     (File::options().read(true))
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)
@@ -1518,14 +1542,15 @@ fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
 
 /// Runs `command`, and streams back its output and status. Its input is
 /// what the host sends `from_host`. If it can't be spawned, `refused` says
-/// what to report instead. Its status waits for `relays`, as [`report`]
-/// says.
+/// what to report instead. Its status waits for `relays`, and for what it
+/// left out that `transcripts` has, as [`report`] says.
 fn run(
     mut command: Command,
     channel: &mut impl Write,
     from_host: FromHost,
     refused: fn(&io::Error) -> ToHost,
     relays: Option<&Relays>,
+    transcripts: Option<&Transcripts>,
 ) -> Result<(), ProtocolError> {
     // Both ends close on exec, so the program can't hold this open.
     let (ended, ended_writer) = io::pipe()?;
@@ -1585,7 +1610,7 @@ fn run(
     drop(ended);
     wait(status, updates, ended_writer);
     match session {
-        None => report(&received, channel, relays),
+        None => report(&received, channel, relays, transcripts),
         Some((driver, passed, to_harness)) => {
             converse(&received, channel, driver, passed, &to_harness, relays)
         }
@@ -1869,7 +1894,7 @@ fn run_in_terminal(
         feed(stops, Input::Empty, child.id(), relays.map(Relays::stops));
     }
     wait(status, updates, ended_writer);
-    report(&received, channel, relays)
+    report(&received, channel, relays, None)
 }
 
 /// Passes what the host types to the terminal, and resizes it, until the
@@ -1892,12 +1917,15 @@ fn type_into(mut from_host: impl Read + Send + 'static, mut terminal: File) {
     });
 }
 
-/// Sends the program's output as it arrives, then its status, once the host
-/// has taken what each of `relays` has left, as [`Relays`] says.
+/// Sends the program's output as it arrives, then, once a program that has
+/// `transcripts` succeeds, what it left out, as [`Transcripts`] says, and
+/// then its status, once the host has taken what each of `relays` has left,
+/// as [`Relays`] says.
 fn report(
     received: &Receiver<Update>,
     channel: &mut impl Write,
     relays: Option<&Relays>,
+    _transcripts: Option<&Transcripts>,
 ) -> Result<(), ProtocolError> {
     let status = loop {
         match received.recv() {
@@ -2124,6 +2152,7 @@ mod tests {
             FromHost::Stop(stop),
             harness_refused,
             None,
+            None,
         )
         .unwrap();
 
@@ -2136,6 +2165,60 @@ mod tests {
             }
         }
         assert_eq!(status, Some(SIGNALED + 15));
+    }
+
+    #[test]
+    fn what_a_harness_leaves_out_of_its_answer_comes_from_its_transcript_if_it_succeeds() {
+        // The rest doesn't fit in one message.
+        let rest = "x".repeat(MAX_OUTPUT + 1);
+        let step = |source: &str, kind: &str, content: &str| {
+            format!(
+                r#"{{"source":"{source}","type":"{kind}","status":"DONE","content":"{content}"}}"#
+            )
+        };
+        let steps = [
+            step("USER_EXPLICIT", "USER_INPUT", "Go."),
+            step("MODEL", "PLANNER_RESPONSE", "First."),
+            step("MODEL", "PLANNER_RESPONSE", &rest),
+        ];
+        let whole = format!("First.\n{rest}\n");
+        let root = std::env::temp_dir().join(format!("ap-left-out-{}", std::process::id()));
+        for (printed, status, expected) in [
+            ("", 0, whole.as_str()),
+            ("First.\n", 0, &whole),
+            ("First.\n", 1, "First.\n"),
+        ] {
+            let _ = fs::remove_dir_all(&root);
+            let logs = root.join("made/.system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join("transcript_full.jsonl"), steps.join("\n")).unwrap();
+            let directory = root.join("transcripts");
+            fs::create_dir(&directory).unwrap();
+            let transcripts = Transcripts::before_run(&directory);
+            let mut host = Host {
+                sent: io::Cursor::new(Vec::new()),
+                received: Vec::new(),
+            };
+            let mut command = Command::new("sh");
+            command
+                .args(["-c", r#"mv "$1" "$2"; printf %s "$3"; exit "$4""#, "sh"])
+                .args([root.join("made"), directory.join("made")])
+                .args([printed, &status.to_string()]);
+            run(
+                command,
+                &mut host,
+                FromHost::Nothing,
+                harness_refused,
+                None,
+                Some(&transcripts),
+            )
+            .unwrap();
+            let (output, end) = output_then(host.received.as_slice());
+            let output = String::from_utf8(output).unwrap();
+            assert!(output == expected, "{printed:?}, {status}: {output:.80}");
+            assert_eq!(end, Some(ToHost::Exited(status)));
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// The guest's end of a connection whose other end the test holds. With
@@ -2254,7 +2337,15 @@ mod tests {
             ),
             false => FromHost::Nothing,
         };
-        run(command, &mut host, from_host, harness_refused, Some(relays)).unwrap();
+        run(
+            command,
+            &mut host,
+            from_host,
+            harness_refused,
+            Some(relays),
+            None,
+        )
+        .unwrap();
         ToHost::read(&mut host.received.as_slice()).unwrap()
     }
 
@@ -2421,6 +2512,7 @@ mod tests {
                         from_host,
                         harness_refused,
                         Some(&relays),
+                        None,
                     )
                 }
                 _ => run(
@@ -2429,6 +2521,7 @@ mod tests {
                     FromHost::Stop(stop),
                     harness_refused,
                     Some(&relays),
+                    None,
                 ),
             };
             ran.unwrap();
@@ -2560,6 +2653,7 @@ mod tests {
             &mut host,
             FromHost::Input(input),
             exec_refused,
+            None,
             None,
         )
         .unwrap();

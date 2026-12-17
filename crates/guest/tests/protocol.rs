@@ -118,6 +118,7 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
             guest_file(b"/home/agent/.claude/empty", b""),
         ],
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
+        transcripts: Some(b"/home/agent/.harness/runs".to_vec()),
         prompt: prompt.map(<[u8]>::to_vec),
         terminal: None,
     })
@@ -129,6 +130,16 @@ fn without_authority(message: ToGuest) -> ToGuest {
     };
     ToGuest::Start(Start {
         authority: Vec::new(),
+        ..start
+    })
+}
+
+fn without_transcripts(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Start(Start {
+        transcripts: None,
         ..start
     })
 }
@@ -299,6 +310,8 @@ fn every_message_survives_the_wire() {
         start(Some(b"Say what you can see.")),
         start(Some(b"")),
         without_authority(start(Some(b"Hi"))),
+        without_transcripts(start(None)),
+        without_transcripts(start(Some(b"Hi"))),
         without_files(start(Some(b"Hi"))),
         without_absent_files(start(Some(b"Hi"))),
         in_terminal(start(None), 24, 80),
@@ -496,6 +509,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         files: vec![guest_file(b"/w", b"c")],
         absent_files: vec![guest_file(b"/v", b"e")],
         authority: b"a".to_vec(),
+        transcripts: Some(b"/t".to_vec()),
         prompt: Some(b"p".to_vec()),
         terminal: None,
     })
@@ -505,14 +519,15 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
     // then `overlay` for an overlay's share and nothing for any other, then
     // each of its paths from the image, and an empty string after them.
     // Then each file's path and contents, each file's written only when
-    // absent, and the authority after the directory.
+    // absent, and the authority and the transcripts' directory after the
+    // directory.
     let payload = [
         &1u32.to_le_bytes()[..],
         &1u32.to_le_bytes(),
         &4u32.to_le_bytes(),
         &1u32.to_le_bytes(),
         &1u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0p\0",
+        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -533,6 +548,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             files: vec![guest_file(b"/w", b"c")],
             absent_files: vec![guest_file(b"/v", b"e")],
             authority: b"a".to_vec(),
+            transcripts: Some(b"/t".to_vec()),
             prompt: Some(b"p".to_vec()),
             terminal: None,
         }),
@@ -566,6 +582,7 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         files: Vec::new(),
         absent_files: Vec::new(),
         authority: Vec::new(),
+        transcripts: None,
         prompt: None,
         terminal: None,
     };
@@ -695,6 +712,14 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
             ..base.clone()
         },
         Start {
+            transcripts: Some(b"t".to_vec()),
+            ..base.clone()
+        },
+        Start {
+            transcripts: Some(b"/t\0".to_vec()),
+            ..base.clone()
+        },
+        Start {
             prompt: Some(b"p\0".to_vec()),
             ..base
         },
@@ -748,7 +773,7 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
         &0u32.to_le_bytes(),
         &1u32.to_le_bytes(),
         &0u32.to_le_bytes(),
-        b"h\0w\0c\0/d\0\0",
+        b"h\0w\0c\0/d\0\0\0",
     ]
     .concat();
     assert!(matches!(
@@ -778,7 +803,7 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
         &0u32.to_le_bytes(),
         &0u32.to_le_bytes(),
         &1u32.to_le_bytes(),
-        b"h\0v\0e\0/d\0\0",
+        b"h\0v\0e\0/d\0\0\0",
     ]
     .concat();
     assert!(matches!(
@@ -803,12 +828,20 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
             &0u32.to_le_bytes(),
             b"h\0",
             share,
-            b"/d\0\0",
+            b"/d\0\0\0",
         ]
         .concat();
         assert!(
             matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
             "{share:?}"
+        );
+    }
+    // Transcripts whose directory isn't absolute, and none at all.
+    for strings in [&b"h\0/d\0\0t\0"[..], b"h\0/d\0\0"] {
+        let body = [&[START][..], &1u32.to_le_bytes(), &[0; 16], strings].concat();
+        assert!(
+            matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
+            "{strings:?}"
         );
     }
     // A size that is cut short.

@@ -192,7 +192,7 @@ fn remove_runs(runs: &::store::Runs, name: &str, force: bool) -> std::io::Result
             if !force && runs.has_pending(&run.name)? {
                 continue;
             }
-            runs.discard(&run.name)?;
+            ap::pending::discard(runs, &run.name)?;
             runs.remove(&run.name)?;
             removed += 1;
         }

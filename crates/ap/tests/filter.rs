@@ -105,6 +105,44 @@ fn kitty_obeys(input: &[u8]) -> Vec<String> {
     obeyed
 }
 
+/// How often the Linux console sets or resets its palette as it reads `input`,
+/// as `do_con_trol` in `drivers/tty/vt/vt.c` of Linux 5.4 and 6.12 does. The
+/// console acts on a control character without leaving the sequence, so BEL
+/// ends an OSC only after its first digit.
+fn console_palette_changes(input: &[u8]) -> usize {
+    #[derive(Clone, Copy)]
+    enum State {
+        Ground,
+        Escape,
+        Nonstandard,
+        Palette(usize),
+        Osc,
+    }
+    let mut changes = 0;
+    let mut state = State::Ground;
+    for &byte in input {
+        state = match (state, byte) {
+            (_, 0x18 | 0x1a | 0x9b) | (State::Osc, 0x07) => State::Ground,
+            (_, 0x1b) => State::Escape,
+            (_, ..=0x1f | 0x7f) => state,
+            (State::Escape, b']') => State::Nonstandard,
+            (State::Nonstandard, b'P') => State::Palette(0),
+            (State::Nonstandard, b'R') => {
+                changes += 1;
+                State::Ground
+            }
+            (State::Nonstandard, b'0'..=b'9') | (State::Osc, _) => State::Osc,
+            (State::Palette(6), _) if byte.is_ascii_hexdigit() => {
+                changes += 1;
+                State::Ground
+            }
+            (State::Palette(digits), _) if byte.is_ascii_hexdigit() => State::Palette(digits + 1),
+            _ => State::Ground,
+        };
+    }
+    changes
+}
+
 #[test]
 fn plain_output_and_utf8_pass_unchanged() {
     assert_passes(b"hello\r\n\tworld\x07\n");
@@ -284,6 +322,79 @@ fn kittys_commands_are_removed() {
     assert_filters(b"a\x1bP1$@kitty-print|aGk=\x1b\\b", b"ab");
 }
 
+// spec(Run): The sequences that set or reset the Linux console's palette (ESC ] P with up to seven hexadecimal digits after it, and ESC ] R) are removed, because they could hide the question about a URL, and what follows them still passes.
+#[test]
+fn the_linux_consoles_palette_sequences_are_removed() {
+    assert_filters(b"a\x1b]P0000000b", b"ab");
+    assert_filters(b"a\x1b]PFfFaA09b", b"ab");
+    assert_filters(b"a\x1b]Rb", b"ab");
+    assert_filters(
+        b"\x1b]P0000000\x1b]P7000000\x1b]PF000000\x1b[1mb",
+        b"\x1b[1mb",
+    );
+    // The digits end at seven, or at the first character that isn't one.
+    assert_filters(b"\x1b]P00000001", b"1");
+    assert_filters("\x1b]P00é".as_bytes(), "é".as_bytes());
+    assert_filters(b"\x1b]P00g0", b"g0");
+    assert_filters(b"\x1b]P00\x1b[1mb", b"\x1b[1mb");
+    assert_filters(b"\x1b]P00\x18b", b"\x18b");
+    // The console acts on a control character, and goes on with the sequence.
+    assert_filters(b"a\x1b\n]\n\x7fP00\x07000\n00b", b"ab");
+    assert_filters(b"a\x1b]\nRb", b"ab");
+    assert_filters(b"\x1b]0;a\x1b]Rb", b"\x1b]0;a\x1b\\b");
+    assert_filters(b"\x1b]0;a\x1b]P0000000b", b"\x1b]0;a\x1b\\b");
+}
+
+// spec(Run): An ESC ] with a BEL right after it is removed too, because that console reads on past the BEL.
+#[test]
+fn an_empty_osc_is_removed() {
+    assert_filters(b"a\x1b]\x07P0000000b", b"aP0000000b");
+    assert_filters(b"a\x1b]\n\x07Rb", b"aRb");
+}
+
+#[test]
+fn the_linux_console_keeps_its_palette_in_any_mix_of_these() {
+    let pieces = [
+        &b"\x1b"[..],
+        b"]",
+        b"\x1b]",
+        b"P",
+        b"R",
+        b"P0000000",
+        b"P000",
+        b"0000",
+        b"0;a",
+        b" ",
+        b"\n",
+        b"\x07",
+        b"\x18",
+        b"\x7f",
+        b"\xff",
+        b"\x9d",
+        "é".as_bytes(),
+        "\u{9d}".as_bytes(),
+        b"\x1b\\",
+        b"[2",
+        b"1t",
+    ];
+    assert_eq!(console_palette_changes(b"\x1b]\x07P0000000\x1b]R"), 2);
+    let mut inputs = vec![Vec::new()];
+    for _ in 0..4 {
+        inputs = inputs
+            .iter()
+            .flat_map(|input| pieces.map(|piece| [input, piece].concat()))
+            .collect();
+    }
+    for input in inputs {
+        let output = filtered(&input);
+        assert_eq!(
+            console_palette_changes(&output),
+            0,
+            "{input:?} gave {output:?}"
+        );
+    }
+}
+
 #[test]
 fn iterm2s_clipboard_sequences_are_removed() {
     assert_filters(b"a\x1b]1337;Copy=:aGk=\x07b", b"ab");
@@ -331,6 +442,7 @@ fn an_unfinished_sequence_is_never_written() {
         b"\x1b[2",
         b"\x1b]",
         b"\x1b]5",
+        b"\x1b]P00",
         b"\x1bP",
         b"\x1bP$",
         b"\x9b2",

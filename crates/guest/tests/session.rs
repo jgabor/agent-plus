@@ -1247,8 +1247,6 @@ mod harness {
             r#"{"mcpServers": {"proj": {"command": "x"}}}"#,
         )
         .unwrap();
-        let file = directory.join("config/mcp_config.json");
-        fs::write(&file, "{}").unwrap();
         let in_directory = |name: &str| directory.join(name).to_str().unwrap().to_owned();
         let config = PassThroughConfig {
             servers: Some(Servers {
@@ -1258,13 +1256,14 @@ mod harness {
             ..PassThroughConfig::default()
         };
         let mut host = Host::start(&harness, &directory, Driver::PassThrough(config));
-        // What the turn writes there stays, so nothing was left to take out.
-        let prompt = host.prompt("put config/mcp_config.json written by the turn");
-        let (_, result) = host.turn(&prompt, || panic!("no question"));
-        assert_eq!(stop_reason(&result), "end_turn");
+        // Only the project's servers make the file, so once they are taken
+        // out, the turn finds none to delete.
+        let prompt = host.prompt("delete config/mcp_config.json");
+        let (_, result) = host.ended(&prompt, || panic!("no question"));
+        let failed = result.unwrap_err().message;
+        let absent = "couldn't delete config/mcp_config.json";
+        assert!(failed.contains(absent), "{failed}");
         assert_eq!(host.end(), [ToHost::Exited(0)]);
-        let left = fs::read_to_string(&file).unwrap();
-        assert_eq!(left, "written by the turn\n");
     }
 
     #[test]

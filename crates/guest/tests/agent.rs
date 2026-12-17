@@ -652,7 +652,7 @@ fn write_at(path: PathBuf, contents: &str) {
 // spec(MCP under Antigravity): In an Antigravity session, where several of these have a server of the same name, the one in `~/.gemini/config` runs.
 // spec(MCP under Antigravity): Without one there, an `.agents/mcp_config.json` comes before a plugin, and then the directory nearest the root comes first.
 // spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
-// spec(MCP under Antigravity): One with the same name as a server above doesn't start.
+// spec(MCP under Antigravity): One with the same name as a server that `ap` lists doesn't start.
 #[test]
 fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     let dir = fresh_root("servers-project");
@@ -754,14 +754,19 @@ fn a_project_s_servers_never_make_the_harness_s_file_too_long_to_read() {
     let project = dir.join("project");
     fs::create_dir_all(project.join(".git")).unwrap();
     // The first fits with the user's servers. The second is read, but
-    // doesn't fit with them. The third isn't read whole.
-    for (length, listed) in [(LIMIT / 2, true), (LIMIT, false), (LIMIT + 1, false)] {
-        let (start, end) = (r#"{"mcpServers": {"long": {"command": ""#, r#""}}}"#);
-        let command = "x".repeat(length - start.len() - end.len());
-        let config = format!("{start}{command}{end}");
+    // doesn't fit with them. The third would fit, but isn't read whole.
+    for (command, length, listed) in [
+        (LIMIT / 2, LIMIT, true),
+        (LIMIT - 50, LIMIT, false),
+        (1, LIMIT + 1, false),
+    ] {
+        let command = "x".repeat(command);
+        let server = format!(r#"{{"mcpServers": {{"long": {{"command": "{command}"}}}}"#);
+        let config = format!("{server}{}}}", " ".repeat(length - server.len() - 1));
+        assert_eq!(config.len(), length);
         write_at(project.join(".agents/mcp_config.json"), &config);
         let added = agent::add_project_servers(&servers, &project).unwrap();
-        assert_eq!(added.is_some(), listed, "{length}");
+        assert_eq!(added.is_some(), listed, "{} {length}", command.len());
         if let Some(added) = added {
             added.take_out().unwrap();
         }

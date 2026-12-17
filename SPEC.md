@@ -4842,7 +4842,8 @@ The only channel for `antigravity` is `latest`.
   `mcp_config.json` larger than that, so the first prompt may not see them.
 - In an Antigravity session, the servers in any other `SHARE` or `REPO`
   directory start only once Antigravity takes the first prompt, so that prompt
-  may not see them. One with the same name as a server above doesn't start.
+  may not see them. One with the same name as a server that `ap` lists doesn't
+  start.
 - Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a
   server with either transport gets the build warning that [MCP](#mcp) gives
   for a transport the harness doesn't have, and isn't registered.

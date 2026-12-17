@@ -2020,7 +2020,7 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
 // spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in the working directory, and in each directory above it up to the one that holds `.git`, if one does.
 // spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
 // spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
-// spec(MCP under Antigravity): One with the same name as a server above doesn't start.
+// spec(MCP under Antigravity): One with the same name as a server that `ap` lists doesn't start.
 #[test]
 fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     let scratch = Scratch::new("antigravity-project-mcp");

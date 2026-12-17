@@ -2279,9 +2279,11 @@ names the `$schema` it has, if any.
 
 The first manifest in that order is an error that names it when it is a
 symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`,
-because `ap` reads no manifest through a symlink. A root `plugin.json` that
-is a symlink counts as one with either `$schema`, because `ap` can't see
-which it has.
+whether or not the folder has one, because `ap` reads no manifest through a
+symlink. So is a `.codex-plugin/plugin.json` like that beside an Agent
+Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, because
+`ap` reads the two together. A root `plugin.json` that is a symlink counts
+as one with either `$schema`, because `ap` can't see which it has.
 
 Without names, a source with no plugin manifest and no marketplace
 manifest is read as a Claude Code plugin, from Claude Code's default

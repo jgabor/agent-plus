@@ -385,8 +385,12 @@ impl Layer {
                 extensions::plugin::ANTIGRAVITY,
                 extensions::plugin::GEMINI,
             ];
+            // Whether a manifest is a symlink, or in a folder that is one, where
+            // the walk doesn't look but a harness could.
+            let linked = |tree: &_, path: &str| symlink_at(tree, path, 0).is_some();
+            let has = |path: &&str| files.contains_key(*path) || linked(&entries, path);
             match (names.is_empty(), found) {
-                (true, Some(format)) if !manifests.iter().any(|it| files.contains_key(*it)) => {
+                (true, Some(format)) if !manifests.iter().any(has) => {
                     let entries = read_marketplace(format)?;
                     return Err(fail(format!(
                         "this is a marketplace, not a plugin, so name the plugins to install from \
@@ -456,11 +460,7 @@ impl Layer {
                     dir => format!("{dir}/"),
                 };
                 let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
-                // A harness could read a manifest in a folder that is a
-                // symlink, which the walk doesn't look in.
-                let linked =
-                    (manifests.into_iter()).filter(|path| symlink_at(&tree, path, 0).is_some());
-                let paths = paths.chain(linked);
+                let paths = paths.chain((manifests.into_iter()).filter(|it| linked(&tree, it)));
                 let mut plugin = extensions::plugin::read(&name, paths, harness, |path| {
                     let full = inside(path);
                     reader.open(&full, extensions::skill::holder(&full).is_some())

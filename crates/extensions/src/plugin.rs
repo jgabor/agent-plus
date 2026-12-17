@@ -414,11 +414,13 @@ pub fn read<'a, R: io::Read>(
         Some(Ok(manifest)) => schema(manifest),
         _ => None,
     };
-    let unread = matches!(root, Some(Err(Error::Read { .. })));
-    let agent_plugins = unread || root_schema == Some(SCHEMA);
+    // One that can't be opened could have Antigravity's `$schema` too, and
+    // fails the same way as either.
+    let agent_plugins =
+        root_schema == Some(SCHEMA) || matches!(root, Some(Err(Error::Read { .. })));
     let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
         .find(|file| source.files.contains(file))
-        .or((unread || root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
+        .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
     use Format::{AgentPlugins, Antigravity, ClaudeCode, Codex};
     let order = match target {
         Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],

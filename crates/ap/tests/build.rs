@@ -7939,13 +7939,31 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
-// spec(PLUGIN): The first manifest in that order is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, because `ap` reads no manifest through a symlink.
+// spec(PLUGIN): The first manifest in that order is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
 // spec(PLUGIN): A root `plugin.json` that is a symlink counts as one with either `$schema`, because `ap` can't see which it has.
+// spec(PLUGIN): So is a `.codex-plugin/plugin.json` like that beside an Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, because `ap` reads the two together.
 #[test]
 fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
     let scratch = Scratch::new("plugin-linked-manifest");
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
     let tools = dir.join("tools");
+    let build = |agent: &str| {
+        let agentfile = format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        scratch.ap(&dir, &["build"])
+    };
+    let builds = |agent: &str| {
+        let output = build(agent);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    };
+    let fails = |agent: &str, manifest: &str, why: &str| {
+        let output = build(agent);
+        let at = tools.join(manifest);
+        let expected = format!("Agentfile:3: couldn't read {}: {why}\n", at.display());
+        assert_eq!(stderr(&output), expected, "{agent}");
+        assert_eq!(output.status.code(), Some(1));
+    };
+    let in_link = "it is in a folder that is a symlink";
     // Claude Code 2.1.323 and Antigravity 1.5.30 read each of their own
     // manifests through either symlink. Codex 0.171.0 loads nothing from a
     // plugin with one, even with another manifest after it.
@@ -7957,49 +7975,47 @@ fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
         ("antigravity:1.5.30", ".gemini-plugin/plugin.json"),
         ("antigravity:1.5.30", "plugin.json"),
     ] {
-        let agentfile = format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n");
-        scratch.write_agentfile(&dir, &agentfile);
         // Without the symlink, `ap` reads a manifest that comes later.
         match agent {
             "claude" => agent_plugin(&tools, "later"),
             _ => claude_plugin(&tools, Some("later")),
         }
-        let output = scratch.ap(&dir, &["build"]);
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-
-        fs::create_dir_all(tools.join("x")).unwrap();
-        fs::write(tools.join("x/plugin.json"), "{\"name\": \"linked\"}\n").unwrap();
-        let at = tools.join(manifest);
-        let fails = |why: &str| {
-            let output = scratch.ap(&dir, &["build"]);
-            let message = stderr(&output);
-            let expected = format!("Agentfile:3: couldn't read {}: {why}\n", at.display());
-            assert_eq!(message, expected, "{agent}");
-            assert_eq!(output.status.code(), Some(1));
-        };
+        builds(agent);
+        fs::create_dir(tools.join("x")).unwrap();
         let target = match manifest.split_once('/') {
             Some((folder, _)) => {
                 let folder = tools.join(folder);
                 symlink("x", &folder).unwrap();
-                fails("it is in a folder that is a symlink");
+                fails(agent, manifest, in_link);
                 fs::remove_file(&folder).unwrap();
                 fs::create_dir(&folder).unwrap();
                 "../x/plugin.json"
             }
             None => "x/plugin.json",
         };
-        symlink(target, &at).unwrap();
-        fails("it is a symlink");
+        fs::write(tools.join("x/plugin.json"), "{\"name\": \"linked\"}\n").unwrap();
+        symlink(target, tools.join(manifest)).unwrap();
+        fails(agent, manifest, "it is a symlink");
         fs::remove_dir_all(&tools).unwrap();
     }
 
-    // A symlink after the manifest that `ap` reads changes nothing.
-    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    // With a marketplace's manifest too, the source is still a plugin.
+    marketplace(&tools, "codex");
+    symlink("x", tools.join(".claude-plugin")).unwrap();
+    fails("claude", ".claude-plugin/plugin.json", in_link);
+    fs::remove_dir_all(&tools).unwrap();
+
+    // `ap` reads `.codex-plugin/plugin.json` with this root `plugin.json`.
+    agent_plugin(&tools, "tools");
+    symlink("x", tools.join(".codex-plugin")).unwrap();
+    fails("claude", ".codex-plugin/plugin.json", in_link);
+    fs::remove_dir_all(&tools).unwrap();
+
+    // A symlink to a manifest that `ap` doesn't read changes nothing.
     claude_plugin(&tools, Some("tools"));
     symlink(".claude-plugin", tools.join(".codex-plugin")).unwrap();
     symlink(".claude-plugin/plugin.json", tools.join("plugin.json")).unwrap();
-    let output = scratch.ap(&dir, &["build", "--strict"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    builds("claude");
 }
 
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.

@@ -9,15 +9,17 @@
 //!
 //! A transcript has a JSON object to a line, one for each step. A turn
 //! starts with a step that holds the user's prompt, and print mode prints
-//! the text of each of the model's responses after it, with a newline after
-//! each. A subagent has a transcript of its own, with no prompt from the
-//! user.
+//! the text of each of the model's responses after it, without the model's
+//! `<thought>`s, and with a newline after each. A tool call that only the
+//! user could approve ends the turn, and print mode prints nothing that the
+//! model says to that. A subagent has a transcript of its own, with no prompt
+//! from the user.
 
 use crate::agent::open_unfollowed;
 use extensions::json::{self, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Where a conversation's transcript is, beneath its own directory.
@@ -49,7 +51,7 @@ impl Transcripts {
             if length <= before {
                 return None;
             }
-            answer_after(&path, before).ok().flatten()
+            answer_in(&path, before, length - before).ok().flatten()
         });
         match (answers.next(), answers.next()) {
             (Some(answer), None) => (answer.strip_prefix(printed)).unwrap_or_default().to_vec(),
@@ -73,34 +75,57 @@ fn lengths(directory: &Path) -> BTreeMap<PathBuf, u64> {
         .collect()
 }
 
-/// The [`answer`] in what the transcript at `path` has after its first
-/// `before` bytes.
-fn answer_after(path: &Path, before: u64) -> io::Result<Option<Vec<u8>>> {
+/// The [`answer`] in the `added` bytes that the transcript at `path` has after
+/// its first `before`.
+fn answer_in(path: &Path, before: u64, added: u64) -> io::Result<Option<Vec<u8>>> {
     let mut transcript = open_unfollowed(path)?;
     transcript.seek(SeekFrom::Start(before))?;
-    answer(BufReader::new(transcript))
+    answer(BufReader::new(transcript.take(added)))
 }
 
 /// What print mode prints of the last turn in `steps`, or `None` when the
 /// user started none there.
 fn answer(steps: impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut answer: Option<Vec<u8>> = None;
+    let mut denied = false;
     for line in steps.lines() {
         let step = json::parse(&line?).ok_or(io::ErrorKind::InvalidData)?;
         let member = |name| step.get(name).and_then(Value::as_str);
         match (member("source"), member("type"), member("status")) {
-            (Some("USER_EXPLICIT"), Some("USER_INPUT"), _) => answer = Some(Vec::new()),
-            (Some("MODEL"), Some("PLANNER_RESPONSE"), Some("DONE")) => {
-                let text = member("content").unwrap_or_default();
+            (Some("USER_EXPLICIT"), Some("USER_INPUT"), _) => {
+                answer = Some(Vec::new());
+                denied = false;
+            }
+            (Some("MODEL"), Some("PLANNER_RESPONSE"), Some("DONE")) if !denied => {
+                let text = without_thoughts(member("content").unwrap_or_default());
                 if let (Some(answer), false) = (&mut answer, text.is_empty()) {
                     answer.extend_from_slice(text.as_bytes());
                     answer.push(b'\n');
                 }
             }
+            // A denial cancels the turn's other calls, and can cancel its own
+            // before the reason is in the transcript. One by a rule in the
+            // settings has another reason, and the turn goes on.
+            (_, _, Some("CANCELED")) => denied = true,
+            (_, _, Some("ERROR")) => {
+                let reason = member("error").unwrap_or_default();
+                denied |= reason.contains("user denied permission");
+            }
             _ => {}
         }
     }
     Ok(answer)
+}
+
+/// `text` without what is in each `<thought>`, up to its `</thought>` or the
+/// end.
+fn without_thoughts(text: &str) -> String {
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some((before, thought)) = rest.split_once("<thought>") {
+        kept.push_str(before);
+        rest = (thought.split_once("</thought>")).map_or("", |(_, after)| after);
+    }
+    kept + rest
 }
 
 #[cfg(test)]
@@ -158,6 +183,7 @@ mod tests {
         String::from_utf8(run.unprinted(printed.as_bytes())).unwrap()
     }
 
+    // spec(Run under Antigravity): It prints nothing more when that transcript doesn't start with what was printed, or when another conversation in the guest got a prompt during the run, such as from an `agy -p` that the agent ran.
     #[test]
     fn what_print_mode_left_out_is_the_rest_of_the_turn_s_responses() {
         let brain = Brain::new("rest");
@@ -186,6 +212,7 @@ mod tests {
         assert_eq!(unprinted(&run, ""), "First I look.\n");
     }
 
+    // spec(Run under Antigravity): It prints nothing more when that transcript doesn't start with what was printed, or when another conversation in the guest got a prompt during the run, such as from an `agy -p` that the agent ran.
     #[test]
     fn only_one_conversation_with_a_prompt_from_the_user_tells() {
         let subagent = PROMPT.replace("USER_EXPLICIT", "SYSTEM");
@@ -200,8 +227,56 @@ mod tests {
         assert_eq!(unprinted(&run, ""), "");
     }
 
+    // spec(MODE under Antigravity): In a headless Antigravity run, a tool call that needs approval is denied, and the run exits 0 with no answer.
     #[test]
-    fn a_response_counts_only_when_print_mode_prints_it() {
+    fn what_the_model_says_to_a_denial_is_no_answer() {
+        let reason = r#"permission check failed for command \"true\": user denied permission"#;
+        let denied = format!(r#"{{"status":"ERROR","error":"{reason} to run command"}}"#);
+        let canceled = RAN.replace("DONE", "CANCELED");
+        for denial in [&denied, &canceled] {
+            let brain = Brain::new("denied");
+            let run = brain.before_run();
+            brain.add("a", &[PROMPT, LOOKS, denial, ANSWERS]);
+            assert_eq!(unprinted(&run, ""), "First I look.\n", "{denial}");
+            // The next prompt starts a turn of its own.
+            brain.add("a", &[PROMPT, ANSWERS]);
+            assert_eq!(unprinted(&run, ""), ANSWER, "{denial}");
+        }
+        // After a rule in the settings denies a call, the turn goes on.
+        let rule = denied.replace("user denied permission", "Permission denied");
+        let brain = Brain::new("denied");
+        let run = brain.before_run();
+        brain.add("a", &[PROMPT, &rule, ANSWERS]);
+        assert_eq!(unprinted(&run, ""), ANSWER);
+    }
+
+    #[test]
+    fn a_response_has_none_of_its_thoughts() {
+        // What Antigravity 1.5.30 printed for each.
+        for (text, printed) in [
+            ("<thought>plan</thought>Answer", "Answer\n"),
+            (
+                "A <thought>b</thought> C <thought>d</thought> E",
+                "A  C  E\n",
+            ),
+            ("A <thought>open", "A \n"),
+            ("<thought>only</thought>", ""),
+            ("<thought>only</thought>  ", "  \n"),
+            ("A </thought> B", "A </thought> B\n"),
+            (
+                "<thought>a<thought>b</thought>c</thought>d",
+                "c</thought>d\n",
+            ),
+        ] {
+            let brain = Brain::new("thoughts");
+            let run = brain.before_run();
+            brain.add("a", &[PROMPT, &LOOKS.replace("First I look.", text)]);
+            assert_eq!(unprinted(&run, ""), printed, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_response_that_is_done_and_has_text_counts() {
         let blank = LOOKS.replace("First I look.", r"  \n");
         let empty = LOOKS.replace("First I look.", "");
         let failed = LOOKS.replace("DONE", "ERROR");

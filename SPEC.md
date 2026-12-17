@@ -4540,8 +4540,11 @@ Under Antigravity, a project's `.agents/hooks.json` hooks and its
 
 When a headless Antigravity run exits 0 before it has printed all that the
 model answered, as it can on a busy machine, `ap run` prints the rest, from
-the transcript that Antigravity keeps of the conversation. Antigravity's
-warning that the run ended with no output can still be on standard error.
+the transcript that Antigravity keeps of the conversation. It prints nothing
+more when that transcript doesn't start with what was printed, or when
+another conversation in the guest got a prompt during the run, such as from
+an `agy -p` that the agent ran. Antigravity's warning that the run ended with
+no output can still be on standard error.
 
 #### ap acp under Antigravity
 

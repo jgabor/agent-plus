@@ -355,15 +355,19 @@ sub code {
 }
 
 # The kernel lets only a tracer write to a program's code: `ptrace` is 101,
-# with its requests to attach, to write 8 bytes, and to detach.
+# with its requests to attach, to write 8 bytes, and to detach. Each thread
+# stops meanwhile, so that none runs half of the new code.
 sub ptrace {
     syscall(101, @_) != -1 or die "ptrace $_[0]: $!";
 }
 if (code() eq $call) {
-    ptrace(16, $pid, 0, 0);
-    waitpid($pid, 0x40000000) == $pid or die "wait: $!";
+    my @threads = map { /(\d+)$/ ? $1 + 0 : () } glob "/proc/$pid/task/*";
+    for my $thread (@threads) {
+        ptrace(16, $thread, 0, 0);
+        waitpid($thread, 0x40000000) == $thread or die "wait: $!";
+    }
     ptrace(5, $pid, $at + $_, unpack 'q', substr(pack('H*', $sleep), $_, 8)) for (0, 5);
-    ptrace(17, $pid, 0, 0);
+    ptrace(17, $_, 0, 0) for @threads;
 }
 code() eq $sleep or die 'Antigravity has other code here: ', code();
 open my $held, '>', '/home/agent/held/held' or die "held: $!";
@@ -1051,8 +1055,8 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
 }
 
 /// An MCP stdio server script that answers `note` with `noted-ok`, its `pwd`,
-/// its arguments, and its `NOTES_TOKEN`, which [`noted`] reads. With `HOLD` in its environment, it answers `initialize` that many seconds
-/// late.
+/// its arguments, and its `NOTES_TOKEN`, which [`noted`] reads. With `HOLD`
+/// in its environment, it answers `initialize` that many seconds late.
 const RECORDING_MCP_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')

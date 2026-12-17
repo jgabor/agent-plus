@@ -464,7 +464,9 @@ in the repository, and fails on any finding. The gate requires `shellcheck` on
 `PATH` and stops before any check when it is missing or can't run. A workspace
 with no `.git` or no tracked `.sh` files passes the `shell` check without
 linting any file. It prints each finding on stderr, then `pass shell` or
-`fail shell`.
+`fail shell`. Releases of ShellCheck differ in their rules, so
+`harness/sandbox/setup.sh` pins the release that the Linux machine has, by
+its checksum. When the Linux machine gets a newer one, raise the pin.
 
 **Rust test fixtures.** Standalone `.rs` fixtures under
 `xtask/tests/fixtures/`, loaded by `xtask`'s tests with `include_str!`, aren't

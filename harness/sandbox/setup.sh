@@ -17,13 +17,28 @@
 set -eu
 
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
-# git agree with. This PPA has git's newest stable release. The gate also
-# checks tracked shell scripts with shellcheck.
+# git agree with. This PPA has git's newest stable release.
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \
-  apt-get install --yes --no-install-recommends git shellcheck
+  apt-get install --yes --no-install-recommends git
 sudo apt-get clean
 sudo rm -rf /var/lib/apt/lists/*
+
+# The gate's `shell` check needs ShellCheck. Ubuntu 24.04 has 0.9.0, whose
+# rules fail scripts that pass on the Linux machine, so this is the release
+# that the Linux machine has. It goes in /usr/bin, where Ubuntu's package
+# would put it, because the image has a `boat` in /usr/local/bin, and the
+# tests of `--sandbox` leave each directory that has one out of `PATH`.
+shellcheck=0.12.0
+archive="$HOME/shellcheck.tar.gz"
+curl --proto '=https' --fail --silent --show-error --location --retry 3 \
+  --output "$archive" \
+  "https://github.com/koalaman/shellcheck/releases/download/v$shellcheck/shellcheck-v$shellcheck.linux.x86_64.tar.gz"
+echo "11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e  $archive" |
+  sha256sum --check --quiet
+sudo tar -xzf "$archive" -C /usr/bin --no-same-owner \
+  --strip-components=1 "shellcheck-v$shellcheck/shellcheck"
+rm "$archive"
 
 # Opens KVM to the user, for the VMM.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |

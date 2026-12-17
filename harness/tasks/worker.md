@@ -14,7 +14,9 @@ search to load any T3 Code tool below that isn't already available.
    status comment, and `replaced`, the thread that held the issue before, if
    there was one. Go on only if it exits 0. Otherwise stop and start no work.
    Before you stop, if your first message says this checkout is new, remove it
-   as in the last step. Never remove a checkout it doesn't call new.
+   as in the last step. Never remove a checkout it doesn't call new, or one
+   whose branch the issue's status comment names, because another worker was
+   started in it after you stopped.
    If `replaced` isn't null, call T3 Code's `t3_thread_organize` tool with
    `action` set to `settle` and `threadId` set to that thread. If that fails,
    go on.

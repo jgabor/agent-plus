@@ -2017,16 +2017,16 @@ mod tests {
             git(&main, &["checkout", "-q", "main"]);
         };
         commit("70-other", NOW + 60);
-        commit("7-old", NOW + 20);
-        commit("7-new", NOW + 40);
+        commit("7-first", NOW + 20);
+        commit("7-second", NOW + 40);
 
         let held = held.to_str().unwrap().to_string();
         assert_eq!(listed(), (Some("7-x".to_string()), Some(held)));
 
         git(&main, &["worktree", "remove", "../7-x"]);
-        assert_eq!(listed(), (Some("7-new".to_string()), None));
+        assert_eq!(listed(), (Some("7-second".to_string()), None));
 
-        git(&main, &["branch", "-q", "-D", "7-x", "7-old", "7-new"]);
+        git(&main, &["branch", "-q", "-D", "7-x", "7-first", "7-second"]);
         assert_eq!(listed(), (None, None));
         fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }

@@ -449,6 +449,8 @@ fn an_abandoned_issue_names_the_worktree_holding_its_branch() {
     let repo = Repo::new("worktree", &[abandoned(7, "7-x")]);
     repo.set_branch("7-x", BEFORE_EXPIRY);
     repo.git(&["checkout", "-q", "-b", "7-x"]);
+    let identity = ["-c", "user.name=x", "-c", "user.email=x@x"];
+    repo.git(&[&identity[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
     let root = fs::canonicalize(&repo.root).unwrap();
     assert!(
         repo.next()

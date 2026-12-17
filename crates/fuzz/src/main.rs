@@ -5427,8 +5427,15 @@ fn av1_input(input: &str) -> usize {
         webm.write_frame(&bitstream, ts_ms)
             .expect("WebmWriter::write_frame");
     }
+    // What closes the file shows the last frame again.
+    let closing = enc.repeat_frame();
+    assert_av1_matches_nanocodec(&mut dec, &closing, enc.reconstructed(), num_frames);
     let written = webm.bytes_written();
-    let file = webm.finish().expect("WebmWriter::finish").into_inner();
+    let end_ms = ts_ms.saturating_add(u64::from(next_byte()));
+    let file = webm
+        .finish(end_ms)
+        .expect("WebmWriter::finish")
+        .into_inner();
     assert!(
         file.len() as u64 >= written,
         "WebmWriter::finish shortened the file"
@@ -5439,7 +5446,7 @@ fn av1_input(input: &str) -> usize {
     let mut raw = av1::WebmWriter::new(std::io::Cursor::new(Vec::new()), &enc).expect("WebmWriter");
     let _ = raw.write_frame(&bytes, ts_ms);
     let _ = raw.write_frame(&bytes, ts_ms.saturating_sub(1));
-    let _ = raw.finish();
+    let _ = raw.finish(ts_ms);
     num_frames
 }
 

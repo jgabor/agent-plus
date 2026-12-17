@@ -87,6 +87,40 @@ fn static_and_blinking_cursor_sequences_compress_tightly_with_zero_drift() {
 }
 
 #[test]
+fn a_repeated_frame_shows_the_last_one_and_the_frames_after_it_decode_bit_identically() {
+    // A whole number of superblocks, the desktop's size, and an odd size.
+    for (w, h, q) in [(128, 64, 0), (1280, 800, DEFAULT_BASE_Q_IDX), (130, 90, 48)] {
+        let mut enc = Encoder::new(Config {
+            width: w as u32,
+            height: h as u32,
+            base_q_idx: q,
+        })
+        .unwrap();
+        let repeat = enc.repeat_frame();
+        assert!(repeat.len() < 200, "{w}x{h}: {} bytes", repeat.len());
+        let dirty = vec![u64::MAX; enc.dirty_mask_words()];
+        let mut bitstreams = Vec::new();
+        let mut recons = Vec::new();
+        // The repeat follows a keyframe, itself, and an inter frame, and an
+        // inter frame and a keyframe follow it.
+        for (step, key) in [true, false, false, true].into_iter().enumerate() {
+            let xrgb = render_desktop_xrgb(w, h, step, step % 2 == 1, None);
+            bitstreams.push(if key {
+                enc.encode_keyframe_xrgb(&xrgb).unwrap()
+            } else {
+                enc.encode_inter_xrgb(&xrgb, &dirty).unwrap()
+            });
+            // It is the same whatever the encoder coded.
+            assert_eq!(enc.repeat_frame(), repeat);
+            bitstreams.extend([repeat.clone(), repeat.clone()]);
+            recons.extend([(); 3].map(|()| enc.reconstructed().clone()));
+        }
+        let label = format!("repeat-{w}x{h}");
+        check_sequence(w as u32, h as u32, &bitstreams, &recons, &label);
+    }
+}
+
+#[test]
 fn scrolling_text_sequence_uses_crisp_palette_and_decodes_bit_identically() {
     let w = DEFAULT_WIDTH as usize;
     let h = DEFAULT_HEIGHT as usize;

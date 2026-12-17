@@ -487,10 +487,12 @@ impl Screens {
 /// the first, and at most one higher-quality settle frame on the 250 ms quiet
 /// boundary with no frames while settled. The next frame once
 /// [`RECORDING_KEYFRAMES`] have passed since the last keyframe is one too, so
-/// that a player can seek to it. A screen that never changes leaves
-/// no file. It ends when the VMM's end hangs up, or once the next frame would
-/// take the file past its bound, and its file is whole then. A file that a
-/// recording ending some other way leaves holds each frame written before that.
+/// that a player can seek to it. The last frame is shown once more as the
+/// recording ends, so the video lasts until then. A screen that never changes
+/// leaves no file. It ends when the VMM's end hangs up, or once the next
+/// frame would take the file past its bound, and its file is whole then. A
+/// file that a recording ending some other way leaves holds each frame written
+/// before that.
 pub struct Recording(JoinHandle<()>);
 
 impl Recording {
@@ -607,7 +609,8 @@ fn record(
             keyed = at;
         }
     }
-    video.finish().map_err(cant(path))?;
+    let end = started.elapsed().as_millis() as u64;
+    video.finish(end).map_err(cant(path))?;
     Ok(())
 }
 
@@ -1866,12 +1869,30 @@ mod tests {
         }
     }
 
-    /// Each video frame in the whole WebM file at `path`, as `ffprobe`
-    /// reads it: its time in milliseconds, and whether it is a keyframe.
+    /// Each video frame in the whole WebM file at `path` but the one that
+    /// closes it, as `ffprobe` reads it: its time in milliseconds, and
+    /// whether it is a keyframe. The closing frame takes the last
+    /// millisecond before the file's end.
     fn frames(path: &Path) -> Vec<(u64, bool)> {
-        let (said, frames) = probed(path);
+        let (said, mut frames) = probed(path);
         assert_eq!(said.as_deref(), Some(""));
+        assert_eq!(frames.pop(), Some((lasts(path) - 1, false)));
         frames
+    }
+
+    /// How long the whole WebM file at `path` lasts, in milliseconds, as
+    /// `ffprobe` reads its Duration.
+    fn lasts(path: &Path) -> u64 {
+        let probed = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "format=duration"])
+            .args(["-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .expect("ffprobe, which reads the recording");
+        let seconds: f64 = (String::from_utf8_lossy(&probed.stdout).trim())
+            .parse()
+            .unwrap();
+        (seconds * 1000.0).round() as u64
     }
 
     /// What `ffprobe` says of the WebM file at `path`, if it reads it, and
@@ -1992,6 +2013,45 @@ mod tests {
             assert!(about(&last, x, y, color), "{x}, {y}");
         }
         assert_eq!(*told.lock().unwrap(), Vec::<String>::new());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    // spec(Run): When it stops, such a recording writes one more frame, which shows its last picture again and isn't a keyframe, so the video lasts until then, even when the screen settled long before.
+    #[test]
+    fn a_recording_lasts_until_it_stops_though_the_screen_settled() {
+        let path = scratch("lasts").join("screen.webm");
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens
+            .record_within(path.clone(), RECORDING_BYTES, NEVER, |_| {})
+            .unwrap();
+        // Flat gray, which needs no settle frame.
+        sharing.file.write_all_at(&[0x40; SHARED_BYTES], 0).unwrap();
+        let before = Instant::now();
+        (&sharing.damage)
+            .write_all(&damage_message(Rect::SCREEN))
+            .unwrap();
+        recorded(&path, 1);
+        let shown = Instant::now();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the screen stays settled this long"
+        )]
+        thread::sleep(Duration::from_millis(700));
+        let settled = shown.elapsed();
+        drop(sharing);
+        recording.wait();
+        let ran = before.elapsed();
+
+        assert_eq!(frames(&path), [(0, true)]);
+        let lasts = u128::from(lasts(&path));
+        assert!(
+            (settled.as_millis()..=ran.as_millis()).contains(&lasts),
+            "{lasts} ms, {settled:?} to {ran:?}"
+        );
+        let decoded = all_frames_rgb(&path);
+        assert_eq!(decoded.len(), 2);
+        assert!(decoded[0] == decoded[1], "the closing frame differs");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -2126,7 +2186,16 @@ mod tests {
         recording.wait();
         let kept = std::fs::metadata(&path).unwrap().len();
         assert!(kept <= most, "{kept}");
-        assert!(frames(&path).len() > 1);
+        let count = frames(&path).len();
+        assert!(count > 1);
+        // The encoder had coded the frame that went past the bound. The
+        // closing frame shows the one before it, which the file holds.
+        let decoded = all_frames_rgb(&path);
+        assert_eq!(decoded.len(), count + 1);
+        assert!(
+            decoded[count] == decoded[count - 1],
+            "the closing frame differs"
+        );
         // The screen goes on changing, and windows go on hearing it.
         noise(rect(500, 500, 1, 1));
         heard_at(&watched, 500);
@@ -2289,7 +2358,9 @@ mod tests {
         let frames = frames(&path);
         let sizes = packet_sizes(&path);
         let decoded = all_frames_rgb(&path);
-        assert_eq!((sizes.len(), decoded.len()), (frames.len(), frames.len()));
+        // The closing frame too.
+        let count = frames.len() + 1;
+        assert_eq!((sizes.len(), decoded.len()), (count, count));
         let keyframes = frames.iter().filter(|(_, key)| *key);
         assert_eq!(
             cues(&path),
@@ -2351,7 +2422,8 @@ mod tests {
         assert!(meta[1].0 >= 240, "settle frame too early: {meta:?}");
 
         let decoded = all_frames_rgb(&path);
-        assert_eq!(decoded.len(), 2);
+        // The closing frame too.
+        assert_eq!(decoded.len(), 3);
         let sad_initial = text_sad(&decoded[0], &xrgb);
         let sad_settled = text_sad(&decoded[1], &xrgb);
         assert!(

@@ -3825,6 +3825,75 @@ mod tests {
         assert_eq!(driver.seen(), [Seen::Open(b"https://a.example".to_vec())]);
     }
 
+    /// Opens a connection that asks to open a URL, and stops part of the way.
+    fn start_to_open(driver: &mut Driver, port: u32) {
+        let mut frame = Vec::new();
+        ToHost::Open(b"https://a.example".to_vec())
+            .write(&mut frame)
+            .unwrap();
+        driver.connect(port, OPEN_PORT);
+        driver.packet(port, OPEN_PORT, OP_RW, 0, &frame[..5]);
+    }
+
+    // spec(Run): A program in the guest that starts to ask to open a URL, and hasn't finished asking 5 seconds later, is refused, so it blocks other requests to open one for 5 seconds at most.
+    #[test]
+    fn a_request_to_open_a_url_that_never_finishes_arriving_is_reset_at_the_limit() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        let started = driver.now();
+        assert_eq!(driver.alarm(), None);
+        start_to_open(&mut driver, OPENING);
+        assert_eq!(ARRIVAL, Duration::from_secs(5));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        // Waking early changes nothing.
+        driver
+            .hands
+            .now
+            .set(started + ARRIVAL - Duration::from_nanos(1));
+        driver.woken();
+        assert!(!driver.was_reset(OPENING));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        driver.ring();
+        assert!(driver.was_reset(OPENING));
+        assert_eq!(driver.alarm(), None);
+        driver.connect(MORE_OPENING, OPEN_PORT);
+        driver.say(MORE_OPENING, OPEN_PORT, &[ToHost::Open(b"b".to_vec())]);
+        assert_eq!(driver.seen(), [Seen::Open(b"b".to_vec())]);
+        assert!(!driver.was_reset(MORE_OPENING));
+        assert_eq!(driver.alarm(), None);
+    }
+
+    #[test]
+    fn a_computer_use_request_does_not_move_the_limit_on_a_request_to_open_a_url() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        driver.seen();
+        let started = driver.now();
+        start_to_open(&mut driver, OPENING);
+        // The screen settles before the limit, which still comes after it.
+        ask(&mut driver, COMPUTING, Computer::PointerMove(at(1, 1)));
+        assert_eq!(driver.alarm(), Some(started + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
+        assert!(!driver.was_reset(OPENING));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        // Another tool's screen would settle only after the limit.
+        let sent = started + ARRIVAL - Duration::from_nanos(1);
+        driver.hands.now.set(sent);
+        ask(&mut driver, MORE_COMPUTING, Computer::PointerMove(at(2, 2)));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        driver.ring();
+        assert!(driver.was_reset(OPENING));
+        assert_eq!(driver.received(MORE_COMPUTING), []);
+        assert_eq!(driver.alarm(), Some(sent + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(MORE_COMPUTING), frames(&[ToGuest::Done]));
+        assert_eq!(driver.alarm(), None);
+    }
+
     #[test]
     fn a_connection_to_open_a_url_that_sends_anything_else_is_reset() {
         let memory = memory();

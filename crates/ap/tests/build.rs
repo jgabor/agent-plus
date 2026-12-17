@@ -8709,12 +8709,12 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
 // spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin whose `timeout` is missing or isn't a number above 0 gets 30 seconds, which is what Antigravity gives one without, and not the 600 of Claude Code and Codex.
 // spec(PLUGIN across harnesses): A fraction of a second is rounded up, and a `timeout` above 2147483647 becomes that, as in a plugin rendered for Antigravity.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
-// spec(PLUGIN across harnesses): For Claude Code, they are `Bash` for `run_command`, `Read` for `view_file` and `read_file`, `Write` for `write_to_file` and `write_file`, `Edit` for `replace_file_content`, `multi_replace_file_content`, and `edit_file`, `NotebookEdit` for `notebook_edit`, `Glob` for `find_by_name`, `Grep` for `grep_search`, `WebFetch` for `read_url_content`, `WebSearch` for `search_web`, `Agent` for `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`.
-// spec(PLUGIN across harnesses): For Codex, they are `Bash` for `run_command`, `apply_patch` for each tool that is `Write` or `Edit` in Claude Code, `spawn_agent` for `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`.
+// spec(PLUGIN across harnesses): For Claude Code, they are `Bash` for `run_command`, `Read` for `view_file` and `read_file`, `Write` for `write_to_file` and `write_file`, `Edit` for `replace_file_content`, `multi_replace_file_content`, and `edit_file`, `NotebookEdit` for `notebook_edit`, `WebFetch` for `read_url_content`, `WebSearch` for `search_web`, `Agent` for `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`.
+// spec(PLUGIN across harnesses): For Codex, they are `Bash` for `run_command`, `apply_patch` for each tool that is `Write` or `Edit` in Claude Code, `spawn_agent|collaborationspawn_agent` for `invoke_subagent`, whose name in Codex depends on the model, and `mcp__.*` for `call_mcp_tool`.
 // spec(PLUGIN across harnesses): A matcher with `mcp__.*` is written to match whole names, such as `^(Bash|mcp__.*)$`.
 // spec(PLUGIN across harnesses): A matcher that is empty, `*`, or `.*` stays as written, and one with a part that is nothing but `.*`, such as `run_command|.*`, becomes `*`.
-// spec(PLUGIN across harnesses): In such a matcher, `ap` reads the same parts as in a regular expression for Antigravity.
-// spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness, such as `list_dir`, or `view_file` for Codex, which reads files with commands, is left out with a build warning that names it.
+// spec(PLUGIN across harnesses): `ap` splits such a matcher into parts as it does a regular expression for Antigravity (see [PLUGIN under Antigravity](#plugin-under-antigravity)), but each part has to match a whole name.
+// spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness is left out with a build warning that names it, such as `grep_search`, because Claude Code and Codex search files with commands, or `view_file` for Codex, which reads them with commands too.
 // spec(PLUGIN across harnesses): A part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is left out with a build warning that names it too, and so is a group whose matcher has nothing else.
 #[test]
 fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
@@ -8760,14 +8760,6 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
             ],
         ),
         (
-            "find_by_name",
-            [(Some("Glob"), &[]), (None, &[("Codex", "find_by_name")])],
-        ),
-        (
-            "grep_search",
-            [(Some("Grep"), &[]), (None, &[("Codex", "grep_search")])],
-        ),
-        (
             "read_url_content",
             [
                 (Some("WebFetch"), &[]),
@@ -8780,13 +8772,30 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
         ),
         (
             "invoke_subagent",
-            [(Some("Agent"), &[]), (Some("spawn_agent"), &[])],
+            [
+                (Some("Agent"), &[]),
+                (Some("spawn_agent|collaborationspawn_agent"), &[]),
+            ],
         ),
         (
             "call_mcp_tool",
             [(Some("^(mcp__.*)$"), &[]), (Some("^(mcp__.*)$"), &[])],
         ),
-        // Claude Code 2.1.323 has no tool that only lists a folder.
+        // Claude Code does these with commands too.
+        (
+            "find_by_name",
+            [
+                (None, &[("Claude Code", "find_by_name")]),
+                (None, &[("Codex", "find_by_name")]),
+            ],
+        ),
+        (
+            "grep_search",
+            [
+                (None, &[("Claude Code", "grep_search")]),
+                (None, &[("Codex", "grep_search")]),
+            ],
+        ),
         (
             "list_dir",
             [
@@ -8801,7 +8810,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
         (
             "run_command|grep_search",
             [
-                (Some("Bash|Grep"), &[]),
+                (Some("Bash"), &[("Claude Code", "grep_search")]),
                 (Some("Bash"), &[("Codex", "grep_search")]),
             ],
         ),

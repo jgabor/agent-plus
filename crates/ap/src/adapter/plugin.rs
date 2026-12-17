@@ -128,65 +128,56 @@ const ANTIGRAVITY_MATCHES: [(&str, &[&str]); 13] = [
 /// The name a matcher has for every MCP server's tools in Antigravity 1.5.30.
 const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
 
-/// What each tool of Antigravity 1.5.30's is in Claude Code 2.1.323, and in
-/// Codex if it has one, for a hook's matcher. Claude Code has neither `LS` nor
-/// `MultiEdit` any more, so this isn't [`ANTIGRAVITY_MATCHES`] the other way
-/// around. It still has `Glob` and `Grep`, though its release for Linux hides
-/// them by default, and the model searches with `Bash`. Codex reads and
-/// searches files with commands, and names its tools for a hook as
-/// `codex-rs/core/src/tools/hook_names.rs` says at tag `rust-v0.171.0`.
-const FROM_ANTIGRAVITY: [(&str, &str, Option<&str>); 15] = [
-    ("run_command", "Bash", Some("Bash")),
-    ("view_file", "Read", None),
-    ("read_file", "Read", None),
-    ("write_to_file", "Write", Some("apply_patch")),
-    ("write_file", "Write", Some("apply_patch")),
-    ("replace_file_content", "Edit", Some("apply_patch")),
-    ("multi_replace_file_content", "Edit", Some("apply_patch")),
-    ("edit_file", "Edit", Some("apply_patch")),
-    ("notebook_edit", "NotebookEdit", None),
-    ("find_by_name", "Glob", None),
-    ("grep_search", "Grep", None),
-    ("read_url_content", "WebFetch", None),
-    ("search_web", "WebSearch", None),
-    ("invoke_subagent", "Agent", Some("spawn_agent")),
-    (ANTIGRAVITY_MCP_TOOL, MCP_TOOLS, Some(MCP_TOOLS)),
+/// The names of Antigravity 1.5.30's own tools, as
+/// `agy plugin import claude` keeps them in a matcher, each with what a hook's
+/// matcher names the tool by in Claude Code 2.1.323 and in Codex 0.171.0, if
+/// `ap` knows a name there. Claude Code has neither `LS` nor `MultiEdit` any
+/// more, and its release for Linux leaves out `Glob` and `Grep` beside `Bash`,
+/// so this isn't [`ANTIGRAVITY_MATCHES`] the other way around. Codex reads and
+/// searches files with commands too, and `function_hook_tool_name` in
+/// `codex-rs/core/src/tools/registry.rs` at tag `rust-v0.171.0` names its
+/// tools for a hook.
+const ANTIGRAVITY_OWN_TOOLS: [(&str, Option<&str>, Option<&str>); 27] = [
+    ("ask_question", None, None),
+    ("browser_subagent", None, None),
+    (ANTIGRAVITY_MCP_TOOL, Some(MCP_TOOLS), Some(MCP_TOOLS)),
+    ("command_status", None, None),
+    ("define_subagent", None, None),
+    ("edit_file", Some("Edit"), Some("apply_patch")),
+    ("find_by_name", None, None),
+    ("grep_search", None, None),
+    ("invoke_subagent", Some("Agent"), Some(CODEX_SPAWN)),
+    ("list_dir", None, None),
+    ("list_resources", None, None),
+    ("manage_subagents", None, None),
+    ("manage_task", None, None),
+    (
+        "multi_replace_file_content",
+        Some("Edit"),
+        Some("apply_patch"),
+    ),
+    ("notebook_edit", Some("NotebookEdit"), None),
+    ("read_file", Some("Read"), None),
+    ("read_resource", None, None),
+    ("read_url_content", Some("WebFetch"), None),
+    ("replace_file_content", Some("Edit"), Some("apply_patch")),
+    ("run_command", Some("Bash"), Some("Bash")),
+    ("run_workflow", None, None),
+    ("schedule", None, None),
+    ("search_web", Some("WebSearch"), None),
+    ("send_message", None, None),
+    ("view_file", Some("Read"), None),
+    ("write_file", Some("Write"), Some("apply_patch")),
+    ("write_to_file", Some("Write"), Some("apply_patch")),
 ];
 
 /// What matches the name of every MCP server's tool in Claude Code and Codex.
 const MCP_TOOLS: &str = "mcp__.*";
 
-/// The names of Antigravity 1.5.30's own tools, as
-/// `agy plugin import claude` keeps them in a matcher.
-const ANTIGRAVITY_OWN_MATCHES: [&str; 27] = [
-    "ask_question",
-    "browser_subagent",
-    ANTIGRAVITY_MCP_TOOL,
-    "command_status",
-    "define_subagent",
-    "edit_file",
-    "find_by_name",
-    "grep_search",
-    "invoke_subagent",
-    "list_dir",
-    "list_resources",
-    "manage_subagents",
-    "manage_task",
-    "multi_replace_file_content",
-    "notebook_edit",
-    "read_file",
-    "read_resource",
-    "read_url_content",
-    "replace_file_content",
-    "run_command",
-    "run_workflow",
-    "schedule",
-    "search_web",
-    "send_message",
-    "view_file",
-    "write_file",
-    "write_to_file",
-];
+/// The two names of the tool that starts a subagent in Codex. For most models,
+/// Codex 0.171.0 has it in the namespace `collaboration`, and puts that before
+/// the name with nothing between them.
+const CODEX_SPAWN: &str = "spawn_agent|collaborationspawn_agent";
 
 /// The names Antigravity 1.5.30 keeps for subagents of its own, as
 /// `agy plugin validate` says. It loads no other subagent with one.
@@ -809,9 +800,15 @@ fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'stat
         // Each tool's name, or the one of Antigravity's that `harness` lacks.
         let found: Vec<Result<&str, &str>> = match to_antigravity {
             true => antigravity_tools(&part).into_iter().map(Ok).collect(),
-            false => (ANTIGRAVITY_OWN_MATCHES.into_iter())
-                .filter(|tool| part.covers(tool))
-                .map(|tool| from_antigravity(tool, harness).ok_or(tool))
+            false => (ANTIGRAVITY_OWN_TOOLS.into_iter())
+                .filter(|(tool, ..)| part.covers(tool))
+                .map(|(tool, claude, codex)| {
+                    let name = match harness {
+                        Harness::Codex => codex,
+                        _ => claude,
+                    };
+                    name.ok_or(tool)
+                })
                 .collect(),
         };
         if found.is_empty() {
@@ -849,18 +846,13 @@ fn antigravity_tools(part: &Match) -> Vec<&'static str> {
     (ANTIGRAVITY_MATCHES.iter())
         .filter(|(tool, _)| part.covers(tool))
         .flat_map(|(_, tools)| tools.iter().copied())
-        .chain((ANTIGRAVITY_OWN_MATCHES.into_iter()).filter(|tool| part.name == *tool))
+        .chain(
+            (ANTIGRAVITY_OWN_TOOLS.iter())
+                .map(|(tool, ..)| *tool)
+                .filter(|tool| part.name == *tool),
+        )
         .chain(every_mcp_tool.then_some(ANTIGRAVITY_MCP_TOOL))
         .collect()
-}
-
-/// `harness`'s name for Antigravity's `tool`, if `ap` knows one.
-fn from_antigravity(tool: &str, harness: Harness) -> Option<&'static str> {
-    let &(_, claude, codex) = (FROM_ANTIGRAVITY.iter()).find(|(own, ..)| *own == tool)?;
-    match harness {
-        Harness::Codex => codex,
-        _ => Some(claude),
-    }
 }
 
 /// The alternatives of `matcher`, from a hook of a plugin written for another

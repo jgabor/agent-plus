@@ -22,7 +22,7 @@ use miniz_oxide::deflate;
 
 use pack::{Opened, Pack};
 use reftable::Reftable;
-use stream::{CHUNK, Stream, Why};
+use stream::{CHUNK, Stream, Total, Why};
 
 /// An object's SHA-1 name.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -275,6 +275,7 @@ pub struct Repository {
     /// The most bytes of contents an object may hold, and the longest file
     /// read whole.
     limit: usize,
+    total: Total,
 }
 
 /// How many symbolic refs `resolve` follows, as git's `SYMREF_MAXDEPTH`.
@@ -354,13 +355,18 @@ struct Loose<'a> {
 impl<'a> Loose<'a> {
     /// Inflates `file`, `len` bytes long, which holds the object named
     /// `hex`, as far as its header.
-    fn header(file: &'a fs::File, len: u64, hex: &str) -> Result<Loose<'a>, Error> {
-        let mut stream = Stream::new(file, 0, len, len.min(CHUNK) as usize);
+    fn header(
+        file: &'a fs::File,
+        len: u64,
+        hex: &str,
+        total: &'a Total,
+    ) -> Result<Loose<'a>, Error> {
+        let mut stream = Stream::new(file, 0, len, len.min(CHUNK) as usize, total);
         let mut head = [0; MAX_HEADER];
         let mut filled = 0;
         loop {
             let (written, ended) = stream.next(&mut head[filled..]).map_err(|why| match why {
-                Why::Io(error) => Error::Io(error),
+                Why::Other(error) => error,
                 Why::Short => corrupt(format!("{hex} has a bad header")),
                 Why::NotZlib => corrupt(format!("{hex} isn't zlib")),
             })?;
@@ -400,7 +406,7 @@ impl<'a> Loose<'a> {
         while !ended {
             let written;
             (written, ended) = stream.next(&mut output).map_err(|why| match why {
-                Why::Io(error) => Error::Io(error),
+                Why::Other(error) => error,
                 Why::Short => corrupt(format!("{hex} is shorter than its header says")),
                 Why::NotZlib => corrupt(format!("{hex} isn't zlib")),
             })?;
@@ -425,6 +431,7 @@ impl Repository {
             packs: OnceLock::new(),
             again: OnceLock::new(),
             limit: usize::MAX,
+            total: Total::new(u64::MAX),
         }
     }
 
@@ -444,6 +451,20 @@ impl Repository {
         Repository { limit, ..self }
     }
 
+    /// The same repository, refusing as corrupt a read of an object that
+    /// would take what its reads take from now on past `total` bytes. An
+    /// object takes its size. One that a pack holds as a delta also takes
+    /// the size of each delta in its chain, and of what each is applied to.
+    /// Each of these takes at least 16 KiB, and 4 KiB more for each block of
+    /// its zlib stream after the first. The sizes that start a delta are
+    /// read before the rest of it, so the blocks up to them take that twice.
+    /// An object is refused for its sizes before any of it is applied, or
+    /// inflated past the first 32 KiB of each of its deltas, where those are.
+    pub fn with_total(self, total: u64) -> Repository {
+        let total = Total::new(total);
+        Repository { total, ..self }
+    }
+
     /// The object named `id`, loose or packed, or `None` if there is none.
     pub fn object(&self, id: &Id) -> Result<Option<Object>, Error> {
         match self.loose_object(id)? {
@@ -458,7 +479,9 @@ impl Repository {
     /// `Repository`. A bad index or pack is an error, where git would skip
     /// it.
     pub fn packed_object(&self, id: &Id) -> Result<Option<Object>, Error> {
-        self.packed(id, |pack, offset| pack.read(offset, self.limit))
+        self.packed(id, |pack, offset| {
+            pack.read(offset, self.limit, &self.total)
+        })
     }
 
     /// What `read` gives for the object named `id`, from the first pack that
@@ -498,7 +521,7 @@ impl Repository {
         let hex = id.to_string();
         let path = self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
         if let Some((file, len)) = open(&path)? {
-            return Loose::header(&file, len, &hex).map(|loose| Some(loose.kind));
+            return Loose::header(&file, len, &hex, &self.total).map(|loose| Some(loose.kind));
         }
         self.packed(id, |pack, offset| pack.kind(offset))
     }
@@ -592,10 +615,11 @@ impl Repository {
         let Some((file, len)) = open(&path)? else {
             return Ok(None);
         };
-        let loose = Loose::header(&file, len, &hex)?;
+        let loose = Loose::header(&file, len, &hex, &self.total)?;
         if loose.size > self.limit {
             return Err(corrupt(format!("{hex} is larger than the limit")));
         }
+        self.total.take(loose.size)?;
         let kind = loose.kind;
         let data = loose.contents(&hex)?;
         Ok(Some(Object { kind, data }))
@@ -617,7 +641,9 @@ impl Repository {
         fs::create_dir_all(&dir)?;
         let mut raw = object.header();
         raw.extend_from_slice(&object.data);
-        let compressed = deflate::compress_to_vec_zlib(&raw, 6);
+        // As git does, because some contents take ten times as long at the
+        // usual level.
+        let compressed = deflate::compress_to_vec_zlib(&raw, 1);
         let (temp, mut file) = temp_file(&dir)?;
         let written = file
             .write_all(&compressed)

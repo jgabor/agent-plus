@@ -1025,6 +1025,18 @@ fn a_planted_delta_reads_as_git_reads_it() {
         // A result shorter or longer than the header says.
         (&small, [delta_header(11, 2), vec![1, b'x']].concat()),
         (&small, [delta_header(11, 1), vec![2, b'x', b'y']].concat()),
+        // Sizes in far more bytes than they need.
+        (
+            &small,
+            [
+                &[0x80 | 11][..],
+                &[0x80; 70],
+                &[0, 0x81],
+                &[0x80; 70],
+                &[0, 1, b'x'],
+            ]
+            .concat(),
+        ),
         // Shorter than any delta git takes.
         (&small, delta_header(0, 0)),
     ];
@@ -1144,6 +1156,28 @@ fn every_kind_of_object_is_named_as_git_hash_object_names_it() {
         let object = git::Object { kind, data };
         assert_eq!(object.id().to_string(), hex, "the name of a {kind_name}");
     }
+}
+
+/// A higher level takes far longer on some contents. The header of a zlib
+/// stream says how hard its writer tried.
+#[test]
+fn a_written_object_is_compressed_at_the_level_git_writes_it() {
+    let data = b"some text that compresses\n".repeat(500);
+    let theirs = init("level-theirs");
+    let hex = output(&theirs, &["hash-object", "-w", "--stdin"], &data).stdout;
+    let hex = String::from_utf8(hex).unwrap().trim().to_owned();
+    let ours = init("level-ours");
+    let object = git::Object {
+        kind: Kind::Blob,
+        data,
+    };
+    let written = Repository::at(ours.join(".git")).write(&object).unwrap();
+    assert_eq!(written.to_string(), hex);
+    let header = |root: &Path| {
+        let path = root.join(".git/objects").join(&hex[..2]).join(&hex[2..]);
+        fs::read(path).unwrap()[..2].to_vec()
+    };
+    assert_eq!(header(&ours), header(&theirs));
 }
 
 #[test]

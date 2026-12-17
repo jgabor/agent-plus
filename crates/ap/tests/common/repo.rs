@@ -97,10 +97,7 @@ pub fn commit_stacked(dir: &Path, path: &str, twice: impl IntoIterator<Item = bo
     }
     let written = run_with(dir, &["mktree", "--batch"], text.as_bytes());
     assert_eq!(written.lines().last(), Some(&*tree.to_string()));
-    let listing = run(dir, &["ls-tree", "HEAD"]);
-    let root = format!("{listing}\n040000 tree {tree}\t{path}\n");
-    let root = run_with(dir, &["mktree"], root.as_bytes());
-    commit_tree(dir, &root, path);
+    commit_beside(dir, path, &tree.to_string());
 }
 
 /// Commits `path` in the repository `dir`, without writing it, as a tree
@@ -119,10 +116,7 @@ pub fn commit_wide(dir: &Path, path: &str, widths: &[usize]) {
         id = run_with(dir, &["mktree"], text.as_bytes());
         kind = "040000 tree";
     }
-    let listing = run(dir, &["ls-tree", "HEAD"]);
-    let root = format!("{listing}\n040000 tree {id}\t{path}\n");
-    let root = run_with(dir, &["mktree"], root.as_bytes());
-    commit_tree(dir, &root, path);
+    commit_beside(dir, path, &id);
 }
 
 /// Commits a tree in the repository `dir` that holds `README` from `HEAD`,
@@ -273,10 +267,7 @@ pub fn commit_nested(dir: &Path, path: &str, levels: u32, blob: &str) {
     // In one thread, so that it holds one tree at a time.
     run_with(dir, &["index-pack", "--threads=1", "--stdin"], &pack);
 
-    let listing = run(dir, &["ls-tree", "HEAD"]);
-    let root = format!("{listing}\n040000 tree {tree}\t{path}\n");
-    let root = run_with(dir, &["mktree"], root.as_bytes());
-    commit_tree(dir, &root, path);
+    commit_beside(dir, path, &tree.to_string());
 }
 
 /// The start of a delta: the sizes of its base and its result.
@@ -314,6 +305,15 @@ fn entry(mode: u32, name: &[u8], id: git::Id) -> git::TreeEntry {
         name: name.to_vec(),
         id,
     }
+}
+
+/// Commits `tree` at `path` in the repository `dir`, beside what its `HEAD`
+/// holds.
+fn commit_beside(dir: &Path, path: &str, tree: &str) {
+    let listing = run(dir, &["ls-tree", "HEAD"]);
+    let root = format!("{listing}\n040000 tree {tree}\t{path}\n");
+    let root = run_with(dir, &["mktree"], root.as_bytes());
+    commit_tree(dir, &root, path);
 }
 
 /// Commits `tree` in the repository `dir` after its `HEAD`, which then

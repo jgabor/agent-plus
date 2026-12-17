@@ -60,8 +60,8 @@ pub(super) const MAX_OBJECT: usize = 512 << 20;
 /// five times what the 80,000 objects of Agent+'s own history take.
 const MAX_OBJECTS: u64 = 64 << 30;
 /// How many objects a walk of its history could read within that, at most,
-/// since each counts as at least 16 KiB.
-const MAX_OTHERS: u64 = MAX_OBJECTS / (16 << 10);
+/// since each counts as at least `git::LEAST`.
+const MAX_OTHERS: u64 = MAX_OBJECTS / git::LEAST;
 /// The author and committer of the last commit.
 const IDENTITY: &str = "Agent+ <ap@localhost>";
 
@@ -250,8 +250,8 @@ impl<'a> Agent<'a> {
                         }
                     }
                 }
-                // Neither names another object. A commit or a tree names no
-                // tag, so `check_kind` refused one.
+                // No tag gets here, because no commit or tree names one, so
+                // `check_kind` refused it.
                 Kind::Blob | Kind::Tag => {}
             }
             found(&object)?;

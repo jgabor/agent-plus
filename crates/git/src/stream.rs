@@ -21,7 +21,7 @@ pub(crate) const CHUNK: u64 = 1 << 16;
 /// What an object or a delta counts for at least, however small it is, and
 /// what each block of its zlib stream after the first counts for, however
 /// little it holds. To start either takes about as long as to copy this.
-const LEAST: u64 = 16 << 10;
+pub const LEAST: u64 = 16 << 10;
 const BLOCK: u64 = 4 << 10;
 
 /// How many more bytes reading objects may take, in all, where the most a

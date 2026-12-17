@@ -22,6 +22,7 @@ use miniz_oxide::deflate;
 
 use pack::{Opened, Pack};
 use reftable::Reftable;
+pub use stream::LEAST;
 use stream::{CHUNK, Stream, Total, Why};
 
 /// An object's SHA-1 name.
@@ -200,17 +201,6 @@ impl Object {
             kind: Kind::Commit,
             data: data.into_bytes(),
         }
-    }
-
-    /// The object a tag names.
-    pub fn tag_target(&self) -> Result<Id, Error> {
-        if self.kind != Kind::Tag {
-            return Err(corrupt(format!("a {} isn't a tag", self.kind)));
-        }
-        (self.data.split(|&b| b == b'\n').next())
-            .and_then(|line| line.strip_prefix(b"object "))
-            .and_then(hex_id)
-            .ok_or_else(|| corrupt("a tag has a bad header"))
     }
 }
 

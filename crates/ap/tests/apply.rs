@@ -564,6 +564,10 @@ fn nothing_is_applied_under_git() {
     record(&pending, &base(share, "sub"));
     dir(&pending, "sub", 0o755);
     write(&pending, "sub/.Git", 0o644, b"gitdir: /etc\n");
+    // HFS+ ignores some code points in names, and vfat ignores trailing
+    // dots, so each of these is `.git` there.
+    write(&pending, "hfs/.g\u{200c}it/config", 0o644, b"[core]\n");
+    write(&pending, "vfat/.git./config", 0o644, b"[core]\n");
 
     let output = scratch.ap(&["apply", &run]);
 
@@ -571,13 +575,17 @@ fn nothing_is_applied_under_git() {
     assert_eq!(
         stdout(&output),
         concat!(
+            "skipped hfs/.g\u{200c}it/config: it is under .git\n",
             "skipped old/lib/.git/HEAD: it is under .git\n",
             "skipped sub/.Git: it is under .git\n",
             "skipped vendor/lib/.GIT/config: it is under .git\n",
             "skipped vendor/lib/.git/HEAD: it is under .git\n",
             "skipped vendor/lib/.git/hooks/pre-commit: it is under .git\n",
+            "skipped vfat/.git./config: it is under .git\n",
         )
     );
+    assert!(!scratch.exists("hfs"));
+    assert!(!scratch.exists("vfat"));
     assert_eq!(
         scratch.read("vendor/lib/.git/HEAD"),
         "ref: refs/heads/main\n"
@@ -628,6 +636,12 @@ fn nothing_is_applied_in_a_bare_repository() {
     write(&pending, "wt/Head", 0o644, b"0000\n");
     write(&pending, "wt/CommonDir", 0o644, b"..\n");
     write(&pending, "wt/config", 0o644, b"[core]\n");
+    // Named with the long s, which a directory with casefold folds to `s`.
+    dir(&pending, "ls", 0o755);
+    write(&pending, "ls/HEAD", 0o644, b"ref: refs/heads/main\n");
+    dir(&pending, "ls/object\u{17f}", 0o755);
+    dir(&pending, "ls/ref\u{17f}", 0o755);
+    write(&pending, "ls/config", 0o644, b"[core]\n");
     write(&pending, "notes/HEAD", 0o644, b"a note\n");
 
     let output = scratch.ap(&["apply", &run]);
@@ -636,6 +650,8 @@ fn nothing_is_applied_in_a_bare_repository() {
     assert_eq!(
         stdout(&output),
         concat!(
+            "skipped ls/HEAD: it is in a bare repository\n",
+            "skipped ls/config: it is in a bare repository\n",
             "skipped repo.git/HEAD: it is in a bare repository\n",
             "skipped repo.git/config: it is in a bare repository\n",
             "skipped repo.git/hooks/pre-commit: it is in a bare repository\n",
@@ -654,6 +670,7 @@ fn nothing_is_applied_in_a_bare_repository() {
     assert_eq!(scratch.names("src"), ["main.rs"]);
     assert_eq!(scratch.read("src/main.rs"), "fn main() {}\n");
     assert!(!scratch.exists("wt"));
+    assert!(!scratch.exists("ls"));
     assert_eq!(scratch.read("notes/HEAD"), "a note\n");
     // Left out on purpose, so none of it stays pending.
     assert!(!scratch.store().join("pending").join(&run).exists());

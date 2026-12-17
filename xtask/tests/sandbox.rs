@@ -1100,6 +1100,44 @@ esac
     repo
 }
 
+/// The script of the `exec` numbered `n`, as the sandbox's `sh -c` gets it.
+fn exec_script(repo: &Repo, n: u32) -> String {
+    let argv = fs::read_to_string(repo.bin.join(format!("exec-{n}.argv"))).unwrap();
+    let mut args = argv.lines().skip_while(|arg| *arg != "-c");
+    args.nth(1).expect("the exec runs `sh -c <script>`").into()
+}
+
+#[test]
+fn the_warm_sandbox_and_its_forks_compile_with_no_incremental_cache() {
+    let forked = Repo::new("incremental-fork");
+    let output = forked.xtask(&["gate", "--sandbox"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let built = setup_warm_up_repo("incremental-build");
+    let output = built.xtask(&["nightly"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    // Run each recorded gate command with a fake `cargo` that says what it got.
+    for (repo, n) in [(&forked, 2), (&built, 3)] {
+        let home = repo.temp.join("sandbox-home");
+        fs::create_dir_all(home.join("agent-plus")).unwrap();
+        let bin = repo.temp.join("sandbox-bin");
+        fs::create_dir_all(&bin).unwrap();
+        common::write_tool(
+            &bin.join("cargo"),
+            "#!/bin/sh\necho \"${CARGO_INCREMENTAL-unset} $*\"\n",
+        );
+        let output = repo
+            .command("sh")
+            .args(["-c", &exec_script(repo, n), "sh", "gate"])
+            .env("HOME", &home)
+            .env("PATH", without_boat(Some(&bin)))
+            .env_remove("CARGO_INCREMENTAL")
+            .output()
+            .unwrap();
+        assert_eq!(stdout(&output), "0 xtask gate\n", "{}", stderr(&output));
+    }
+}
+
 #[test]
 fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
     use std::os::unix::fs::PermissionsExt;
@@ -1124,13 +1162,7 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
 
     // Run the recorded cleanup command against a synthetic `target/` tree to
     // prove it trims disposable scratch while keeping build artifacts and caches.
-    let argv = fs::read_to_string(repo.bin.join("exec-4.argv")).unwrap();
-    let args: Vec<&str> = argv.lines().collect();
-    let script_pos = args
-        .iter()
-        .position(|arg| *arg == "-c")
-        .expect("cleanup exec runs `sh -c <script>`");
-    let clean_script = args[script_pos + 1];
+    let clean_script = exec_script(&repo, 4);
 
     let fake_home = repo.temp.join("clean-home");
     let target = fake_home.join("agent-plus/target");
@@ -1176,7 +1208,7 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
     .unwrap();
 
     let cleaned = Command::new("sh")
-        .args(["-c", clean_script])
+        .args(["-c", &clean_script])
         .env("HOME", &fake_home)
         .output()
         .unwrap();

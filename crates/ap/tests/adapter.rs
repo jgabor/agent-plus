@@ -2515,9 +2515,13 @@ fn opencode_gets_the_images_servers_at_every_start() {
     }
 }
 
+// spec(MODEL under OpenCode): The prompt that starts a new interactive OpenCode session goes to `MODEL`, even if OpenCode lists another provider's models first.
+// spec(MODEL under OpenCode): If that prompt is a slash command that names its own model, the command keeps it.
 #[test]
 fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
-    // T2 proves what the plugin does, and which runs have it.
+    // This is the adapter's share: OpenCode loads the plugin from a directory
+    // that is there, and the plugin is all that the run adds, so no command
+    // changes. Real OpenCode proves what the plugin does in T2.
     assert_eq!(
         Path::new(opencode::PLUGIN),
         Path::new(opencode::CONFIG_DIR).join("index.js")

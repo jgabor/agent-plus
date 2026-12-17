@@ -1223,9 +1223,9 @@ pub fn record(name: &'static str, passed: bool, failed: &mut Failed) {
     }
 }
 
-/// Fails before any check runs when a tool or the macOS target is missing, or
-/// when `git` is older than a test needs, because none of these says anything
-/// about the change.
+/// Fails before any check runs when a tool, a program that a test runs, or the
+/// macOS target is missing, or when `git` is older than a test needs, because
+/// none of these says anything about the change.
 pub fn require_tools(root: &Path) -> Result<(), Problem> {
     for (tool, component) in [("fmt", "rustfmt"), ("clippy", "clippy")] {
         let output = Command::new("cargo")
@@ -1260,29 +1260,55 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
             "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
         )));
     }
-    require_shellcheck(root)?;
-    require_git(root)
+    require_program(shellcheck(root).arg("--version"), "the `shell` check")?;
+    let sources = sources(root)?;
+    let runs = format!("Command::new(\"{STRACE}\")");
+    if let Some((file, _)) = sources.iter().find(|(_, text)| text.contains(&runs)) {
+        require_program(
+            Command::new(STRACE).arg("-V"),
+            &format!("a test in {}", file.display()),
+        )?;
+    }
+    require_git(root, &sources)
 }
 
-/// Fails when `shellcheck` is missing or can't run, which the `shell` check
-/// needs.
-fn require_shellcheck(root: &Path) -> Result<(), Problem> {
-    let output = shellcheck(root)
-        .arg("--version")
-        .output()
-        .map_err(|error| {
-            Problem(format!(
-                "couldn't run `shellcheck`, which the `shell` check needs: {error}. Install `shellcheck`"
-            ))
-        })?;
+/// Fails when the program that `command` runs is missing or can't run, which
+/// `user` needs.
+fn require_program(command: &mut Command, user: &str) -> Result<(), Problem> {
+    let output = command.output();
+    let name = command.get_program().to_string_lossy();
+    let output = output.map_err(|error| {
+        Problem(format!(
+            "couldn't run `{name}`, which {user} needs: {error}. Install `{name}`"
+        ))
+    })?;
     if !output.status.success() {
         return Err(Problem(format!(
-            "`shellcheck` can't run: {}",
+            "`{name}` can't run: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
     Ok(())
 }
+
+/// Each Rust file in the workspace's packages, as its path in `root` and its
+/// text.
+fn sources(root: &Path) -> Result<Vec<(PathBuf, String)>, Problem> {
+    let mut sources = Vec::new();
+    for package in workspace::packages(root)? {
+        for file in score::rust_files(&package.directory)? {
+            let source = fs::read_to_string(&file)
+                .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
+            let shown = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
+            sources.push((shown, source));
+        }
+    }
+    Ok(sources)
+}
+
+/// A program that the gate needs only when a test runs it. It is a constant so
+/// that this file doesn't look like one that does.
+const STRACE: &str = "strace";
 
 /// A line of a Rust file in the workspace that starts with this says which
 /// git its tests need, as in `//! Needs git 2.52.0 or later.` Such tests
@@ -1290,28 +1316,23 @@ fn require_shellcheck(root: &Path) -> Result<(), Problem> {
 /// nothing about the change.
 const NEEDS_GIT: &str = "//! Needs git ";
 
-/// Fails when the `git` on `PATH` is older than a test in the workspace says
-/// it needs.
-fn require_git(root: &Path) -> Result<(), Problem> {
-    let mut needed: Option<([u32; 3], PathBuf)> = None;
-    for package in workspace::packages(root)? {
-        for file in score::rust_files(&package.directory)? {
-            let source = fs::read_to_string(&file)
-                .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
-            let shown = file.strip_prefix(root).unwrap_or(&file);
-            for line in source.lines().map(str::trim) {
-                let Some(text) = line.strip_prefix(NEEDS_GIT) else {
-                    continue;
-                };
-                let needs = version(text).ok_or_else(|| {
-                    Problem(format!(
-                        "{}: `{line}` names no version of git as three numbers, as in `2.52.0`",
-                        shown.display()
-                    ))
-                })?;
-                if needed.as_ref().is_none_or(|(most, _)| needs > *most) {
-                    needed = Some((needs, shown.to_path_buf()));
-                }
+/// Fails when the `git` on `PATH` is older than a file in `sources` says it
+/// needs.
+fn require_git(root: &Path, sources: &[(PathBuf, String)]) -> Result<(), Problem> {
+    let mut needed: Option<([u32; 3], &Path)> = None;
+    for (file, source) in sources {
+        for line in source.lines().map(str::trim) {
+            let Some(text) = line.strip_prefix(NEEDS_GIT) else {
+                continue;
+            };
+            let needs = version(text).ok_or_else(|| {
+                Problem(format!(
+                    "{}: `{line}` names no version of git as three numbers, as in `2.52.0`",
+                    file.display()
+                ))
+            })?;
+            if needed.is_none_or(|(most, _)| needs > most) {
+                needed = Some((needs, file));
             }
         }
     }

@@ -1,0 +1,38 @@
+issue = 2146
+pr = 2700
+commit = "7856087ad9fe7862440451c187a4d59430e51f27"
+base = "8e4b680dc62c43b334ba1702060b1195af44f09f"
+date = "2026-12-17"
+host = "linux-x86_64"
+spec = { proven = 1727, promises = 2040 }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12162000
+boot_ms = 109.33
+desktop_idle_mib = 0.21
+idle_mib = 57.62
+kernel_bytes = 15655304
+noop_build_ms = 1.53
+os_bytes = 183574528
+run_ms = 142.73
+spec_general = 1697
+spec_promises = 2040
+spec_unproven = 313
+version_ms = 0.29
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 5.7
+lint = 43.7
+tests = 533.6
+own_xtask = 400.2
+steps = {  }
+programs = [{ package = "t1", name = "tests/desktop_mcp.rs", seconds = 129.5, tests = 14, longest = { name = "the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt", seconds = 129.4 }, sum = 1236.0 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 127.4, tests = 14, longest = { name = "a_recording_is_whole_when_the_harness_exits_and_absent_without_a_desktop", seconds = 127.3 }, sum = 1723.3 }, { package = "xtask", name = "tests/gate.rs", seconds = 91.2, tests = 49, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 56.7 }, sum = 691.8 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 90.4, tests = 84, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 46.4 }, sum = 1307.6 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 89.1, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 89.1 }, sum = 89.1 }, { package = "t1", name = "tests/connects.rs", seconds = 87.5, tests = 15, longest = { name = "a_url_rule_decides_each_https_request_to_your_host", seconds = 87.4 }, sum = 1135.8 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 85.6, tests = 74, longest = { name = "basics::a_change_request_that_was_answered_does_not_block", seconds = 47.1 }, sum = 1140.9 }, { package = "t1", name = "tests/compositor.rs", seconds = 80.0, tests = 3, longest = { name = "a_window_that_grows_past_the_screen_keeps_the_side_it_was_limited_on", seconds = 79.9 }, sum = 239.0 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 76.4 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 74.0, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 47.7 }, sum = 806.0 }]
+
+[downloads]
+layers = 0
+files = 0

@@ -23,6 +23,9 @@ pub enum Access {
     /// A client that sends this `Authorization` header. Any other request
     /// gets a 401.
     Password(&'static str),
+    /// As [`Access::Password`], and git answers as if each client had asked
+    /// for the packfile URIs that the repository's configuration names.
+    PackfileUris(&'static str),
     /// No one. Every request gets a 403, as a host answers a client that it
     /// refuses for a reason other than its credentials.
     Forbidden,
@@ -147,7 +150,9 @@ fn serve(
               Content-Length: 0\r\n\r\n";
         let reply = match access {
             Access::Private => unauthorized.to_vec(),
-            Access::Password(signed_in) if sent.as_deref() != Some(signed_in) => {
+            Access::Password(signed_in) | Access::PackfileUris(signed_in)
+                if sent.as_deref() != Some(signed_in) =>
+            {
                 unauthorized.to_vec()
             }
             Access::Forbidden => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -156,6 +161,18 @@ fn serve(
                  Content-Length: 0\r\n\r\n"
             )
             .into_bytes(),
+            Access::PackfileUris(..) => {
+                // The arguments of git's `fetch` command come after the
+                // packet `0001`.
+                let command = b"command=fetch";
+                let at = (body.windows(command.len()).any(|found| found == command))
+                    .then(|| body.windows(4).position(|found| found == b"0001"))
+                    .flatten();
+                if let Some(at) = at {
+                    body.splice(at + 4..at + 4, *b"0017packfile-uris https");
+                }
+                backend(root, &method, &target, &header, &body)?
+            }
             Access::Public | Access::Password(..) => {
                 backend(root, &method, &target, &header, &body)?
             }

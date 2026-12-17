@@ -13,10 +13,10 @@
 //! credentials fails it with an error that [`needs_credentials`] tells
 //! apart. With yours, it also has your home and your system and global
 //! configuration, so their credential helpers find what they keep, and your
-//! ssh-agent, and it follows no redirect. Either way `git` may use only the
-//! `https` and `ssh` transports, downloads no pack from a URI that the
-//! remote names, asks no other remote for an object, checks every object it
-//! receives, checks nothing out, runs no hook, and holds no object larger
+//! ssh-agent, and it follows no redirect, and downloads no pack from a URI
+//! that the remote names. Either way `git` may use only the `https` and
+//! `ssh` transports, asks no other remote for an object, checks every object
+//! it receives, checks nothing out, runs no hook, and holds no object larger
 //! than [`MAX_OBJECT`] in memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
@@ -36,11 +36,12 @@
 //! [`MAX_BLOCKS`].
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
@@ -114,6 +115,12 @@ const ASKED: [&str; 2] = ["terminal prompts disabled", "Permission denied ("];
 /// doesn't count, as for [`ASKED`].
 const REDIRECTED: &str = "The requested URL returned error: 3";
 
+/// The program that runs in place of `git http-fetch`.
+const NO_HTTP_FETCH: &str = "#!/bin/sh
+echo 'the source left out objects, and named a URI to download them from' >&2
+exit 1
+";
+
 /// What a ref resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
@@ -139,7 +146,7 @@ pub fn resolve(
         return Ok(Resolved { name: None, commit });
     }
     let work = Work::new(cache)?;
-    let mut command = work.remote(credentials, url);
+    let mut command = work.remote(credentials, url)?;
     // An annotated tag is listed again, peeled, as `<tag>^{}`, which only
     // its own pattern matches.
     let peeled = format!("{reference}^{{}}");
@@ -209,7 +216,7 @@ pub fn fetch(
     init.args(["init", "--quiet", "--bare", "--template="])
         .arg(&repository);
     run(init, "init")?;
-    let mut command = work.remote(credentials, url);
+    let mut command = work.remote(credentials, url)?;
     command
         .arg("--git-dir")
         .arg(&repository)
@@ -343,7 +350,8 @@ impl Work {
             "gc.auto=0",
             "maintenance.auto=false",
             "fetch.writeCommitGraph=false",
-            // It downloads no pack from a URI that the remote names.
+            // It asks for no URI to download a pack from, so the remote
+            // sends everything itself.
             "fetch.uriProtocols=",
             "init.defaultBranch=main",
             // It resolves one delta at a time, and keeps the bases of
@@ -406,22 +414,52 @@ impl Work {
 
     /// `git`, as [`Work::git`] gives it, for the remote at `url`. With your
     /// credentials it follows no redirect, which would ask your credential
-    /// helpers for another host. Your configuration can set that for `url`
-    /// itself, which is more specific than a setting for every URL, so this
-    /// sets both. The one for every URL is an argument, as the rest are, so
-    /// that a `git` older than 2.31, which reads no configuration from the
-    /// environment, still has it. The one for `url` is in the environment,
-    /// where an `=` in `url` can't end the name.
-    fn remote(&self, credentials: Credentials, url: &str) -> Command {
+    /// helpers for another host. Your configuration can set that for the URL
+    /// that `git` asks, which it can also rewrite from `url`, and which is
+    /// more specific than a setting for every URL, so this sets both. The
+    /// one for every URL is an argument, as the rest are, so that a `git`
+    /// older than 2.31, which reads no configuration from the environment,
+    /// still has it. The one for that URL is in the environment, where an `=`
+    /// in it can't end the name.
+    ///
+    /// With your credentials it also downloads no pack from a URI that the
+    /// remote names, even one that it didn't ask for. Git does that only in
+    /// `git http-fetch`, with no setting to stop it, so it finds a program
+    /// that fails in its place. The rest of git's programs it finds on
+    /// `PATH`.
+    fn remote(&self, credentials: Credentials, url: &str) -> io::Result<Command> {
         let mut command = self.git(credentials);
-        if credentials == Credentials::Yours {
-            command
-                .args(["-c", "http.followRedirects=false"])
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", format!("http.{url}.followRedirects"))
-                .env("GIT_CONFIG_VALUE_0", "false");
+        if credentials == Credentials::Off {
+            return Ok(command);
         }
+        let line = |args: &[&str], what: &str| {
+            let mut command = self.git(credentials);
+            command.args(args);
+            let mut line = run(command, what)?.stdout;
+            line.truncate(line.trim_ascii_end().len());
+            Ok::<_, io::Error>(OsString::from_vec(line))
+        };
+        let asked = line(&["ls-remote", "--get-url", "--", url], "ls-remote")?;
+        let mut key = OsString::from("http.");
+        key.push(asked);
+        key.push(".followRedirects");
+
+        let programs = self.dir.join("programs");
+        fs::create_dir(&programs)?;
+        let refuses = programs.join("git-http-fetch");
+        fs::write(&refuses, NO_HTTP_FETCH)?;
+        fs::set_permissions(&refuses, fs::Permissions::from_mode(0o755))?;
+        let mut path = std::env::var_os("PATH").unwrap_or_default();
+        path.push(":");
+        path.push(line(&["--exec-path"], "--exec-path")?);
         command
+            .args(["-c", "http.followRedirects=false"])
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", key)
+            .env("GIT_CONFIG_VALUE_0", "false")
+            .env("GIT_EXEC_PATH", programs)
+            .env("PATH", path);
+        Ok(command)
     }
 }
 

@@ -1630,19 +1630,23 @@ MCP server.
   error and exits with status 125.
 - When `ap mcp` can't serve for any other reason, it says why on standard
   error and exits with status 125.
-- When its standard input closes, `ap mcp` exits 0.
+- When its standard input closes, `ap mcp` answers each request it has read,
+  and exits 0.
 - Ending `ap mcp` leaves the run running.
+- More than one `ap mcp` can be attached to a run at once.
 
 `ap mcp` speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`.
-It picks one from each message:
+It picks one for each request:
 
 - A request whose `_meta` names `2026-07-28` is served as that version says,
   whatever came before it.
 - A request whose `_meta` names any other version is answered with MCP's
   `Unsupported protocol version` error.
+- That error and the answer to `server/discover` list `2026-07-28` alone,
+  because a client asks for the other two with `initialize`.
 - A request whose `_meta` names no version is served in the form that
-  `2025-11-25` and `2025-06-18` share, where the client opens with
-  `initialize`.
+  `2025-11-25` and `2025-06-18` share, whether or not `initialize` came
+  before it.
 - In that form, `initialize` is answered with the version that it asks for if
   that is `2025-11-25` or `2025-06-18`, and with `2025-11-25` if it asks for
   any other, such as `2025-03-26`.
@@ -1650,9 +1654,9 @@ It picks one from each message:
 In each version, `ap mcp` advertises MCP's `tools` capability, and no other
 capability or extension.
 
-The app and the agent share the run's one desktop, so each sees what the
-other does there. The pixel-level tools run one at a time for both, so a call
-from one waits while a call from the other runs.
+The agent and each app attached to its run share one desktop, so each sees
+what the others do there. The pixel-level tools run one at a time for all of
+them, so one's pixel-level call waits while another's runs.
 
 Starting `ap mcp` is your approval, so it needs no grant, and `ap` asks
 nothing before an app connects. What the guest shows reaches the app, in
@@ -3726,9 +3730,11 @@ In the `desktop` tier, the same server provides the computer-use tools (see
 transport at `http://127.0.0.1:999/mcp` in the guest. It refuses a request
 that carries an `Origin` header, as a web page's request does, so a page in
 the guest's browser can't use it. It speaks MCP's versions `2026-07-28`,
-`2025-11-25`, and `2025-06-18`, and picks one from each message as
-[ap mcp](#ap-mcp) does. In each version, it advertises MCP's `tools`
-capability, and no other capability or extension.
+`2025-11-25`, and `2025-06-18`, and picks one for each request as
+[ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header
+names `2026-07-28`. Such a request is served or refused as that version says,
+whatever its `_meta` names. In each version, the server advertises MCP's
+`tools` capability, and no other capability or extension.
 
 | Tool | Arguments | What it does |
 |---|---|---|

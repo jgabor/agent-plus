@@ -3,7 +3,7 @@
 use crate::forge::{Comment, Forge, Gh, Issue, LISTED_COMMENTS};
 use crate::json::quoted;
 use crate::{Problem, Verdict, base, lock, workspace};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -548,7 +548,7 @@ fn next(
     forge: &dyn Forge,
     now: i64,
     host: Host,
-    worktrees: &HashMap<String, String>,
+    branches: &[LocalBranch],
 ) -> Result<Vec<Entry>, Problem> {
     let view = View::read(forge, now, host)?;
     let states = view.states()?;
@@ -567,14 +567,16 @@ fn next(
             continue;
         }
         taken.extend(paths.iter().cloned());
-        let branch = state.branch().cloned();
-        let worktree = branch.as_ref().and_then(|b| worktrees.get(b).cloned());
+        let local = match state.branch() {
+            Some(kept) => branches.iter().find(|local| local.name == *kept),
+            None => relaunched(issue.number, branches),
+        };
         entries.push(Entry {
             issue: issue.number,
             touches: paths,
             autonomy: autonomy(issue).expect("a claimable issue has an autonomy label"),
-            branch,
-            worktree,
+            branch: state.branch().or(local.map(|local| &local.name)).cloned(),
+            worktree: local.and_then(|local| local.worktree.clone()),
         });
     }
     Ok(entries)
@@ -599,21 +601,42 @@ fn render_next(entries: &[Entry]) -> String {
     format!("[{}]", items.join(","))
 }
 
-/// Which worktree holds each branch.
-fn worktrees(root: &Path) -> Result<HashMap<String, String>, Problem> {
-    let listing = base::git_text(root, &["worktree", "list", "--porcelain"])?;
-    let mut found = HashMap::new();
-    let mut path = None;
-    for line in listing.lines() {
-        if let Some(rest) = line.strip_prefix("worktree ") {
-            path = Some(rest.to_string());
-        } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
-            && let Some(path) = &path
-        {
-            found.insert(branch.to_string(), path.clone());
-        }
-    }
-    Ok(found)
+/// A branch of this repository, and the worktree that holds it.
+struct LocalBranch {
+    name: String,
+    worktree: Option<String>,
+}
+
+/// The branch that an earlier launch of `issue` made, when no status comment
+/// names one. One in a worktree comes first, because a worker may be about to
+/// claim the issue there.
+fn relaunched(issue: u64, branches: &[LocalBranch]) -> Option<&LocalBranch> {
+    let prefix = format!("{issue}-");
+    branches
+        .iter()
+        .filter(|local| local.name.starts_with(&prefix))
+        .min_by_key(|local| local.worktree.is_none())
+}
+
+/// Every local branch, with the newest commit first.
+fn local_branches(root: &Path) -> Result<Vec<LocalBranch>, Problem> {
+    let listing = base::git_text(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:lstrip=2) %(worktreepath)",
+            "refs/heads",
+        ],
+    )?;
+    Ok(listing
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(name, worktree)| LocalBranch {
+            name: name.to_string(),
+            worktree: (!worktree.is_empty()).then(|| worktree.to_string()),
+        })
+        .collect())
 }
 
 pub fn now_seconds() -> Result<i64, Problem> {
@@ -629,7 +652,7 @@ pub fn run_next() -> Result<Verdict, Problem> {
         &Gh::new(&root),
         now_seconds()?,
         Host::here()?,
-        &worktrees(&root)?,
+        &local_branches(&root)?,
     )?;
     println!("{}", render_next(&entries));
     Ok(Verdict::Pass)
@@ -976,12 +999,12 @@ pub fn run_status(number: &str, thread: &str) -> Result<Verdict, Problem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Claim, Host, claim, next, overlap, refusal, seconds, set_up, stamp, update_status,
+        Claim, Host, LocalBranch, claim, local_branches, next, overlap, refusal, seconds, set_up,
+        stamp, update_status,
     };
     use crate::Problem;
     use crate::forge::{Comment, Forge, Issue, LISTED_COMMENTS};
     use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1239,7 +1262,7 @@ mod tests {
             other.number = 2;
             other.body = format!("## Touches\n`{held}`\n");
             let forge = Fake::new(vec![mine, other]);
-            let entries = next(&forge, NOW, Host::Linux, &HashMap::new()).unwrap();
+            let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
             assert_eq!(
                 entries.iter().any(|e| e.issue == 7),
                 claimable,
@@ -1580,9 +1603,9 @@ mod tests {
         assert!(claim(&fresh, 7, "7-x", "thread", NOW, Host::Linux, "n").is_err());
         assert!(fresh.body_of(100).contains("**State:** working"));
         assert_eq!(fresh.writes(), ["post 7", "label 7 in-progress"]);
-        assert_eq!(next(&fresh, NOW, Host::Linux, &HashMap::new()).unwrap(), []);
+        assert_eq!(next(&fresh, NOW, Host::Linux, &[]).unwrap(), []);
         // Not parked beside `in-progress`, so it becomes abandoned once the lease expires.
-        let expired = next(&fresh, NOW + 12 * 3600 + 60, Host::Linux, &HashMap::new()).unwrap();
+        let expired = next(&fresh, NOW + 12 * 3600 + 60, Host::Linux, &[]).unwrap();
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].issue, 7);
 
@@ -1649,7 +1672,7 @@ mod tests {
         };
         let stays_abandoned = |forge: &Fake| {
             assert_eq!(forge.body_of(40), earlier);
-            let entries = next(forge, NOW, Host::Linux, &HashMap::new()).unwrap();
+            let entries = next(forge, NOW, Host::Linux, &[]).unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].issue, 7);
             assert_eq!(entries[0].branch.as_deref(), Some("b"));
@@ -1750,13 +1773,16 @@ mod tests {
         parked.labels.push("answer-needed".to_string());
         let mut forge = Fake::new(vec![parked]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        assert_eq!(next(&forge, NOW, Host::Linux, &HashMap::new()).unwrap(), []);
+        assert_eq!(next(&forge, NOW, Host::Linux, &[]).unwrap(), []);
 
         forge.issues.borrow_mut()[0]
             .labels
             .retain(|l| l != "answer-needed");
-        let worktrees = HashMap::from([("b".to_string(), "/w/b".to_string())]);
-        let entries = next(&forge, NOW, Host::Linux, &worktrees).unwrap();
+        let branches = ["7-x", "b"].map(|name| LocalBranch {
+            name: name.to_string(),
+            worktree: Some(format!("/w/{name}")),
+        });
+        let entries = next(&forge, NOW, Host::Linux, &branches).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
         assert_eq!(entries[0].worktree.as_deref(), Some("/w/b"));
@@ -1780,7 +1806,7 @@ mod tests {
         comments.push(comment(500, OWNER, &status_of("parked", NOW - 60, "old")));
         let mut forge = Fake::new(vec![issue(comments)]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        let entries = next(&forge, NOW, Host::Linux, &HashMap::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
     }
 
@@ -1795,11 +1821,7 @@ mod tests {
         let mut blocked = issue(vec![]);
         blocked.body.push_str("\nBlocked by #3.\n");
         let forge = Fake::new(vec![blocker, blocked]);
-        let listed = || {
-            next(&forge, NOW, Host::Linux, &HashMap::new())
-                .unwrap()
-                .len()
-        };
+        let listed = || next(&forge, NOW, Host::Linux, &[]).unwrap().len();
         assert_eq!(listed(), 0);
         *forge.interfere.borrow_mut() = Some(Box::new(|issues| issues[0].open = false));
         assert_eq!(listed(), 1);
@@ -1814,7 +1836,7 @@ mod tests {
             comment(41, OWNER, &loser),
         ])]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        let entries = next(&forge, NOW, Host::Linux, &HashMap::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
         assert_eq!(update(&forge, "won", &winner), Ok(40));
     }
@@ -1826,7 +1848,7 @@ mod tests {
             OWNER,
             &status_of("parked", NOW - 3600, "old"),
         )])]);
-        let entries = next(&forge, NOW, Host::Linux, &HashMap::new()).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
         assert_eq!(entries[0].branch, None);
         assert!(matches!(try_claim_on(&forge, "7-x"), Claim::Won { .. }));
     }
@@ -1948,11 +1970,17 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
+        git_at(dir, NOW, args);
+    }
+
+    /// Runs `git` with `time` as the date of any commit it makes.
+    fn git_at(dir: &Path, time: i64, args: &[&str]) {
         let status = std::process::Command::new("git")
             .args(["-c", "user.name=x", "-c", "user.email=x@x"])
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_COMMITTER_DATE", format!("@{time} +0000"))
             .current_dir(dir)
             .status()
             .unwrap();
@@ -1969,6 +1997,38 @@ mod tests {
         git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
         git(&main, &["worktree", "add", "-q", "-b", "7-x", "../7-x"]);
         (main, top.join("7-x"))
+    }
+
+    /// #2492: its first worker stopped before it claimed the issue, so no
+    /// status comment named the branch, and the next launch made another one.
+    #[test]
+    fn a_relaunched_issue_keeps_the_branch_its_first_launch_made() {
+        let (main, worktree) = checkout("relaunched");
+        let held = fs::canonicalize(&worktree).unwrap();
+        let forge = Fake::new(vec![issue(vec![])]);
+        let listed = || {
+            let branches = local_branches(&main).unwrap();
+            let entry = next(&forge, NOW, Host::Linux, &branches).unwrap().remove(0);
+            (entry.branch, entry.worktree)
+        };
+        let commit = |branch: &str, time: i64| {
+            git(&main, &["checkout", "-q", "-b", branch]);
+            git_at(&main, time, &["commit", "-q", "--allow-empty", "-m", "x"]);
+            git(&main, &["checkout", "-q", "main"]);
+        };
+        commit("70-other", NOW + 60);
+        commit("7-first", NOW + 20);
+        commit("7-second", NOW + 40);
+
+        let held = held.to_str().unwrap().to_string();
+        assert_eq!(listed(), (Some("7-x".to_string()), Some(held)));
+
+        git(&main, &["worktree", "remove", "../7-x"]);
+        assert_eq!(listed(), (Some("7-second".to_string()), None));
+
+        git(&main, &["branch", "-q", "-D", "7-x", "7-first", "7-second"]);
+        assert_eq!(listed(), (None, None));
+        fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }
 
     #[test]

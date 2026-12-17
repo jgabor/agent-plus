@@ -726,12 +726,14 @@ fn at_startup(matcher: &Value) -> bool {
 /// tag `rust-v0.171.0`. A `cd` that fails exits 1, because 2 would block what
 /// the hook is for.
 fn hook_command(command: &str, harness: Harness, format: Format) -> String {
+    const EXPORT: &str =
+        "export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ";
     match (harness, format) {
         (Harness::Antigravity, _) => antigravity_command(command),
-        (Harness::Claude, Format::Antigravity) => format!(
-            "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
-             PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; {command}"
-        ),
+        (Harness::Claude, Format::Antigravity) => {
+            format!("cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; {EXPORT}{command}")
+        }
+        (Harness::Claude, Format::Codex) => format!("{EXPORT}{command}"),
         (Harness::Codex, Format::Antigravity) => {
             format!("cd \"$PLUGIN_ROOT\" || exit 1; {command}")
         }

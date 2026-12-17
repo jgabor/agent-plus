@@ -155,14 +155,17 @@ const OPENCODE_TOOLS: [(&str, &[&str]); 36] = [
     ("ask_question", &["question"]),
 ];
 
-/// The fields in a skill's front matter that Claude Code 2.1.323 acts on, and
-/// OpenCode 2.5.1 ignores.
-const OPENCODE_IGNORES: [&str; 12] = [
+/// The fields in a skill's front matter that Claude Code 2.1.323 acts on, as its
+/// own schema of them says, and OpenCode 2.5.1 ignores.
+const OPENCODE_IGNORES: [&str; 15] = [
     "agent",
     "allowed-tools",
     "argument-hint",
     "arguments",
+    "background",
     "context",
+    "disallowed-tools",
+    "disallowedTools",
     "effort",
     "hooks",
     "model",
@@ -964,7 +967,7 @@ fn once_each(actions: impl IntoIterator<Item = Action>) -> Vec<Action> {
 /// plugin's server. A server's name can hold a `__` too, so there is one for each
 /// place where it can end. There is none for `mcp__*`, every server's tools, or
 /// for another plugin's server, because nothing says where the plugin's name
-/// ends. Claude Code reads no more than the name of a tool with a rule in
+/// ends, or for a name longer than any tool's. Claude Code reads no more than the name of a tool with a rule in
 /// parentheses, such as `Bash(git:*)`.
 fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
     let name = tool.split('(').next().unwrap_or_default();
@@ -980,7 +983,7 @@ fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
         None if of_server.starts_with("plugin_") => return Vec::new(),
         None => of_server,
     };
-    if of_server.is_empty() || of_server.starts_with('*') {
+    if of_server.is_empty() || of_server.starts_with('*') || of_server.len() > 256 {
         return Vec::new();
     }
     let ends = (1..of_server.len()).filter_map(|at| {

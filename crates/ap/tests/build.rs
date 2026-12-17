@@ -10189,11 +10189,11 @@ fn rich_plugin(dir: &Path) {
         ),
         (
             "skills/lint/SKILL.md",
-            "---\nname: lint\ndescription: Lints the code.\nallowed-tools: Read\nmodel: opus\nlicense: MIT\nauthor: us\n---\n\nRun the linter.\n",
+            "---\nname: lint\ndescription: Lints the code.\nallowed-tools: Read\nmodel: opus\ndisallowed-tools: Bash\nlicense: MIT\nauthor: us\n---\n\nRun the linter.\n",
         ),
         (
             "agents/review.md",
-            "---\nname: reviewer\ndescription: Reviews.\nmodel: inherit\ncolor: blue\ntools: Read, Bash(git:*), KillShell, mcp__plugin_tools_notes__add\ndisallowedTools: Write, KillShell, mcp__*, mcp__plugin_other_notes__add\n---\nReview it.\n",
+            "---\nname: reviewer\ndescription: Reviews.\nmodel: inherit\ncolor: blue\ntools: Read, Bash(git:*), KillShell, mcp__plugin_tools_notes__add, mcp__*\ndisallowedTools: Write, KillShell, mcp__plugin_other_notes__add\n---\nReview it.\n",
         ),
         (
             "agents/deep/look.md",
@@ -10263,6 +10263,7 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
             "OpenCode has no `sse` transport, so the MCP server `old` isn't registered",
             "OpenCode has no default for a variable, so the MCP server `notes` gets its `${VAR:-default}` as it is",
             "OpenCode ignores `allowed-tools` in the plugin `tools`'s `skills/lint/SKILL.md`",
+            "OpenCode ignores `disallowed-tools` in the plugin `tools`'s `skills/lint/SKILL.md`",
             "OpenCode ignores `model` in the plugin `tools`'s `skills/lint/SKILL.md`",
             "OpenCode never fires `Stop`, so `ap` leaves out the plugin `tools`'s hooks on it",
             "OpenCode runs the shell commands in the plugin `tools`'s command `hello` without asking, whatever `MODE` says",
@@ -10270,7 +10271,7 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
             "`ap` leaves out `allowed-tools` in the plugin `tools`'s `commands/hello.md`, because `ap` writes no such field for OpenCode",
             "`ap` leaves out `argumentHint` in the plugin `tools`'s `.claude-plugin/plugin.json`, because `ap` writes no such field for OpenCode",
             "`ap` leaves out `color` in the plugin `tools`'s `agents/review.md`, because `ap` writes no such field for OpenCode",
-            "`ap` leaves out `mcp__*` from `disallowedTools` in the plugin `tools`'s `agents/review.md`, because `ap` can't tell which tools OpenCode has for it",
+            "`ap` leaves out `mcp__*` from `tools` in the plugin `tools`'s `agents/review.md`, because `ap` can't tell which tools OpenCode has for it",
             "`ap` leaves out `mcp__plugin_other_notes__add` from `disallowedTools` in the plugin `tools`'s `agents/review.md`, because `ap` can't tell which tools OpenCode has for it",
             "`ap` leaves out `model` in the plugin `tools`'s `commands/hello.md`, because it names no provider, as OpenCode's `<provider>/<model>` does",
             "`ap` leaves out the plugin `tools`'s output styles in `output-styles`, because `ap` renders none for OpenCode",

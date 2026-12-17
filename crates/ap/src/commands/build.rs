@@ -1853,10 +1853,12 @@ fn plan(
         resolved.skills(line, harness, &layer.texts);
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
-            let skills = (one.skills.iter()).map(|skill| (Kind::Skill, &skill.name));
-            let commands = (one.commands.iter()).map(|command| (Kind::Command, &command.name));
-            let agents = (one.agents.iter()).map(|agent| (Kind::Agent, &agent.name));
-            let servers = (one.servers.iter()).map(|server| (Kind::Server, &server.name));
+            let skills = (one.skills.iter()).map(|skill| (Kind::Skill, skill.name.as_str()));
+            let commands =
+                (one.commands.iter()).map(|command| (Kind::Command, command.name.as_str()));
+            let agents = ap::adapter::plugin::agent_names(harness, &one).into_iter();
+            let agents = agents.map(|name| (Kind::Agent, name));
+            let servers = (one.servers.iter()).map(|server| (Kind::Server, server.name.as_str()));
             for (kind, name) in skills.chain(commands).chain(agents).chain(servers) {
                 let (space, what) = match kind {
                     Kind::Skill => (Space::Skill, "a skill"),

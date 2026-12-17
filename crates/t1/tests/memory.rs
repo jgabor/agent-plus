@@ -16,8 +16,8 @@ use vmm::boot::{COMMAND_LINE_ADDRESS, START_INFO_ADDRESS, START_INFO_MAGIC};
 use vmm::deadline::Deadline;
 
 /// A guard against a hang, far past the slowest run seen. The guest fills
-/// 640 MiB, and where the host is a VM itself, its page faults make that take
-/// seconds on an idle machine, and over a minute on a busy one.
+/// 640 MiB, which takes seconds where the host is a VM itself, and a run on a
+/// busy one has passed a minute.
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// What SPEC.md's Run section gives every run's VM at boot.
 const BOOT_MEMORY: usize = 512 << 20;

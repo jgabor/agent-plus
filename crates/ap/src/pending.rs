@@ -19,6 +19,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use share::records::{self, Words, mode, number, valid_path};
+use share::{bare, bare_entry, is_dot_git};
 
 use crate::gitignore::Gitignore;
 use crate::unified;
@@ -281,19 +282,15 @@ pub(crate) fn join(path: &mut Vec<u8>, name: &[u8]) {
     path.extend_from_slice(name);
 }
 
-/// The entries git finds a bare repository by, as your filesystem names
-/// them, and folded.
-const BARE: [&[u8]; 4] = [b"HEAD", b"objects", b"refs", b"commondir"];
-
 /// Finds the directories of a share that are bare repositories, as git
 /// finds one: a directory that holds `HEAD`, and either `commondir` or both
 /// `objects` and `refs`. It counts each of yours, and each entry the agent
-/// made, matched folded, so that nothing the agent wrote completes one.
+/// made, matched folded as the share server does, so that nothing the agent wrote completes one.
 /// It also says whether the share's root is in a `.git` directory.
 struct Bare<'a> {
-    /// Which of `BARE` the agent made in each directory it made one in,
-    /// with each directory its records put a path beneath.
-    made: BTreeMap<&'a [u8], [bool; 4]>,
+    /// Which of the entries git finds one by the agent made in each directory
+    /// it made one in, with each directory its records put a path beneath.
+    made: BTreeMap<&'a [u8], BTreeSet<&'static str>>,
     /// Whether a directory above the share's root is one.
     above: bool,
     /// Whether a name along the share's path on your host matches `.git`,
@@ -305,29 +302,27 @@ struct Bare<'a> {
 
 impl<'a> Bare<'a> {
     fn new(root: &Path, records: &'a Records) -> Bare<'a> {
-        let mut made = BTreeMap::new();
+        let mut made: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for (path, entry) in &records.entries {
             if let Entry::Deleted = entry {
                 continue;
             }
             for made_here in parents(path).chain([path.as_slice()]) {
                 let (dir, name) = split(made_here);
-                if let Some(at) = BARE.iter().position(|bare| name.eq_ignore_ascii_case(bare)) {
-                    made.entry(dir).or_insert([false; 4])[at] = true;
+                if let Some(entry) = bare_entry(name) {
+                    made.entry(dir).or_default().insert(entry);
                 }
             }
         }
         // The run found the root with no symlink on the way. An entry that
         // can't be looked up counts as there.
         let above = root.ancestors().skip(1).any(|dir| {
-            bare_by(|at| {
-                let found = fs::symlink_metadata(dir.join(bytes_path(BARE[at])));
+            bare(|entry| {
+                let found = fs::symlink_metadata(dir.join(bytes_path(entry.to_bytes())));
                 !matches!(found, Err(error) if error.kind() == io::ErrorKind::NotFound)
             })
         });
-        let git = root
-            .iter()
-            .any(|name| name.as_bytes().eq_ignore_ascii_case(b".git"));
+        let git = root.iter().any(|name| is_dot_git(name.as_bytes()));
         Bare {
             made,
             above,
@@ -341,14 +336,16 @@ impl<'a> Bare<'a> {
         if let Some(&found) = self.found.borrow().get(dir) {
             return Ok(found);
         }
-        let made = self.made.get(dir).copied().unwrap_or_default();
+        let made = self.made.get(dir);
         let mut failed = None;
-        let found = bare_by(|at| {
-            if made[at] || failed.is_some() {
+        let found = bare(|entry| {
+            let entry = entry.to_bytes();
+            let made = made.zip(bare_entry(entry));
+            if made.is_some_and(|(made, entry)| made.contains(entry)) || failed.is_some() {
                 return true;
             }
             let mut path = dir.to_vec();
-            join(&mut path, BARE[at]);
+            join(&mut path, entry);
             match host.stat(&path) {
                 Ok(found) => found.is_some(),
                 Err(error) => {
@@ -381,13 +378,6 @@ impl<'a> Bare<'a> {
         }
         Ok(false)
     }
-}
-
-/// Whether a directory is a bare repository, by `holds`, which says whether
-/// it holds the entry of `BARE` at an index. It asks in the order git needs
-/// them, and no more than it needs.
-fn bare_by(mut holds: impl FnMut(usize) -> bool) -> bool {
-    holds(0) && (holds(3) || holds(1) && holds(2))
 }
 
 /// How long `ap diff` keeps reading a share again when a file its records
@@ -673,7 +663,7 @@ impl Host {
         // Nothing is ever applied under `.git` or in a bare repository, and
         // that includes removing a repository's empty directories.
         let view = records.view(path);
-        let git = (path.split(|&byte| byte == b'/')).any(|name| name.eq_ignore_ascii_case(b".git"));
+        let git = path.split(|&byte| byte == b'/').any(is_dot_git);
         if path.is_empty()
             || git
             || bare.git
@@ -1454,9 +1444,7 @@ fn verdict(
             conflict: false,
         })
     };
-    if names.iter().any(|name| name.eq_ignore_ascii_case(b".git"))
-        || bare.is_some_and(|bare| bare.git)
-    {
+    if names.iter().any(|name| is_dot_git(name)) || bare.is_some_and(|bare| bare.git) {
         return skipped("it is under .git");
     }
     if let Some(bare) = bare
@@ -1552,7 +1540,7 @@ fn kept_beneath(
         return Ok(repository);
     }
     for name in host.names(path)? {
-        if name.eq_ignore_ascii_case(b".git") {
+        if is_dot_git(&name) {
             return Ok(repository);
         }
         let mut inner = path.to_vec();

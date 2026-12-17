@@ -542,6 +542,7 @@ fn a_file_you_changed_to_the_agent_s_or_can_t_read_is_still_reported() {
 }
 
 // spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
+// spec(SHARE): Trailing dots in a name are ignored when it is matched with `.git` and with those entries, as they are in an `rw` share.
 #[test]
 fn nothing_is_applied_under_git() {
     let scratch = Scratch::new("git");
@@ -601,6 +602,7 @@ fn nothing_is_applied_under_git() {
 
 // spec(SHARE): Nothing is applied to your files at or beneath a directory that holds `HEAD`, and either `commondir` or both `objects` and `refs`, because that is how git finds a bare repository.
 // spec(SHARE): That counts what you have there and what the agent made there, with the agent's names matched case-insensitively, so nothing the agent wrote becomes a bare repository.
+// spec(SHARE): Trailing dots in a name are ignored when it is matched with `.git` and with those entries, as they are in an `rw` share.
 #[test]
 fn nothing_is_applied_in_a_bare_repository() {
     let scratch = Scratch::new("bare");
@@ -642,6 +644,9 @@ fn nothing_is_applied_in_a_bare_repository() {
     dir(&pending, "ls/object\u{17f}", 0o755);
     dir(&pending, "ls/ref\u{17f}", 0o755);
     write(&pending, "ls/config", 0o644, b"[core]\n");
+    // Named with trailing dots, which vfat ignores.
+    write(&pending, "vfat/HEAD.", 0o644, b"0000\n");
+    write(&pending, "vfat/commondir.", 0o644, b"..\n");
     write(&pending, "notes/HEAD", 0o644, b"a note\n");
 
     let output = scratch.ap(&["apply", &run]);
@@ -659,6 +664,8 @@ fn nothing_is_applied_in_a_bare_repository() {
             "skipped src/config: it is in a bare repository\n",
             "skipped src/main.rs: it is in a bare repository\n",
             "skipped src/refs/heads/main: it is in a bare repository\n",
+            "skipped vfat/HEAD.: it is in a bare repository\n",
+            "skipped vfat/commondir.: it is in a bare repository\n",
             "skipped wt/CommonDir: it is in a bare repository\n",
             "skipped wt/Head: it is in a bare repository\n",
             "skipped wt/config: it is in a bare repository\n",
@@ -671,6 +678,7 @@ fn nothing_is_applied_in_a_bare_repository() {
     assert_eq!(scratch.read("src/main.rs"), "fn main() {}\n");
     assert!(!scratch.exists("wt"));
     assert!(!scratch.exists("ls"));
+    assert!(!scratch.exists("vfat"));
     assert_eq!(scratch.read("notes/HEAD"), "a note\n");
     // Left out on purpose, so none of it stays pending.
     assert!(!scratch.store().join("pending").join(&run).exists());
@@ -2588,6 +2596,40 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
         assert_eq!(scratch.names(""), ["big"]);
         assert_eq!(fs::read(share.join("big")).unwrap(), large);
     }
+}
+
+/// The last commit agrees with what `ap apply` says it skipped: a file under
+/// a name that is `.git` on HFS+ stays, though the agent deleted it.
+// spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
+#[test]
+fn the_last_commit_keeps_what_is_under_git() {
+    let path = "sub/.g\u{200c}it/config";
+    let before = |share: &Path| {
+        repo::commit(share, path, "[core]\n", "your file");
+    };
+    let repository = Repository::with(
+        "branch-git",
+        true,
+        Setup {
+            before: Some(&before),
+            ..Setup::default()
+        },
+    );
+    delete(repository.share(), &repository.pending, path);
+    write(&repository.pending, "new", 0o644, b"new\n");
+    repository.land();
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let skipped = format!("skipped {path}: it is under .git\n");
+    assert!(stdout(&output).contains(&skipped), "{}", stdout(&output));
+    let show = |path: &str| {
+        let file = format!("{}:{path}", repository.branch());
+        repo::run(repository.share(), &["show", &file])
+    };
+    assert_eq!(show(path), "[core]");
+    assert_eq!(show("new"), "new");
 }
 
 /// Writes `text` as a commit object in the agent's repository, without the

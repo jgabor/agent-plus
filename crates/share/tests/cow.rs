@@ -972,9 +972,9 @@ fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {
 }
 
 // A server that stops part way through a rename, as a kill stops `ap
-// run`'s, leaves the agent's copy in the tree of each file its records
-// name.
-// spec(SHARE): If a run is killed while the agent renames a file in a copy-on-write share, `ap diff` still reads the run, and `ap apply` lands the agent's file at its old name or its new one.
+// run`'s, leaves records that name the moved file at its old name or its
+// new one, and the agent's copy in the tree there.
+// spec(SHARE): If a run is killed while the agent renames a file or directory in a copy-on-write share, `ap diff` and `ap apply` still read the run, and find the rename either made or not made.
 #[test]
 fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
     // An editor saves by writing a new file and renaming it over yours.
@@ -991,10 +991,11 @@ fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
     };
     type Making<'a> = &'a dyn Fn(&mut Guest);
     let moves: [(&str, Making, [&str; 2], &str); 2] = [
-        ("file", &saved, ["hello.txt.new", "hello.txt"], "hello.txt"),
-        ("directory", &made, ["made", "landed"], "landed/deep.txt"),
+        ("file", &saved, ["hello.txt.new", "hello.txt"], ""),
+        ("directory", &made, ["made", "landed"], "/deep.txt"),
     ];
-    for (label, make, [old, new], moved) in moves {
+    for (label, make, [old, new], beneath) in moves {
+        let at = |name: &str| BTreeSet::from([format!("{name}{beneath}").into_bytes()]);
         let ended = (1..=64).any(|step| {
             let tree = Tree::new(&format!("cow-stop-{label}-{step}"));
             let pending = pending(&tree);
@@ -1005,15 +1006,14 @@ fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
             let answer = guest.rename_or_stop(1, old.as_bytes(), 1, new.as_bytes(), 0);
             drop(guest);
             let files = recorded_files(&pending);
+            let named = files == at(new) || (answer.is_none() && files == at(old));
+            assert!(named, "{label} stopped at step {step}: {files:?}");
             for file in &files {
                 let copy = pending.join("tree").join(OsStr::from_bytes(file));
                 let is_file = fs::symlink_metadata(&copy).is_ok_and(|meta| meta.is_file());
                 assert!(is_file, "{label} stopped at step {step}: {copy:?}");
             }
-            if answer.is_some() {
-                assert_eq!(answer, Some(0), "{label}");
-                assert!(files.contains(moved.as_bytes()), "{label}: {files:?}");
-            }
+            assert!(matches!(answer, None | Some(0)), "{label}: {answer:?}");
             answer.is_some()
         });
         assert!(ended, "{label} never ended");

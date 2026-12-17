@@ -746,10 +746,12 @@ whether the PR waits for the owner. The owner's merge is for awareness, not a
 security boundary. A PR waits when it:
 
 - leaves the owner an action, which a line of its body names as
-  `Owner action: #123`. The issue has to be open and have `action-needed`,
-  or `merge` and `prepare` refuse the PR. This reason comes first, with the
-  issue's number and title, because the owner's merge is the one moment sure
-  to reach them.
+  `Owner action: #123`. The issue needs the label `action-needed`, and is
+  either open or closed as completed. `merge` and `prepare` refuse a PR that
+  names any other issue. This reason comes first, with the issue's number and
+  title, because the owner's merge is the one moment sure to reach them. Once
+  the issue is closed as completed, the action is done, and the PR no longer
+  waits for it.
 - changes or removes a SPEC.md unit that `main` has. A unit ignores
   whitespace, so a reflowed paragraph doesn't wait.
 - waives a SPEC.md unit that `main` has as a promise, or doesn't have. A

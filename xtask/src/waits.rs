@@ -7,7 +7,8 @@
 //! compared in `accepts.rs`.
 
 use crate::accepts::{self, Budget};
-use crate::forge::OpenIssue;
+use crate::forge::{self, Gh};
+use crate::json::Json;
 use crate::score::Sentence;
 use crate::{Problem, base, spec};
 use std::collections::HashSet;
@@ -125,14 +126,40 @@ pub fn reasons(
     Ok(reasons)
 }
 
+/// An issue that an `Owner action:` line may name.
+pub struct Action {
+    title: String,
+    labels: Vec<String>,
+    /// Whether it was closed as completed, as the owner does once the action
+    /// is done.
+    done: bool,
+}
+
+/// The action in what GitHub's API says of an issue, or `Some(None)` for a PR,
+/// and for an issue that was closed for another reason than being completed.
+pub fn read_action(value: &Json) -> Option<Option<Action>> {
+    let done = match value.get("state")?.as_str()? {
+        "open" => false,
+        _ if value.get("state_reason").and_then(Json::as_str) == Some("completed") => true,
+        _ => return Some(None),
+    };
+    if value.get("pull_request").is_some() {
+        return Some(None);
+    }
+    Some(Some(Action {
+        title: value.get("title")?.as_str()?.to_string(),
+        labels: forge::read_labels(value)?,
+        done,
+    }))
+}
+
 /// Each owner action that the `Owner action:` lines of PR `number`'s body
-/// name, as a reason that it waits for the owner. It reads the open issues
-/// from `open`, and only when a line names one. The error says why a line
-/// names no issue that waits for the owner.
+/// name and that isn't done, as a reason that it waits for the owner. The
+/// error says why a line names no owner action.
 pub fn owner_actions(
+    gh: &Gh,
     number: u64,
     body: &str,
-    open: impl FnOnce() -> Result<Vec<OpenIssue>, Problem>,
 ) -> Result<Result<Vec<String>, String>, Problem> {
     let line = format!("the `{OWNER_ACTION}` line of PR {number}");
     let mut named = Vec::new();
@@ -152,26 +179,24 @@ pub fn owner_actions(
             }
         }
     }
-    if named.is_empty() {
-        return Ok(Ok(Vec::new()));
-    }
-    let open = open()?;
     let mut reasons = Vec::new();
     for issue in named {
-        let Some(found) = open.iter().find(|found| found.number == issue) else {
+        let Some(action) = gh.action(issue)? else {
             return Ok(Err(format!(
-                "{line} names issue {issue}, which isn't an open issue"
+                "{line} names issue {issue}, which is neither an open issue nor one closed as completed"
             )));
         };
-        if !found.labels.iter().any(|label| label == ACTION_NEEDED) {
+        if !action.labels.iter().any(|label| label == ACTION_NEEDED) {
             return Ok(Err(format!(
                 "{line} names issue {issue}, which doesn't have the label `{ACTION_NEEDED}`"
             )));
         }
-        reasons.push(format!(
-            "it leaves the owner an action, #{issue}: {}",
-            found.title
-        ));
+        if !action.done {
+            reasons.push(format!(
+                "it leaves the owner an action, #{issue}: {}",
+                action.title
+            ));
+        }
     }
     Ok(Ok(reasons))
 }

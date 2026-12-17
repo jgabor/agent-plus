@@ -69,7 +69,7 @@
 //! the window is raised, and follows X's moves until it unmaps. They stack
 //! over one another as X stacks them, which the compositor asks X on the
 //! connection that redirects the root window's children. Without that one,
-//! the last to map or move is on top. None has an ID, so the tools don't
+//! the last to map or change is on top. None has an ID, so the tools don't
 //! list it, and a click on it leaves the keyboard where it was.
 #![cfg(target_os = "linux")]
 

@@ -1323,9 +1323,10 @@ impl Share<'_> {
 
     /// Removes what an `ap apply` stopped before it renamed the agent's file
     /// into place left beside yours, and syncs that, because nothing names
-    /// it once the journal is gone. It reads each record on its own, so one
-    /// that a crash garbled hides no other, and looks at your files only
-    /// if one names such a copy.
+    /// it once the journal is gone. The journal names each file that landed
+    /// too, where nothing is left. It reads each record on its own, so one
+    /// that a crash garbled hides no other, and looks at your files only if
+    /// one names such a copy.
     fn remove_temps(&self) -> io::Result<()> {
         let temps: Vec<Vec<u8>> = (self.text(LANDED)?)
             .split_inclusive(|&byte| byte == b'\n')
@@ -1336,14 +1337,20 @@ impl Share<'_> {
             return Ok(());
         }
         let host = Host::new(self.root)?;
+        let remove = |temp: &[u8]| {
+            if host.stat(temp)?.is_some() {
+                host.remove(temp)?;
+                host.sync(&BTreeSet::from([split(temp).0.to_vec()]))?;
+            }
+            Ok(())
+        };
         for temp in &temps {
-            host.remove(temp).map_err(|error| {
+            remove(temp).map_err(|error: io::Error| {
                 let copy = chosen(bytes_path(temp).display());
-                let why = format!("can't remove the partial copy {copy}: {error}");
-                io::Error::new(error.kind(), why)
+                io::Error::new(error.kind(), format!("{copy}: {error}"))
             })?;
         }
-        host.sync(&temps.iter().map(|temp| split(temp).0.to_vec()).collect())
+        Ok(())
     }
 
     /// Rewrites the share's records to hold only the paths in `kept`, each
@@ -1439,7 +1446,8 @@ pub fn discard(runs: &store::Runs, name: &str) -> io::Result<()> {
         .remove_temps()
         .map_err(|error| {
             let root = chosen(share.root.display());
-            io::Error::new(error.kind(), format!("{root}: {error}"))
+            let why = format!("{root}: can't remove the copy a killed `ap apply` left: {error}");
+            io::Error::new(error.kind(), why)
         })?;
     }
     runs.discard(name)

@@ -2631,15 +2631,16 @@ fn throwing_away(run: &str) -> [Vec<&str>; 3] {
 }
 
 /// Leaves what an `ap apply` killed while it wrote `partial/file` does: an
-/// empty copy beside it, which the share's journal names.
+/// empty copy beside it, which the share's journal names after a record
+/// that a crash garbled.
 fn partial_copy(share: &Path, pending: &Path) {
     write(pending, "partial/file", 0o644, b"the agent's\n");
     fs::create_dir(share.join("partial")).unwrap();
     fs::write(share.join("partial/.ap-1"), "").unwrap();
-    fs::write(pending.join("landed"), "TEMP \"partial/.ap-1\"\n").unwrap();
+    fs::write(pending.join("landed"), "bad\nTEMP \"partial/.ap-1\"\n").unwrap();
 }
 
-// spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too.
+// spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.
 #[test]
 fn throwing_the_changes_away_removes_what_a_killed_apply_left() {
     use std::os::unix::process::ExitStatusExt;
@@ -2694,7 +2695,7 @@ fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(refused.status.code(), Some(1), "{args:?}");
         let why = format!(
-            "{}: can't remove the partial copy partial/.ap-1: Permission denied (os error 13)\n",
+            "{}: can't remove the copy a killed `ap apply` left: partial/.ap-1: Permission denied (os error 13)\n",
             share.display()
         );
         assert!(stderr(&refused).ends_with(&why), "{}", stderr(&refused));
@@ -2710,6 +2711,34 @@ fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
         );
         assert!(scratch.names("partial").is_empty(), "{args:?}");
         assert!(!pending.exists(), "{args:?}");
+    }
+}
+
+/// The journal names each file that landed too, where no copy is left, and
+/// you can move what holds the copy.
+// spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too, if it is still there.
+#[test]
+fn discard_goes_on_where_no_partial_copy_is() {
+    for moved in [false, true] {
+        let scratch = Scratch::new(&format!("no-copy-{moved}"));
+        let share = &scratch.share;
+        let (run, pending) = scratch.run("notes", 1);
+        partial_copy(share, &pending);
+        match moved {
+            true => fs::rename(share, scratch.root.join("moved")).unwrap(),
+            // One you can't read, as the agent can make a directory.
+            false => {
+                let partial = share.join("partial");
+                fs::remove_file(partial.join(".ap-1")).unwrap();
+                fs::set_permissions(&partial, fs::Permissions::from_mode(0o311)).unwrap();
+            }
+        }
+
+        let output = scratch.ap(&["discard", &run]);
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        assert!(!pending.exists());
     }
 }
 

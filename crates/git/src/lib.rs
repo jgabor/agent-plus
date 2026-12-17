@@ -437,8 +437,9 @@ impl Repository {
     /// file read whole, a pack index, `packed-refs`, or a loose ref, is
     /// refused as corrupt when it is longer than `limit` too, and so are
     /// the pack indexes, before any is read, when they are longer than
-    /// that in all. Without a limit, an object can be as large as its
-    /// header says, and a file as long as it says.
+    /// that in all. Packs found again, once one is gone, are held beside
+    /// the first, and can be as long once more. Without a limit, an object
+    /// can be as large as its header says, and a file as long as it says.
     pub fn with_limit(self, limit: usize) -> Repository {
         Repository { limit, ..self }
     }

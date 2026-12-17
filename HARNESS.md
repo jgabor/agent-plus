@@ -1296,10 +1296,9 @@ directory on the Linux machine.
   loads files as they are read. Once it has loaded them all, boat.dev moves
   that mount away, and the home directory is on the fork's disk. A process
   from before the move keeps the old mount, and what it does to a file during
-  the move can fail. So nothing else starts in the fork until the home
-  directory is on the disk. That wait has a
-  [limit](#isolation-and-limits). At the limit, the command deletes the fork
-  and runs on the Linux machine, as when no sandbox gives an exit status.
+  the move can fail. So neither the checkout nor the command starts until the
+  home directory is on the disk, which takes one to two minutes as a rule, and
+  has a [limit](#isolation-and-limits).
 - The fork gets none of the account's stored secrets. It takes no snapshots,
   so it is erased when it stops, and it stops at the end of its
   [lifetime](#isolation-and-limits).
@@ -1336,7 +1335,7 @@ directory on the Linux machine.
   waits for a place as before. That happens when `boat` is missing or isn't
   signed in, when there is no warm sandbox, when the guard can't start, when
   a call to `boat` times out, when forking fails, when the fork's home
-  directory doesn't settle on its disk in time, when the fork can't check out
+  directory isn't on its disk by the limit, when the fork can't check out
   `HEAD`, or when the sandbox is lost before its command ends. After a
   fallback, each `--sandbox` command in the repository runs locally at once
   for the next 30 minutes, and says on stderr why and since when. The first

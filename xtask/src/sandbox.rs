@@ -49,8 +49,8 @@ const COMMAND_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_TIMEOUT_SECONDS";
 /// the wait for its home directory, for it to start and check out the commit,
 /// which has this long.
 const MARGIN_SECONDS: u64 = 5 * 60;
-/// Time limit for [`SETTLE`]. The longest of the four moves seen came 123
-/// seconds after the command in the fork started.
+/// Time limit for [`SETTLE`]. The moves seen came 40 to 123 seconds after the
+/// first command in the fork started.
 const SETTLE_TIMEOUT_SECONDS: u64 = 5 * 60;
 const SETTLE_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS";
 /// Time limit for a short `boat` RPC (`status`, `list`, `stop`, `rename`,
@@ -83,11 +83,12 @@ const LOG_FILE: &str = "sandbox.log";
 /// `ascii-lazyfs` mounted there, which loads files as they are read, and which
 /// boat.dev moves away once it has loaded them all. A process from before the
 /// move keeps the old mount, and a rename during it can fail. A mount of
-/// `ascii-lazyfs` that stays below the home directory doesn't count.
+/// `ascii-lazyfs` that stays below the home directory doesn't count. The home
+/// directory of a sandbox that `boat new` makes is on its disk from the start.
 ///
 /// This, [`CHECKOUT`], [`XTASK`], and [`CLEAN`] are one line each, so that
 /// each reads as one in the fake `boat`'s record of its calls.
-const SETTLE: &str = "while on=$(findmnt --noheadings --output SOURCE --target \"$HOME\") || exit; do case $on in ascii-lazyfs*) sleep 1 ;; *) exit 0 ;; esac; done";
+const SETTLE: &str = "while on=$(df --output=source \"$HOME\") || exit; do case $on in *ascii-lazyfs*) sleep 1 ;; *) exit 0 ;; esac; done";
 /// Checks out the commit to test in the fork's clone, with `origin/main` at
 /// the one to compare it with, both from GitHub. The repository is public, so
 /// the fetch needs no secret.

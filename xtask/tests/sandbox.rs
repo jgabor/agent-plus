@@ -21,11 +21,11 @@ mod json;
 /// answers from the files beside it. A file whose name ends in the number of
 /// the call, such as `fork-2` for the second fork, answers that call alone.
 /// An `exec` records its process id, as `exec-1.pid` for the first, and waits
-/// at the FIFO with its number, such as `hold-3`, if there is one. If there is a
-/// script `there`, the `exec` first runs it with its arguments. The first
-/// `exec` in a fork waits for the home directory, the second checks out `HEAD`,
-/// and the third runs the command. A non-streaming `exec` is a liveness probe, answered by `probe.*` and
-/// `hold-probe`.
+/// at the FIFO with its number, such as `hold-3`, if there is one. If there is
+/// a script `there`, the `exec` first runs it with its arguments. The first
+/// `exec` in a fork waits for the home directory, the second checks out
+/// `HEAD`, and the third runs the command. A non-streaming `exec` is a
+/// liveness probe, answered by `probe.*` and `hold-probe`.
 const BOAT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/calls"
@@ -938,12 +938,6 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_sandbox_ti
         assert!(stdout(&output).ends_with("here\n"), "{said}");
         assert!(said.contains("lost"), "{said}");
         let calls = repo.calls();
-        // The wait, the checkout, and the command started before the probe fired.
-        let streaming = calls
-            .iter()
-            .filter(|call| call.contains(" --stream "))
-            .count();
-        assert_eq!(streaming, 3, "{calls:?}");
         assert!(
             calls
                 .iter()

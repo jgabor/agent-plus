@@ -725,6 +725,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
 // spec(OS): An X11 app that connects to display `:0` while the compositor isn't running starts it.
+// spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
 #[test]
 fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     let compositor = desktop::compositor(COMPOSITOR);

@@ -2473,10 +2473,10 @@ fn size(window: &Window) -> (i32, i32) {
 }
 
 /// The title and the app ID that `window` set, each `None` until it sets
-/// one. An X11 window's class stands for its app ID.
+/// one, and neither with a NUL. An X11 window's class stands for its app ID.
 fn names(window: &Window) -> (Option<String>, Option<String>) {
     if let Some(x11) = window.x11_surface() {
-        return (Some(x11.title()), Some(x11.class()));
+        return (Some(before_nul(x11.title())), Some(before_nul(x11.class())));
     }
     let Some(toplevel) = window.toplevel() else {
         return (None, None);
@@ -2487,6 +2487,13 @@ fn names(window: &Window) -> (Option<String>, Option<String>) {
         Some((data.title.clone(), data.app_id.clone()))
     })
     .unwrap_or_default()
+}
+
+/// `text` up to its first NUL. An X11 app can end its title with one, and
+/// can put more strings after its class, each after a NUL.
+fn before_nul(mut text: String) -> String {
+    text.truncate(text.find('\0').unwrap_or(text.len()));
+    text
 }
 
 /// `text`, or nothing, cut to at most [`MAX_TEXT`] bytes, as the init
@@ -2921,6 +2928,34 @@ mod tests {
             Settle::Until(second + QUIET)
         );
         assert_eq!(Drawn::at(&waits, wait, second + QUIET), Settle::Settled);
+    }
+
+    // spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
+    #[test]
+    fn a_window_whose_x11_texts_hold_a_nul_reaches_the_init() {
+        let listed = |title: &str, class: &str| {
+            let [title, app_id] =
+                [title, class].map(|text| bounded(Some(before_nul(text.to_owned()))));
+            let window = FromCompositor::Window(Listed {
+                id: 1,
+                title,
+                app_id,
+                x: 0,
+                y: 0,
+                width: 300,
+                height: 200,
+                focused: true,
+            });
+            let mut frame = Vec::new();
+            window.write(&mut frame).unwrap();
+            match FromCompositor::read(&mut &frame[..]).unwrap() {
+                Some(FromCompositor::Window(read)) => (read.title, read.app_id),
+                other => panic!("{other:?}"),
+            }
+        };
+        let texts = |title: &str, app_id: &str| (title.to_owned(), app_id.to_owned());
+        assert_eq!(listed("Term\0", "XTerm\0more"), texts("Term", "XTerm"));
+        assert_eq!(listed("\0Term", "XTerm"), texts("", "XTerm"));
     }
 
     // spec(OS): `ui_tree` returns a JSON object for the window's element, whose fields are `id`, `role`, `name`, `actions`, and `children`, which holds an object of the same kind for each element under it.

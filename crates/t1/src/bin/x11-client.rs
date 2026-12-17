@@ -1,22 +1,24 @@
 //! An X11 client for `t1`'s checks of XWayland, run in the guest. It opens
 //! one window of 300 by 200 pixels on the display that `DISPLAY` names,
 //! titled `x11-client`, of the class `x11-client`, and filled with
-//! `0x3366cc`, and keeps it until the display hangs up. Like many X11 apps,
-//! it doesn't name its process in `_NET_WM_PID`. For each `<x> <y> <width>
-//! <height>` in its arguments, it then opens an override-redirect window
-//! there, as an app opens a menu, the first filled with `0xcc6633`, and the
-//! second with `0x66cc33`. Once it has asked X to map its windows, it prints
-//! `window <id>`, with the window's ID in decimal, and `menu <id>` for each
-//! menu. When a client message for a menu reaches it, it moves that menu to
-//! the x and y that the message's data starts with, and raises it over the
-//! others if the number after them isn't 0. It prints `key <code>
-//! <state> <character>` for each key that reaches the window, with the
-//! evdev code, which is X's keycode less 8, 1 for a press or 0 for a
-//! release, and the Latin-1 character that the key types with no modifier by
-//! the core protocol's rules, or `?`. It asks X for that once it has the
-//! key, as X11 apps do. Once a button is released over the window, it exits.
-//! When it can't connect, it says why, and exits with 2. It speaks X11
-//! through `x11rb`'s own connection, which is Rust all the way down.
+//! `0x3366cc`, and keeps it until the display hangs up. Like some X11 apps,
+//! it ends its title with a NUL, and puts another string after its class.
+//! Like many, it doesn't name its process in `_NET_WM_PID`. For each `<x>
+//! <y> <width> <height>` in its arguments, it then opens an
+//! override-redirect window there, as an app opens a menu, the first filled
+//! with `0xcc6633`, and the second with `0x66cc33`. Once it has asked X to
+//! map its windows, it prints `window <id>`, with the window's ID in
+//! decimal, and `menu <id>` for each menu. When a client message for a menu
+//! reaches it, it moves that menu to the x and y that the message's data
+//! starts with, and raises it over the others if the number after them isn't
+//! 0. It prints `key <code> <state> <character>` for each key that reaches
+//! the window, with the evdev code, which is X's keycode less 8, 1 for a
+//! press or 0 for a release, and the Latin-1 character that the key types
+//! with no modifier by the core protocol's rules, or `?`. It asks X for that
+//! once it has the key, as X11 apps do. Once a button is released over the
+//! window, it exits. When it can't connect, it says why, and exits with 2.
+//! It speaks X11 through `x11rb`'s own connection, which is Rust all the way
+//! down.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -32,7 +34,7 @@ fn main() {
     };
     use x11rb::wrapper::ConnectionExt as _;
 
-    const NAME: &[u8] = b"x11-client";
+    const NAME: &[u8] = b"x11-client\0";
     let numbers: Vec<u16> = (std::env::args().skip(1))
         .map(|number| number.parse().expect("a number"))
         .collect();
@@ -90,11 +92,11 @@ fn main() {
     };
     set(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), NAME);
     set(net_wm_name, utf8, NAME);
-    // The instance, then the class, each ending in a NUL.
+    // The instance, the class, then one more, each ending in a NUL.
     set(
         AtomEnum::WM_CLASS.into(),
         AtomEnum::STRING.into(),
-        b"x11-client\0x11-client\0",
+        b"instance\0x11-client\0more\0",
     );
     connection.map_window(window).unwrap();
     // Each menu opens after the window and the menu before it, so X stacks

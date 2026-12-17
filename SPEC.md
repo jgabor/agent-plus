@@ -1871,6 +1871,8 @@ character past U+FFFF, such as an emoji, as text, with no key of its own. The
 next key that isn't the text's is pressed in the desktop's layout again.
 `type` types a line feed, a carriage return, and the two together as one
 newline each, and refuses a text with any other control character but a tab.
+An X11 app that is slow to read its keys still gets each character of a text
+with at most 96 different characters, besides spaces, tabs, and newlines.
 
 The compositor knows more than pixels, so it adds tools that replace the
 usual loop of screenshot, guess, click, and sleep.

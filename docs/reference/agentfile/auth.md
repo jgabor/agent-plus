@@ -69,7 +69,8 @@ Pro, or to your account, through the harness's own flow.
   secret.
 - On the key's hosts, the proxy allows only requests that carry the key's
   placeholder, so code in the agent can't use a key it brought itself
-  there.
+  there. The placeholder goes in a header alone, or after `Bearer` in
+  `Authorization`. The proxy refuses it in `Basic` credentials.
 - With Claude Code, the run's `~/.claude.json` approves the placeholder,
   so an interactive run doesn't ask whether to use the key.
 

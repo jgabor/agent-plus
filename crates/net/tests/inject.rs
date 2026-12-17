@@ -14,7 +14,7 @@ fn injected(head: &str) -> String {
 }
 
 /// `head` with `value` put in, and whether each header on the list held
-/// the placeholder.
+/// only the placeholder.
 fn injecting(head: &str, value: &[u8]) -> (String, bool) {
     let swaps = [Swap {
         placeholder: PLACEHOLDER,
@@ -131,14 +131,12 @@ fn it_says_whether_each_header_on_the_allowlist_held_a_placeholder() {
         let head = format!("POST / HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n");
         injecting(&head, VALUE).1
     };
-    let basic = STANDARD.encode(format!("git:{p}"));
     let mine = STANDARD.encode("git:mine");
     assert!(held(NAME, &format!("x-api-key: {p}\r\nX-Other: mine\r\n")));
     assert!(held(
         NAME,
         &format!("Authorization: Bearer {p}\r\nX-API-KEY: {p}\r\n")
     ));
-    assert!(held(NAME, &format!("Authorization: Basic {basic}\r\n")));
     // A header on the list that holds a key of its own.
     assert!(!held(
         NAME,
@@ -155,6 +153,54 @@ fn it_says_whether_each_header_on_the_allowlist_held_a_placeholder() {
     // None on the list, and a head for another host.
     assert!(!held(NAME, &format!("X-Other: {p}\r\n")));
     assert!(!held("other.example.com", &format!("x-api-key: {p}\r\n")));
+}
+
+#[test]
+fn it_says_whether_a_header_held_a_placeholder_and_nothing_else() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    let p = placeholder();
+    let held = |header: &str| {
+        let head = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n{header}\r\n\r\n");
+        injecting(&head, VALUE)
+    };
+    for header in [
+        format!("Authorization: {p}"),
+        format!("Authorization:Bearer {p}"),
+        format!("authorization: \tbearer  {p} \t"),
+        format!("x-api-key:{p}"),
+    ] {
+        assert!(held(&header).1, "{header}");
+    }
+    // Each still gets the value, as a hidden secret's host takes it.
+    for header in [
+        format!("Authorization: Bearer mine {p}"),
+        format!("Authorization: Bearer {p} mine"),
+        format!("Authorization: Bearer {p},Bearer mine"),
+        format!("Authorization: Bearer {p}{p}"),
+        format!("Authorization: Bearer{p}"),
+        format!("Authorization: mine {p}"),
+        format!("Authorization: Basic {p}!"),
+        format!("x-api-key: mine,{p}"),
+        format!("x-api-key: mine {p}"),
+        format!("x-api-key: Bearer {p}"),
+        format!("x-api-key: {p}mine"),
+    ] {
+        let (head, held) = held(&header);
+        assert!(!held, "{header}");
+        assert!(head.contains("sk-real-value"), "{head}");
+    }
+    // `Basic` credentials can hold a key on either side of the colon.
+    for text in [
+        format!("mine:{p}"),
+        format!("{p}:mine"),
+        format!(":{p}"),
+        p.to_owned(),
+    ] {
+        let basic = STANDARD.encode(&text);
+        assert!(!held(&format!("Authorization: Basic {basic}")).1, "{text}");
+    }
 }
 
 #[test]

@@ -1930,14 +1930,33 @@ fn record<S: Read + Write>(stream: S, noted: &Seen) {
 
 /// A request to `host`, which holds the placeholder in each place it could.
 fn holding_placeholder(host: &str) -> Vec<u8> {
-    let basic = BASIC_PLACEHOLDER;
+    authorized(host, &format!("Basic {BASIC_PLACEHOLDER}"))
+}
+
+/// As [`holding_placeholder`], with no `Basic` credentials, which a key's
+/// host refuses.
+fn carrying_key(host: &str) -> Vec<u8> {
+    authorized(host, &format!("Bearer {PLACEHOLDER}"))
+}
+
+fn authorized(host: &str, authorization: &str) -> Vec<u8> {
     format!(
         "POST /path?key={PLACEHOLDER} HTTP/1.1\r\nHost: {host}\r\n\
-         Authorization: Basic {basic}\r\nX-Api-Key: {PLACEHOLDER}\r\n\
+         Authorization: {authorization}\r\nX-Api-Key: {PLACEHOLDER}\r\n\
          X-Other: {PLACEHOLDER}\r\nContent-Length: {}\r\n\r\n{PLACEHOLDER}",
         PLACEHOLDER.len()
     )
     .into_bytes()
+}
+
+/// What a guest that trusts the run's authority gets for a request to
+/// [`NAME`] with `headers`, on a connection of its own.
+fn sent(guest: &mut Guest, headers: &str) -> Result<String, String> {
+    let request =
+        format!("POST /files HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Length: 4\r\n\r\ndata");
+    let handle = guest.connect();
+    let mut tls = Guest::tls(&guest.authority.clone());
+    guest.exchange(handle, Some(&mut tls), request.as_bytes())
 }
 
 // spec(SECRET): The egress proxy replaces the placeholder with the real value only under both of these conditions.
@@ -2160,7 +2179,7 @@ fn a_key_s_host_takes_only_the_requests_that_carry_its_placeholder() {
     // that doesn't is refused, and so is its connection.
     let handle = guest.connect();
     let mut tls = Guest::tls(&authority);
-    let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
+    let answer = guest.exchange(handle, Some(&mut tls), &carrying_key(NAME));
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(tls.alpn_protocol(), Some(&b"http/1.1"[..]));
     let answer = guest.exchange(handle, Some(&mut tls), &without_placeholder(NAME));
@@ -2177,9 +2196,9 @@ fn a_key_s_host_takes_only_the_requests_that_carry_its_placeholder() {
         assert!(answer.is_err(), "{answer:?}");
     };
     refused(without_placeholder(NAME), Some(NAME));
-    refused(holding_placeholder("example.com"), Some(NAME));
-    refused(holding_placeholder(NAME), Some("example.com"));
-    refused(holding_placeholder(NAME), None);
+    refused(carrying_key("example.com"), Some(NAME));
+    refused(carrying_key(NAME), Some("example.com"));
+    refused(carrying_key(NAME), None);
 
     // Only the first request reached the destination.
     let seen = settled(&seen);
@@ -2198,20 +2217,11 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     let (port, seen) = recording(Some(config));
     let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
     let mut guest = Guest::injecting(&rules, vec![root], port, key_for(NAME));
-    let authority = guest.authority.clone();
-    let mut sent = |headers: String| {
-        let request = format!(
-            "POST /files HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Length: 4\r\n\r\ndata"
-        );
-        let handle = guest.connect();
-        let mut tls = Guest::tls(&authority);
-        guest.exchange(handle, Some(&mut tls), request.as_bytes())
-    };
 
     // A request that holds the placeholder in each header on the allowlist
     // gets the value in each.
     let both = format!("Authorization: Bearer {PLACEHOLDER}\r\nX-Api-Key: {PLACEHOLDER}\r\n");
-    let answer = sent(both);
+    let answer = sent(&mut guest, &both);
     assert!(answer.is_ok(), "{answer:?}");
 
     // A request that holds it in one, and a key of its own in another, is
@@ -2222,7 +2232,7 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
         format!("Authorization: Bearer {PLACEHOLDER}\r\nAuthorization: Bearer other\r\n"),
     ]
     .into_iter()
-    .filter(|headers| sent(headers.clone()).is_ok())
+    .filter(|headers| sent(&mut guest, headers).is_ok())
     .collect();
     assert!(passed.is_empty(), "{passed:?}");
 
@@ -2231,6 +2241,50 @@ fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     let swapped = format!("Authorization: Bearer {VALUE}\r\nX-Api-Key: {VALUE}\r\n");
     assert!(seen[0].contains(&swapped), "{seen:?}");
+}
+
+// spec(NETWORK): There, an `Authorization` header holds only the placeholder, alone or after `Bearer` in any case, and any other header on the allowlist holds only the placeholder.
+// spec(NETWORK): So the proxy refuses `Basic` credentials there, because they can hold a second key.
+#[test]
+fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let mut guest = Guest::injecting(&rules, vec![root], port, key_for(NAME));
+
+    let alone = [
+        format!("Authorization: {PLACEHOLDER}"),
+        format!("Authorization: Bearer {PLACEHOLDER}"),
+        format!("Authorization: bearer {PLACEHOLDER}"),
+        format!("X-Api-Key: {PLACEHOLDER}"),
+    ];
+    for header in &alone {
+        let answer = sent(&mut guest, &format!("{header}\r\n"));
+        assert!(answer.is_ok(), "{header}: {answer:?}");
+    }
+
+    // `api.anthropic.com` splits `Authorization` at each comma, and takes a
+    // token from either side. `api.openai.com` takes the password of `Basic`
+    // credentials.
+    // These are `other:` and the placeholder, and the placeholder and `:other`.
+    let password = "b3RoZXI6MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+    let user = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY6b3RoZXI=";
+    let passed: Vec<_> = [
+        format!("Authorization: Bearer other {PLACEHOLDER}"),
+        format!("Authorization: Bearer other, Basic x{PLACEHOLDER}"),
+        format!("Authorization: Basic {password}"),
+        format!("Authorization: Basic {user}"),
+        format!("X-Api-Key: other,{PLACEHOLDER}"),
+        format!("X-Api-Key: other {PLACEHOLDER}"),
+    ]
+    .into_iter()
+    .filter(|header| sent(&mut guest, &format!("{header}\r\n")).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first requests reached the destination.
+    let seen = settled(&seen);
+    assert_eq!(seen.len(), alone.len(), "{seen:?}");
 }
 
 // spec(AUTH under OpenCode): The `opencode` and `opencode-go` providers send the key for a model in Google's format, such as a Gemini model, only in `x-goog-api-key`, which isn't on the adapter's allowlist (see [SECRET](#secret)).
@@ -2246,20 +2300,11 @@ fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header
         .map(|header| header.to_string())
         .collect();
     let mut guest = Guest::injecting(&rules, vec![root], port, injection);
-    let authority = guest.authority.clone();
-    let mut sent = |header: &str| {
-        let request = format!(
-            "POST /v1 HTTP/1.1\r\nHost: {NAME}\r\n{header}: {PLACEHOLDER}\r\nContent-Length: 4\r\n\r\ndata"
-        );
-        let handle = guest.connect();
-        let mut tls = Guest::tls(&authority);
-        guest.exchange(handle, Some(&mut tls), request.as_bytes())
-    };
     // The header that real OpenCode sends such a model's key in, as T2 proves,
     // isn't on the adapter's list.
-    let answer = sent("X-Goog-Api-Key");
+    let answer = sent(&mut guest, &format!("X-Goog-Api-Key: {PLACEHOLDER}\r\n"));
     assert!(answer.is_err(), "{answer:?}");
-    let answer = sent("X-Api-Key");
+    let answer = sent(&mut guest, &format!("X-Api-Key: {PLACEHOLDER}\r\n"));
     assert!(answer.is_ok(), "{answer:?}");
     let seen = settled(&seen);
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -2331,7 +2376,7 @@ fn a_secret_s_bound_host_and_a_key_s_host_are_decrypted_to_inject_the_value() {
         let mut guest = Guest::injecting(&rules, vec![root.clone()], port, injection);
         let handle = guest.connect();
         let mut tls = Guest::tls(&guest.authority.clone());
-        let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
+        let answer = guest.exchange(handle, Some(&mut tls), &carrying_key(NAME));
         assert!(answer.is_ok(), "{answer:?}");
     }
     let seen = settled(&seen);
@@ -2405,7 +2450,7 @@ fn a_harness_host_is_decrypted_only_for_its_key() {
     let mut guest = Guest::with_harness(&rules, vec![root], port, key_for(NAME), harness);
     let handle = guest.connect();
     let mut tls = Guest::tls(&guest.authority.clone());
-    let answer = guest.exchange(handle, Some(&mut tls), &holding_placeholder(NAME));
+    let answer = guest.exchange(handle, Some(&mut tls), &carrying_key(NAME));
     assert!(answer.is_ok(), "{answer:?}");
     let seen = settled(&seen);
     assert_eq!(seen.len(), 2, "{seen:?}");

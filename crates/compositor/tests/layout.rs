@@ -402,7 +402,7 @@ fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     assert_eq!(typing::parts(""), []);
 }
 
-// spec(OS): An X11 app that is slow to read its keys still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
+// spec(OS): An X11 app that reads a text's keys late, but before the next input, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 #[test]
 fn a_key_that_is_read_by_a_later_part_s_keymap_still_gives_its_character() {
     // 96 characters besides those with a key of their own, in several parts.

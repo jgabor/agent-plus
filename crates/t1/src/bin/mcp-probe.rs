@@ -73,11 +73,11 @@
 //! `type` for `y`, and `click` at 710 and 310, on window 1, then at 10 and
 //! 10, on window 2. It stops `/x11-client` during each call that presses
 //! keys for window 1, so the client reads the first only once the last has
-//! arrived, and then waits until the client has printed them. It prints each answer as above, then
-//! `x11`, its length, a newline, and what `/x11-client` printed after its
-//! window's ID, until it exited, then `wayland`, its length, a newline, and
-//! what `/window-client` printed after it showed, until it closed its
-//! stdout.
+//! arrived, and then waits until the client has printed them. It prints
+//! each answer as above, then `x11`, its length, a newline, and what
+//! `/x11-client` printed after its window's ID, until it exited, then
+//! `wayland`, its length, a newline, and what `/window-client` printed after
+//! it showed, until it closed its stdout.
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts

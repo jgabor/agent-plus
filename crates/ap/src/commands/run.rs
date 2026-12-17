@@ -952,7 +952,7 @@ fn run_agent(
             let raw = RawMode::start().map_err(fail("can't set up your terminal"))?;
             pass_keys(keys, false, asking.clone(), None);
             let resizing = Arc::clone(&execs);
-            take_signals(Some(Box::new(move |size| resizing.resize(size))));
+            take_signals(Some(Box::new(move |size| resizing.resize(size))), || {});
             Some(raw)
         }
         false => None,
@@ -1518,12 +1518,15 @@ pub(super) fn pass_keys(
 }
 
 /// Takes the signals of [`taken_signals`], which are blocked already, so
-/// this thread is the one that gets them. A signal that ends `ap run` puts
-/// your terminal back first, then ends it as it would have. Your terminal's
-/// new size goes to `resize`, if there is one, from a thread of its own,
-/// because sending it can wait behind your keys, and this thread must stay
-/// free to take the next signal.
-pub(super) fn take_signals(resize: Option<Box<dyn Fn(Size) -> io::Result<()> + Send>>) {
+/// this thread is the one that gets them. A signal that ends `ap run` runs
+/// `ending` and puts your terminal's modes back first, then ends it as it
+/// would have. Your terminal's new size goes to `resize`, if there is one,
+/// from a thread of its own, because sending it can wait behind your keys,
+/// and this thread must stay free to take the next signal.
+pub(super) fn take_signals(
+    resize: Option<Box<dyn Fn(Size) -> io::Result<()> + Send>>,
+    ending: impl Fn() + Send + 'static,
+) {
     let (resizes, resized) = mpsc::channel();
     if let Some(resize) = resize {
         thread::spawn(move || {
@@ -1545,6 +1548,7 @@ pub(super) fn take_signals(resize: Option<Box<dyn Fn(Size) -> io::Result<()> + S
                 return;
             }
             if signal != libc::SIGWINCH {
+                ending();
                 end_by(signal);
             }
             let _ = resizes.send(());

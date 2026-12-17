@@ -41,7 +41,7 @@ pub fn run(agent: &str) -> u8 {
     // ends a session only through the end of `ap acp`.
     // SAFETY: the set is valid, and the old mask isn't asked for.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut()) };
-    take_signals(None);
+    take_signals(None, || {});
     match host(agent) {
         Ok(host) => {
             control::serve(&host, Some(agent), io::stdin().lock(), output::stdout());

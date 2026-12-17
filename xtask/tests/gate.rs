@@ -764,7 +764,7 @@ fn gate_without(tool: &str, broken: Option<&str>) -> Output {
         fs::remove_dir_all(&bin).unwrap();
     }
     fs::create_dir_all(&bin).unwrap();
-    for other in TOOLS.iter().filter(|other| **other != tool) {
+    for (other, _) in TOOLS.iter().filter(|(other, _)| *other != tool) {
         common::write_tool(&bin.join(other), "#!/bin/sh\n");
     }
     if let Some(script) = broken {
@@ -781,18 +781,26 @@ fn gate_without(tool: &str, broken: Option<&str>) -> Output {
         .unwrap()
 }
 
-/// The programs beside the toolchain and git that the gate's checks run.
-const TOOLS: [&str; 5] = ["shellcheck", "dav1d", "ffmpeg", "ffprobe", "mkvinfo"];
+/// The programs beside the toolchain and git that the gate's checks run, each
+/// with the package it comes in.
+const TOOLS: [(&str, &str); 5] = [
+    ("shellcheck", "shellcheck"),
+    ("dav1d", "dav1d"),
+    ("ffmpeg", "ffmpeg"),
+    ("ffprobe", "ffmpeg"),
+    ("mkvinfo", "mkvtoolnix"),
+];
 
 #[test]
 fn a_missing_tool_is_an_environment_error_that_names_it() {
-    common::each(&TOOLS, |tool| {
+    common::each(&TOOLS, |(tool, package)| {
         let output = gate_without(tool, None);
         assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
         assert!(stdout(&output).is_empty(), "{}", stdout(&output));
         let stderr = stderr(&output);
         assert!(
-            stderr.contains(&format!("couldn't run `{tool}`")) && stderr.contains("Install `"),
+            stderr.contains(&format!("couldn't run `{tool}`"))
+                && stderr.contains(&format!("Install `{package}`")),
             "{stderr}"
         );
     });
@@ -800,7 +808,7 @@ fn a_missing_tool_is_an_environment_error_that_names_it() {
 
 #[test]
 fn a_tool_that_cant_run_is_an_environment_error_that_names_it() {
-    common::each(&TOOLS, |tool| {
+    common::each(&TOOLS, |(tool, _)| {
         let output = gate_without(tool, Some("#!/bin/sh\necho planted >&2\nexit 1\n"));
         assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
         assert!(stdout(&output).is_empty(), "{}", stdout(&output));

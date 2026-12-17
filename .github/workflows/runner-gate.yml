@@ -40,7 +40,7 @@ jobs:
       # it and no other crate. The desktop's checks give their guests the
       # host's XWayland, which the compositor starts, and the libEGL that
       # XWayland loads as it runs. XWayland's package doesn't bring libEGL.
-      # The tests of the recorder's AV1 and WebM compare it with dav1d, ffmpeg,
+      # The tests of our AV1 and WebM code compare it with dav1d, ffmpeg,
       # ffprobe, and mkvinfo, and the gate requires all four.
       - name: Install libxkbcommon's development files, XWayland, libEGL, and the video tools
         run: |

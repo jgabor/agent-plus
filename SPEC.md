@@ -2874,7 +2874,8 @@ those can run commands.
     and the line says why.
     A mode change line shows any change to a file's permission bits.
     A directory gets no line of its own, as in `git diff`.
-    A special file of yours that the agent removed or replaced gets one line.
+    A special file of yours that the agent removed or replaced gets one line,
+    before what replaced it.
   - For a share whose root holds a `.git` directory, the first line says how
     many commits the branch would carry. It counts the commits the agent's
     `HEAD` reaches that your repository doesn't have. If `ap` can't read the

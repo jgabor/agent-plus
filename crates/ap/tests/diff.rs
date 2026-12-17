@@ -441,7 +441,7 @@ fn a_binary_file_a_mode_change_and_a_symlink_each_get_one_line() {
     );
 }
 
-// spec(SHARE): A special file of yours that the agent removed or replaced gets one line.
+// spec(SHARE): A special file of yours that the agent removed or replaced gets one line, before what replaced it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
@@ -465,7 +465,7 @@ fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
         record(&pending, &format!("DELETE \"{name}\""));
     }
     fs::create_dir(pending.join("tree/to-dir")).unwrap();
-    record(&pending, "DIR \"to-dir\" 755");
+    record(&pending, "DIR \"to-dir\" 755 opaque");
     write(&pending, "to-file", 0o644, b"");
     fs::write(pending.join("tree/to-link"), "").unwrap();
     record(&pending, "SYMLINK \"to-link\" \"to-file\"");

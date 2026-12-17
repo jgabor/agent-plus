@@ -148,9 +148,12 @@ the same name:
   `AGENT claude`, the same goes for a plugin's command or subagent.
 - with `AGENT claude` or `AGENT antigravity`, a plugin's MCP server and one
   with its name from another plugin or from `MCP`. Claude Code shows it as
-  `plugin:<plugin>:<name>`, and Antigravity as `<plugin>_<name>`. With
-  `AGENT codex`, that is an error, because Codex shows a server by its name
-  alone.
+  `plugin:<plugin>:<name>`, and Antigravity as `<plugin>_<name>`.
+  Antigravity writes a `_` for each character of the plugin's name but an
+  ASCII letter or digit, `_`, and `-`, so the server `x` of a plugin `a.b`
+  does collide with the server `x` of a plugin `a_b`. With `AGENT codex`, two
+  servers with one name are an error, because Codex shows a server by its
+  name alone.
 - a subagent, or an MCP server, and a component of another kind, because
   subagents and MCP servers each have names of their own. A skill and a
   command with one name do collide, because Claude Code runs both as

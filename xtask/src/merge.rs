@@ -2477,7 +2477,7 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
     let tree = workspace::root()?;
     let gh = Gh::new(&tree);
     let pr = gh.pull_request(number)?;
-    let actions = waits::owner_actions(number, &pr.body, || gh.open_issues())?.map_err(Problem)?;
+    let actions = waits::owner_actions(&gh, number, &pr.body)?.map_err(Problem)?;
     let [issue] = pr.closing_issues[..] else {
         return Err(Problem(format!(
             "PR {number} needs to close exactly one issue"

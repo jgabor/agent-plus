@@ -31,8 +31,8 @@ pub enum Decision {
     Ready {
         pr: PullRequest,
         issue: u64,
-        /// The owner actions that the PR's body names, each as a reason that
-        /// it waits for the owner.
+        /// The owner actions that the PR's body names and that aren't done,
+        /// each as a reason that it waits for the owner.
         actions: Vec<String>,
     },
 }
@@ -88,7 +88,7 @@ pub fn decide(gh: &Gh, number: u64, mode: Mode, thread: Option<&str>) -> Result<
             "issue {issue} has no `{AUTO_MERGE}` label, so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
         ));
     }
-    let actions = match waits::owner_actions(number, &pr.body, || gh.open_issues())? {
+    let actions = match waits::owner_actions(gh, number, &pr.body)? {
         Ok(actions) => actions,
         Err(why) => return refused(why),
     };

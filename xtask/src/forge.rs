@@ -4,6 +4,7 @@ use crate::Problem;
 use crate::accepts::{self, Armed};
 use crate::json::{self, Json};
 use crate::lock::Hold;
+use crate::waits::{self, Action};
 use crate::work;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
@@ -189,6 +190,28 @@ impl Gh {
             "url,isCrossRepository,state,headRefName,baseRefName,body,closingIssuesReferences,reviews",
         ])?;
         read_pull_request(&value).ok_or_else(|| unexpected("gh pr view"))
+    }
+
+    /// What GitHub's API says at `path`, or `None` if nothing is there.
+    fn found(&self, path: &str) -> Result<Option<Json>, Problem> {
+        let args = ["api", path];
+        let output = self.output(&args, None)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() && stderr.contains("HTTP 404") {
+            return Ok(None);
+        }
+        let text = self.checked(&args, output)?;
+        json::parse(&text)
+            .map(Some)
+            .map_err(|e| Problem(format!("couldn't read `gh api {path}` output: {e}")))
+    }
+
+    /// The issue that an `Owner action:` line names, if it may name it.
+    pub fn action(&self, number: u64) -> Result<Option<Action>, Problem> {
+        let Some(value) = self.found(&format!("{ISSUES}/{number}"))? else {
+            return Ok(None);
+        };
+        waits::read_action(&value).ok_or_else(|| unexpected("gh api issues"))
     }
 
     /// Issues and PRs share one sequence of numbers.
@@ -629,19 +652,9 @@ impl Forge for Gh {
 
     fn branch_date(&self, branch: &str) -> Result<Option<String>, Problem> {
         let path = format!("repos/{{owner}}/{{repo}}/branches/{branch}");
-        let output = self.output(&["api", &path], None)?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() {
-            if stderr.contains("HTTP 404") {
-                return Ok(None);
-            }
-            return Err(Problem(format!(
-                "`gh api {path}` failed: {}",
-                stderr.trim()
-            )));
-        }
-        let value = json::parse(&String::from_utf8_lossy(&output.stdout))
-            .map_err(|e| Problem(format!("couldn't read `gh api {path}` output: {e}")))?;
+        let Some(value) = self.found(&path)? else {
+            return Ok(None);
+        };
         let date = ["commit", "commit", "committer", "date"]
             .iter()
             .try_fold(&value, |value, key| value.get(key))
@@ -686,7 +699,7 @@ fn issue_number(url: &str) -> Option<u64> {
     url.rsplit_once("/issues/")?.1.parse().ok()
 }
 
-fn read_labels(value: &Json) -> Option<Vec<String>> {
+pub fn read_labels(value: &Json) -> Option<Vec<String>> {
     value
         .get("labels")?
         .as_arr()?

@@ -40,11 +40,12 @@ jobs:
       # it and no other crate. The desktop's checks give their guests the
       # host's XWayland, which the compositor starts, and the libEGL that
       # XWayland loads as it runs. XWayland's package doesn't bring libEGL.
-      # The checks of a desktop's recording read it with ffprobe and ffmpeg.
-      - name: Install libxkbcommon's development files, XWayland, libEGL, and ffmpeg
+      # The tests of the recorder's AV1 and WebM compare it with dav1d, ffmpeg,
+      # ffprobe, and mkvinfo, and the gate requires all four.
+      - name: Install libxkbcommon's development files, XWayland, libEGL, and the video tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1 ffmpeg
+          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1 dav1d ffmpeg mkvtoolnix
       # The merge timeout, because a hang is one of the faults this job is
       # for. A step that runs out of time fails, so the report below runs.
       - run: |

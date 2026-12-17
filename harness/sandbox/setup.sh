@@ -17,11 +17,13 @@
 set -eu
 
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
-# git agree with. This PPA has git's newest stable release.
-# The tests of `ap apply` need strace.
+# git agree with. This PPA has git's newest stable release. The tests of
+# `ap apply` need strace. The gate needs the video tools, dav1d, ffmpeg with
+# ffprobe, and mkvinfo. Ubuntu has them all.
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \
-  apt-get install --yes --no-install-recommends git strace
+  apt-get install --yes --no-install-recommends \
+  git strace dav1d ffmpeg mkvtoolnix
 sudo apt-get clean
 sudo rm -rf /var/lib/apt/lists/*
 

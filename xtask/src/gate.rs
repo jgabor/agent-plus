@@ -1223,6 +1223,15 @@ pub fn record(name: &'static str, passed: bool, failed: &mut Failed) {
     }
 }
 
+/// The programs that the tests compare our AV1 and WebM code with, each with
+/// the flag that prints its version and the package it comes in.
+const VIDEO_TOOLS: [(&str, &str, &str); 4] = [
+    ("dav1d", "--version", "dav1d"),
+    ("ffmpeg", "-version", "ffmpeg"),
+    ("ffprobe", "-version", "ffmpeg"),
+    ("mkvinfo", "--version", "mkvtoolnix"),
+];
+
 /// Fails before any check runs when a tool, a program that a test runs, or the
 /// macOS target is missing, or when `git` is older than a test needs, because
 /// none of these says anything about the change.
@@ -1260,26 +1269,38 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
             "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
         )));
     }
-    require_program(shellcheck(root).arg("--version"), "the `shell` check")?;
+    require_program(
+        shellcheck(root).arg("--version"),
+        "the `shell` check",
+        "shellcheck",
+    )?;
     let sources = sources(root)?;
     let runs = format!("Command::new(\"{STRACE}\")");
     if let Some((file, _)) = sources.iter().find(|(_, text)| text.contains(&runs)) {
         require_program(
             Command::new(STRACE).arg("-V"),
             &format!("a test in {}", file.display()),
+            STRACE,
+        )?;
+    }
+    for (name, flag, package) in VIDEO_TOOLS {
+        require_program(
+            Command::new(name).arg(flag),
+            "a test of `crates/av1`",
+            package,
         )?;
     }
     require_git(root, &sources)
 }
 
 /// Fails when the program that `command` runs is missing or can't run, which
-/// `user` needs.
-fn require_program(command: &mut Command, user: &str) -> Result<(), Problem> {
+/// `user` needs, and which comes in `package`.
+fn require_program(command: &mut Command, user: &str, package: &str) -> Result<(), Problem> {
     let output = command.output();
     let name = command.get_program().to_string_lossy();
     let output = output.map_err(|error| {
         Problem(format!(
-            "couldn't run `{name}`, which {user} needs: {error}. Install `{name}`"
+            "couldn't run `{name}`, which {user} needs: {error}. Install `{package}`"
         ))
     })?;
     if !output.status.success() {

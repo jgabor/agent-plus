@@ -468,6 +468,13 @@ linting any file. It prints each finding on stderr, then `pass shell` or
 `harness/sandbox/setup.sh` pins the release that the Linux machine has, by
 its checksum. When the Linux machine gets a newer one, raise the pin.
 
+**Video tools.** The tests of our AV1 encoder and WebM writer compare them
+with `dav1d`, `ffmpeg` with `ffprobe`, and `mkvinfo` from MKVToolNix, and the
+tests of a desktop's recording read it with `ffmpeg` and `ffprobe`. The gate
+requires all four on `PATH`, and stops before any check when one is missing
+or can't run. A test never skips one that is missing. It fails, and names the
+tool, so a Mac needs all four for the tests of `crates/av1`.
+
 **Rust test fixtures.** Standalone `.rs` fixtures under
 `xtask/tests/fixtures/`, loaded by `xtask`'s tests with `include_str!`, aren't
 targets that `cargo fmt` reaches. The gate's `format` check runs `rustfmt

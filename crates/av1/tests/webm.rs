@@ -14,7 +14,6 @@ use av1::{
 };
 use common::{
     TempDir, flatten_all_visible_i420, flatten_visible_i420, mark_dirty_rect, render_desktop_xrgb,
-    tool_available,
 };
 
 /// Each video packet's `(pts_ms, is_keyframe)`, as ffmpeg reads them.
@@ -28,7 +27,7 @@ fn probe_packets(path: &Path) -> Vec<(i64, bool)> {
         .arg(path)
         .args(["-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"])
         .output()
-        .expect("spawn ffmpeg");
+        .expect("ffmpeg, which reads the recording");
     assert!(
         output.status.success(),
         "ffmpeg framecrc failed: {}",
@@ -82,7 +81,7 @@ fn assert_webm_decodes_bit_exact(
         "yuv420p",
     ]);
     cmd.arg(&yuv_path);
-    let output = cmd.output().expect("spawn ffmpeg");
+    let output = cmd.output().expect("ffmpeg, which reads the recording");
     assert!(
         output.status.success(),
         "{label}: ffmpeg decode failed: {}",
@@ -212,170 +211,162 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
     let webm_path = dir.path("desktop.webm");
     fs::write(&webm_path, &file).unwrap();
 
-    if tool_available("ffprobe", "-version") {
-        // 1. Container + stream metadata probe.
-        let probe = Command::new("ffprobe")
+    // 1. Container + stream metadata probe.
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=format_name,duration:stream=codec_name,width,height,pix_fmt,color_range,color_primaries,color_transfer,color_space",
+            "-of",
+            "default=noprint_wrappers=1",
+            webm_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("ffprobe, which reads the recording");
+    assert!(
+        probe.status.success(),
+        "ffprobe failed: {}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let meta = String::from_utf8_lossy(&probe.stdout);
+    assert!(meta.contains("codec_name=av1"), "meta:\n{meta}");
+    assert!(meta.contains("width=1280"), "meta:\n{meta}");
+    assert!(meta.contains("height=800"), "meta:\n{meta}");
+    assert!(meta.contains("pix_fmt=yuv420p"), "meta:\n{meta}");
+    assert!(meta.contains("color_range=pc"), "meta:\n{meta}");
+    assert!(meta.contains("color_primaries=bt709"), "meta:\n{meta}");
+    assert!(meta.contains("color_transfer=bt709"), "meta:\n{meta}");
+    assert!(meta.contains("color_space=bt709"), "meta:\n{meta}");
+    assert!(meta.contains("webm"), "meta:\n{meta}");
+    let dur_line = meta
+        .lines()
+        .find(|l| l.starts_with("duration="))
+        .expect("duration line in ffprobe");
+    let dur: f64 = dur_line.strip_prefix("duration=").unwrap().parse().unwrap();
+    // The video lasts until the recording ended.
+    assert!(
+        (dur - 100.0).abs() < 0.0005,
+        "expected a 100 s duration, got {dur}"
+    );
+
+    // 2. Exact VFR packet timestamps and keyframe flags.
+    let expected_packets: Vec<(i64, bool)> = plan
+        .iter()
+        .map(|spec| (spec.ts_ms as i64, spec.is_key))
+        .chain([(99_999, false)])
+        .collect();
+    assert_eq!(
+        probe_packets(&webm_path),
+        expected_packets,
+        "WebM packet timestamps / keyframe flags did not match VFR input"
+    );
+
+    // 3. Bit-exact full decode via ffmpeg + libdav1d.
+    assert_webm_decodes_bit_exact(&webm_path, &recons, false, "vfr-full");
+
+    // 4. Seek directly to keyframes at 45s and 90s using WebM Cues.
+    for &(seek_s, frame_idx) in &[("45.0", 4usize), ("90.0", 6usize)] {
+        let seek_yuv = dir.path(&format!("seek-{frame_idx}.yuv"));
+        let output = Command::new("ffmpeg")
             .args([
+                "-y",
                 "-v",
                 "error",
-                "-show_entries",
-                "format=format_name,duration:stream=codec_name,width,height,pix_fmt,color_range,color_primaries,color_transfer,color_space",
-                "-of",
-                "default=noprint_wrappers=1",
+                "-ss",
+                seek_s,
+                "-c:v",
+                "libdav1d",
+                "-i",
                 webm_path.to_str().unwrap(),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
+                seek_yuv.to_str().unwrap(),
             ])
             .output()
-            .expect("spawn ffprobe");
+            .expect("ffmpeg, which seeks in the recording");
         assert!(
-            probe.status.success(),
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&probe.stderr)
+            output.status.success(),
+            "ffmpeg seek to {seek_s}s failed: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        let meta = String::from_utf8_lossy(&probe.stdout);
-        assert!(meta.contains("codec_name=av1"), "meta:\n{meta}");
-        assert!(meta.contains("width=1280"), "meta:\n{meta}");
-        assert!(meta.contains("height=800"), "meta:\n{meta}");
-        assert!(meta.contains("pix_fmt=yuv420p"), "meta:\n{meta}");
-        assert!(meta.contains("color_range=pc"), "meta:\n{meta}");
-        assert!(meta.contains("color_primaries=bt709"), "meta:\n{meta}");
-        assert!(meta.contains("color_transfer=bt709"), "meta:\n{meta}");
-        assert!(meta.contains("color_space=bt709"), "meta:\n{meta}");
-        assert!(meta.contains("webm"), "meta:\n{meta}");
-        let dur_line = meta
-            .lines()
-            .find(|l| l.starts_with("duration="))
-            .expect("duration line in ffprobe");
-        let dur: f64 = dur_line.strip_prefix("duration=").unwrap().parse().unwrap();
-        // The video lasts until the recording ended.
-        assert!(
-            (dur - 100.0).abs() < 0.0005,
-            "expected a 100 s duration, got {dur}"
-        );
-    }
-
-    if tool_available("ffmpeg", "-version") {
-        // 2. Exact VFR packet timestamps and keyframe flags.
-        let expected_packets: Vec<(i64, bool)> = plan
-            .iter()
-            .map(|spec| (spec.ts_ms as i64, spec.is_key))
-            .chain([(99_999, false)])
-            .collect();
+        let decoded = fs::read(&seek_yuv).unwrap();
         assert_eq!(
-            probe_packets(&webm_path),
-            expected_packets,
-            "WebM packet timestamps / keyframe flags did not match VFR input"
-        );
-
-        // 3. Bit-exact full decode via ffmpeg + libdav1d.
-        assert_webm_decodes_bit_exact(&webm_path, &recons, false, "vfr-full");
-
-        // 4. Seek directly to keyframes at 45s and 90s using WebM Cues.
-        for &(seek_s, frame_idx) in &[("45.0", 4usize), ("90.0", 6usize)] {
-            let seek_yuv = dir.path(&format!("seek-{frame_idx}.yuv"));
-            let output = Command::new("ffmpeg")
-                .args([
-                    "-y",
-                    "-v",
-                    "error",
-                    "-ss",
-                    seek_s,
-                    "-c:v",
-                    "libdav1d",
-                    "-i",
-                    webm_path.to_str().unwrap(),
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "yuv420p",
-                    seek_yuv.to_str().unwrap(),
-                ])
-                .output()
-                .expect("spawn ffmpeg seek");
-            assert!(
-                output.status.success(),
-                "ffmpeg seek to {seek_s}s failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let decoded = fs::read(&seek_yuv).unwrap();
-            assert_eq!(
-                decoded,
-                flatten_visible_i420(&recons[frame_idx]),
-                "seek to {seek_s}s decoded wrong pixels for frame {frame_idx}"
-            );
-        }
-
-        // 5. Remux WebM -> IVF and verify strict decode directly in the `dav1d` binary.
-        if tool_available("dav1d", "--version") {
-            let ivf_path = dir.path("remux.ivf");
-            let remux = Command::new("ffmpeg")
-                .args([
-                    "-y",
-                    "-v",
-                    "error",
-                    "-i",
-                    webm_path.to_str().unwrap(),
-                    "-c:v",
-                    "copy",
-                    ivf_path.to_str().unwrap(),
-                ])
-                .output()
-                .expect("spawn ffmpeg remux");
-            assert!(
-                remux.status.success(),
-                "ffmpeg WebM->IVF remux failed: {}",
-                String::from_utf8_lossy(&remux.stderr)
-            );
-
-            let dav1d_yuv = dir.path("dav1d.yuv");
-            let dec = Command::new("dav1d")
-                .args([
-                    "-i",
-                    ivf_path.to_str().unwrap(),
-                    "-o",
-                    dav1d_yuv.to_str().unwrap(),
-                    "--muxer",
-                    "yuv",
-                    "--strict",
-                    "1",
-                    "-q",
-                ])
-                .output()
-                .expect("spawn dav1d");
-            assert!(
-                dec.status.success(),
-                "dav1d --strict 1 decode of remuxed WebM failed: {}",
-                String::from_utf8_lossy(&dec.stderr)
-            );
-            let decoded = fs::read(&dav1d_yuv).unwrap();
-            assert_eq!(
-                decoded,
-                flatten_all_visible_i420(&recons),
-                "dav1d --strict 1 decoded frames differ from encoder reconstruction"
-            );
-        }
-    }
-
-    if tool_available("mkvinfo", "--version") {
-        let info = Command::new("mkvinfo")
-            .args(["--all", webm_path.to_str().unwrap()])
-            .output()
-            .expect("spawn mkvinfo");
-        assert!(
-            info.status.success(),
-            "mkvinfo failed: {}",
-            String::from_utf8_lossy(&info.stderr)
-        );
-        let text = String::from_utf8_lossy(&info.stdout);
-        assert!(text.contains("Seek head"), "missing Seek head:\n{text}");
-        assert!(text.contains("Cues"), "missing Cues:\n{text}");
-        assert_eq!(
-            text.matches("Cue point").count(),
-            3,
-            "expected 3 Cue points for 3 keyframes:\n{text}"
+            decoded,
+            flatten_visible_i420(&recons[frame_idx]),
+            "seek to {seek_s}s decoded wrong pixels for frame {frame_idx}"
         );
     }
+
+    // 5. Remux WebM -> IVF and verify strict decode directly in the `dav1d` binary.
+    let ivf_path = dir.path("remux.ivf");
+    let remux = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            webm_path.to_str().unwrap(),
+            "-c:v",
+            "copy",
+            ivf_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("ffmpeg, which remuxes the recording");
+    assert!(
+        remux.status.success(),
+        "ffmpeg WebM->IVF remux failed: {}",
+        String::from_utf8_lossy(&remux.stderr)
+    );
+
+    let dav1d_yuv = dir.path("dav1d.yuv");
+    let dec = Command::new("dav1d")
+        .args([
+            "-i",
+            ivf_path.to_str().unwrap(),
+            "-o",
+            dav1d_yuv.to_str().unwrap(),
+            "--muxer",
+            "yuv",
+            "--strict",
+            "1",
+            "-q",
+        ])
+        .output()
+        .expect("dav1d, which decodes the recording");
+    assert!(
+        dec.status.success(),
+        "dav1d --strict 1 decode of remuxed WebM failed: {}",
+        String::from_utf8_lossy(&dec.stderr)
+    );
+    let decoded = fs::read(&dav1d_yuv).unwrap();
+    assert_eq!(
+        decoded,
+        flatten_all_visible_i420(&recons),
+        "dav1d --strict 1 decoded frames differ from encoder reconstruction"
+    );
+
+    let info = Command::new("mkvinfo")
+        .args(["--all", webm_path.to_str().unwrap()])
+        .output()
+        .expect("mkvinfo, which reads the recording");
+    assert!(
+        info.status.success(),
+        "mkvinfo failed: {}",
+        String::from_utf8_lossy(&info.stderr)
+    );
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(text.contains("Seek head"), "missing Seek head:\n{text}");
+    assert!(text.contains("Cues"), "missing Cues:\n{text}");
+    assert_eq!(
+        text.matches("Cue point").count(),
+        3,
+        "expected 3 Cue points for 3 keyframes:\n{text}"
+    );
 }
 
 #[test]
@@ -434,29 +425,23 @@ fn truncated_and_unfinished_webm_files_play_up_to_the_last_completed_frame() {
         (4_000, true),
         (4_250, false),
     ];
-    if tool_available("ffmpeg", "-version") {
-        assert_eq!(probe_packets(&unfinished_path), all_packets);
-        assert_webm_decodes_bit_exact(&unfinished_path, &recons, false, "unfinished");
-    }
+    assert_eq!(probe_packets(&unfinished_path), all_packets);
+    assert_webm_decodes_bit_exact(&unfinished_path, &recons, false, "unfinished");
 
     // Cut in the middle of frame 4's block: frames 0 to 3 survive.
     let mid_frame4 = offsets[3] + (offsets[4] - offsets[3]) / 2;
     let trunc_block_path = dir.path("trunc-block.webm");
     fs::write(&trunc_block_path, &unfinished[..mid_frame4]).unwrap();
-    if tool_available("ffmpeg", "-version") {
-        assert_eq!(probe_packets(&trunc_block_path), all_packets[..4]);
-        assert_webm_decodes_bit_exact(&trunc_block_path, &recons[..4], true, "trunc-block");
-    }
+    assert_eq!(probe_packets(&trunc_block_path), all_packets[..4]);
+    assert_webm_decodes_bit_exact(&trunc_block_path, &recons[..4], true, "trunc-block");
 
     // Cut 8 bytes into the second Cluster's header: the first Cluster's
     // frames 0 to 2 survive.
     let mid_cluster1 = offsets[2] + 8;
     let trunc_cluster_path = dir.path("trunc-cluster.webm");
     fs::write(&trunc_cluster_path, &unfinished[..mid_cluster1]).unwrap();
-    if tool_available("ffmpeg", "-version") {
-        assert_eq!(probe_packets(&trunc_cluster_path), all_packets[..3]);
-        assert_webm_decodes_bit_exact(&trunc_cluster_path, &recons[..3], true, "trunc-cluster");
-    }
+    assert_eq!(probe_packets(&trunc_cluster_path), all_packets[..3]);
+    assert_webm_decodes_bit_exact(&trunc_cluster_path, &recons[..3], true, "trunc-cluster");
 
     // A finished file cut in the middle of frame 4's block, which also cuts
     // off the Cues after it: frames 0 to 3 survive.
@@ -467,10 +452,8 @@ fn truncated_and_unfinished_webm_files_play_up_to_the_last_completed_frame() {
     let finished = again.finish(4_500).unwrap().into_inner();
     let trunc_finished_path = dir.path("trunc-finished.webm");
     fs::write(&trunc_finished_path, &finished[..mid_frame4]).unwrap();
-    if tool_available("ffmpeg", "-version") {
-        assert_eq!(probe_packets(&trunc_finished_path), all_packets[..4]);
-        assert_webm_decodes_bit_exact(&trunc_finished_path, &recons[..4], true, "trunc-finished");
-    }
+    assert_eq!(probe_packets(&trunc_finished_path), all_packets[..4]);
+    assert_webm_decodes_bit_exact(&trunc_finished_path, &recons[..4], true, "trunc-finished");
 }
 
 #[test]
@@ -507,14 +490,12 @@ fn non_multiple_of_eight_and_lossless_webm_decodes_bit_identically() {
     let path = dir.path("lossless.webm");
     fs::write(&path, &file).unwrap();
 
-    if tool_available("ffmpeg", "-version") {
-        assert_eq!(
-            probe_packets(&path),
-            vec![(0, true), (750, false), (751, false), (799, false)]
-        );
-        let recons = closed(&[r0, r1, r2]);
-        assert_webm_decodes_bit_exact(&path, &recons, false, "lossless-odd");
-    }
+    assert_eq!(
+        probe_packets(&path),
+        vec![(0, true), (750, false), (751, false), (799, false)]
+    );
+    let recons = closed(&[r0, r1, r2]);
+    assert_webm_decodes_bit_exact(&path, &recons, false, "lossless-odd");
 }
 
 #[test]
@@ -542,8 +523,6 @@ fn a_file_ends_with_its_last_frame_when_the_encoder_has_gone_on() {
     let dir = TempDir::new("webm-gone-on");
     let path = dir.path("gone-on.webm");
     fs::write(&path, &file).unwrap();
-    if tool_available("ffmpeg", "-version") {
-        assert_eq!(probe_packets(&path), [(0, true), (2_999, false)]);
-        assert_webm_decodes_bit_exact(&path, &closed(&[last]), false, "gone-on");
-    }
+    assert_eq!(probe_packets(&path), [(0, true), (2_999, false)]);
+    assert_webm_decodes_bit_exact(&path, &closed(&[last]), false, "gone-on");
 }

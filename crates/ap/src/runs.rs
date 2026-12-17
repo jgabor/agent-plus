@@ -31,7 +31,7 @@
 //! The run process, the share servers, and the network process each read
 //! what the guest sends, so none of them holds your terminal. Each one's
 //! standard error is a pipe that `ap run` reads, and [`Said`] shows what
-//! they say a line at a time, with each control character as `?`.
+//! they say a line at a time, as [`agentfile::printable`] escapes it.
 //!
 //! `ap run` locks the run's record before it starts the share servers, which
 //! makes the run active. The lock belongs to what it opened, and the run
@@ -725,7 +725,7 @@ fn push_call_frame(message: &mut Vec<u8>, id: u32, call: &Call) -> io::Result<()
 
 /// Reads what the run process sends next. The end of the stream before the
 /// run ended is `None`. The reason a run failed for is for your terminal,
-/// so each control character in it is `?`.
+/// so [`agentfile::printable`] escapes it.
 pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
     let Some((tag, body)) = read_frame(stream)? else {
         return Ok(None);
@@ -740,7 +740,8 @@ pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         (STDERR, _) => FromRun::Stderr(body),
         (EXITED, [status]) => FromRun::End(End::Exited(*status)),
         (FAILED, [status, message @ ..]) => {
-            FromRun::End(End::Failed(*status, boot::shown(message)))
+            let reason = agentfile::printable(&String::from_utf8_lossy(message));
+            FromRun::End(End::Failed(*status, reason))
         }
         (FOR_EXEC, [a, b, c, d, tag, rest @ ..]) => {
             FromRun::ForExec(u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest.to_vec())
@@ -2001,9 +2002,9 @@ impl Drop for Said {
     }
 }
 
-/// Writes on `terminal` what `said` holds, a line at a time, with each
-/// control character as `?`, until each process that writes there has
-/// ended. A line longer than [`LONGEST_SAID`] shows in parts. A write that
+/// Writes on `terminal` what `said` holds, a line at a time, as
+/// [`agentfile::printable`] escapes it, until each process that writes there
+/// has ended. A line longer than [`LONGEST_SAID`] shows in parts. A write that
 /// fails is dropped, and the reading goes on, so that no process waits to
 /// write.
 fn show_said(said: impl Read, mut terminal: impl Write) {
@@ -2016,7 +2017,8 @@ fn show_said(said: impl Read, mut terminal: impl Write) {
             Ok(_) => {}
         }
         let text = line.strip_suffix(b"\n").unwrap_or(&line);
-        let _ = terminal.write_all(format!("{}\n", boot::shown(text)).as_bytes());
+        let text = agentfile::printable(&String::from_utf8_lossy(text));
+        let _ = terminal.write_all(format!("{text}\n").as_bytes());
     }
 }
 
@@ -2650,24 +2652,31 @@ mod tests {
     }
 
     // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
+    // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.
     #[test]
-    fn a_reason_from_the_run_process_reaches_no_terminal_as_an_escape_sequence() {
+    fn a_reason_from_the_run_process_reads_back_escaped() {
         // As a VMM that the guest took over could send it.
         let mut stream = Vec::new();
-        push_frame(&mut stream, FAILED, b"\x7d\x1b]52;c;aGk=\x07clipped");
+        push_frame(
+            &mut stream,
+            FAILED,
+            "\x7d\x1b]52;c;aGk=\x07\u{202e}clipped".as_bytes(),
+        );
         // `ap run`, `ap exec`, and `ap attach` each print the reason this
         // reads.
         let failed = read_from_run(&mut stream.as_slice()).unwrap();
-        let expected = End::Failed(125, "?]52;c;aGk=?clipped".to_owned());
+        let expected = End::Failed(125, r"\u{1b}]52;c;aGk=\u{7}\u{202e}clipped".to_owned());
         assert_eq!(failed, Some(FromRun::End(expected)));
     }
 
+    // spec(Grants): So are the reason that `ap` gives a client for a session it refuses to start, and what the processes behind a run's VM, network, and shares write to standard error.
     #[test]
-    fn what_the_run_s_processes_say_shows_a_line_at_a_time_with_no_control_character() {
-        let said = b"\x1b]52;c;aGk=\x07clipped\n\nthread 'vcpu' panicked\r\nunended";
+    fn what_the_run_s_processes_say_shows_a_line_at_a_time_escaped() {
+        let said = "\x1b]52;c;aGk=\x07\u{202e}clipped\n\nthread 'vcpu' panicked\r\nunended";
         let mut terminal = Vec::new();
-        show_said(&said[..], &mut terminal);
-        let shown = "?]52;c;aGk=?clipped\n\nthread 'vcpu' panicked?\nunended\n";
+        show_said(said.as_bytes(), &mut terminal);
+        let shown =
+            "\\u{1b}]52;c;aGk=\\u{7}\\u{202e}clipped\n\nthread 'vcpu' panicked\\u{d}\nunended\n";
         assert_eq!(String::from_utf8(terminal).unwrap(), shown);
 
         let long = vec![b'x'; LONGEST_SAID as usize + 1];

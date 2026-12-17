@@ -113,7 +113,10 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
     let mut stdout = BufReader::new(stdout);
     let started = match runs::read_frame(&mut stdout) {
         Ok(Some((STARTED, body))) => read_started(&body),
-        Ok(Some((REFUSED, why))) => Err(error(Error::INVALID_PARAMS, crate::boot::shown(&why))),
+        Ok(Some((REFUSED, why))) => {
+            let why = agentfile::printable(&String::from_utf8_lossy(&why));
+            Err(error(Error::INVALID_PARAMS, why))
+        }
         Ok(Some((tag, body))) => Err(failed(ended(runs::from_run(tag, body).map(Some)))),
         Ok(None) | Err(_) => Err(failed(
             "the session's process ended before its run started".to_owned(),
@@ -1289,5 +1292,34 @@ mod tests {
         let mut stderr = String::new();
         err_read.read_to_string(&mut stderr).unwrap();
         assert_eq!(stderr, "called helper ab12cd34\n");
+    }
+
+    // spec(Grants): So are the reason that `ap` gives a client for a session it refuses to start, and what the processes behind a run's VM, network, and shares write to standard error.
+    #[test]
+    fn a_session_that_ap_refuses_says_why_escaped() {
+        let scratch = Scratch::new("refused");
+        let frame_path = scratch.0.join("refused.frame");
+        let mut frame = Vec::new();
+        ToClient::Refused("no \x1b[2J\u{202e}share")
+            .send(&mut frame)
+            .unwrap();
+        std::fs::write(&frame_path, &frame).unwrap();
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "cat \"$FRAME\""])
+            .env("FRAME", &frame_path);
+        let refused = start(
+            command,
+            &Start {
+                agent: "helper".to_owned(),
+                cwd: String::new(),
+                share: false,
+                chain: Vec::new(),
+                network: Vec::new(),
+            },
+        );
+        let why = refused.err().unwrap().message;
+        assert_eq!(why, r"no \u{1b}[2J\u{202e}share");
     }
 }

@@ -375,7 +375,11 @@ How approval works:
   CI, keep that file where the code under test can't change it.
 - Approval prompts escape control characters and bidirectional overrides
   in paths, names, and hosts, so a grant shows as it is. `ap diff`,
-  `ap logs`, and `ap trace` do the same for names that an agent chose.
+  `ap logs`, and `ap trace` do the same for names that an agent chose. The
+  reason that a guest gives when the harness or an `ap exec` command can't
+  start is escaped the same way. So are the reason that `ap` gives a client
+  for a session it refuses to start, and what the processes behind a run's
+  VM, network, and shares write to standard error.
 - A run that another agent starts never rebuilds (see
   [Agents calling agents](#agents-calling-agents)). When it needs approval,
   `ap` asks you, on the terminal or control API client that started the

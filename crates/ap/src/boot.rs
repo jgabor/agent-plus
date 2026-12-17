@@ -1838,7 +1838,8 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 self.hang_up(connection);
             }
             Ok(Some(ToHost::Failed(reason))) if running => {
-                self.give_up(connection, shown(&reason));
+                let reason = String::from_utf8_lossy(&reason);
+                self.give_up(connection, agentfile::printable(&reason));
             }
             _ => self.give_up(
                 connection,
@@ -2078,15 +2079,6 @@ pub fn computer_reports(
         Computer::Key(keys) => each_key(layout.key_events(keys)?),
         Computer::Type(text) => each_key(layout.type_events(text).ok_or(Unfit::NoKey)?),
     })
-}
-
-/// A reason the guest gave, for the user's terminal. Control characters
-/// become `?`, so the guest can't send the terminal an escape sequence.
-pub(crate) fn shown(reason: &[u8]) -> String {
-    String::from_utf8_lossy(reason)
-        .chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
 }
 
 /// The release in a guest's `Ready` frame. It reaches the user's terminal, so
@@ -2649,8 +2641,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reason_or_a_release_reaches_the_terminal_without_controls() {
-        assert_eq!(shown(b"no\x1b[31m\n"), "no?[31m?");
+    fn a_release_reaches_the_terminal_only_when_printable() {
         assert_eq!(printable(b"6.1.0-ap"), Some("6.1.0-ap".to_owned()));
         for release in [&b""[..], b"6.1 x", b"6.1\x1b", "6.1é".as_bytes()] {
             assert_eq!(printable(release), None, "{release:?}");
@@ -3322,19 +3313,20 @@ mod tests {
         assert!(driver.machine.outcome(Stop::Shutdown, true).is_err());
     }
 
+    // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.
     #[test]
-    fn a_failed_command_ends_the_machine_with_its_reason() {
+    fn a_failed_command_ends_the_machine_with_its_reason_escaped() {
         let memory = memory();
         let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
         driver.connect(INIT, PORT);
         driver.say(
             INIT,
             PORT,
-            &[ready(), ToHost::Failed(b"no\x1b[31m".to_vec())],
+            &[ready(), ToHost::Failed("no\x1b[31m\u{202e}\n".into())],
         );
         assert!(driver.shut_down(INIT));
         let error = driver.machine.outcome(Stop::Shutdown, true).unwrap_err();
-        assert_eq!(error.to_string(), "no?[31m");
+        assert_eq!(error.to_string(), r"no\u{1b}[31m\u{202e}\u{a}");
     }
 
     /// The failure of a machine whose guest sent `messages`, and what it

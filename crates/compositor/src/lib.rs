@@ -44,7 +44,7 @@
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
 //! its windows as it does a Wayland client's, through Smithay. An X11
 //! window that has the keyboard is given X's input focus too, as its hints
-//! allow, and X stacks its windows as the screen does when one is raised.
+//! allow, and one that is raised goes over the other windows in X too.
 //! Smithay binds XWayland's socket itself, at a path and with no
 //! abstract name, in place of the one there, so an XWayland that hasn't yet
 //! seen its compositor end holds nothing the next one needs. When the
@@ -1916,9 +1916,10 @@ impl State {
     }
 
     /// Raises `window`, and gives it the keyboard. X sends a click to its
-    /// own topmost window, so its windows then take the screen's order. Each
-    /// only ever moves down, to just under the one over it, so an X11 app's
-    /// menu or tooltip stays over the windows it was over, as on the screen.
+    /// own topmost window, so X's windows then take the screen's order, but
+    /// for menus and tooltips, which the window manager doesn't stack. Each
+    /// window only ever moves down, to just under the one over it, so a menu
+    /// stays over the windows it was over.
     fn focus_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
         if let Some(xwm) = self.xwm.as_mut().filter(|_| window.is_x11()) {

@@ -2974,6 +2974,11 @@ those can run commands.
     the agent's reftable is larger than 512 MiB. They do the same when
     those tables are larger than that in all, or when the ref names in them
     are, each counted in full.
+  - They do the same when they would read more than 64 GiB of the agent's
+    objects in all, to walk its history, or after that to read the tree of
+    its `HEAD`. An object that a pack holds as a delta counts with that
+    delta and every object and delta beneath it, each time it is read, and
+    what counts for less than 4 KiB counts as 4 KiB.
   - `ap diff` and `ap apply` skip each file the agent wrote that is larger
     than 512 MiB, say why, and read none of it. The last commit holds that
     path as the agent's `HEAD` holds it.

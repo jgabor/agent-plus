@@ -444,6 +444,10 @@ impl Repository {
         Repository { limit, ..self }
     }
 
+    pub fn with_total(self, _total: u64) -> Repository {
+        self
+    }
+
     /// The object named `id`, loose or packed, or `None` if there is none.
     pub fn object(&self, id: &Id) -> Result<Option<Object>, Error> {
         match self.loose_object(id)? {

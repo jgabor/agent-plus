@@ -151,6 +151,82 @@ fn a_chain_of_deltas_is_applied_one_delta_at_a_time() {
     assert!(held < LIMIT, "held {held} bytes");
 }
 
+/// The base of a chain is 64 KiB, the first delta makes `LIMIT` bytes of it,
+/// and each one after that makes `LIMIT` bytes of those, in 64 KiB copies of
+/// one byte each.
+#[test]
+fn a_chain_of_deltas_that_makes_more_than_the_total_is_refused_before_it_applies() {
+    const BASE: usize = 0x10000;
+    const DELTAS: usize = 10;
+    let root = scratch("long-chain");
+    let delta = |from| [delta_header(from, LIMIT), vec![0x80; LIMIT / BASE]].concat();
+    let mut entries = vec![(id(0), whole(3, &[7; BASE]))];
+    let mut all = BASE as u64;
+    for n in 1..=DELTAS as u8 {
+        let delta = delta(if n == 1 { BASE } else { LIMIT });
+        all += (delta.len() + LIMIT) as u64;
+        entries.push((id(n), ref_delta(&id(n - 1), &delta)));
+    }
+    plant_pack(&root, &entries);
+    let git = root.join(".git");
+    let tip = id(DELTAS as u8);
+    let repo = |total| (Repository::at(&git).with_limit(LIMIT)).with_total(total);
+    // It makes each result and drops the one before, so what it holds says
+    // only whether it made one.
+    let (result, held) = peak(|| repo(all - 1).object(&tip));
+    assert_refused(result, held);
+    let read = repo(all).object(&tip).unwrap().unwrap();
+    assert!(read.data == vec![7; LIMIT]);
+}
+
+/// Each read counts, so a chain counts again for each object in it, and an
+/// entry that makes less than 4 KiB counts as 4 KiB.
+// spec(SHARE): An object that a pack holds as a delta counts with that delta and every object and delta beneath it, each time it is read, and what counts for less than 4 KiB counts as 4 KiB.
+#[test]
+fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
+    const LEAST: u64 = 4 << 10;
+    let root = scratch("total");
+    let delta = [delta_header(4, 4), vec![0x90, 4]].concat();
+    plant_pack(
+        &root,
+        &[
+            (id(1), whole(3, b"four")),
+            (id(2), ref_delta(&id(1), &delta)),
+            (id(3), ref_delta(&id(2), &delta)),
+            (id(4), whole(3, &[7; 5000])),
+        ],
+    );
+    let git = root.join(".git");
+    let loose = Repository::at(&git)
+        .write(&Object {
+            kind: Kind::Blob,
+            data: vec![7; 5001],
+        })
+        .unwrap();
+    let reads = [
+        (id(1), LEAST),
+        (id(2), 2 * LEAST),
+        (id(3), 3 * LEAST),
+        (id(3), 3 * LEAST),
+        (id(4), 5000),
+        (loose, 5001),
+    ];
+    let mut all = 0;
+    for (n, (last, counts)) in reads.iter().enumerate() {
+        all += counts;
+        for (total, fits) in [(all, true), (all - 1, false)] {
+            let repo = Repository::at(&git).with_total(total);
+            for (id, _) in &reads[..n] {
+                repo.object(id).unwrap().unwrap();
+            }
+            match fits {
+                true => drop(repo.object(last).unwrap().unwrap()),
+                false => assert_corrupt(repo.object(last)),
+            }
+        }
+    }
+}
+
 /// The length of a sparse file, far more than the limit.
 const SPARSE: u64 = 1 << 30;
 

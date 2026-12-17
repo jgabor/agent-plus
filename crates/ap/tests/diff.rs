@@ -967,6 +967,86 @@ fn an_object_larger_than_the_limit_is_said_first() {
     }
 }
 
+/// From #1846: the agent's pack is a few hundred KiB, and holds an object
+/// at the end of a chain of 1000 deltas that each make 512 MiB, so that to
+/// read it is to copy 500 GiB. The agent's `HEAD` names it as a blob, or it
+/// has the name of your commit, which the walk of the history skips, and
+/// the read of the tree of `HEAD` doesn't. `ap diff` says why on the first
+/// line, and `ap apply` refuses the import, each within a fixed time.
+// spec(SHARE): They do the same when they would read more than 64 GiB of the agent's objects in all, to walk its history, or after that to read the tree of its `HEAD`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_chain_of_large_deltas_is_said_first() {
+    const BASE: usize = 64 << 10;
+    const RESULT: usize = 512 << 20;
+    let numbered = |n: u32| {
+        let mut id = [0; 20];
+        id[16..].copy_from_slice(&n.to_be_bytes());
+        git::Id(id)
+    };
+    let delta = |from| {
+        let copies = vec![0x80; RESULT / BASE];
+        [plant::delta_header(from, RESULT), copies].concat()
+    };
+    for blob in [true, false] {
+        let scratch = Scratch::new(&format!("long-chain-{blob}"));
+        let share = &scratch.share;
+        repo::run(share, &["init", "-q"]);
+        let start = repo::commit(share, "README", "hello\n", "start");
+        let (run, pending) = scratch.run("notes", 1);
+        repo::capture(share, &pending);
+        let tip = match blob {
+            true => "1".repeat(40),
+            false => start,
+        };
+        if blob {
+            let guest = scratch.root.join("guest");
+            repo::guest(share, &guest);
+            let root = format!("100644 blob {tip}\tbig\n");
+            let root = repo::run_with(&guest, &["mktree", "--missing"], root.as_bytes());
+            let commit = repo::run(&guest, &["commit-tree", &root, "-p", "HEAD", "-m", "big"]);
+            repo::run(&guest, &["update-ref", "HEAD", &commit]);
+            repo::land(&guest, share, &pending);
+        }
+        let mut entries = vec![(numbered(0), plant::whole(3, &[0; BASE]))];
+        for n in 1..=1000 {
+            let id = match n {
+                1000 => git::Id::from_hex(&tip).unwrap(),
+                n => numbered(n),
+            };
+            let delta = delta(if n == 1 { BASE } else { RESULT });
+            entries.push((id, plant::ref_delta(&numbered(n - 1), &delta)));
+        }
+        plant::plant_pack(&scratch.root, &entries);
+        for file in ["pack-planted.pack", "pack-planted.idx"] {
+            let path = format!(".git/objects/pack/{file}");
+            let data = fs::read(scratch.root.join(&path)).unwrap();
+            assert!(data.len() < 1 << 20);
+            write(&pending, &path, 0o444, &data);
+        }
+
+        let limited = |args: &[&str]| {
+            let mut command = scratch.command(args);
+            repo::limit_cpu(command.env("PATH", std::env::var_os("PATH").unwrap()), 20);
+            command.output().unwrap()
+        };
+        let why = "take more than the limit in all to read";
+        let output = limited(&["diff", &run]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let shown = stdout(&output);
+        let first = shown.lines().next().unwrap();
+        let expected = format!("branch ap/notes/{run}: its commits can't be counted: ");
+        assert!(first.starts_with(&expected), "{first}");
+        assert!(first.ends_with(why), "{first}");
+
+        let output = limited(&["apply", &run]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let expected = format!("{why}, so everything stays pending");
+        assert!(stderr(&output).contains(&expected), "{}", stderr(&output));
+        assert!(pending.join("records").exists());
+    }
+}
+
 /// From #832: the agent's `HEAD`, once its git checked out a new branch,
 /// its `refs/heads/main`, a loose ref, or its `packed-refs`, once its git
 /// packed its refs, is a byte more than 512 MiB long, or 10 GiB, which

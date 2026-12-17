@@ -456,6 +456,11 @@ impl Layer {
                     dir => format!("{dir}/"),
                 };
                 let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
+                // A harness could read a manifest in a folder that is a
+                // symlink, which the walk doesn't look in.
+                let linked =
+                    (manifests.into_iter()).filter(|path| symlink_at(&tree, path, 0).is_some());
+                let paths = paths.chain(linked);
                 let mut plugin = extensions::plugin::read(&name, paths, harness, |path| {
                     let full = inside(path);
                     reader.open(&full, extensions::skill::holder(&full).is_some())
@@ -734,6 +739,9 @@ fn read_listed<'a>(files: &BTreeMap<String, Option<&'a [u8]>>, path: &str) -> io
     match files.get(path) {
         Some(Some(data)) => Ok(data),
         Some(None) => Err(io::Error::other("it is a symlink")),
+        None if (path.match_indices('/')).any(|(at, _)| files.get(&path[..at]) == Some(&None)) => {
+            Err(io::Error::other("it is in a folder that is a symlink"))
+        }
         None => Err(io::ErrorKind::NotFound.into()),
     }
 }

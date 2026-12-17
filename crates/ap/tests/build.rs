@@ -7939,6 +7939,69 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+// spec(PLUGIN): The first manifest in that order is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, because `ap` reads no manifest through a symlink.
+// spec(PLUGIN): A root `plugin.json` that is a symlink counts as one with either `$schema`, because `ap` can't see which it has.
+#[test]
+fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
+    let scratch = Scratch::new("plugin-linked-manifest");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let tools = dir.join("tools");
+    // Claude Code 2.1.323 and Antigravity 1.5.30 read each of their own
+    // manifests through either symlink. Codex 0.171.0 loads nothing from a
+    // plugin with one, even with another manifest after it.
+    for (agent, manifest) in [
+        ("claude", ".claude-plugin/plugin.json"),
+        ("codex:0.171.0", "plugin.json"),
+        ("codex:0.171.0", ".codex-plugin/plugin.json"),
+        ("antigravity:1.5.30", ".antigravity-plugin/plugin.json"),
+        ("antigravity:1.5.30", ".gemini-plugin/plugin.json"),
+        ("antigravity:1.5.30", "plugin.json"),
+    ] {
+        let agentfile = format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        // Without the symlink, `ap` reads a manifest that comes later.
+        match agent {
+            "claude" => agent_plugin(&tools, "later"),
+            _ => claude_plugin(&tools, Some("later")),
+        }
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+        fs::create_dir_all(tools.join("x")).unwrap();
+        fs::write(tools.join("x/plugin.json"), "{\"name\": \"linked\"}\n").unwrap();
+        let at = tools.join(manifest);
+        let fails = |why: &str| {
+            let output = scratch.ap(&dir, &["build"]);
+            let message = stderr(&output);
+            let expected = format!("Agentfile:3: couldn't read {}: {why}\n", at.display());
+            assert_eq!(message, expected, "{agent}");
+            assert_eq!(output.status.code(), Some(1));
+        };
+        let target = match manifest.split_once('/') {
+            Some((folder, _)) => {
+                let folder = tools.join(folder);
+                symlink("x", &folder).unwrap();
+                fails("it is in a folder that is a symlink");
+                fs::remove_file(&folder).unwrap();
+                fs::create_dir(&folder).unwrap();
+                "../x/plugin.json"
+            }
+            None => "x/plugin.json",
+        };
+        symlink(target, &at).unwrap();
+        fails("it is a symlink");
+        fs::remove_dir_all(&tools).unwrap();
+    }
+
+    // A symlink after the manifest that `ap` reads changes nothing.
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    claude_plugin(&tools, Some("tools"));
+    symlink(".claude-plugin", tools.join(".codex-plugin")).unwrap();
+    symlink(".claude-plugin/plugin.json", tools.join("plugin.json")).unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
 // spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
 // spec(Build): Anything it cannot translate is a build warning.

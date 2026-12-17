@@ -386,9 +386,12 @@ pub enum Problem {
 /// [`GEMINI`], before a root `plugin.json`. A source with no manifest is read
 /// from Claude Code's default locations, and is named after `directory`.
 ///
-/// `open` opens a file. No more than [`mcp::MAX_FILE`]` + 1` bytes of a JSON
-/// file are read, and no more than [`skill::MAX_FRONT_MATTER`]` + 1` of a
-/// skill's or a subagent's, so a file that is too long is never read whole.
+/// `open` opens a file. A manifest that it can't open, such as one behind a
+/// symlink, fails the plugin when it comes first, and a root `plugin.json`
+/// that it can't open could have either `$schema`. No more than
+/// [`mcp::MAX_FILE`]` + 1` bytes of a JSON file are read, and no more than
+/// [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's or a subagent's, so a file
+/// that is too long is never read whole.
 pub fn read<'a, R: io::Read>(
     directory: &str,
     paths: impl IntoIterator<Item = &'a str>,
@@ -411,10 +414,11 @@ pub fn read<'a, R: io::Read>(
         Some(Ok(manifest)) => schema(manifest),
         _ => None,
     };
-    let agent_plugins = root_schema == Some(SCHEMA);
+    let unread = matches!(root, Some(Err(Error::Read { .. })));
+    let agent_plugins = unread || root_schema == Some(SCHEMA);
     let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
         .find(|file| source.files.contains(file))
-        .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
+        .or((unread || root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));
     use Format::{AgentPlugins, Antigravity, ClaudeCode, Codex};
     let order = match target {
         Harness::Claude => [ClaudeCode, AgentPlugins, Codex, Antigravity],

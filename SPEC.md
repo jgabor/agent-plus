@@ -2277,6 +2277,12 @@ order. A root `plugin.json` with neither the Agent Plugins 1.0 `$schema`
 nor Antigravity's, in a plugin with no other manifest, is an error that
 names the `$schema` it has, if any.
 
+The first manifest in that order is an error that names it when it is a
+symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`,
+because `ap` reads no manifest through a symlink. A root `plugin.json` that
+is a symlink counts as one with either `$schema`, because `ap` can't see
+which it has.
+
 Without names, a source with no plugin manifest and no marketplace
 manifest is read as a Claude Code plugin, from Claude Code's default
 locations, and is named after its directory. A source with nothing in

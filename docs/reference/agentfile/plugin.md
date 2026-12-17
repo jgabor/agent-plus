@@ -169,6 +169,10 @@ read as a Claude Code plugin.
 - a root `plugin.json` with neither the Agent Plugins 1.0 `$schema` nor
   Antigravity's, in a plugin with no other manifest. The error names the
   `$schema` it has, if any.
+- a manifest that is a symlink, or is in a folder that is one, such as
+  `.antigravity-plugin -> x`, when it is the first that `ap` looks for. The
+  error names it. A root `plugin.json` that is a symlink counts as one with
+  either `$schema`.
 - a broken component, such as a skill that breaks the Agent Skills
   specification, a hooks file that isn't one, or an MCP server that breaks
   its file's format. The error names the component's file.

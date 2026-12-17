@@ -425,6 +425,7 @@ fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
 // a call of Claude Code's `Bash` tool, and then the message `done`. The real
 // Claude Code reads what the fake writes, so this is the fake's oracle.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
+// spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness is left out with a build warning that names it, such as `grep_search`, because Claude Code and Codex search files with commands, or `view_file` for Codex, which reads them with commands too.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_runs_a_tool_in_the_guest() {
@@ -465,7 +466,15 @@ fn claude_code_runs_a_tool_in_the_guest() {
         "the tool ran\n",
         "{shown}"
     );
-    // So did the Antigravity plugin's hook on `run_command`.
+    // Claude Code has no tool of its own for a search, which a hook on
+    // `grep_search` or `find_by_name` could run before.
+    let init = (output.lines())
+        .find(|line| line.contains(r#""subtype":"init""#))
+        .unwrap_or_default();
+    assert!(init.contains(r#""Bash""#), "{shown}");
+    assert!(!init.contains(r#""Grep""#), "{shown}");
+    assert!(!init.contains(r#""Glob""#), "{shown}");
+    // The Antigravity plugin's hook on `run_command` ran.
     let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_TOOL_HOOKED]);
     assert_eq!(hooked.status.code(), Some(0), "{shown}");
     // The fake upstream kept the request that gave the model the tool's

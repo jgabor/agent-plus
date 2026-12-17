@@ -29,6 +29,87 @@ fn assert_passes(input: &[u8]) {
     assert_filters(input, input);
 }
 
+/// What kitty 0.26.5 does with `input` that the filter must prevent, read as
+/// its `kitty/parser.c` reads it. It drops each byte that isn't UTF-8, and a
+/// DCS skips each character outside printable ASCII. An 8-bit control counts
+/// only in UTF-8.
+fn kitty_obeys(input: &[u8]) -> Vec<String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Ground,
+        Escape,
+        Intermediate,
+        Csi,
+        Osc,
+        Dcs,
+        Other,
+    }
+    let mut obeyed = Vec::new();
+    let mut state = State::Ground;
+    let mut body = String::new();
+    for character in input.utf8_chunks().flat_map(|chunk| chunk.valid().chars()) {
+        if state == State::Dcs
+            && body.ends_with('\x1b')
+            && matches!(character, '\x1b' | ' '..='[' | ']'..='~')
+        {
+            state = State::Escape;
+        }
+        let ended = match state {
+            State::Osc => {
+                matches!(character, '\x07' | '\u{9c}')
+                    || (character == '\\' && body.ends_with('\x1b'))
+            }
+            State::Dcs | State::Other => {
+                character == '\u{9c}' || (character == '\\' && body.ends_with('\x1b'))
+            }
+            State::Csi => matches!(character, '@'..='~'),
+            _ => false,
+        };
+        if ended {
+            let code: String = body
+                .chars()
+                .take(5)
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let forbidden = match state {
+                State::Osc => matches!(&code[..], "52" | "5522"),
+                State::Csi => character == 't' && matches!(&body[..], "20" | "21"),
+                State::Dcs => body.starts_with('@') || body.starts_with("$q"),
+                _ => false,
+            };
+            if forbidden {
+                obeyed.push(body.clone());
+            }
+            state = State::Ground;
+            continue;
+        }
+        match (state, character) {
+            (State::Ground | State::Escape, _) => {
+                body.clear();
+                state = match (state, character) {
+                    (State::Ground, '\x1b') => State::Escape,
+                    (State::Ground, '\u{9b}') | (State::Escape, '[') => State::Csi,
+                    (State::Ground, '\u{9d}') | (State::Escape, ']') => State::Osc,
+                    (State::Ground, '\u{90}') | (State::Escape, 'P') => State::Dcs,
+                    (State::Ground, '\u{9e}' | '\u{9f}') | (State::Escape, '^' | '_') => {
+                        State::Other
+                    }
+                    (State::Escape, ' ' | '#' | '%' | '('..='+' | '-'..='/') => State::Intermediate,
+                    _ => State::Ground,
+                };
+            }
+            (State::Intermediate, _) => state = State::Ground,
+            (State::Csi, '\x07'..='\x0f' | '\u{84}' | '\u{85}' | '\u{88}' | '\u{8d}') => {}
+            (State::Csi, ' '..='?') => body.push(character),
+            (State::Csi, _) => state = State::Ground,
+            (State::Dcs, '\x1b' | ' '..='~') => body.push(character),
+            (State::Dcs, _) | (_, '\0' | '\x7f') => {}
+            (State::Osc | State::Other, _) => body.push(character),
+        }
+    }
+    obeyed
+}
+
 #[test]
 fn plain_output_and_utf8_pass_unchanged() {
     assert_passes(b"hello\r\n\tworld\x07\n");
@@ -308,6 +389,105 @@ fn a_character_cut_short_becomes_a_replacement_character() {
     assert_filters(b"\xc3a", "\u{fffd}a".as_bytes());
     assert_filters(b"\xe2\x82\x1b[1m", "\u{fffd}\x1b[1m".as_bytes());
     assert_filters(b"\xc2\xc3\xa9", "\u{fffd}\u{e9}".as_bytes());
+}
+
+// spec(Run): Any other byte that isn't UTF-8 becomes U+FFFD too, unless it is an 8-bit control (0x80 to 0x9F), because kitty 0.32 and older drop such a byte and join what is on each side of it.
+#[test]
+fn a_byte_that_isnt_utf8_becomes_a_replacement_character() {
+    assert_filters(b"a\xffb\xa0c", "a\u{fffd}b\u{fffd}c".as_bytes());
+    assert_filters(b"\x1b[1\xffm", "\u{fffd}m".as_bytes());
+    // An overlong form, half of a surrogate pair, and a number past the last
+    // character aren't UTF-8, whatever their first byte says.
+    assert_filters(b"\xc0\xaf", "\u{fffd}\u{fffd}".as_bytes());
+    assert_filters(b"\xed\xa0\xa0", "\u{fffd}".repeat(3).as_bytes());
+    assert_filters(b"\xf4\xbf\xbf\xbf", "\u{fffd}".repeat(4).as_bytes());
+    // The 8-bit OSC can't continue 0xE0, so it starts a sequence.
+    assert_filters(b"\xe0\x9d52;c;aGk=\x07b", "\u{fffd}b".as_bytes());
+}
+
+// spec(Run): An ESC right before a character past ASCII is removed, because kitty 0.32 and older can skip that character and join the ESC to what follows it.
+#[test]
+fn an_escape_before_a_character_past_ascii_is_removed() {
+    assert_filters("a\x1béb".as_bytes(), "aéb".as_bytes());
+    assert_filters("a\x1b\néb".as_bytes(), "aéb".as_bytes());
+    assert_filters("a\x1b]52;c;aGk=\x1béb".as_bytes(), "aéb".as_bytes());
+}
+
+#[test]
+fn what_old_kitty_drops_hides_no_sequence() {
+    let command = br#"P@kitty-cmd{"cmd":"launch"}"#;
+    let replaced = "\u{fffd}".as_bytes();
+    for (input, expected) in [
+        (
+            b"\x1b\xff]52;c;aGk=\x07".to_vec(),
+            [replaced, b"]52;c;aGk=\x07"].concat(),
+        ),
+        (
+            b"\x1b]\xff52;c;aGk=\x07".to_vec(),
+            [b"\x1b]", replaced, b"52;c;aGk=\x07"].concat(),
+        ),
+        (
+            [b"\x1b\xff", &command[..], b"\x1b\\"].concat(),
+            [replaced, command, b"\x1b\\"].concat(),
+        ),
+        (
+            [b"\x1bPx\x1b\xc3\xa9", &command[..], b"\x1b\\"].concat(),
+            [b"\x1bPx\xc3\xa9", &command[..], b"\x1b\\"].concat(),
+        ),
+        // Half of a surrogate pair, which kitty drops a byte at a time.
+        (
+            b"\x1b\xed\xa0\xa0]52;c;aGk=\x07".to_vec(),
+            [&replaced.repeat(3), &b"]52;c;aGk=\x07"[..]].concat(),
+        ),
+    ] {
+        assert_ne!(kitty_obeys(&input), [""; 0], "{input:?}");
+        assert_eq!(kitty_obeys(&expected), [""; 0], "{expected:?}");
+        assert_filters(&input, &expected);
+    }
+}
+
+#[test]
+fn old_kitty_obeys_nothing_in_any_mix_of_these() {
+    let pieces = [
+        &b"\x1b"[..],
+        b"\xff",
+        b"\xe0\x80\x80",
+        b"\xf0\x9d",
+        b"\x85",
+        "é".as_bytes(),
+        "\u{85}".as_bytes(),
+        "\u{9d}".as_bytes(),
+        b"\n",
+        b"\0",
+        b"\x18",
+        b"\x07",
+        b"\x1b\\",
+        b"\x1bPx",
+        b"\x1b]0;a",
+        b"\x1b(",
+        b"[2",
+        b"1t",
+        b"]",
+        b"]5",
+        b"2;c;aGk=",
+        b"52;c;aGk=",
+        b"P",
+        b"$qm",
+        b"@kitty-cmd{}",
+        b"P@kitty-cmd{}",
+    ];
+    let mut inputs = vec![Vec::new()];
+    for _ in 0..4 {
+        inputs = inputs
+            .iter()
+            .flat_map(|input| pieces.map(|piece| [input, piece].concat()))
+            .collect();
+    }
+    for mut input in inputs {
+        input.extend(b"\x07\x1b\\");
+        let output = filtered(&input);
+        assert_eq!(kitty_obeys(&output), [""; 0], "{input:?} gave {output:?}");
+    }
 }
 
 #[test]

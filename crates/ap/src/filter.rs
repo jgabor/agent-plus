@@ -11,7 +11,9 @@
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
 //! the next prompt can complete it. A character that another byte cuts short
-//! is written as U+FFFD, as a terminal shows it.
+//! is written as U+FFFD, as a terminal shows it, and so is any other byte that
+//! isn't UTF-8 or an 8-bit control. A terminal that drops such a byte would
+//! join what is on each side of it.
 //! Once a string sequence passes, its body is read as ordinary output. A
 //! terminal ignores that body, and anything that can end the string can start
 //! a new sequence, which is judged here the same way. Removing that sequence
@@ -84,32 +86,40 @@ impl Filter {
     }
 
     fn decode(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if let Some(&lead) = self.character.first() {
-            if byte & 0xc0 == 0x80 {
-                if lead == 0xc2 && byte <= 0x9f {
+        if self.character.is_empty() && byte.is_ascii() {
+            self.byte(byte, out);
+            return;
+        }
+        self.character.push(byte);
+        match std::str::from_utf8(&self.character) {
+            Ok(_) => {
+                if let [0xc2, control @ ..=0x9f] = self.character[..] {
                     // U+0080 to U+009F are the C1 controls.
-                    self.character.clear();
-                    self.control1(byte, &[0xc2, byte], out);
-                    return;
-                }
-                self.character.push(byte);
-                if self.character.len() == utf8_length(lead) {
+                    self.control1(control, &[0xc2, control], out);
+                } else {
                     for index in 0..self.character.len() {
                         self.byte(self.character[index], out);
                     }
-                    self.character.clear();
                 }
-                return;
+                self.character.clear();
             }
-            self.character.clear();
-            for &replacement in "\u{fffd}".as_bytes() {
-                self.byte(replacement, out);
+            Err(error) if error.error_len().is_none() => {}
+            Err(_) => {
+                // What came before this byte could still have become a
+                // character, so this byte is what cuts it short.
+                let cut_short = self.character.len() > 1;
+                self.character.clear();
+                if !cut_short && byte <= 0x9f {
+                    self.control1(byte, &[byte], out);
+                    return;
+                }
+                for &replacement in "\u{fffd}".as_bytes() {
+                    self.byte(replacement, out);
+                }
+                if cut_short {
+                    self.decode(byte, out);
+                }
             }
-        }
-        match byte {
-            0x80..=0x9f => self.control1(byte, &[byte], out),
-            0xc2..=0xf4 => self.character.push(byte),
-            _ => self.byte(byte, out),
         }
     }
 
@@ -179,6 +189,13 @@ impl Filter {
             if !self.hold(byte) {
                 self.discard();
             }
+            return;
+        }
+        if byte >= 0x80 {
+            // kitty 0.32 and older can skip this character, and read the ESC
+            // with what follows it.
+            self.discard();
+            out.push(byte);
             return;
         }
         self.held.push(byte);
@@ -330,15 +347,6 @@ impl Filter {
         self.close_string(out);
         self.discard();
         self.state = State::Removing;
-    }
-}
-
-/// How many bytes long a UTF-8 character is, from its first byte.
-fn utf8_length(lead: u8) -> usize {
-    match lead {
-        0xc2..=0xdf => 2,
-        0xe0..=0xef => 3,
-        _ => 4,
     }
 }
 

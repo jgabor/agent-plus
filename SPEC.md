@@ -599,7 +599,11 @@ directory) and writes an image into the local store.
   terminal's own state, such as cursor position and colors, pass through,
   because full-screen interfaces wait for the answers. A UTF-8 character
   that another byte cuts short becomes U+FFFD, the replacement character,
-  which is what your terminal would show for it.
+  which is what your terminal would show for it. Any other byte that isn't
+  UTF-8 becomes U+FFFD too, unless it is an 8-bit control (0x80 to 0x9F),
+  because kitty 0.32 and older drop such a byte and join what is on each side
+  of it. An ESC right before a character past ASCII is removed, because kitty
+  0.32 and older can skip that character and join the ESC to what follows it.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

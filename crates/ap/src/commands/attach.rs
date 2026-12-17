@@ -36,9 +36,7 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::thread;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ap::output;
 use ap::runs::{self, End, FromRun};
@@ -58,10 +56,6 @@ const LEAVE_ALTERNATE: &[u8] = b"\x1b[?1049l";
 /// and bracketed paste (2004). It shows the cursor too. Each is named,
 /// because some terminals keep each mouse mode apart.
 const MODES_OFF: &[u8] = b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;2004l\x1b>\x1b[?25h";
-
-/// How long a signal that ends `ap attach` waits for your terminal to take
-/// what puts it back. One that takes no output must not keep `ap attach`.
-const PUT_BACK_WITHIN: Duration = Duration::from_secs(1);
 
 /// What an interactive run's harness has drawn on your terminal, or `None`
 /// once [`put_back`] has put your terminal back, and nothing more is drawn.
@@ -158,7 +152,7 @@ fn attach(args: &Args) -> Result<u8, String> {
     let drawn = interactive.then(|| Arc::new(Mutex::new(Some(vt100::Parser::default()))));
     if let Some(drawn) = &drawn {
         let drawn = Arc::clone(drawn);
-        take_signals(None, move || put_back_soon(&drawn));
+        take_signals(None, move || put_back(&drawn));
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }
     let end = relay(&mut stream, drawn.as_deref());
@@ -231,18 +225,6 @@ fn put_back(drawn: &Drawn) {
     }
     let _ = stdout.write_all(MODES_OFF);
     let _ = stdout.flush();
-}
-
-/// Puts your terminal back as [`put_back`] does, and gives up after
-/// [`PUT_BACK_WITHIN`].
-fn put_back_soon(drawn: &Arc<Drawn>) {
-    let drawn = Arc::clone(drawn);
-    let (done, waited) = mpsc::channel();
-    thread::spawn(move || {
-        put_back(&drawn);
-        let _ = done.send(());
-    });
-    let _ = waited.recv_timeout(PUT_BACK_WITHIN);
 }
 
 /// Writes the run's output to this process's until `ap run` hangs up, and

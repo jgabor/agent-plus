@@ -1264,31 +1264,6 @@ fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
-#[test]
-fn a_signal_ends_ap_attach_while_its_terminal_takes_no_output() {
-    let scratch = scratch("attach-stuck");
-    scratch.build("open", &fake(""));
-    let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
-    run.wait_for_report();
-    let name = only_run(&scratch);
-    let attached = Interactive::attach(&scratch, &name, size(24, 80));
-    drop(attached.stop_reading);
-    attached.reader.join().unwrap();
-    let mut stuck = attached.run;
-    // More than a terminal holds for a program that reads none of it.
-    for line in 0..32 {
-        let line = format!("{line} {}", "x".repeat(1000));
-        run.type_line(&line);
-        run.wait_for(&format!("typed {line}"));
-    }
-    signal("-TERM", stuck.0.id());
-    let status = wait_within(&mut stuck, SHOWN_WITHIN);
-    assert_eq!(status.signal(), Some(15), "{status:?}");
-
-    run.type_line("exit");
-    assert_eq!(run.exit_status().code(), Some(STATUS));
-}
-
 // spec(ap attach): Only `ap run`'s terminal asks you about a URL that the guest asks to open, and keys from `ap attach` reach the harness while it does.
 #[test]
 fn only_ap_run_s_terminal_asks_about_a_url_and_an_attach_s_keys_reach_the_harness() {

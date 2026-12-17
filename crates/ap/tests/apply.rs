@@ -4059,9 +4059,10 @@ fn a_deep_tree_within_the_limits_lands_within_a_fixed_time() {
 /// From #819: the agent's `HEAD` holds `d`, a chain of 400 trees above 14
 /// that each name the one below twice, so that it holds 2^14 files, each
 /// path 831 bytes long. The agent deleted `d/a/.../a`, the directory 400
-/// below `d` that holds them. A walk beneath it looks up each path in the
-/// records once, and not each directory above it again, so it lands within
-/// a fixed time.
+/// below `d` that holds them. It lands, and the CPU limit only stops a
+/// hang. That a walk beneath it looks up each path in the records once, and
+/// not each directory above it again, is for the unit test
+/// `a_walk_of_the_agent_s_head_looks_up_each_path_once`, which counts them.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
 #[test]
 fn a_deep_directory_the_agent_deleted_lands_within_a_fixed_time() {
@@ -4074,7 +4075,7 @@ fn a_deep_directory_the_agent_deleted_lands_within_a_fixed_time() {
     // The agent's index never held `d`.
     let tree = repository.tree_after(&[]);
 
-    let (output, during) = timed(|| repository.apply_within(2));
+    let (output, during) = timed(|| repository.apply_within(60));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output), "");

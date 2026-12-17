@@ -1,6 +1,5 @@
 //! What the test binaries share.
 
-#[cfg(target_os = "linux")]
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
@@ -252,7 +251,6 @@ pub fn alive(stat: &str) -> bool {
 }
 
 /// Live, non-zombie processes as `(pid, ppid, sid)`.
-#[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn live_processes() -> Vec<(u32, u32, u32)> {
     fs::read_dir("/proc")
@@ -277,7 +275,6 @@ pub fn live_processes() -> Vec<(u32, u32, u32)> {
 /// Kills `root` and every process that descends from it by parent, and again
 /// until none is left, as Claude Code stops a background command by walking
 /// its process tree.
-#[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn stop_tree(root: u32) {
     loop {

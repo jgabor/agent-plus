@@ -75,9 +75,10 @@
 //!
 //! `ap stop` connects to the run's socket too, and sends a stop. `ap run`
 //! passes it on to the run process, which asks the guest to send the harness
-//! `SIGTERM`. If the run hasn't ended [`GRACE`] later, the run process exits
-//! at once with [`KILLED`], which powers the VM off, and reports nothing,
-//! so that no write can hold it back.
+//! `SIGTERM`. A guest that is still booting gets it once it is up. If the run
+//! hasn't ended [`GRACE`] later, or the guest isn't up [`BOOT`] after the
+//! stop, the run process exits at once with [`KILLED`], which powers the VM
+//! off, and reports nothing, so that no write can hold it back.
 //! `ap run` holds the connection until it exits itself, after the run
 //! process, so `ap stop` reads its end once the VM has stopped. From the
 //! stop on, the terminal's job control no longer suspends `ap run`, so it
@@ -219,6 +220,10 @@ pub const RESUME_EVERY: Duration = Duration::from_millis(10);
 /// How long a harness has to exit after `SIGTERM`, before `ap stop` powers
 /// the VM off.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long a guest that isn't up yet when `ap stop` reaches its run has to
+/// come up, before `ap stop` powers the VM off: far past the slowest boot
+/// seen. A run that still downloads the kernel can run out of it too.
+const BOOT: Duration = Duration::from_secs(60);
 /// The status the run process exits with when `ap stop` powers the VM off,
 /// and `ap run` too, as if the harness had been sent `SIGKILL`. No other
 /// way out of the run process exits with it without reporting the end.
@@ -1710,7 +1715,10 @@ fn serve(
             FromGuest::Model(_) => return,
         };
         match report {
-            Report::Ready(_) => return,
+            Report::Ready(_) => {
+                output.up();
+                return;
+            }
             Report::Stdout(bytes) => push_frame(&mut message, STDOUT, bytes),
             Report::Stderr(bytes) => push_frame(&mut message, STDERR, bytes),
             Report::Exec(id, ToHost::Stdout(bytes)) => {
@@ -1772,32 +1780,58 @@ fn serve(
 }
 
 /// What the run process writes to `ap run`: what the run does, then how it
-/// ended. Only the first end is written, and nothing after it. Whether the
-/// run has ended has a lock of its own, so a write that waits for `ap run`
+/// ended. Only the first end is written, and nothing after it. How far the
+/// run has come has a lock of its own, so a write that waits for `ap run`
 /// holds back no stop.
 struct ToRun {
     file: Mutex<File>,
-    ended: Mutex<bool>,
+    progress: Mutex<Progress>,
     changed: Condvar,
+}
+
+/// How far a run has come, as a stop of it needs to know.
+#[derive(Default)]
+struct Progress {
+    /// When the guest was up, from when it gets what the host sends it.
+    up: Option<Instant>,
+    ended: bool,
+}
+
+impl Progress {
+    /// When a stop that came at `stopped` powers the VM off, unless the run
+    /// has ended by then. The harness's [`GRACE`] counts from when the guest
+    /// could get the stop, so a slow boot takes none of it.
+    fn powers_off_at(&self, stopped: Instant) -> Instant {
+        match self.up {
+            Some(up) => up.max(stopped) + GRACE,
+            None => stopped + BOOT,
+        }
+    }
 }
 
 impl ToRun {
     fn new(file: File) -> ToRun {
         ToRun {
             file: Mutex::new(file),
-            ended: Mutex::new(false),
+            progress: Mutex::default(),
             changed: Condvar::new(),
         }
     }
 
-    fn ended(&self) -> MutexGuard<'_, bool> {
-        self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+    fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Marks the guest up, so that it gets a stop.
+    fn up(&self) {
+        self.progress().up = Some(Instant::now());
+        self.changed.notify_all();
     }
 
     /// Writes a message about the run, unless it has ended.
     fn send(&self, message: &[u8]) {
         let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        if !*self.ended() {
+        if !self.progress().ended {
             // If `ap run` is gone, so is this process, any moment now.
             let _ = file.write_all(message);
         }
@@ -1806,11 +1840,11 @@ impl ToRun {
     /// Marks the run ended, unless it was already. Returns whether this call
     /// did.
     fn claim_end(&self) -> bool {
-        let mut ended = self.ended();
-        if *ended {
+        let mut progress = self.progress();
+        if progress.ended {
             return false;
         }
-        *ended = true;
+        progress.ended = true;
         self.changed.notify_all();
         true
     }
@@ -1828,18 +1862,19 @@ impl ToRun {
         true
     }
 
-    /// Waits up to `limit` for the run to end. Returns whether it did.
-    fn wait_for_end(&self, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
-        let mut ended = self.ended();
-        while !*ended {
-            let left = deadline.saturating_duration_since(Instant::now());
+    /// Waits for the run to end, until a stop that came at `stopped` powers
+    /// the VM off. Returns whether the run ended.
+    fn wait_for_end(&self, stopped: Instant) -> bool {
+        let mut progress = self.progress();
+        while !progress.ended {
+            let off = progress.powers_off_at(stopped);
+            let left = off.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
-            ended = self
+            progress = self
                 .changed
-                .wait_timeout(ended, left)
+                .wait_timeout(progress, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -2056,12 +2091,13 @@ fn wait_without_reaping(pid: u32, flags: libc::c_int) -> io::Result<()> {
 }
 
 /// Stops the run, as `ap stop` asked: the harness gets `SIGTERM`, and if the
-/// run hasn't ended [`GRACE`] later, this process exits with [`KILLED`], and
-/// the VM goes with it.
+/// run hasn't ended by [`Progress::powers_off_at`], this process exits with
+/// [`KILLED`], and the VM goes with it.
 fn stop(input: &Input, output: &ToRun) {
-    // Without the guest, nothing reaches the harness, and the grace runs out.
+    let stopped = Instant::now();
+    // Without the guest, nothing reaches the harness, and the time runs out.
     let _ = input.terminate();
-    if output.wait_for_end(GRACE) || !output.claim_end() {
+    if output.wait_for_end(stopped) || !output.claim_end() {
         return;
     }
     // SAFETY: `_exit` ends the process at once, which is what's wanted.
@@ -2276,6 +2312,22 @@ mod tests {
         assert_eq!(deadline.left_at(now), STEP);
         assert_eq!(deadline.left_at(now + STEP), Duration::ZERO);
         assert_eq!(TIMEOUT, Duration::from_secs(24 * 60 * 60));
+    }
+
+    // spec(ap stop): It sends the harness `SIGTERM`, and powers the VM off if the harness hasn't exited 10 seconds later.
+    // spec(ap stop): If the VM hasn't booted yet, the harness gets `SIGTERM` once it has, and the 10 seconds count from then.
+    // spec(ap stop): If the VM hasn't booted 60 seconds after the stop, `ap stop` powers it off.
+    #[test]
+    fn the_grace_of_a_stop_counts_from_the_boot_that_it_waited_for() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let powers_off_at = |up| Progress { up, ended: false }.powers_off_at(at(60));
+        assert_eq!(powers_off_at(None), at(120));
+        // A boot that ends long after the 10 seconds leaves the harness all
+        // of them.
+        assert_eq!(powers_off_at(Some(at(90))), at(100));
+        // A guest that was up before the stop gets it at once.
+        assert_eq!(powers_off_at(Some(at(30))), at(70));
     }
 
     /// The size of the terminal of an interactive run in a test.

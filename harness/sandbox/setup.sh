@@ -18,7 +18,7 @@ set -eu
 
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
 # git agree with. This PPA has git's newest stable release. The tests of
-# `ap apply` need strace. The gate needs the video tools, dav1d, ffmpeg with
+# `ap apply` need strace. The gate needs the video tools: dav1d, ffmpeg with
 # ffprobe, and mkvinfo. Ubuntu has them all.
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \

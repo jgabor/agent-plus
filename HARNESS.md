@@ -425,9 +425,10 @@ neither is built from a package's `tests/` directory, or from the packages
 counts, and a test fails when a package is on neither side of that rule.
 
 **Tests on macOS.** `cargo test --workspace` passes on a Mac that has the
-video tools below, and fails there only for a fault on macOS. A test, or the part of one, that needs
-Linux is compiled for Linux only, with `#[cfg(target_os = "linux")]`. It
-boots a VM, builds for musl, needs a systemd scope or a limit on the memory
+video tools below, and fails there only for a fault on macOS. A test, or
+the part of one, that needs Linux is compiled for Linux only, with
+`#[cfg(target_os = "linux")]`. It boots a VM, builds for musl, needs a
+systemd scope or a limit on the memory
 or time of a process tree, reads `/proc`, makes a Linux system call or
 passes Linux's number for an option or a signal, makes a file name that
 APFS refuses or folds, or reaches code that doesn't run on macOS yet, such

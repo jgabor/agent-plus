@@ -1284,11 +1284,7 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
         )?;
     }
     for (name, flag, package) in VIDEO_TOOLS {
-        require_program(
-            Command::new(name).arg(flag),
-            "a test of `crates/av1`",
-            package,
-        )?;
+        require_program(Command::new(name).arg(flag), "a test", package)?;
     }
     require_git(root, &sources)
 }

@@ -53,6 +53,8 @@
 //! sizes, come on a connection of their own to
 //! [`KEYS_PORT`](crate::protocol::KEYS_PORT), so a harness that doesn't read
 //! them holds back only them. A harness with pipes has an empty input.
+//! When the start says where it keeps its transcripts, what it leaves out of
+//! its answer follows its output, as [`Transcripts`] says.
 //! A [`ToGuest::Session`] starts the harness as a start with pipes does,
 //! but with no prompt, and runs a session of it, as [`session`] says.
 //! In each case, another thread is then the channel's only reader, and waits

@@ -207,7 +207,8 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 
     // 1. MODE full: run_command in workspace and write_file outside workspace
     // both succeed. The command also reads the peak memory of `agy`.
-    let command = format!("echo the tool ran > tool-ran\n{AGY_PEAK_KIB} > peak");
+    let command =
+        format!("cd /home/agent/work\necho the tool ran > tool-ran\n{AGY_PEAK_KIB} > peak");
     let ran = run_mode("full", None, &command);
     ran.assert_answered("full run_command");
     assert_eq!(
@@ -316,31 +317,58 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     );
 }
 
-/// A `PreInvocation` hook that holds still the thread that brings print mode
-/// its copy of the turn, from before the model's first answer to the end of
-/// the run. In the memory of the `agy` that runs it, it has
-/// `maybeReportFirstToken`, which that thread calls for each update, call
-/// `time.Sleep` for 36 minutes in its place. `HELD_AT` is the place of that
-/// call in Antigravity 1.5.30, and another version has it elsewhere.
-const HOLD: &str = r#"#!/bin/sh
-set -e
-pid=$PPID
-until [ "$(readlink "/proc/$pid/exe")" = /usr/local/bin/agy ]; do
-  pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status")
-done
-base=$(grep -m 1 /usr/local/bin/agy "/proc/$pid/maps" | cut -d - -f 1)
-at=$((0x$base + HELD_AT))
-read_call() {
-  dd if="/proc/$pid/mem" bs=13 count=1 iflag=skip_bytes skip="$at" | od -An -v -t x1 | tr -d ' \n'
+/// A `PreInvocation` hook that holds back each update of print mode's copy of
+/// the turn for 30 seconds, from before the model's first answer, so that
+/// print mode reads the copy long before the last answer is in it. In the
+/// memory of the `agy` that runs it, it has `startStreamingForFence.func8`,
+/// which brings each update, call `time.Sleep` in place of
+/// `maybeReportFirstToken`. `HELD_AT` is the place of that call in Antigravity
+/// 1.5.30. Another version has it elsewhere, and then the hook's log says so.
+/// A hold without an end would stop some runs, because print mode waits for
+/// the turn's first update.
+const HOLD: &str = r#"#!/usr/bin/perl
+use strict;
+use warnings;
+no warnings 'portable';
+open STDERR, '>', '/home/agent/held/log';
+
+sub read_file {
+    open my $file, '<', $_[0] or die "$_[0]: $!";
+    local $/;
+    return <$file>;
 }
-held=b800000200480fc8e825d554fb
-if [ "$(read_call)" = 4c8b8c2440010000e82586f5ff ]; then
-  printf '\270\000\000\002\000\110\017\310\350\045\325\124\373' |
-    dd of="/proc/$pid/mem" bs=13 oflag=seek_bytes seek="$at" conv=notrunc
-fi
-[ "$(read_call)" = "$held" ]
-echo held > /home/agent/held/held
-echo '{}'
+
+# The `agy` that runs this hook, through a shell.
+my ($agy, $pid) = ('/usr/local/bin/agy', getppid);
+while (readlink("/proc/$pid/exe") ne $agy) {
+    ($pid) = read_file("/proc/$pid/status") =~ /^PPid:\s*(\d+)/m;
+}
+$pid += 0; # `syscall` takes text as a pointer.
+my ($base) = read_file("/proc/$pid/maps") =~ /^([0-9a-f]+)-.* \Q$agy\E$/m;
+my $at = hex($base) + HELD_AT;
+
+my ($call, $sleep) = ('4c8b8c2440010000e82586f5ff', 'b800000007480fc8e825d554fb');
+sub code {
+    open my $memory, '<:raw', "/proc/$pid/mem" or die "memory: $!";
+    sysseek $memory, $at, 0 or die "seek: $!";
+    sysread $memory, my $code, 13 or die "read: $!";
+    return unpack 'H*', $code;
+}
+
+# The kernel lets only a tracer write to a program's code: `ptrace` is 101,
+# with its requests to attach, to write 8 bytes, and to detach.
+sub ptrace {
+    syscall(101, @_) != -1 or die "ptrace $_[0]: $!";
+}
+if (code() eq $call) {
+    ptrace(16, $pid, 0, 0);
+    waitpid($pid, 0x40000000) == $pid or die "wait: $!";
+    ptrace(5, $pid, $at + $_, unpack 'q', substr(pack('H*', $sleep), $_, 8)) for (0, 5);
+    ptrace(17, $pid, 0, 0);
+}
+code() eq $sleep or die 'Antigravity has other code here: ', code();
+open my $held, '>', '/home/agent/held/held' or die "held: $!";
+print "{}\n";
 "#;
 
 // spec(Run under Antigravity): When a headless Antigravity run exits 0 before it has printed all that the model answered, as it can on a busy machine, `ap run` prints the rest, from the transcript that Antigravity keeps of the conversation.
@@ -357,17 +385,18 @@ fn antigravity_headless_run_prints_an_answer_that_antigravity_loses() {
     fs::create_dir_all(dir.join("held")).unwrap();
     let manifest = r#"{"name": "hold", "version": "1.0.0"}"#;
     fs::write(plugin.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
-    let hooks = r#"{"hold": {"PreInvocation": [{"command": "./hold.sh"}]}}"#;
+    let hooks = r#"{"hold": {"PreInvocation": [{"command": "./hold.pl"}]}}"#;
     fs::write(plugin.join("hooks.json"), hooks).unwrap();
-    let script = plugin.join("hold.sh");
+    let script = plugin.join("hold.pl");
     fs::write(&script, HOLD.replace("HELD_AT", "234846894")).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let extra = "MODE full\nSHARE ./held rw\nPLUGIN ./hold\n";
     build_antigravity(&scratch, port, "agy-held", extra);
 
     let ran = headless(&scratch, &upstream, "agy-held");
-    let held = fs::read_to_string(dir.join("held/held"));
-    assert_eq!(held.ok().as_deref(), Some("held\n"), "{ran:?}");
+    let held = dir.join("held");
+    let log = fs::read_to_string(held.join("log"));
+    assert!(held.join("held").exists(), "{ran:?}\n{log:?}");
     // Antigravity says that it printed nothing, so the answer is from `ap`.
     let lost = "warning: run ended with no output and no recorded error";
     assert!(ran.stderr.contains(lost), "{ran:?}");

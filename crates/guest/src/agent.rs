@@ -1917,19 +1917,27 @@ fn type_into(mut from_host: impl Read + Send + 'static, mut terminal: File) {
     });
 }
 
-/// Sends the program's output as it arrives, then, once a program that has
-/// `transcripts` succeeds, what it left out, as [`Transcripts`] says, and
-/// then its status, once the host has taken what each of `relays` has left,
-/// as [`Relays`] says.
+/// Sends the program's output as it arrives, then, if it succeeds, what
+/// `transcripts` has of the model's answer that it left out of its standard
+/// output, as [`Transcripts::unprinted`] says. Then it sends the program's
+/// status, once the host has taken what each of `relays` has left, as
+/// [`Relays`] says.
 fn report(
     received: &Receiver<Update>,
     channel: &mut impl Write,
     relays: Option<&Relays>,
-    _transcripts: Option<&Transcripts>,
+    transcripts: Option<&Transcripts>,
 ) -> Result<(), ProtocolError> {
+    let mut printed = Vec::new();
+    let mut send = |output: ToHost, channel: &mut _| {
+        if let (Some(_), ToHost::Stdout(bytes)) = (transcripts, &output) {
+            printed.extend_from_slice(bytes);
+        }
+        output.write(channel)
+    };
     let status = loop {
         match received.recv() {
-            Ok(Update::Output(output)) => output.write(channel)?,
+            Ok(Update::Output(output)) => send(output, channel)?,
             Ok(Update::Ended(status)) => break status?,
             // Only a session takes the host's ACP messages, and waits for
             // its servers, in `converse`.
@@ -1937,7 +1945,14 @@ fn report(
             Err(_) => return Err(io::Error::other("the program's waiter stopped").into()),
         }
     };
-    drain(received, channel)?;
+    while let Ok(Update::Output(output)) = received.recv() {
+        send(output, channel)?;
+    }
+    if let (Some(transcripts), true) = (transcripts, status.success()) {
+        for rest in transcripts.unprinted(&printed).chunks(MAX_OUTPUT) {
+            ToHost::Stdout(rest.to_vec()).write(channel)?;
+        }
+    }
     if let Some(relays) = relays {
         relays.end();
     }

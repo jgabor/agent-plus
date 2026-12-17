@@ -26,8 +26,9 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_TOOL_HOOKED, Scratch, UPSTREAM_LINES,
-    extensions, listed, native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
+    UPSTREAM_LINES, extensions, listed, native_hook, pin, plugin, requests, run_with_upstream,
+    start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -265,12 +266,14 @@ enum Directory {
 
 // spec(EFFORT under Codex): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
 // spec(EFFORT under Codex): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 #[test]
 fn what_sets_a_codex_subagents_effort() {
     let scratch = Scratch::new("codex-subagent");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
+    let line = native_hook(&scratch, "codex");
+    let (_run, name) = start_codex(&scratch, &upstream, "full", line);
     let project = "/home/agent/roles";
     let set_up =
         "mkdir -p \"$0/.codex/agents\" && printf %s \"$1\" > \"$0/.codex/agents/default.toml\"";
@@ -350,6 +353,9 @@ fn what_sets_a_codex_subagents_effort() {
             }
         }
     }
+    // The Antigravity plugin's hook on `invoke_subagent` ran too.
+    let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_SUBAGENT_HOOKED]);
+    assert_eq!(hooked.status.code(), Some(0), "{hooked:?}");
 }
 
 /// A model catalog that gives Codex's reviewer a policy, a policy template,

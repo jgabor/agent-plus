@@ -289,8 +289,9 @@ const COMMAND_PLUGIN: &str = r#"export default {
 }
 "#;
 
-// spec(MODEL under OpenCode): When an interactive OpenCode run starts with a prompt, that prompt goes to `MODEL`, even if OpenCode lists another provider's models first.
-// spec(MODEL under OpenCode): If the prompt is a slash command that names its own model, that model gets it.
+// spec(MODEL under OpenCode): The prompt that starts a new interactive OpenCode session goes to `MODEL`, even if OpenCode lists another provider's models first.
+// spec(MODEL under OpenCode): The session then shows that its model was switched.
+// spec(MODEL under OpenCode): If that prompt is a slash command that names its own model, the command keeps it.
 #[test]
 fn an_interactive_opencode_runs_first_prompt_reaches_model_beside_another_providers_key() {
     let scratch = Scratch::new("opencode-second-key");
@@ -310,14 +311,16 @@ fn an_interactive_opencode_runs_first_prompt_reaches_model_beside_another_provid
     );
     for (given, prompt, model) in [
         ("hello there", "hello there", "fake"),
-        ("/own", "its own words", "other"),
+        // OpenCode would show its menu for a command with nothing after it.
+        ("/own it", "its own words", "other"),
     ] {
         let mut command = reaching(scratch.run("opencode"), &upstream);
         command.args(["-i", "-p", given]);
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
         run.wait_until("the model's answer", WITHIN, |shown| {
-            plain_text(shown).contains(ANSWER)
+            let shown = plain_text(shown);
+            shown.contains(&format!("Switched model to fake/{model}")) && shown.contains(ANSWER)
         });
         let taken = turns(&upstream, prompt, "");
         let turn = (model.to_owned(), None);

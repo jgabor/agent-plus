@@ -2515,6 +2515,29 @@ fn opencode_gets_the_images_servers_at_every_start() {
     }
 }
 
+#[test]
+fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
+    // T2 proves what the plugin does, and which runs have it.
+    assert_eq!(
+        Path::new(opencode::PLUGIN),
+        Path::new(opencode::CONFIG_DIR).join("index.js")
+    );
+    for mode in MODES {
+        let members = |plugin| {
+            let config = opencode::config(Some("a/b"), None, mode, &[], plugin, None);
+            match json::parse(std::str::from_utf8(&config).unwrap()) {
+                Some(json::Value::Object(members)) => members,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut with = members(true);
+        let plugins = with.iter().position(|(name, _)| name == "plugins").unwrap();
+        let directory = json::Value::String(opencode::CONFIG_DIR.to_owned());
+        assert_eq!(with.remove(plugins).1, json::Value::Array(vec![directory]));
+        assert_eq!(with, members(false));
+    }
+}
+
 /// What `git credential fill` prints for `https://<host>` with `config` as
 /// git's system configuration and only `env` set, or `None` when it fails.
 fn filled(config: &[u8], host: &str, env: &[(&str, &str)]) -> Option<String> {

@@ -445,6 +445,9 @@ fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which()
     assert_eq!(text(&results[2], &["content", "0", "type"]), "image");
 }
 
+/// A rectangle's x, y, width, and height, and its color.
+type Filled = (u32, u32, u32, u32, [u8; 3]);
+
 /// The pixels of `png`, as red, green, and blue, and its width and height.
 fn decoded(png: &[u8]) -> (Vec<u8>, u32, u32) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png))
@@ -892,8 +895,12 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 // spec(OS): A window's popups, such as its menus and tooltips, show over it, where its app puts them.
 // spec(OS): As an X11 app moves or restacks its menus and tooltips, they move and restack on the screen.
 // spec(OS): A click on an X11 app's menu or tooltip leaves the keyboard where it was.
+// spec(OS): A capture holds the window's popups too, as far as they lie over the window.
+// spec(OS): An X11 app's menu or tooltip is a popup of the window that the app makes it transient for, directly or through other menus.
+// spec(OS): When the app names no window that is open, it is a popup of each of the app's windows.
 #[test]
-fn an_x11_app_s_menus_show_where_it_has_them_and_a_click_on_one_keeps_the_keyboard() {
+fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one_keeps_the_keyboard()
+ {
     let compositor = desktop::compositor(COMPOSITOR);
     let client = fs::read(guest_binary::build("x11-client")).unwrap();
     let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
@@ -906,7 +913,7 @@ fn an_x11_app_s_menus_show_where_it_has_them_and_a_click_on_one_keeps_the_keyboa
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
-        (Some(0), 6, &b""[..]),
+        (Some(0), 11, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -918,53 +925,75 @@ fn an_x11_app_s_menus_show_where_it_has_them_and_a_click_on_one_keeps_the_keyboa
         })
         .collect();
 
-    // The screenshot shows the client's window, and over it the menus,
-    // bottom first, each with its top left corner and its color.
-    let shows = |result: &Value, menus: [(u32, u32, [u8; 3]); 2]| {
+    // The image is `width` by `height`, and shows the rectangles in
+    // `expected`, bottom first, each as far as it lies in the image.
+    let shows = |result: &Value, width: u32, height: u32, expected: &[Filled]| {
         let png = STANDARD
             .decode(text(result, &["content", "0", "data"]))
             .unwrap();
-        let (pixels, ..) = decoded(&png);
-        let mut expected = vec![0; (WIDTH * HEIGHT * 3) as usize];
-        let menus = menus.map(|(x, y, color)| (x, y, 200, 100, color));
-        for (x, y, width, height, color) in [(0, 0, 300, 200, [0x33, 0x66, 0xcc])]
-            .into_iter()
-            .chain(menus)
-        {
-            for row in y..y + height {
-                let at = ((row * WIDTH + x) * 3) as usize;
-                for pixel in expected[at..at + width as usize * 3].chunks_mut(3) {
+        let (pixels, seen_width, seen_height) = decoded(&png);
+        assert_eq!((seen_width, seen_height), (width, height));
+        let mut drawn = vec![0; (width * height * 3) as usize];
+        for &(x, y, across, down, color) in expected {
+            for row in y..(y + down).min(height) {
+                let ends = [x, x + across].map(|x| ((row * width + x.min(width)) * 3) as usize);
+                for pixel in drawn[ends[0]..ends[1]].chunks_mut(3) {
                     pixel.copy_from_slice(&color);
                 }
             }
         }
         assert_eq!(
-            first_difference(&pixels, &expected),
+            first_difference_in(&pixels, &drawn, width),
             None,
-            "the first pixel that differs, as x and y, with {menus:?}\n{stderr}"
+            "the first pixel that differs, as x and y, with {expected:?}\n{stderr}"
         );
     };
-    let (first, second) = ([0xcc, 0x66, 0x33], [0x66, 0xcc, 0x33]);
+    let window = (0, 0, 300, 200, [0x33, 0x66, 0xcc]);
+    let small = (0, 0, 280, 180, [0x99, 0x33, 0xcc]);
+    let first = |x, y| (x, y, 200, 100, [0xcc, 0x66, 0x33]);
+    let second = |x, y| (x, y, 200, 100, [0x66, 0xcc, 0x33]);
+    let screen = |result: &Value, menus: [Filled; 2]| {
+        shows(result, WIDTH, HEIGHT, &[window, menus[0], menus[1]]);
+    };
 
     // The menus, override-redirect windows, show where the client put
-    // them, over the client's window, and partly past it, though focus
-    // raised the window after they opened.
+    // them, over the client's windows, and partly past them, though focus
+    // raised a window after they opened.
     assert_eq!(text(&results[0], &["content", "0", "text"]), SETTLED);
-    shows(&results[1], [(250, 150, first), (420, 120, second)]);
+    screen(&results[1], [first(250, 150), second(420, 120)]);
+
+    // The client said of neither menu which window it is for, so a capture
+    // of each of its windows holds the part of the first menu that lies over
+    // it. A capture of the other client's window, in the same place, holds
+    // none.
+    shows(&results[2], 300, 200, &[window]);
+    shows(&results[3], 300, 200, &[window, first(250, 150)]);
+    shows(&results[4], 280, 180, &[small, first(250, 150)]);
 
     // A click on a menu leaves the keyboard with the client's window, and
     // a menu isn't a window the tools list.
-    assert_eq!(text(&results[2], &["content", "0", "text"]), SETTLED);
+    assert_eq!(text(&results[5], &["content", "0", "text"]), SETTLED);
     assert_eq!(
-        listed(&results[3]),
-        ["1 x11-client x11-client 0 0 300 200 true"]
+        listed(&results[6]),
+        [
+            "1 x11-client x11-client 0 0 300 200 false",
+            "2 x11-client x11-client 0 0 300 200 true",
+            "3 x11-client x11-client 0 0 280 180 false",
+        ]
     );
 
     // The first menu moved and stayed under the second, and the window
     // shows again where it was. Then the client moved it and raised it over
     // the second at once.
-    shows(&results[4], [(500, 180, first), (420, 120, second)]);
-    shows(&results[5], [(420, 120, second), (510, 190, first)]);
+    screen(&results[7], [first(500, 180), second(420, 120)]);
+    screen(&results[8], [second(420, 120), first(510, 190)]);
+
+    // Once the first menu is transient for the client's small window, and
+    // the second for the first menu, only a capture of that window holds
+    // them, as they stack on the screen.
+    shows(&results[9], 300, 200, &[window]);
+    let expected = [small, first(200, 120), second(230, 140)];
+    shows(&results[10], 280, 180, &expected);
 }
 
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |

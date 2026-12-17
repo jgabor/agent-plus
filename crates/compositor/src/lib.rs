@@ -65,10 +65,12 @@
 //! refused, which it only logs.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
-//! are its popups. Each shows where X puts it as it maps, over its
-//! window, even when the window is raised, and stays there until it
-//! unmaps. It has no ID, so the tools don't list it, and a click on it
-//! leaves the keyboard where it was.
+//! are its popups. Each shows where X has it, over its window, even when
+//! the window is raised, and follows X's moves until it unmaps. They stack
+//! over one another as X stacks them, which the compositor asks X on the
+//! connection that redirects the root window's children. None has an ID,
+//! so the tools don't list it, and a click on it leaves the keyboard where
+//! it was.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -117,6 +119,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::reexports::x11rb::connection::Connection as _;
 use smithay::reexports::x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use smithay::reexports::x11rb::protocol::xproto::ConnectionExt as _;
 use smithay::reexports::x11rb::rust_connection::{DefaultStream, RustConnection};
 use smithay::utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
@@ -1167,8 +1170,8 @@ struct State {
     xwm: Option<X11Wm>,
     /// The connection that redirects the root window's children, from
     /// before the window manager starts, as the module says. The redirect
-    /// goes with it. Nothing reads it, so the 32 bytes that X sends every
-    /// client for each new keymap wait there.
+    /// goes with it. Only [`State::place_menu`] reads it, so the 32 bytes
+    /// that X sends every client for each new keymap wait there until then.
     redirect: Option<RustConnection>,
     shm: ShmState,
     seat_state: SeatState<Self>,
@@ -1941,6 +1944,39 @@ impl State {
         (self.space.elements())
             .find(|window| window.x11_surface().map(ids) == Some(ids(x11)))
             .cloned()
+    }
+
+    /// Puts `menu`, an X11 app's menu or tooltip, at `at`, and stacks it
+    /// among the others as X does. X says what it is right over as it
+    /// moves, but that may be a window that doesn't show, so the compositor
+    /// asks for the whole stack, when there is more than one to stack.
+    fn place_menu(&mut self, menu: Window, at: Point<i32, Logical>) {
+        self.space.map_element(menu, at, false);
+        let menus: Vec<(X11Window, Window)> = (self.space.elements())
+            .filter_map(|window| {
+                let x11 = window
+                    .x11_surface()
+                    .filter(|x11| x11.is_override_redirect())?;
+                Some((x11.window_id(), window.clone()))
+            })
+            .collect();
+        let Some(redirect) = self.redirect.as_ref().filter(|_| menus.len() > 1) else {
+            return;
+        };
+        let root = redirect.setup().roots[0].root;
+        let asked = redirect.query_tree(root).map(|asked| asked.reply());
+        // An error means XWayland has gone, and the windows with it.
+        let Ok(Ok(tree)) = asked else {
+            return;
+        };
+        // What else X sent waits there, and would pile up.
+        while let Ok(Some(_)) = redirect.poll_for_event() {}
+        // X gives the root window's children bottom first.
+        for id in tree.children {
+            if let Some((_, menu)) = menus.iter().find(|(menu, _)| *menu == id) {
+                self.space.raise_element(menu, false);
+            }
+        }
     }
 
     /// Takes `x11` off the screen.
@@ -2762,7 +2798,7 @@ impl XwmHandler for State {
         let at = x11.geometry().loc;
         let window = Window::new_x11_window(x11);
         window.override_z_index(RenderZindex::Overlay.into());
-        self.space.map_element(window, at, false);
+        self.place_menu(window, at);
     }
 
     fn unmapped_window(&mut self, _: XwmId, x11: X11Surface) {
@@ -2798,13 +2834,20 @@ impl XwmHandler for State {
         let _ = self.resize_x11(&x11, size);
     }
 
+    /// X moved, resized, or restacked an X11 app's menu or tooltip, as its
+    /// app asked. One that hasn't mapped shows where X has it as it maps.
     fn configure_notify(
         &mut self,
         _: XwmId,
-        _: X11Surface,
-        _: Rectangle<i32, Logical>,
+        x11: X11Surface,
+        place: Rectangle<i32, Logical>,
         _: Option<X11Window>,
     ) {
+        if x11.is_override_redirect()
+            && let Some(menu) = self.x11_window(&x11)
+        {
+            self.place_menu(menu, place.loc);
+        }
     }
 
     fn resize_request(&mut self, _: XwmId, _: X11Surface, _: u32, _: ResizeEdge) {}

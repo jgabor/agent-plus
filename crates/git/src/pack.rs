@@ -167,9 +167,9 @@ impl Opened<'_> {
 
     /// The object whose entry starts at `offset`, with its deltas applied.
     /// An entry or a result larger than `limit`, or past what is left of
-    /// `total`, is refused before any is applied, or inflated past the sizes
-    /// that start a delta. The deltas are inflated and applied one at a
-    /// time, from the base, so a long chain holds only one of them.
+    /// `total`, is refused before any is applied, or inflated past the start
+    /// of a delta, which holds its sizes. The deltas are inflated and applied
+    /// one at a time, from the base, so a long chain holds only one of them.
     pub(crate) fn read(
         &self,
         mut offset: u64,
@@ -317,8 +317,9 @@ impl Opened<'_> {
     }
 
     /// The size of the result of the delta whose zlib data starts at `at`,
-    /// which must hold `size` bytes. It inflates only the two sizes that
-    /// start the delta, and no more than `size` bytes to find them.
+    /// which must hold `size` bytes. It inflates 32 KiB at a time, and
+    /// looks no further than `size` bytes for the two sizes that start the
+    /// delta.
     fn result_size(&self, at: u64, size: usize, total: &Total) -> Result<usize, Error> {
         // As git writes them, the sizes take at most 20 bytes.
         let mut piece = [0; 32];

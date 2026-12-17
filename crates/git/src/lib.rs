@@ -459,7 +459,7 @@ impl Repository {
     /// its zlib stream after the first. The sizes that start a delta are
     /// read before the rest of it, so the blocks up to them take that twice.
     /// An object is refused for its sizes before any of it is applied, or
-    /// inflated past those that start its deltas.
+    /// inflated past the first 32 KiB of each of its deltas, where those are.
     pub fn with_total(self, total: u64) -> Repository {
         let total = Total::new(total);
         Repository { total, ..self }

@@ -166,3 +166,16 @@ impl<'a> Stream<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_limit_is_never_spent() {
+        let total = Total::new(u64::MAX);
+        for bytes in [usize::MAX, usize::MAX] {
+            total.take(bytes).unwrap();
+        }
+    }
+}

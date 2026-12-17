@@ -200,11 +200,11 @@ const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
 /// `agy plugin import claude` keeps them in a matcher, each with what a hook's
 /// matcher names the tool by in Claude Code 2.1.323 and in Codex 0.171.0, if
 /// `ap` knows a name there. Claude Code has neither `LS` nor `MultiEdit` any
-/// more, and its release for Linux leaves out `Glob` and `Grep` beside `Bash`,
-/// so this isn't [`ANTIGRAVITY_MATCHES`] the other way around. Codex reads and
-/// searches files with commands too, and `function_hook_tool_name` in
+/// more, so this isn't [`ANTIGRAVITY_MATCHES`] the other way around. Codex
+/// reads and searches files with commands, and `function_hook_tool_name` in
 /// `codex-rs/core/src/tools/registry.rs` at tag `rust-v0.171.0` names its
-/// tools for a hook.
+/// tools for a hook. Its tool `run` in the namespace `web` both searches the
+/// web and opens a page.
 const ANTIGRAVITY_OWN_TOOLS: [(&str, Option<&str>, Option<&str>); 27] = [
     ("ask_question", None, None),
     ("browser_subagent", None, None),
@@ -212,8 +212,8 @@ const ANTIGRAVITY_OWN_TOOLS: [(&str, Option<&str>, Option<&str>); 27] = [
     ("command_status", None, None),
     ("define_subagent", None, None),
     ("edit_file", Some("Edit"), Some("apply_patch")),
-    ("find_by_name", None, None),
-    ("grep_search", None, None),
+    ("find_by_name", Some("Glob"), None),
+    ("grep_search", Some("Grep"), None),
     ("invoke_subagent", Some("Agent"), Some(CODEX_SPAWN)),
     ("list_dir", None, None),
     ("list_resources", None, None),
@@ -227,12 +227,12 @@ const ANTIGRAVITY_OWN_TOOLS: [(&str, Option<&str>, Option<&str>); 27] = [
     ("notebook_edit", Some("NotebookEdit"), None),
     ("read_file", Some("Read"), None),
     ("read_resource", None, None),
-    ("read_url_content", Some("WebFetch"), None),
+    ("read_url_content", Some("WebFetch"), Some("webrun")),
     ("replace_file_content", Some("Edit"), Some("apply_patch")),
     ("run_command", Some("Bash"), Some("Bash")),
     ("run_workflow", None, None),
     ("schedule", None, None),
-    ("search_web", Some("WebSearch"), None),
+    ("search_web", Some("WebSearch"), Some("webrun")),
     ("send_message", None, None),
     ("view_file", Some("Read"), None),
     ("write_file", Some("Write"), Some("apply_patch")),
@@ -246,6 +246,17 @@ const MCP_TOOLS: &str = "mcp__.*";
 /// Codex 0.171.0 has it in the namespace `collaboration`, and puts that before
 /// the name with nothing between them.
 const CODEX_SPAWN: &str = "spawn_agent|collaborationspawn_agent";
+
+/// The names in [`ANTIGRAVITY_OWN_TOOLS`] of tools that their harness has only
+/// at times, each with when. Claude Code's release for Linux has `Glob` and
+/// `Grep` only where `Bash` isn't. Codex has `webrun` only with a model whose
+/// `use_responses_lite` is set, and any other one searches the web on the
+/// vendor's servers, where no hook runs.
+const SOMETIMES: [(&str, &str); 3] = [
+    ("Glob", "in an agent or subagent without `Bash`"),
+    ("Grep", "in an agent or subagent without `Bash`"),
+    ("webrun", "with some models"),
+];
 
 /// The names Antigravity 1.5.30 keeps for subagents of its own, as
 /// `agy plugin validate` says. It loads no other subagent with one.
@@ -460,6 +471,17 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             let Some(tools) = tools else {
                 continue;
             };
+            for (tool, when) in SOMETIMES {
+                if tools
+                    .split(['^', '(', '|', ')', '$'])
+                    .any(|name| name == tool)
+                {
+                    warn(format!(
+                        "{shown} has the tool `{tool}` only {when}, so the plugin `{name}`'s \
+                         `{event}` hooks for it run only there"
+                    ));
+                }
+            }
             *matcher = tools;
         }
         for handler in handlers(&mut group).into_iter().flatten() {

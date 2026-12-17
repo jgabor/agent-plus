@@ -130,6 +130,7 @@ impl Boots for Scratch {
                 },
             ],
             authority: Vec::new(),
+            transcripts: None,
             // The prompt follows the script, as its `$0`.
             prompt: Some(bytes("names")),
             terminal: None,

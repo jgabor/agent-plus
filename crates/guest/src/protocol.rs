@@ -476,6 +476,11 @@ pub struct Start {
     /// The run's certificate authority, in PEM, which the guest trusts as
     /// [`crate::agent`] says. Empty when there is none.
     pub authority: Vec<u8>,
+    /// The directory, which is absolute, that the harness keeps the
+    /// transcripts of its conversations in, when its output can lack some of
+    /// what the model answered, as [`crate::antigravity`] says. Only a
+    /// harness with pipes takes it, and a session doesn't.
+    pub transcripts: Option<Vec<u8>>,
     /// The prompt, which follows the last argument. `None` takes the one the
     /// agent was built with.
     pub prompt: Option<Vec<u8>>,
@@ -1266,9 +1271,9 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// for an overlay's share and nothing for any other, and each of its paths
 /// from the image, then an empty string, each file's guest path and
 /// contents, each file's written only when absent likewise, the directory,
-/// the run's
-/// certificate authority, and the prompt if there is one. Every string ends
-/// with a NUL. A start in a terminal has its own tag,
+/// the run's certificate authority, the transcripts' directory, which is
+/// empty when there is none, and the prompt if there is one. Every string
+/// ends with a NUL. A start in a terminal has its own tag,
 /// and the terminal's rows and columns, each a little-endian `u16`, before
 /// the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
@@ -1276,6 +1281,7 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
         || start.env.iter().any(|(key, _)| !is_key(key))
         || !start.shares.iter().all(Share::is_valid)
         || !(start.files.iter().chain(&start.absent_files)).all(|file| file.path.starts_with(b"/"))
+        || (start.transcripts.as_ref()).is_some_and(|path| !path.starts_with(b"/"))
     {
         return Err(ProtocolError::Malformed);
     }
@@ -1307,7 +1313,11 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
             (start.files.iter().chain(&start.absent_files))
                 .flat_map(|file| [file.path.clone(), file.contents.clone()]),
         )
-        .chain([start.directory.clone(), start.authority.clone()])
+        .chain([
+            start.directory.clone(),
+            start.authority.clone(),
+            start.transcripts.clone().unwrap_or_default(),
+        ])
         .chain(start.prompt.clone());
     for text in strings {
         if text.contains(&0) {
@@ -1383,6 +1393,11 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     let absent_files = read_files(&mut strings, absentc)?;
     let directory = strings.next().ok_or(ProtocolError::Malformed)?;
     let authority = strings.next().ok_or(ProtocolError::Malformed)?;
+    let transcripts = match strings.next().ok_or(ProtocolError::Malformed)? {
+        path if path.is_empty() => None,
+        path if path.starts_with(b"/") => Some(path),
+        _ => return Err(ProtocolError::Malformed),
+    };
     let prompt = strings.next();
     let complete = argv.len() == argc as usize
         && env.len() == envc as usize
@@ -1401,6 +1416,7 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         files,
         absent_files,
         authority,
+        transcripts,
         prompt,
         terminal,
     })

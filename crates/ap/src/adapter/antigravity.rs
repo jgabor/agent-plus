@@ -93,6 +93,10 @@ pub const MCP_STARTED: &str = "/home/agent/.gemini/antigravity-cli/mcp";
 pub const PLUGINS: &str = "/home/agent/.gemini/config/plugins";
 /// Where Antigravity stores conversations.
 pub const SESSIONS: &str = "/home/agent/.gemini/antigravity-cli/conversations";
+/// Where Antigravity 1.5.30 keeps the transcript of each conversation, in a
+/// directory named for it, from which the guest prints what a headless run
+/// left out, as [`guest::antigravity`] says.
+pub const TRANSCRIPTS: &str = "/home/agent/.gemini/antigravity-cli/brain";
 
 /// The variable that turns Antigravity's background updater off. Antigravity
 /// 1.5.30 disables updates when it is `"true"`, and spawns the updater for

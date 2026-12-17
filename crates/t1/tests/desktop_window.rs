@@ -198,6 +198,7 @@ impl Machine {
                 files: Vec::new(),
                 absent_files: Vec::new(),
                 authority: Vec::new(),
+                transcripts: None,
                 prompt: Some(b"go".to_vec()),
                 terminal: None,
             })),

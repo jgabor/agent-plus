@@ -2454,6 +2454,7 @@ fn vm_owner_process() {
                 files: Vec::new(),
                 absent_files: Vec::new(),
                 authority: Vec::new(),
+                transcripts: None,
                 prompt: None,
                 terminal: None,
             },

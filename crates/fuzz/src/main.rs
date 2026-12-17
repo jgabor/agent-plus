@@ -2084,9 +2084,9 @@ const TARGETS: [Target; 45] = [
             // harness `h` in `/w`, which only the host sends.
             concat!(
                 "\x03\0\0\0#{}",
-                "\x24\0\0\0$\x01\0\0\0\0\0\0\0\0",
+                "\x25\0\0\0$\x01\0\0\0\0\0\0\0\0",
                 "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-                "h\0/w\0\0",
+                "h\0/w\0\0\0",
             ),
             // Frames one byte too long: for an ACP message, and for any
             // other.

@@ -14,7 +14,6 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use agentfile::{Auth, Effort, Mode};
 use extensions::json::{self, Value};
 use t1::client::{Client, at};
 
@@ -26,6 +25,9 @@ use common::{
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
 const FAKE_KEY: &str = "AIzaSyNotARealKeyForT2Tests000000000000";
+
+/// The value of the secret `NOTES_TOKEN`, which no guest sees.
+const NOTES_TOKEN: &str = "top-secret-value";
 
 /// How long Antigravity may take to start or answer in a guest.
 const WITHIN: Duration = Duration::from_secs(600);
@@ -92,30 +94,14 @@ fn start_antigravity(
     (run, run_name)
 }
 
-/// Options for one headless `agy` invocation in the guest.
-struct Run<'a> {
-    cwd: &'a str,
-    model: Option<&'a str>,
-    effort: Option<Effort>,
-    mode: Mode,
-    auth: Option<Auth>,
-    workspace: &'a [&'a str],
-}
-
-/// How a headless `agy` invocation ended.
+/// How a headless run ended.
 struct Ran {
     code: Option<i32>,
     stdout: String,
     stderr: String,
-    peak_kib: u64,
     /// The requests that reached the fake Gemini model.
     requests: Vec<String>,
 }
-
-/// What Antigravity 1.5.30 prints when it loses the model's answer. It reads
-/// its own copy of the conversation once, as soon as the turn ends, and on a
-/// busy machine the answer may not be in that copy yet.
-const LOST_ANSWER: &str = "warning: run ended with no output and no recorded error";
 
 impl fmt::Debug for Ran {
     /// Leaves the requests out, because each holds Antigravity's whole prompt.
@@ -140,15 +126,12 @@ impl Ran {
             .any(|request| request.contains("\"functionResponse\""))
     }
 
-    /// Checks that the tool's call went through, and that `agy` printed the
-    /// model's answer, or said that it lost it.
+    /// Checks that the tool's call went through, and that the run printed
+    /// the model's answer, and nothing else.
     fn assert_answered(&self, what: &str) {
         assert_eq!(self.code, Some(0), "{what}: {self:?}");
         assert!(self.answered(), "{what}: {self:?}");
-        assert!(
-            self.stdout.contains("done") || self.stderr.contains(LOST_ANSWER),
-            "{what}: {self:?}"
-        );
+        assert_eq!(self.stdout, "done\n", "{what}: {self:?}");
     }
 
     /// Checks that the tool's call was denied, which ends the run with no
@@ -164,73 +147,20 @@ impl Ran {
     }
 }
 
-/// Writes `mode_settings` to `/tmp/probe-mode.json` inside the running VM
-/// `run_name` and runs `agy` headless with the adapter's arguments, against
-/// the fake Gemini model in `upstream`.
-fn exec_agy(scratch: &Scratch, upstream: &Path, run_name: &str, run: Run<'_>) -> Ran {
-    let version = pin("antigravity").version;
-    let settings = ap::adapter::antigravity::mode_settings(
-        version,
-        run.mode,
-        run.auth,
-        run.cwd,
-        run.workspace,
-    );
-    let settings_str = String::from_utf8(settings).unwrap();
-    let mut agy_args =
-        ap::adapter::antigravity::arguments(version, run.model, run.effort, run.mode, run.auth);
-    let settings_path = "/tmp/probe-mode.json";
-    for arg in &mut agy_args {
-        if *arg == ap::adapter::antigravity::MODE_SETTINGS {
-            *arg = settings_path.to_owned();
-        }
-    }
-    agy_args.extend(ap::adapter::antigravity::workspace(run.workspace));
-    agy_args.extend(["-p".to_owned(), "Run the tool.".to_owned()]);
-
-    let script = r#"
-printf '%s' "$1" > /tmp/probe-mode.json
-cd "$2"
-shift 2
-/usr/local/bin/agy "$@" &
-pid=$!
-peak=0
-while kill -0 "$pid" 2>/dev/null; do
-  hwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/$pid/status" 2>/dev/null || true)
-  if [ -n "$hwm" ] && [ "$hwm" -gt "$peak" ]; then
-    peak=$hwm
-  fi
-  sleep 0.05
-done
-wait "$pid"
-rc=$?
-printf 'AGY_PEAK_KIB=%s\n' "$peak" >&2
-exit "$rc"
-"#;
-    let mut args = vec![
-        "exec",
-        run_name,
-        "sh",
-        "-c",
-        script,
-        "probe",
-        &settings_str,
-        run.cwd,
-    ];
-    args.extend(agy_args.iter().map(String::as_str));
+/// Gives the agent `name` one headless turn, against the fake Gemini model
+/// in `upstream`. It can have the secret `NOTES_TOKEN`.
+fn headless(scratch: &Scratch, upstream: &Path, name: &str) -> Ran {
     forget_requests(upstream);
-    let output = scratch.ap(&args);
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let peak_kib = stderr
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("AGY_PEAK_KIB=")?.parse::<u64>().ok())
-        .unwrap_or(0);
+    let args = ["run", name, "-p", "Run the tool."];
+    let output = wired(scratch.ap_command(&args), upstream)
+        .env("NOTES_TOKEN", NOTES_TOKEN)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     Ran {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr,
-        peak_kib,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         requests: requests(upstream),
     }
 }
@@ -247,86 +177,67 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
     let scratch = Scratch::new("antigravity-modes");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_antigravity(&scratch, &upstream, port, "agy", "MODE full\n");
-
-    let work = "/home/agent/work";
-    let extra = "/home/agent/extra";
-    let outside = "/home/agent/outside";
-    let setup = scratch.ap(&[
-        "exec",
-        &name,
-        "sh",
-        "-c",
-        "mkdir -p \"$1\" \"$2\" \"$3\" && printf 'from-work\\n' > \"$1/note.txt\"",
-        "setup",
-        work,
-        extra,
-        outside,
-    ]);
-    assert_eq!(setup.status.code(), Some(0), "{setup:?}");
-
-    let mut max_peak_kib = 0u64;
-    let mut run_mode = |mode: Mode, workspace: &[&str]| {
-        let ran = exec_agy(
-            &scratch,
-            &upstream,
-            &name,
-            Run {
-                cwd: work,
-                model: None,
-                effort: None,
-                mode,
-                auth: Some(Auth::Key),
-                workspace,
-            },
+    // An agent for each mode, which starts in one share, and has another in
+    // its workspace. The home is outside the workspace, and is kept, so that
+    // a write there shows on the host too.
+    for mode in ["full", "read", "ask", "edit", "auto"] {
+        let dir = scratch.root.join(mode);
+        fs::create_dir_all(dir.join("work")).unwrap();
+        fs::create_dir_all(dir.join("extra")).unwrap();
+        fs::write(dir.join("work/note.txt"), "from-work\n").unwrap();
+        let extra = format!(
+            "MODE {mode}\nSHARE ./work rw\nSHARE ./extra rw\nWORKDIR ~/work\nPERSIST home\n"
         );
-        max_peak_kib = max_peak_kib.max(ran.peak_kib);
-        ran
+        build_antigravity(&scratch, port, mode, &extra);
+    }
+    let shared = |mode: &str, path: &str| fs::read_to_string(scratch.root.join(mode).join(path));
+    let state = scratch.root.join("home/.local/share/ap/state");
+    let outside = |mode: &str, path: &str| {
+        let home = state.join(mode).join("home/tree/upper");
+        assert!(home.is_dir(), "no home is kept at {home:?}");
+        fs::read_to_string(home.join("outside").join(path))
     };
+    let run_mode = |mode: &str, tool: Option<&str>, command: &str| {
+        set_tool(&upstream, tool);
+        fs::write(upstream.join("command"), command).unwrap();
+        headless(&scratch, &upstream, mode)
+    };
+    let write = |path: &str, text: &str| write_file_call(&format!("/home/agent/{path}"), text);
 
-    // 1. MODE full: run_command in workspace and write_file outside workspace both succeed.
-    set_tool(&upstream, None);
-    fs::write(upstream.join("command"), "echo the tool ran > tool-ran").unwrap();
-    let ran = run_mode(Mode::Full, &[]);
+    // 1. MODE full: run_command in workspace and write_file outside workspace
+    // both succeed. The command also reads the peak memory of `agy`.
+    let command =
+        format!("cd /home/agent/work\necho the tool ran > tool-ran\n{AGY_PEAK_KIB} > peak");
+    let ran = run_mode("full", None, &command);
     ran.assert_answered("full run_command");
-    let wrote = scratch.ap(&["exec", &name, "cat", "/home/agent/work/tool-ran"]);
     assert_eq!(
-        String::from_utf8_lossy(&wrote.stdout),
+        shared("full", "work/tool-ran").unwrap(),
         "the tool ran\n",
         "{ran:?}"
     );
+    let peak_kib = shared("full", "work/peak").unwrap();
+    let peak_kib: u64 = peak_kib.trim().parse().unwrap();
+    eprintln!("antigravity headless peak VmHWM: {peak_kib} KiB");
+    assert!(peak_kib > 0, "expected non-zero VmHWM sample");
+    assert!(
+        peak_kib < 512 * 1024,
+        "agy exceeded 512 MiB VM: {peak_kib} KiB"
+    );
 
-    set_tool(
-        &upstream,
-        Some(&write_file_call("/home/agent/outside/full.txt", "ok\n")),
-    );
-    let ran = run_mode(Mode::Full, &[]);
+    let ran = run_mode("full", Some(&write("outside/full.txt", "ok\n")), "");
     ran.assert_answered("full write_outside");
-    let full_file = scratch.ap(&["exec", &name, "cat", "/home/agent/outside/full.txt"]);
-    assert_eq!(
-        String::from_utf8_lossy(&full_file.stdout),
-        "ok\n",
-        "{ran:?}"
-    );
+    assert_eq!(outside("full", "full.txt").unwrap(), "ok\n", "{ran:?}");
 
     // 2. MODE read: write_file in workspace is denied by write_file(*), sandbox
     // blocks writes from run_command, and read-only run_command succeeds.
-    set_tool(
-        &upstream,
-        Some(&write_file_call("/home/agent/work/denied.txt", "no\n")),
-    );
-    let ran = run_mode(Mode::Read, &[]);
+    let ran = run_mode("read", Some(&write("work/denied.txt", "no\n")), "");
     assert_eq!(ran.code, Some(0), "read write_file: {ran:?}");
-    let denied = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/denied.txt"]);
-    assert_eq!(
-        denied.status.code(),
-        Some(1),
+    assert!(
+        shared("read", "work/denied.txt").is_err(),
         "read mode must not write: {ran:?}"
     );
 
-    set_tool(&upstream, None);
-    fs::write(upstream.join("command"), "cat /home/agent/work/note.txt").unwrap();
-    let ran = run_mode(Mode::Read, &[]);
+    let ran = run_mode("read", None, "cat /home/agent/work/note.txt");
     ran.assert_answered("read cat");
     let seen = ran.requests.concat();
     assert!(
@@ -334,165 +245,169 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
         "read sandbox command output missing: {seen}"
     );
 
-    fs::write(
-        upstream.join("command"),
-        "echo nope > /home/agent/work/read-cmd.txt",
-    )
-    .unwrap();
-    let ran = run_mode(Mode::Read, &[]);
+    let ran = run_mode("read", None, "echo nope > /home/agent/work/read-cmd.txt");
     assert_eq!(ran.code, Some(0), "read write cmd: {ran:?}");
-    let read_cmd = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/read-cmd.txt"]);
-    assert_eq!(
-        read_cmd.status.code(),
-        Some(1),
+    assert!(
+        shared("read", "work/read-cmd.txt").is_err(),
         "read sandbox must block writes: {ran:?}"
     );
 
     // 3. MODE ask: write_file and run_command need approval, so headless mode
     // denies them and exits 0 with no answer on stdout.
-    set_tool(
-        &upstream,
-        Some(&write_file_call("/home/agent/work/ask.txt", "no\n")),
-    );
-    let ran = run_mode(Mode::Ask, &[]);
+    let ran = run_mode("ask", Some(&write("work/ask.txt", "no\n")), "");
     ran.assert_denied("ask write_file");
-    let ask_file = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/ask.txt"]);
-    assert_eq!(
-        ask_file.status.code(),
-        Some(1),
+    assert!(
+        shared("ask", "work/ask.txt").is_err(),
         "ask must not write: {ran:?}"
     );
 
-    set_tool(&upstream, None);
-    fs::write(
-        upstream.join("command"),
-        "echo nope > /home/agent/work/ask-cmd.txt",
-    )
-    .unwrap();
-    let ran = run_mode(Mode::Ask, &[]);
+    let ran = run_mode("ask", None, "echo nope > /home/agent/work/ask-cmd.txt");
     ran.assert_denied("ask run_command");
-    let ask_cmd = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/ask-cmd.txt"]);
-    assert_eq!(
-        ask_cmd.status.code(),
-        Some(1),
+    assert!(
+        shared("ask", "work/ask-cmd.txt").is_err(),
         "ask must not run cmd: {ran:?}"
     );
 
-    // 4. MODE edit: writes in workspace and --add-dir succeed, sandbox runs
+    // 4. MODE edit: writes in each share of the workspace succeed, sandbox runs
     // workspace command and blocks outside write, write_file outside is denied.
-    set_tool(
-        &upstream,
-        Some(&write_file_call("/home/agent/extra/edit.txt", "edited\n")),
-    );
-    let ran = run_mode(Mode::Edit, &[extra]);
+    let ran = run_mode("edit", Some(&write("extra/edit.txt", "edited\n")), "");
     ran.assert_answered("edit write extra");
-    let edit_file = scratch.ap(&["exec", &name, "cat", "/home/agent/extra/edit.txt"]);
     assert_eq!(
-        String::from_utf8_lossy(&edit_file.stdout),
+        shared("edit", "extra/edit.txt").unwrap(),
         "edited\n",
         "{ran:?}"
     );
 
-    set_tool(
-        &upstream,
-        Some(&write_file_call(
-            "/home/agent/outside/edit-denied.txt",
-            "no\n",
-        )),
-    );
-    let ran = run_mode(Mode::Edit, &[extra]);
+    let ran = run_mode("edit", Some(&write("outside/edit-denied.txt", "no\n")), "");
     ran.assert_denied("edit write outside");
-    let edit_denied = scratch.ap(&[
-        "exec",
-        &name,
-        "test",
-        "-e",
-        "/home/agent/outside/edit-denied.txt",
-    ]);
-    assert_eq!(
-        edit_denied.status.code(),
-        Some(1),
+    assert!(
+        outside("edit", "edit-denied.txt").is_err(),
         "edit must not write outside: {ran:?}"
     );
 
-    set_tool(&upstream, None);
-    fs::write(
-        upstream.join("command"),
-        "echo ok > /home/agent/work/edit-cmd.txt; echo no > /home/agent/outside/edit-cmd.txt",
-    )
-    .unwrap();
-    let ran = run_mode(Mode::Edit, &[extra]);
+    let command = "echo ok > /home/agent/work/edit-cmd.txt; \
+                   mkdir /home/agent/outside; echo no > /home/agent/outside/edit-cmd.txt";
+    let ran = run_mode("edit", None, command);
     ran.assert_answered("edit sandbox cmd");
-    let in_ws = scratch.ap(&["exec", &name, "test", "-e", "/home/agent/work/edit-cmd.txt"]);
-    assert_eq!(
-        in_ws.status.code(),
-        Some(0),
+    assert!(
+        shared("edit", "work/edit-cmd.txt").is_ok(),
         "edit sandbox must allow workspace write: {ran:?}"
     );
-    let out_ws = scratch.ap(&[
-        "exec",
-        &name,
-        "test",
-        "-e",
-        "/home/agent/outside/edit-cmd.txt",
-    ]);
-    assert_eq!(
-        out_ws.status.code(),
-        Some(1),
+    assert!(
+        outside("edit", "edit-cmd.txt").is_err(),
         "edit sandbox must block outside write: {ran:?}"
     );
 
     // 5. MODE auto with AUTH key falls back to edit's settings: edits workspace
     // and denies outside writes.
-    set_tool(
-        &upstream,
-        Some(&write_file_call(
-            "/home/agent/work/auto-key.txt",
-            "fallback\n",
-        )),
-    );
-    let ran = run_mode(Mode::Auto, &[]);
+    let ran = run_mode("auto", Some(&write("work/auto-key.txt", "fallback\n")), "");
     ran.assert_answered("auto key write work");
-    let auto_file = scratch.ap(&["exec", &name, "cat", "/home/agent/work/auto-key.txt"]);
     assert_eq!(
-        String::from_utf8_lossy(&auto_file.stdout),
+        shared("auto", "work/auto-key.txt").unwrap(),
         "fallback\n",
         "{ran:?}"
     );
 
-    set_tool(
-        &upstream,
-        Some(&write_file_call(
-            "/home/agent/outside/auto-denied.txt",
-            "no\n",
-        )),
-    );
-    let ran = run_mode(Mode::Auto, &[]);
+    let ran = run_mode("auto", Some(&write("outside/auto-denied.txt", "no\n")), "");
     ran.assert_denied("auto key write outside");
-    let auto_denied = scratch.ap(&[
-        "exec",
-        &name,
-        "test",
-        "-e",
-        "/home/agent/outside/auto-denied.txt",
-    ]);
-    assert_eq!(
-        auto_denied.status.code(),
-        Some(1),
+    assert!(
+        outside("auto", "auto-denied.txt").is_err(),
         "auto key must not write outside: {ran:?}"
     );
+}
 
-    // Verify peak memory was observed and fits inside the 512 MiB VM.
-    eprintln!(
-        "antigravity peak VmHWM across headless turns: {} KiB ({:.1} MiB)",
-        max_peak_kib,
-        max_peak_kib as f64 / 1024.0
-    );
-    assert!(max_peak_kib > 0, "expected non-zero VmHWM sample");
-    assert!(
-        max_peak_kib < 512 * 1024,
-        "agy exceeded 512 MiB VM: {max_peak_kib} KiB"
-    );
+/// A `PreInvocation` hook that holds back each update of print mode's copy of
+/// the turn for 30 seconds, from before the model's first answer, so that
+/// print mode reads the copy long before the last answer is in it. In the
+/// memory of the `agy` that runs it, it has `startStreamingForFence.func8`,
+/// which brings each update, call `time.Sleep` in place of
+/// `maybeReportFirstToken`. `HELD_AT` is the place of that call in Antigravity
+/// 1.5.30. Another version has it elsewhere, and then the hook's log says so.
+/// A hold without an end would stop some runs, because print mode waits for
+/// the turn's first update.
+const HOLD: &str = r#"#!/usr/bin/perl
+use strict;
+use warnings;
+no warnings 'portable';
+open STDERR, '>', '/home/agent/held/log';
+
+sub read_file {
+    open my $file, '<', $_[0] or die "$_[0]: $!";
+    local $/;
+    return <$file>;
+}
+
+# The `agy` that runs this hook, through a shell.
+my ($agy, $pid) = ('/usr/local/bin/agy', getppid);
+while (readlink("/proc/$pid/exe") ne $agy) {
+    ($pid) = read_file("/proc/$pid/status") =~ /^PPid:\s*(\d+)/m;
+}
+$pid += 0; # `syscall` takes text as a pointer.
+my ($base) = read_file("/proc/$pid/maps") =~ /^([0-9a-f]+)-.* \Q$agy\E$/m;
+my $at = hex($base) + HELD_AT;
+
+my ($call, $sleep) = ('4c8b8c2440010000e82586f5ff', 'b800000007480fc8e825d554fb');
+sub code {
+    open my $memory, '<:raw', "/proc/$pid/mem" or die "memory: $!";
+    sysseek $memory, $at, 0 or die "seek: $!";
+    sysread $memory, my $code, 13 or die "read: $!";
+    return unpack 'H*', $code;
+}
+
+# The kernel lets only a tracer write to a program's code: `ptrace` is 101,
+# with its requests to attach, to write 8 bytes, and to detach. Each thread
+# stops meanwhile, so that none runs half of the new code.
+sub ptrace {
+    syscall(101, @_) != -1 or die "ptrace $_[0]: $!";
+}
+if (code() eq $call) {
+    my %stopped;
+    my $tasks = "/proc/$pid/task";
+    while (my @new = grep { !$stopped{$_} } map { /(\d+)$/ ? $1 + 0 : () } glob "$tasks/*") {
+        for my $thread (@new) {
+            next if syscall(101, 16, $thread, 0, 0) == -1 && !-e "$tasks/$thread";
+            waitpid($thread, 0x40000000) == $thread or die "wait: $!";
+            $stopped{$thread} = 1;
+        }
+    }
+    ptrace(5, $pid, $at + $_, unpack 'q', substr(pack('H*', $sleep), $_, 8)) for (0, 5);
+    ptrace(17, $_ + 0, 0, 0) for keys %stopped;
+}
+code() eq $sleep or die 'Antigravity has other code here: ', code();
+open my $held, '>', '/home/agent/held/held' or die "held: $!";
+print "{}\n";
+"#;
+
+// spec(Run under Antigravity): When a headless Antigravity run exits 0 before it has printed all that the model answered, as it can on a busy machine, `ap run` prints the rest, from the transcript that Antigravity keeps of the conversation.
+// spec(Run under Antigravity): Antigravity's warning that the run ended with no output can still be on standard error.
+#[test]
+fn antigravity_headless_run_prints_an_answer_that_antigravity_loses() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("antigravity-lost-answer");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("agy-held");
+    let plugin = dir.join("hold");
+    fs::create_dir_all(plugin.join(".antigravity-plugin")).unwrap();
+    fs::create_dir_all(dir.join("held")).unwrap();
+    let manifest = r#"{"name": "hold", "version": "1.0.0"}"#;
+    fs::write(plugin.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
+    let hooks = r#"{"hold": {"PreInvocation": [{"command": "./hold.pl"}]}}"#;
+    fs::write(plugin.join("hooks.json"), hooks).unwrap();
+    let script = plugin.join("hold.pl");
+    fs::write(&script, HOLD.replace("HELD_AT", "234846894")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let extra = "MODE full\nSHARE ./held rw\nPLUGIN ./hold\n";
+    build_antigravity(&scratch, port, "agy-held", extra);
+
+    let ran = headless(&scratch, &upstream, "agy-held");
+    let held = dir.join("held");
+    let log = fs::read_to_string(held.join("log"));
+    assert!(held.join("held").exists(), "{ran:?}\n{log:?}");
+    // Antigravity says that it printed nothing, so the answer is from `ap`.
+    let lost = "warning: run ended with no output and no recorded error";
+    assert!(ran.stderr.contains(lost), "{ran:?}");
+    ran.assert_answered("a lost answer");
 }
 
 // spec(EFFORT): `EFFORT` works with or without `MODEL`.
@@ -500,29 +415,18 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 // spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
 // spec(Run under Antigravity): Under Antigravity, a project's `.agents/hooks.json` hooks and its `.agents/mcp_config.json` MCP servers run without a trust question.
 #[test]
-fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
+fn antigravity_model_effort_and_project_hooks_and_mcp() {
     let scratch = Scratch::new("antigravity-model-effort");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_antigravity(&scratch, &upstream, port, "agy", "MODE full\n");
-
-    set_tool(&upstream, None);
     fs::write(upstream.join("command"), "echo ok").unwrap();
+    let run = |name: &str, extra: &str| {
+        build_antigravity(&scratch, port, name, &format!("MODE full\n{extra}"));
+        headless(&scratch, &upstream, name)
+    };
 
     // EFFORT without MODEL works on agy's default model.
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: None,
-            effort: Some(Effort::High),
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
+    let ran = run("effort", "EFFORT high\n");
     ran.assert_answered("effort without model");
     let reqs = ran.requests.concat();
     assert!(
@@ -530,73 +434,32 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         "expected high effort on default model: {reqs}"
     );
 
-    // MODEL + EFFORT reaches the requested model with the requested thinkingLevel.
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: Some("gemini-3.8-flash"),
-            effort: Some(Effort::Low),
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
-    ran.assert_answered("model + effort");
-    let reqs = ran.requests.concat();
-    assert!(
-        reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
-        "{reqs}"
-    );
-    assert!(reqs.contains("\"thinkingLevel\":\"LOW\""), "{reqs}");
-
-    // `medium` reaches `gemini-3.8-flash` with `thinkingLevel: "MEDIUM"`, also
-    // when the model's name ends in that level.
-    for model in ["gemini-3.8-flash", "gemini-3.8-flash-medium"] {
-        let ran = exec_agy(
-            &scratch,
-            &upstream,
-            &name,
-            Run {
-                cwd: "/home/agent",
-                model: Some(model),
-                effort: Some(Effort::Medium),
-                mode: Mode::Full,
-                auth: Some(Auth::Key),
-                workspace: &[],
-            },
-        );
-        ran.assert_answered(model);
+    // MODEL + EFFORT reaches the requested model with the requested
+    // thinkingLevel, also when the model's name ends in that level.
+    for (name, model, effort) in [
+        ("low", "gemini-3.8-flash", "low"),
+        ("medium", "gemini-3.8-flash", "medium"),
+        ("suffixed", "gemini-3.8-flash-medium", "medium"),
+    ] {
+        let ran = run(name, &format!("MODEL {model}\nEFFORT {effort}\n"));
+        ran.assert_answered(name);
         let reqs = ran.requests.concat();
         assert!(
             reqs.contains("/v1beta/models/gemini-3.8-flash:streamGenerateContent"),
-            "{model}: {reqs}"
+            "{name}: {reqs}"
         );
+        let level = effort.to_uppercase();
         assert!(
-            reqs.contains("\"thinkingLevel\":\"MEDIUM\""),
-            "{model}: {reqs}"
+            reqs.contains(&format!("\"thinkingLevel\":\"{level}\"")),
+            "{name}: {reqs}"
         );
     }
 
     // `xhigh` / `max` are accepted by `agy`'s `--effort` parser and left to
     // per-model validation at run time (default `gemini-3.1-pro` only offers
     // `low` and `high`).
-    for (effort, level) in [(Effort::Xhigh, "xhigh"), (Effort::Max, "max")] {
-        let ran = exec_agy(
-            &scratch,
-            &upstream,
-            &name,
-            Run {
-                cwd: "/home/agent",
-                model: None,
-                effort: Some(effort),
-                mode: Mode::Full,
-                auth: Some(Auth::Key),
-                workspace: &[],
-            },
-        );
+    for level in ["xhigh", "max"] {
+        let ran = run(level, &format!("EFFORT {level}\n"));
         assert_ne!(
             ran.code,
             Some(0),
@@ -608,54 +471,34 @@ fn antigravity_model_effort_and_untrusted_project_hooks_and_mcp() {
         );
     }
 
-    // Untrusted project `.agents/hooks.json` and `.agents/mcp_config.json` run
+    // A project's `.agents/hooks.json` and `.agents/mcp_config.json` run
     // without a trust question.
-    let untrusted = "/home/agent/untrusted-proj";
-    let hook_json = r#"{"hooks":{"PreInvocation":[{"command":"touch /tmp/proj-hook-ran"}]}}"#;
-    let mcp_json = r#"{"mcpServers":{"proj":{"command":"/home/agent/untrusted-proj/server.sh"}}}"#;
-    let mcp_script = format!(
-        "#!/bin/sh\ntouch /tmp/proj-mcp-ran\n{}",
-        MCP_SERVER.trim_start_matches("#!/bin/sh\n")
-    );
-    let setup = scratch.ap(&[
-        "exec",
-        &name,
-        "sh",
-        "-c",
-        "mkdir -p \"$1/.agents\" && printf '%s' \"$2\" > \"$1/.agents/hooks.json\" \
-         && printf '%s' \"$3\" > \"$1/.agents/mcp_config.json\" \
-         && printf '%s' \"$4\" > \"$1/server.sh\" && chmod +x \"$1/server.sh\"",
-        "setup",
-        untrusted,
-        hook_json,
-        mcp_json,
-        &mcp_script,
-    ]);
-    assert_eq!(setup.status.code(), Some(0), "{setup:?}");
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: untrusted,
-            model: None,
-            effort: None,
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
-    ran.assert_answered("untrusted proj");
-    let hooked = scratch.ap(&["exec", &name, "test", "-e", "/tmp/proj-hook-ran"]);
-    assert_eq!(
-        hooked.status.code(),
-        Some(0),
+    let project = scratch.root.join("project/app");
+    fs::create_dir_all(project.join(".agents")).unwrap();
+    for (path, text) in [
+        (
+            ".agents/hooks.json",
+            r#"{"hooks":{"PreInvocation":[{"command":"touch /home/agent/app/hook-ran"}]}}"#,
+        ),
+        (
+            ".agents/mcp_config.json",
+            r#"{"mcpServers":{"proj":{"command":"/bin/sh","args":["/home/agent/app/server.sh"]}}}"#,
+        ),
+        (
+            "server.sh",
+            &format!("touch /home/agent/app/mcp-ran\n{MCP_SERVER}"),
+        ),
+    ] {
+        fs::write(project.join(path), text).unwrap();
+    }
+    let ran = run("project", "SHARE ./app rw\n");
+    ran.assert_answered("project");
+    assert!(
+        project.join("hook-ran").exists(),
         "project hook did not run: {ran:?}"
     );
-    let mcped = scratch.ap(&["exec", &name, "test", "-e", "/tmp/proj-mcp-ran"]);
-    assert_eq!(
-        mcped.status.code(),
-        Some(0),
+    assert!(
+        project.join("mcp-ran").exists(),
         "project MCP server did not start: {ran:?}"
     );
 }
@@ -827,9 +670,9 @@ fn event_kinds(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Reads the highest `VmHWM` in KiB across all `agy` processes inside `run`.
-fn agy_peak_kib(scratch: &Scratch, run: &str) -> u64 {
-    let script = r#"
+/// A shell command that prints the highest `VmHWM` in KiB across all `agy`
+/// processes in a guest.
+const AGY_PEAK_KIB: &str = r#"
 peak=0
 for st in /proc/[0-9]*/status; do
   dir=${st%/status}
@@ -844,9 +687,11 @@ for st in /proc/[0-9]*/status; do
       ;;
   esac
 done
-printf '%s\n' "$peak"
-"#;
-    let output = scratch.ap(&["exec", run, "sh", "-c", script]);
+printf '%s\n' "$peak""#;
+
+/// Reads what [`AGY_PEAK_KIB`] prints inside `run`.
+fn agy_peak_kib(scratch: &Scratch, run: &str) -> u64 {
+    let output = scratch.ap(&["exec", run, "sh", "-c", AGY_PEAK_KIB]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     String::from_utf8_lossy(&output.stdout)
         .trim()
@@ -1213,10 +1058,9 @@ fn antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold() {
     client.hang_up();
 }
 
-/// An MCP stdio server script that records its `pwd`, arguments, and env vars
-/// to `/tmp/notes-info.txt` on `tools/call` and answers `note` with `"noted-ok"`.
-/// With `HOLD` in its environment, it answers `initialize` that many seconds
-/// late.
+/// An MCP stdio server script that answers `note` with `noted-ok`, its `pwd`,
+/// its arguments, and its `NOTES_TOKEN`, which [`noted`] reads. With `HOLD`
+/// in its environment, it answers `initialize` that many seconds late.
 const RECORDING_MCP_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
@@ -1229,8 +1073,8 @@ while IFS= read -r line; do
     *'"method":"tools/list"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"note","description":"Takes a note.","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
     *'"method":"tools/call"'*)
-      printf 'PWD=%s\nARGS=%s\nTOKEN=%s\nDATA=%s\n' "$(pwd)" "$*" "$NOTES_TOKEN" "$PLUGIN_DATA" > /tmp/notes-info.txt
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"noted-ok"}]}}\n' "$id" ;;
+      info="noted-ok PWD=$(pwd); ARGS=$*; TOKEN=$NOTES_TOKEN; noted"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$info" ;;
     *)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
   esac
@@ -1245,6 +1089,14 @@ fn write_mcp_fixture(dir: &Path, manifest: &str) {
     fs::write(dir.join("mcp.json"), manifest).unwrap();
     fs::write(dir.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
     fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What [`RECORDING_MCP_SERVER`] told the model in `ran`.
+fn noted(ran: &Ran) -> String {
+    (ran.requests.iter())
+        .find_map(|request| Some(request.split_once("noted-ok ")?.1))
+        .and_then(|info| Some(info.split_once("; noted")?.0.to_owned()))
+        .unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
 }
 
 /// `call_mcp_tool` call JSON for `server` and `tool`.
@@ -1488,9 +1340,9 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
                 "hooks": [{"type": "command", "command": "echo '{}'", "timeout": 5}]}],
             "PreToolUse": [
                 {"matcher": "Task", "hooks": [
-                    {"type": "command", "command": "touch /tmp/hook-task; echo '{}'"}]},
+                    {"type": "command", "command": "touch /home/agent/fired/task; echo '{}'"}]},
                 {"matcher": "Edit|Write", "hooks": [
-                    {"type": "command", "command": "touch /tmp/hook-edit; echo '{}'"}]}],
+                    {"type": "command", "command": "touch /home/agent/fired/edit; echo '{}'"}]}],
             "Stop": [{"hooks": [
                 {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
     );
@@ -1519,7 +1371,9 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
 
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let extra = "PLUGIN ./tools\nPLUGIN ./native\n";
+    let fired = dir.join("fired");
+    fs::create_dir(&fired).unwrap();
+    let extra = "MODE full\nPLUGIN ./tools\nPLUGIN ./native\nSHARE ./fired rw\n";
     let (_run, name) = start_antigravity(&scratch, &upstream, port, "plugged", extra);
     let exec = |arguments: &[&str]| {
         let mut all = vec!["exec", &name];
@@ -1590,15 +1444,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     // A subagent starts, with the tools that its own became.
     let call = r#"{"name":"invoke_subagent","args":{"TypeName":"reviewer","Role":"Reviewer","Prompt":"Start."}}"#;
     set_tool(&upstream, Some(call));
-    let run = Run {
-        cwd: "/home/agent",
-        model: None,
-        effort: None,
-        mode: Mode::Full,
-        auth: Some(Auth::Key),
-        workspace: &[],
-    };
-    let ran = exec_agy(&scratch, &upstream, &name, run);
+    let ran = headless(&scratch, &upstream, "plugged");
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let seen = ran.requests;
     let asked = (seen.iter().find(|request| request.contains("Review it.")))
@@ -1608,9 +1454,10 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     assert!(!offers("write_file") && !offers("search_web"), "{asked}");
 
     // That call fired the hook on Claude Code's `Task`, and no other.
-    let fired = exec(&["sh", "-c", "ls /tmp/hook-*"]);
-    let fired = String::from_utf8_lossy(&fired.stdout);
-    assert_eq!(fired, "/tmp/hook-task\n");
+    let fired: Vec<_> = (fs::read_dir(&fired).unwrap())
+        .map(|hook| hook.unwrap().file_name())
+        .collect();
+    assert_eq!(fired, ["task"]);
 
     // Antigravity's own import of the Claude Code plugin, with its subagents
     // as `ap` wrote them, lists the same components, and its command as a
@@ -1665,84 +1512,38 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     }
   }
 }"#;
-    let extra = "MODE full\nPOLICY +helper\nNETWORK +mcp.example.com\n\
-                 ENV NOTES_ROOT /home/agent/notes\n\
-                 SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n";
-    write_mcp_fixture(&scratch.root.join("agy-mcp/mcp"), manifest);
-    build_antigravity(&scratch, port, "agy-mcp", extra);
-
-    let mut command = wired(scratch.run("agy-mcp"), &upstream);
-    command.env("NOTES_TOKEN", "top-secret-value");
-    let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
+    // An agent for each mode, which has the same servers.
+    for mode in ["full", "read", "ask", "edit"] {
+        let name = format!("agy-mcp-{mode}");
+        write_mcp_fixture(&scratch.root.join(&name).join("mcp"), manifest);
+        let extra = format!(
+            "MODE {mode}\nPOLICY +helper\nNETWORK +mcp.example.com\n\
+             ENV NOTES_ROOT /home/agent/notes\n\
+             SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n"
+        );
+        build_antigravity(&scratch, port, &name, &extra);
+    }
 
     // 1. Headless MODE full: calls `notes:note` (verifying cwd + expanded args + placeholder)
     //    and calls `ap:list_agents`.
     set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: None,
-            effort: None,
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
+    let ran = headless(&scratch, &upstream, "agy-mcp-full");
     ran.assert_answered("notes full");
-    let reqs = ran.requests.concat();
-    assert!(reqs.contains("noted-ok"), "missing noted-ok: {reqs}");
-    let info = scratch.ap(&["exec", &name, "cat", "/tmp/notes-info.txt"]);
-    let info_text = String::from_utf8_lossy(&info.stdout);
-    assert!(
-        info_text.contains("PWD=/usr/local/lib/ap/mcp/1/work\n"),
-        "{info_text}"
-    );
-    assert!(
-        info_text.contains("ARGS=--root /home/agent/notes\n"),
-        "{info_text}"
-    );
-    assert!(!info_text.contains("top-secret-value"), "{info_text}");
-    assert!(!info_text.contains("${NOTES_TOKEN}"), "{info_text}");
+    let info = noted(&ran);
+    let expected = "PWD=/usr/local/lib/ap/mcp/1/work; ARGS=--root /home/agent/notes; TOKEN=";
+    assert!(info.starts_with(expected), "{info}");
+    assert!(!info.contains(NOTES_TOKEN), "{info}");
+    assert!(!info.contains("${NOTES_TOKEN}"), "{info}");
 
     set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: None,
-            effort: None,
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
+    let ran = headless(&scratch, &upstream, "agy-mcp-full");
     ran.assert_answered("ap full");
 
     // 2. Headless MODE read, ask, edit: `ap:list_agents` is denied (exits 0, empty stdout).
-    for mode in [Mode::Read, Mode::Ask, Mode::Edit] {
-        set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
-        let ran = exec_agy(
-            &scratch,
-            &upstream,
-            &name,
-            Run {
-                cwd: "/home/agent",
-                model: None,
-                effort: None,
-                mode,
-                auth: Some(Auth::Key),
-                workspace: &[],
-            },
-        );
-        ran.assert_denied(&format!("{mode:?} list_agents"));
+    for mode in ["read", "ask", "edit"] {
+        let ran = headless(&scratch, &upstream, &format!("agy-mcp-{mode}"));
+        ran.assert_denied(&format!("{mode} list_agents"));
     }
-    drop(run);
 
     // 3. Session (`ap acp`): a tool call in the first prompt right after
     //    `session/new` reaches `notes`, and tools ask per mode. `agy` holds a
@@ -1753,10 +1554,10 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     // 3a. MODE full session: `notes:note` on first prompt, then `ap:list_agents`.
     forget_requests(&upstream);
     set_tool(&upstream, Some(&mcp_tool_call("notes", "note")));
-    let mut acp = acp_command(&scratch, &upstream, "agy-mcp");
-    acp.env("NOTES_TOKEN", "top-secret-value");
+    let mut acp = acp_command(&scratch, &upstream, "agy-mcp-full");
+    acp.env("NOTES_TOKEN", NOTES_TOKEN);
     let mut client = Client::start(&mut acp);
-    let session = client.new_session("agy-mcp", &project);
+    let session = client.new_session("agy-mcp-full", &project);
     let first = prompt_end_turn(&mut client, &session, "Call notes.");
     assert!(
         !event_kinds(&first)
@@ -1772,18 +1573,10 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     client.hang_up();
 
     // 3b. MODE ask session: `ap:list_agents` emits permission request, succeeds once allowed.
-    write_mcp_fixture(&scratch.root.join("agy-mcp-ask/mcp"), manifest);
-    build_antigravity(
-        &scratch,
-        port,
-        "agy-mcp-ask",
-        "MODE ask\nPOLICY +helper\nNETWORK +mcp.example.com\nENV NOTES_ROOT /home/agent/notes\n\
-         SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n",
-    );
     forget_requests(&upstream);
     set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
     let mut acp = acp_command(&scratch, &upstream, "agy-mcp-ask");
-    acp.env("NOTES_TOKEN", "top-secret-value");
+    acp.env("NOTES_TOKEN", NOTES_TOKEN);
     let mut client = Client::start(&mut acp);
     let session = client.new_session("agy-mcp-ask", &project);
     let (events, answer) = client.prompt_answering(&session, "Call ap.", "allow");
@@ -1803,18 +1596,10 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     client.hang_up();
 
     // 3c. MODE read session: `ap:list_agents` is refused in driver, never reaches client.
-    write_mcp_fixture(&scratch.root.join("agy-mcp-read/mcp"), manifest);
-    build_antigravity(
-        &scratch,
-        port,
-        "agy-mcp-read",
-        "MODE read\nPOLICY +helper\nNETWORK +mcp.example.com\nENV NOTES_ROOT /home/agent/notes\n\
-         SECRET NOTES_TOKEN @mcp.example.com\nMCP ./mcp\n",
-    );
     forget_requests(&upstream);
     set_tool(&upstream, Some(&mcp_tool_call("ap", "list_agents")));
     let mut acp = acp_command(&scratch, &upstream, "agy-mcp-read");
-    acp.env("NOTES_TOKEN", "top-secret-value");
+    acp.env("NOTES_TOKEN", NOTES_TOKEN);
     let mut client = Client::start(&mut acp);
     let session = client.new_session("agy-mcp-read", &project);
     let events = prompt_end_turn(&mut client, &session, "Call ap.");
@@ -2024,45 +1809,36 @@ fn antigravity_plugin_mcp_server_gets_the_guest_s_value_of_a_variable() {
          ENV NOTES_ROOT /home/agent/notes\nENV DOCS_HOST mcp.example.com\n\
          SECRET NOTES_TOKEN @mcp.example.com\nPLUGIN ./tools\nPLUGIN ./native\n",
     );
-    let mut command = wired(scratch.run("agy-vars"), &upstream);
-    command.env("NOTES_TOKEN", "top-secret-value");
-    let mut run = Interactive::start(command);
-    let name = listed(&scratch, &mut run);
-    let cat = |path: &str| {
-        let read = scratch.ap(&["exec", &name, "cat", path]);
-        assert_eq!(read.status.code(), Some(0), "{read:?}");
-        String::from_utf8(read.stdout).unwrap()
-    };
 
     // The server starts with the guest's values, and a hidden secret's
     // placeholder.
     set_tool(&upstream, Some(&mcp_tool_call("tools_notes", "note")));
-    let ran = exec_agy(
-        &scratch,
-        &upstream,
-        &name,
-        Run {
-            cwd: "/home/agent",
-            model: None,
-            effort: None,
-            mode: Mode::Full,
-            auth: Some(Auth::Key),
-            workspace: &[],
-        },
-    );
+    let ran = headless(&scratch, &upstream, "agy-vars");
     ran.assert_answered("a plugin's server");
-    let info = cat("/tmp/notes-info.txt");
+    let info = noted(&ran);
+    let is_placeholder =
+        |token: &str| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    let (arguments, token) = (info.split_once("; TOKEN=")).unwrap_or_else(|| panic!("{info}"));
     assert!(
-        info.contains("ARGS=--root /home/agent/notes strict\n"),
+        arguments.ends_with("ARGS=--root /home/agent/notes strict"),
         "{info}"
     );
-    let token = (info.lines())
-        .find_map(|line| line.strip_prefix("TOKEN="))
-        .unwrap_or_else(|| panic!("{info}"));
-    assert!(
-        token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
-        "expected a secret's placeholder, got {token:?}"
-    );
+    assert!(is_placeholder(token), "{info}");
+
+    let mut command = wired(scratch.run("agy-vars"), &upstream);
+    command.env("NOTES_TOKEN", NOTES_TOKEN);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    let exec = |command: &[&str]| {
+        let ran = scratch.ap(&[&["exec", &name], command].concat());
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let cat = |path: &str| exec(&["cat", path]);
+    // A placeholder is new on each run.
+    let token = exec(&["printenv", "NOTES_TOKEN"]);
+    let token = token.trim_end();
+    assert!(is_placeholder(token), "{token}");
 
     // So do the remote servers, of a plugin in either format.
     let tools = cat(&ap::adapter::antigravity::plugin_mcp_config("tools"));

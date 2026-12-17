@@ -587,10 +587,10 @@ pub fn agent_names(harness: Harness, plugin: &Plugin) -> Vec<&str> {
     }
 }
 
-/// Each subagent of `plugin`, and for one that `harness` wouldn't load, why,
-/// and what the plugin has that it wouldn't. Each goes directly in `agents/`,
-/// which Claude Code reads, and the only folder Antigravity reads subagents
-/// from.
+/// Each subagent of `plugin`, and for one that `harness` wouldn't load, why
+/// not, and what in the plugin is the cause. Each one's file goes directly in
+/// `agents/`, which Claude Code reads, and which is the only folder
+/// Antigravity reads subagents from.
 fn agents(
     harness: Harness,
     plugin: &Plugin,

@@ -569,7 +569,7 @@ fn next(
         taken.extend(paths.iter().cloned());
         let local = match state.branch() {
             Some(kept) => branches.iter().find(|local| local.name == *kept),
-            None => None,
+            None => relaunched(issue.number, branches),
         };
         entries.push(Entry {
             issue: issue.number,
@@ -605,6 +605,17 @@ fn render_next(entries: &[Entry]) -> String {
 struct LocalBranch {
     name: String,
     worktree: Option<String>,
+}
+
+/// The branch that an earlier launch of `issue` made, when no status comment
+/// names one. One in a worktree comes first, because a worker may be about to
+/// claim the issue there.
+fn relaunched(issue: u64, branches: &[LocalBranch]) -> Option<&LocalBranch> {
+    let prefix = format!("{issue}-");
+    branches
+        .iter()
+        .filter(|local| local.name.starts_with(&prefix))
+        .min_by_key(|local| local.worktree.is_none())
 }
 
 /// Every local branch, with the newest commit first.

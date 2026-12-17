@@ -1018,6 +1018,9 @@ and one that overlaps an unclaimed issue for the other host is not. When two
 issues for this host overlap, the lower number stays. An abandoned issue is
 included. `branch` names the existing branch of an abandoned issue,
 or the branch of the last claim on an available issue, if GitHub still has it.
+Without one, it names a local `<issue>-*` branch, because a worker that stops
+before it claims its issue leaves no status comment to name one. Of several,
+one in a worktree comes first, and then the one with the newest commit.
 `worktree` names where that branch is still checked out. Both are otherwise
 null.
 

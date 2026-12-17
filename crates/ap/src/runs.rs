@@ -2655,7 +2655,11 @@ mod tests {
     fn a_reason_from_the_run_process_reads_back_escaped() {
         // As a VMM that the guest took over could send it.
         let mut stream = Vec::new();
-        push_frame(&mut stream, FAILED, "\x7d\x1b]52;c;aGk=\x07\u{202e}clipped".as_bytes());
+        push_frame(
+            &mut stream,
+            FAILED,
+            "\x7d\x1b]52;c;aGk=\x07\u{202e}clipped".as_bytes(),
+        );
         // `ap run`, `ap exec`, and `ap attach` each print the reason this
         // reads.
         let failed = read_from_run(&mut stream.as_slice()).unwrap();
@@ -2669,7 +2673,8 @@ mod tests {
         let said = "\x1b]52;c;aGk=\x07\u{202e}clipped\n\nthread 'vcpu' panicked\r\nunended";
         let mut terminal = Vec::new();
         show_said(said.as_bytes(), &mut terminal);
-        let shown = "\\u{1b}]52;c;aGk=\\u{7}\\u{202e}clipped\n\nthread 'vcpu' panicked\\u{d}\nunended\n";
+        let shown =
+            "\\u{1b}]52;c;aGk=\\u{7}\\u{202e}clipped\n\nthread 'vcpu' panicked\\u{d}\nunended\n";
         assert_eq!(String::from_utf8(terminal).unwrap(), shown);
 
         let long = vec![b'x'; LONGEST_SAID as usize + 1];

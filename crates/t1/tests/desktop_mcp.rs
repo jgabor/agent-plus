@@ -806,7 +806,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     let (wayland, rest) = frames(rest, "wayland");
     assert_eq!(
         (status, answers.len(), x11.len(), wayland.len(), rest),
-        (Some(0), 13, 1, 1, &b""[..]),
+        (Some(0), 14, 1, 1, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -839,12 +839,15 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     );
 
     // The X11 window got `a` and `b` as it opened with the keyboard, and
-    // `Grüße` and `x` once focus gave the keyboard back to it, though the
-    // pointer wasn't over it yet, so only X's input focus sent them there.
-    // The compositor gave the text's letters keys from `1` on, and `x` has
-    // its own again.
+    // `Grüße`, 96 more characters, and `x` once focus gave the keyboard back
+    // to it, though the pointer wasn't over it yet, so only X's input focus
+    // sent them there. The compositor gave a text's letters keys from `1`
+    // on, and `x` has its own again.
+    let x11 = lines(x11[0]);
+    let (before, rest) = x11.split_at(14);
+    let (many, after) = rest.split_at(rest.len() - 3);
     assert_eq!(
-        lines(x11[0]),
+        before,
         [
             "key 30 1 a",
             "key 30 0 a",
@@ -860,12 +863,19 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
             "key 5 0 ß",
             "key 6 1 e",
             "key 6 0 e",
-            "key 45 1 x",
-            "key 45 0 x",
-            "click 10 10",
         ],
         "{stderr}"
     );
+    assert_eq!(after, ["key 45 1 x", "key 45 0 x", "click 10 10"], "{stderr}");
+    // The client read none of the 96 before the last one's key had arrived,
+    // and still got each character, those that Shift gives too.
+    let pressed: String = (many.iter())
+        .filter_map(|line| line.strip_prefix("key ")?.split_once(" 1 "))
+        .filter(|(code, _)| *code != "42")
+        .map(|(_, character)| character)
+        .collect();
+    let typed: String = ('®'..='ÿ').chain('a'..='n').chain(['®']).collect();
+    assert_eq!(pressed, typed, "{stderr}");
     // The Wayland window got `w` as it opened with the keyboard, and
     // `Grüße` and `y` once focus gave the keyboard back to it, and no key
     // while the X11 window had it, but each keymap, as every client does.
@@ -874,6 +884,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
         [
             "key 17 1 w",
             "key 17 0 w",
+            "keymap ?",
             "keymap ?",
             "keymap English (US)",
             "keymap ?",

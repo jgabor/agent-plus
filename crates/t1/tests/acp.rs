@@ -83,7 +83,9 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     client.hang_up();
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
     // `ap acp` stopped each run, as `ap stop` would, and the session
-    // recorded how it ended: the harness's status after `SIGTERM`.
+    // recorded how it ended: the harness's status after `SIGTERM`. The
+    // second run took no turn, so its stop can come while its VM boots, and
+    // waits for that.
     for session in &sessions {
         assert_eq!(ended(&scratch, session), ["exited", "143"]);
     }

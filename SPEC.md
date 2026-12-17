@@ -1242,6 +1242,9 @@ and exits with the command's status.
 `ap stop <run>` stops an active run. It sends the harness `SIGTERM`, and
 powers the VM off if the harness hasn't exited 10 seconds later.
 
+- If the VM is still booting, the harness gets `SIGTERM` once it has booted,
+  and the 10 seconds count from then. If the VM hasn't booted 60 seconds after
+  the stop, `ap stop` powers it off.
 - `ap stop` returns once the VM has stopped.
 - If the run's `ap run` is suspended, `ap stop` resumes it. It resumes
   nothing else in the job of that `ap run`.

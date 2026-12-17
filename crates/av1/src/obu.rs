@@ -136,10 +136,23 @@ fn tile_log2(blk_size: u32, target: u32) -> u32 {
     k
 }
 
+/// What a frame refers to, and what refers to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameKind {
+    /// A `KEY_FRAME`, which refers to nothing.
+    Key,
+    /// An `INTER_FRAME` that takes the pixels and the CDFs in slot 0, and
+    /// puts its own there.
+    Inter,
+    /// An `INTER_FRAME` that takes the pixels in slot 0 and the default
+    /// CDFs, and leaves every slot as it was.
+    Repeat,
+}
+
 /// Frame header parameters for a single-tile `OBU_FRAME`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameHeaderParams {
-    pub(crate) is_keyframe: bool,
+    pub(crate) kind: FrameKind,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) base_q_idx: u8,
@@ -150,15 +163,16 @@ pub(crate) struct FrameHeaderParams {
 /// Write a single-tile Keyframe or Inter `OBU_FRAME`
 /// (`frame_header_obu` + `byte_alignment` + tile bytes).
 pub(crate) fn write_frame_obu(out: &mut Vec<u8>, params: FrameHeaderParams, tile_data: &[u8]) {
+    let is_keyframe = params.kind == FrameKind::Key;
     let mut w = BitWriter::with_capacity(48 + tile_data.len());
     // show_existing_frame = 0
     w.write_bit(false);
     // frame_type: KEY_FRAME (0) or INTER_FRAME (1)
-    w.write_bits(u32::from(!params.is_keyframe), 2);
+    w.write_bits(u32::from(!is_keyframe), 2);
     // show_frame = 1 (implies showable_frame = !is_keyframe)
     w.write_bit(true);
-    if !params.is_keyframe {
-        // error_resilient_mode = 0 (enables primary_ref_frame CDF inheritance from LAST_FRAME)
+    if !is_keyframe {
+        // error_resilient_mode = 0 (lets primary_ref_frame say where the CDFs come from)
         w.write_bit(false);
     }
     // disable_cdf_update
@@ -173,11 +187,16 @@ pub(crate) fn write_frame_obu(out: &mut Vec<u8>, params: FrameHeaderParams, tile
     // frame_size_override_flag = 0 (use sequence header max_frame_width/height)
     w.write_bit(false);
     // order_hint: 0 bits (enable_order_hint = 0)
-    if !params.is_keyframe {
-        // primary_ref_frame = 0 (inherit frame-end CDFs from ref_frame_idx[0] = slot 0)
-        w.write_bits(0, 3);
-        // refresh_frame_flags = 0x01 (update reference slot 0 with this reconstructed frame)
-        w.write_bits(0x01, 8);
+    if !is_keyframe {
+        let (primary_ref_frame, refresh_frame_flags) = match params.kind {
+            // PRIMARY_REF_NONE (default CDFs), and no slot updated
+            FrameKind::Repeat => (7, 0x00),
+            // Frame-end CDFs from ref_frame_idx[0] = slot 0, which this
+            // reconstructed frame then updates
+            _ => (0, 0x01),
+        };
+        w.write_bits(primary_ref_frame, 3);
+        w.write_bits(refresh_frame_flags, 8);
         // ref_frame_idx[0..7] = all slot 0 (`LAST_FRAME`..=`ALTREF_FRAME`)
         for _ in 0..7 {
             w.write_bits(0, 3);
@@ -185,7 +204,7 @@ pub(crate) fn write_frame_obu(out: &mut Vec<u8>, params: FrameHeaderParams, tile
     }
     // render_and_frame_size_different = 0
     w.write_bit(false);
-    if params.is_keyframe {
+    if is_keyframe {
         if params.allow_screen_content_tools {
             // allow_intrabc = 0
             w.write_bit(false);
@@ -263,7 +282,7 @@ pub(crate) fn write_frame_obu(out: &mut Vec<u8>, params: FrameHeaderParams, tile
         w.write_bit(false);
     }
 
-    if !params.is_keyframe {
+    if !is_keyframe {
         // reference_select = 0 (SINGLE_REFERENCE)
         w.write_bit(false);
     }
@@ -274,7 +293,7 @@ pub(crate) fn write_frame_obu(out: &mut Vec<u8>, params: FrameHeaderParams, tile
     // reduced_tx_set = 1
     w.write_bit(true);
 
-    if !params.is_keyframe {
+    if !is_keyframe {
         // global_motion_params(): 7 refs (`LAST_FRAME`..=`ALTREF_FRAME`), each `is_global = 0` (IDENTITY).
         w.write_bits(0, 7);
     }

@@ -651,6 +651,7 @@ fn click_and_type(display: &Headless, said: &mut Lines<BufReader<ChildStdout>>) 
 // spec(Run): If the compositor ends and starts again during the run, recording continues in the same file, and its clock runs through the gap.
 // spec(Run): `--record=<path>` works on headless and interactive runs, with or without `--gui`, and needs no Wayland session on your host.
 // spec(Run): Once recording has started, ending the run, including with `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last completed frame.
+// spec(Run): When it stops, such a recording writes one more frame, which shows its last picture again and isn't a keyframe, so the video lasts until then, even when the screen settled long before.
 #[test]
 fn ap_run_record_records_the_desktop_from_when_it_starts_until_ap_stop() {
     let scratch = scratch("record");
@@ -668,6 +669,7 @@ fn ap_run_record_records_the_desktop_from_when_it_starts_until_ap_stop() {
 
     // The window client opens the display, which starts the desktop, and
     // the recording.
+    let before = Instant::now();
     let first = show_client(&scratch, &name, 300);
     let started = recording(&path);
     // The compositor ends, and the next client starts it again.
@@ -689,11 +691,24 @@ fn ap_run_record_records_the_desktop_from_when_it_starts_until_ap_stop() {
     let _second = show_client(&scratch, &name, 400);
     // The second client's window is higher than the first's.
     recorded_until(&path, |frame| brightness(frame, 300..400) > 64);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the screen stays settled this long"
+    )]
+    thread::sleep(Duration::from_secs(1));
 
+    let until_stop = started.elapsed();
     let stopped = scratch.ap(&["stop", &name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     run.0.wait().unwrap();
+    let ran = before.elapsed();
     let frames = recorded_frames(&path, true);
+    // The video lasts until the run stopped, past the screen's last change.
+    let lasts = u128::from(recording_lasts(&path));
+    assert!(
+        (until_stop.as_millis()..=ran.as_millis()).contains(&lasts),
+        "{lasts} ms, {until_stop:?} to {ran:?}: {frames:?}"
+    );
     assert_eq!(frames[0], (0, true), "{frames:?}");
     // The frames after the gap are timed from the first.
     let last = frames.last().unwrap().0;
@@ -857,7 +872,8 @@ fn recorded_until(path: &Path, check: impl Fn(&[u8]) -> bool) {
 
 /// Each video frame of the WebM file at `path`, as `ffprobe` reads it: its
 /// time in milliseconds, and whether it is a keyframe. A `whole` file is
-/// read with nothing to say, and one a signal cut short may be read with
+/// read with nothing to say, and without the frame that closes it, in the
+/// last millisecond before its end. One a signal cut short may be read with
 /// what it says about its end.
 fn recorded_frames(path: &Path, whole: bool) -> Vec<(u64, bool)> {
     let probed = Command::new("ffprobe")
@@ -870,14 +886,32 @@ fn recorded_frames(path: &Path, whole: bool) -> Vec<(u64, bool)> {
     assert!(probed.status.success(), "{stderr}");
     assert!(!whole || stderr.is_empty(), "{stderr}");
     let stdout = String::from_utf8(probed.stdout).unwrap();
-    let frames: Vec<(u64, bool)> = (stdout.lines())
+    let mut frames: Vec<(u64, bool)> = (stdout.lines())
         .map(|line| {
             let (pts, flags) = line.split_once(',').unwrap();
             (pts.parse().unwrap(), flags.starts_with('K'))
         })
         .collect();
+    if whole {
+        assert_eq!(frames.pop(), Some((recording_lasts(path) - 1, false)));
+    }
     assert!(!frames.is_empty(), "{stderr}");
     frames
+}
+
+/// How long the whole WebM file at `path` lasts, in milliseconds, as
+/// `ffprobe` reads its Duration.
+fn recording_lasts(path: &Path) -> u64 {
+    let probed = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .expect("ffprobe, which reads the recording");
+    let seconds: f64 = (String::from_utf8_lossy(&probed.stdout).trim())
+        .parse()
+        .unwrap();
+    (seconds * 1000.0).round() as u64
 }
 
 /// The last frame of the WebM file at `path`, as `ffmpeg` decodes it, in

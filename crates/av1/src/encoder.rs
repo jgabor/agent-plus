@@ -9,7 +9,7 @@ use crate::motion::{
     DecodedUnits, MAX_MV_PIXELS, MotionGrid, Mv, MvStack, predict_inter_plane, write_mv_diff,
 };
 use crate::obu::{
-    FrameHeaderParams, write_frame_obu, write_sequence_header, write_temporal_delimiter,
+    FrameHeaderParams, FrameKind, write_frame_obu, write_sequence_header, write_temporal_delimiter,
 };
 use crate::palette::{
     Palette, PaletteCandidate, PaletteState, find_palette_candidate, predict_palette,
@@ -718,7 +718,7 @@ impl Encoder {
         pad_frame_edges(&mut self.reconstructed);
         self.has_reference = true;
 
-        Ok(self.wrap_temporal_unit(true, self.config.base_q_idx, &tile_bytes))
+        Ok(self.wrap_temporal_unit(FrameKind::Key, self.config.base_q_idx, &tile_bytes))
     }
 
     /// Convert a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer and
@@ -744,7 +744,7 @@ impl Encoder {
         pad_frame_edges(&mut self.reconstructed);
         self.has_reference = true;
 
-        Ok(self.wrap_temporal_unit(true, q_idx, &tile_bytes))
+        Ok(self.wrap_temporal_unit(FrameKind::Key, q_idx, &tile_bytes))
     }
 
     /// Encode an I420 frame as a damage-driven AV1 inter temporal unit
@@ -783,7 +783,7 @@ impl Encoder {
             self.encode_tile_impl(Some(src), Some(dirty_mask), self.config.base_q_idx, hints);
         pad_frame_edges(&mut self.reconstructed);
 
-        Ok(self.wrap_temporal_unit(false, self.config.base_q_idx, &tile_bytes))
+        Ok(self.wrap_temporal_unit(FrameKind::Inter, self.config.base_q_idx, &tile_bytes))
     }
 
     /// Encode a Wayland / virtio-gpu `xrgb8888` (`[B, G, R, X]`) buffer as a
@@ -816,7 +816,7 @@ impl Encoder {
             self.encode_tile_impl(None, Some(dirty_mask), self.config.base_q_idx, hints);
         pad_frame_edges(&mut self.reconstructed);
 
-        Ok(self.wrap_temporal_unit(false, self.config.base_q_idx, &tile_bytes))
+        Ok(self.wrap_temporal_unit(FrameKind::Inter, self.config.base_q_idx, &tile_bytes))
     }
 
     /// Encode a higher-quality settle inter frame at `settle_q_idx` over the
@@ -846,7 +846,7 @@ impl Encoder {
         pad_frame_edges(&mut self.reconstructed);
 
         Ok(Some(self.wrap_temporal_unit(
-            false,
+            FrameKind::Inter,
             settle_q_idx,
             &tile_bytes,
         )))
@@ -876,10 +876,30 @@ impl Encoder {
         pad_frame_edges(&mut self.reconstructed);
 
         Ok(Some(self.wrap_temporal_unit(
-            false,
+            FrameKind::Inter,
             settle_q_idx,
             &tile_bytes,
         )))
+    }
+
+    /// Encode an inter temporal unit that shows the decoder's last frame
+    /// again, in a few bytes. It takes nothing from the encoder but its size
+    /// and leaves the decoder as it was, so it can follow any frame, even
+    /// when the encoder has gone on past it, and any frame can follow it.
+    pub fn repeat_frame(&self) -> Vec<u8> {
+        let q_idx = self.config.base_q_idx;
+        let (tile_bytes, ..) = encode_tile_inner(
+            q_idx,
+            true,
+            Some(&vec![0; self.dirty_mask_words()]),
+            &[],
+            FrameCdfs::new(q_idx),
+            None,
+            // A clean superblock neither reads nor writes a pixel.
+            &mut self.reconstructed.clone(),
+            &self.staging,
+        );
+        self.wrap_temporal_unit(FrameKind::Repeat, q_idx, &tile_bytes)
     }
 
     fn stage_dirty_xrgb(&mut self, xrgb: &[u8], dirty_mask: &[u64]) {
@@ -944,16 +964,16 @@ impl Encoder {
         any.then_some(refine)
     }
 
-    fn wrap_temporal_unit(&self, is_keyframe: bool, base_q_idx: u8, tile_bytes: &[u8]) -> Vec<u8> {
+    fn wrap_temporal_unit(&self, kind: FrameKind, base_q_idx: u8, tile_bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + tile_bytes.len());
         write_temporal_delimiter(&mut out);
-        if is_keyframe {
+        if kind == FrameKind::Key {
             write_sequence_header(&mut out, self.config.width, self.config.height);
         }
         write_frame_obu(
             &mut out,
             FrameHeaderParams {
-                is_keyframe,
+                kind,
                 width: self.config.width,
                 height: self.config.height,
                 base_q_idx,

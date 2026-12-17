@@ -51,6 +51,12 @@ fn probe_packets(path: &Path) -> Vec<(i64, bool)> {
         .collect()
 }
 
+/// The frames a finished file holds: `recons`, and the closing frame, which
+/// shows the last one again.
+fn closed(recons: &[Frame]) -> Vec<Frame> {
+    [recons, &recons[recons.len() - 1..]].concat()
+}
+
 /// Decode a `.webm` file with `ffmpeg` and `libdav1d` in passthrough VFR mode
 /// (no frame duplication) and assert bit-exact match with `expected`.
 fn assert_webm_decodes_bit_exact(
@@ -196,7 +202,10 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
         recons.push(enc.reconstructed().clone());
     }
     let written = webm.bytes_written();
-    let file = webm.finish().unwrap().into_inner();
+    // The recording ends long after the last change, so the closing frame
+    // starts a cluster of its own.
+    let file = webm.finish(100_000).unwrap().into_inner();
+    let recons = closed(&recons);
     assert!(file.len() as u64 > written, "finish appends the Cues");
 
     let dir = TempDir::new("vfr-full");
@@ -237,10 +246,10 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
             .find(|l| l.starts_with("duration="))
             .expect("duration line in ffprobe");
         let dur: f64 = dur_line.strip_prefix("duration=").unwrap().parse().unwrap();
-        // The last frame lasts as long as the gap before it.
+        // The video lasts until the recording ended.
         assert!(
-            (dur - 90.08).abs() < 0.0005,
-            "expected a 90.08 s duration, got {dur}"
+            (dur - 100.0).abs() < 0.0005,
+            "expected a 100 s duration, got {dur}"
         );
     }
 
@@ -249,6 +258,7 @@ fn vfr_webm_probes_decodes_and_seeks_cleanly_in_ffmpeg_and_dav1d() {
         let expected_packets: Vec<(i64, bool)> = plan
             .iter()
             .map(|spec| (spec.ts_ms as i64, spec.is_key))
+            .chain([(99_999, false)])
             .collect();
         assert_eq!(
             probe_packets(&webm_path),
@@ -454,7 +464,7 @@ fn truncated_and_unfinished_webm_files_play_up_to_the_last_completed_frame() {
     for (ts, tu) in &units {
         again.write_frame(tu, *ts).unwrap();
     }
-    let finished = again.finish().unwrap().into_inner();
+    let finished = again.finish(4_500).unwrap().into_inner();
     let trunc_finished_path = dir.path("trunc-finished.webm");
     fs::write(&trunc_finished_path, &finished[..mid_frame4]).unwrap();
     if tool_available("ffmpeg", "-version") {
@@ -492,7 +502,7 @@ fn non_multiple_of_eight_and_lossless_webm_decodes_bit_identically() {
     let r2 = enc.reconstructed().clone();
     webm.write_frame(&inter, 750).unwrap();
 
-    let file = webm.finish().unwrap().into_inner();
+    let file = webm.finish(800).unwrap().into_inner();
     let dir = TempDir::new("webm-lossless-odd");
     let path = dir.path("lossless.webm");
     fs::write(&path, &file).unwrap();
@@ -500,8 +510,40 @@ fn non_multiple_of_eight_and_lossless_webm_decodes_bit_identically() {
     if tool_available("ffmpeg", "-version") {
         assert_eq!(
             probe_packets(&path),
-            vec![(0, true), (750, false), (751, false)]
+            vec![(0, true), (750, false), (751, false), (799, false)]
         );
-        assert_webm_decodes_bit_exact(&path, &[r0, r1, r2], false, "lossless-odd");
+        let recons = closed(&[r0, r1, r2]);
+        assert_webm_decodes_bit_exact(&path, &recons, false, "lossless-odd");
+    }
+}
+
+#[test]
+fn a_file_ends_with_its_last_frame_when_the_encoder_has_gone_on() {
+    let (w, h) = (256usize, 192usize);
+    let mut enc = Encoder::new(Config {
+        width: w as u32,
+        height: h as u32,
+        base_q_idx: 48,
+    })
+    .unwrap();
+    let mut webm = WebmWriter::new(Cursor::new(Vec::new()), &enc).unwrap();
+    let key = enc
+        .encode_keyframe_xrgb(&render_desktop_xrgb(w, h, 0, false, None))
+        .unwrap();
+    let last = enc.reconstructed().clone();
+    webm.write_frame(&key, 0).unwrap();
+    // A frame that is never written, as when it would take the file past its
+    // bound.
+    enc.encode_inter_xrgb(&render_desktop_xrgb(w, h, 5, true, None), &[u64::MAX])
+        .unwrap();
+    assert_ne!(*enc.reconstructed(), last);
+    let file = webm.finish(3_000).unwrap().into_inner();
+
+    let dir = TempDir::new("webm-gone-on");
+    let path = dir.path("gone-on.webm");
+    fs::write(&path, &file).unwrap();
+    if tool_available("ffmpeg", "-version") {
+        assert_eq!(probe_packets(&path), [(0, true), (2_999, false)]);
+        assert_webm_decodes_bit_exact(&path, &closed(&[last]), false, "gone-on");
     }
 }

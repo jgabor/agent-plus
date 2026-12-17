@@ -1297,6 +1297,34 @@ fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     );
 }
 
+/// From #1917: the agent's `HEAD` names a ref that holds no commit, and
+/// whose name a right-to-left override shows as `exe.pdf`.
+// spec(Grants): `ap diff`, `ap logs`, and `ap trace` do the same for names that an agent chose.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ref_the_agent_named_prints_with_its_override_escaped() {
+    let scratch = Scratch::new("ref-override");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let name = "refs/heads/\u{202e}fdp.exe";
+    let head = format!("ref: {name}\n");
+    write(&pending, ".git/HEAD", 0o644, head.as_bytes());
+    write(&pending, &format!(".git/{name}"), 0o644, b"junk");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "branch ap/notes/{run}: its commits can't be counted: refs/heads/\\u{{202e}}fdp.exe isn't a ref\n"
+        )
+    );
+}
+
 // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
 #[cfg(target_os = "linux")]
 #[test]

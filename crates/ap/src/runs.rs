@@ -2650,24 +2650,26 @@ mod tests {
     }
 
     // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
+    // spec(Grants): The reason that a guest gives for a failed run or command is escaped the same way, and so is what a run's other processes on your host write to standard error.
     #[test]
-    fn a_reason_from_the_run_process_reaches_no_terminal_as_an_escape_sequence() {
+    fn a_reason_from_the_run_process_reads_back_escaped() {
         // As a VMM that the guest took over could send it.
         let mut stream = Vec::new();
-        push_frame(&mut stream, FAILED, b"\x7d\x1b]52;c;aGk=\x07clipped");
+        push_frame(&mut stream, FAILED, "\x7d\x1b]52;c;aGk=\x07\u{202e}clipped".as_bytes());
         // `ap run`, `ap exec`, and `ap attach` each print the reason this
         // reads.
         let failed = read_from_run(&mut stream.as_slice()).unwrap();
-        let expected = End::Failed(125, "?]52;c;aGk=?clipped".to_owned());
+        let expected = End::Failed(125, r"\u{1b}]52;c;aGk=\u{7}\u{202e}clipped".to_owned());
         assert_eq!(failed, Some(FromRun::End(expected)));
     }
 
+    // spec(Grants): The reason that a guest gives for a failed run or command is escaped the same way, and so is what a run's other processes on your host write to standard error.
     #[test]
-    fn what_the_run_s_processes_say_shows_a_line_at_a_time_with_no_control_character() {
-        let said = b"\x1b]52;c;aGk=\x07clipped\n\nthread 'vcpu' panicked\r\nunended";
+    fn what_the_run_s_processes_say_shows_a_line_at_a_time_escaped() {
+        let said = "\x1b]52;c;aGk=\x07\u{202e}clipped\n\nthread 'vcpu' panicked\r\nunended";
         let mut terminal = Vec::new();
-        show_said(&said[..], &mut terminal);
-        let shown = "?]52;c;aGk=?clipped\n\nthread 'vcpu' panicked?\nunended\n";
+        show_said(said.as_bytes(), &mut terminal);
+        let shown = "\\u{1b}]52;c;aGk=\\u{7}\\u{202e}clipped\n\nthread 'vcpu' panicked\\u{d}\nunended\n";
         assert_eq!(String::from_utf8(terminal).unwrap(), shown);
 
         let long = vec![b'x'; LONGEST_SAID as usize + 1];

@@ -287,10 +287,15 @@ impl Store {
         })
     }
 
-    /// Syncs `records`, unless nothing was recorded since it last was.
+    /// Syncs `records`, unless nothing was recorded since it last was. The
+    /// first time, it also syncs the pending directory, which holds the
+    /// names `records` and `tree`.
     fn sync_records(&self) -> Result<(), i32> {
         let recorded = self.recorded.get();
         if self.synced.get() != recorded {
+            if self.synced.get() == 0 {
+                sync(self.pending.as_fd(), false)?;
+            }
             sync(self.records.as_fd(), true)?;
             self.synced.set(recorded);
         }
@@ -317,6 +322,12 @@ pub(super) struct Cow {
     xattrs: BTreeMap<Vec<u8>, Xattrs>,
     /// The paths with a `BASE` record.
     based: BTreeSet<Vec<u8>>,
+    /// Each directory in the tree that the server put a name in since it
+    /// was last synced, where the guest thinks the name was there before,
+    /// so it never syncs the directory for it. A share of kept state has
+    /// none, because a guest, of this run or another, made every name in
+    /// its tree.
+    unsynced: BTreeSet<Vec<u8>>,
     nodes: BTreeMap<u64, Node>,
     /// The node of each path the guest holds.
     paths: BTreeMap<Vec<u8>, u64>,
@@ -1224,6 +1235,7 @@ impl Cow {
             entries: kept.entries,
             xattrs: kept.xattrs,
             based: BTreeSet::new(),
+            unsynced: BTreeSet::new(),
             nodes: BTreeMap::from([(
                 ROOT,
                 Node {
@@ -1561,11 +1573,14 @@ impl Cow {
     }
 
     /// Makes each directory above `path` in the tree.
-    fn make_parents(&self, path: &[u8]) -> Result<(), i32> {
+    fn make_parents(&mut self, path: &[u8]) -> Result<(), i32> {
         for parent in parents(path).skip(1) {
             match self.open_upper(parent, PATH_FLAGS) {
                 Ok(_) => {}
-                Err(libc::ENOENT) => self.mkdir_upper(parent)?,
+                Err(libc::ENOENT) => {
+                    self.mkdir_upper(parent)?;
+                    self.unsynced.insert(split(parent).0.to_vec());
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1579,6 +1594,9 @@ impl Cow {
             return Ok(());
         }
         self.make_parents(path)?;
+        if view.upper.is_none() {
+            self.unsynced.insert(split(path).0.to_vec());
+        }
         let Some(lower) = &view.lower else {
             // A directory in the tree that you have since removed.
             self.base(path, None)?;
@@ -2164,20 +2182,23 @@ impl Cow {
         self.is_listed(one) == self.is_listed(other)
     }
 
-    /// Takes the nodes at `path` and beneath it away from their paths, and
-    /// with `to`, gives each the same place beneath `to`.
+    /// Takes the nodes and the unsynced directories at `path` and beneath
+    /// it away from their paths, and with `to`, gives each the same place
+    /// beneath `to`.
     fn move_nodes(&mut self, path: &[u8], to: Option<&[u8]>) {
-        let found: Vec<_> = self
-            .paths
-            .keys()
-            .filter(|key| *key == path || beneath(key, path))
-            .cloned()
-            .collect();
+        let at = |key: &&Vec<u8>| *key == path || beneath(key, path);
+        let place = |key: &[u8]| to.map(|to| [to, &key[path.len()..]].concat());
+        let unsynced: Vec<_> = self.unsynced.iter().filter(at).cloned().collect();
+        for key in unsynced {
+            self.unsynced.remove(&key);
+            self.unsynced.extend(place(&key));
+        }
+        let found: Vec<_> = self.paths.keys().filter(at).cloned().collect();
         for key in found {
             let Some(node) = self.paths.remove(&key) else {
                 continue;
             };
-            let moved = to.map(|to| [to, &key[path.len()..]].concat());
+            let moved = place(&key);
             if let Some(moved) = &moved {
                 self.paths.insert(moved.clone(), node);
             }
@@ -2675,33 +2696,49 @@ impl Cow {
     }
 
     /// `struct fuse_fsync_in`, for the file a handle has open, or for the
-    /// directory `node`, which syncs its directory in the tree, if the tree
-    /// has one. A copy in the tree counts only if a record names it, so the
-    /// records are synced too. Only the store that outlives the run needs
+    /// directory `node`, which syncs its directory in the tree. A copy in
+    /// the tree counts only if its name is there and a record names it, so
+    /// each directory above it that the guest can't know to sync is synced
+    /// too, and the records. Only the store that outlives the run needs
     /// it, because a share that keeps only the names it lists removes the
     /// run's store when the run ends.
-    fn fsync(&self, node: u64, body: &[u8]) -> Answer {
+    fn fsync(&mut self, node: u64, body: &[u8]) -> Answer {
         let data_only = u32_at(body, 8).ok_or(libc::EINVAL)? & 1 != 0;
-        let store = self.shared();
-        match self.file(body) {
-            Ok((fd, _)) => sync(fd.as_fd(), data_only)?,
-            Err(libc::EISDIR) => {
-                let flags = libc::O_RDONLY | libc::O_DIRECTORY;
-                let dir = self.path(node).and_then(|path| {
-                    sys::open_beneath(store.tree.as_fd(), &c(&path), flags).map_err(errno)
-                });
-                match dir {
-                    Ok(dir) => sync(dir.as_fd(), data_only)?,
-                    // The agent made nothing there, or removed it. In a share
-                    // of kept state, another run may have put a file there.
-                    Err(libc::ENOENT | libc::ENOTDIR) => {}
-                    Err(error) => return Err(error),
-                }
+        let path = match self.path(node) {
+            Ok(path) => Some(path),
+            // The agent removed it.
+            Err(libc::ENOENT) => None,
+            Err(error) => return Err(error),
+        };
+        match (self.file(body), &path) {
+            (Ok((fd, _)), _) => sync(fd.as_fd(), data_only)?,
+            (Err(libc::EISDIR), Some(path)) => self.sync_directory(path)?,
+            (Err(libc::EISDIR), None) => {}
+            (Err(error), _) => return Err(error),
+        }
+        for above in path.iter().flat_map(|path| parents(path)) {
+            if self.unsynced.contains(above) {
+                self.sync_directory(above)?;
             }
+        }
+        self.shared().sync_records()?;
+        Ok(Vec::new())
+    }
+
+    /// Syncs the directory at `path` in the tree, if the tree has one, and
+    /// all of it, so that every name in it is synced.
+    fn sync_directory(&mut self, path: &[u8]) -> Result<(), i32> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+        let tree = self.shared().tree.as_fd();
+        match sys::open_beneath(tree, &c(path), flags).map_err(errno) {
+            Ok(dir) => sync(dir.as_fd(), false)?,
+            // The agent made nothing there. In a share of kept state,
+            // another run may have removed it, or put a file there.
+            Err(libc::ENOENT | libc::ENOTDIR) => {}
             Err(error) => return Err(error),
         }
-        store.sync_records()?;
-        Ok(Vec::new())
+        self.unsynced.remove(path);
+        Ok(())
     }
 
     /// The file that holds `owner`'s POSIX locks on the file of the handle

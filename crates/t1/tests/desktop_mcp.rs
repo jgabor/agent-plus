@@ -996,7 +996,7 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one
     shows(&results[10], 280, 180, &expected);
 
     // Once the second is transient for the root window, which isn't one of
-    // the client's, a capture of each of the client's windows holds it.
+    // the client's, a capture of the client's first window holds it again.
     shows(&results[11], 300, 200, &[window, second(220, 160)]);
 }
 

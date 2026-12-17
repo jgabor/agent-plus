@@ -8767,12 +8767,22 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
     }
 }
 
+// spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin whose `timeout` is missing or isn't a number above 0 gets 30 seconds, which is what Antigravity gives one without, and not the 600 of Claude Code and Codex.
+// spec(PLUGIN across harnesses): A fraction of a second is rounded up, and a `timeout` above 2147483647 becomes that, as in a plugin rendered for Antigravity.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
+// spec(PLUGIN across harnesses): For Claude Code, they are `Bash` for `run_command`, `Read` for `view_file` and `read_file`, `Write` for `write_to_file` and `write_file`, `Edit` for `replace_file_content`, `multi_replace_file_content`, and `edit_file`, `NotebookEdit` for `notebook_edit`, `Glob` for `find_by_name`, `Grep` for `grep_search`, `WebFetch` for `read_url_content`, `WebSearch` for `search_web`, `Agent` for `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`.
+// spec(PLUGIN across harnesses): For Codex, they are `Bash` for `run_command`, `apply_patch` for each tool that is `Write` or `Edit` in Claude Code, `spawn_agent` for `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`.
+// spec(PLUGIN across harnesses): A matcher with `mcp__.*` is written to match whole names, such as `^(Bash|mcp__.*)$`.
+// spec(PLUGIN across harnesses): A matcher that is empty, `*`, or `.*` stays as written, and one with a part that is nothing but `.*`, such as `run_command|.*`, becomes `*`.
+// spec(PLUGIN across harnesses): In such a matcher, `ap` reads the same parts as in a regular expression for Antigravity.
+// spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness, such as `list_dir`, or `view_file` for Codex, which reads files with commands, is left out with a build warning that names it.
+// spec(PLUGIN across harnesses): A part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is left out with a build warning that names it too, and so is a group whose matcher has nothing else.
 #[test]
 fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
     // Each matcher, and for Claude Code and for Codex, the one it becomes, and
     // the tools that get a warning, after the harness that has none.
     type Case<'a> = (&'a str, [(Option<&'a str>, &'a [(&'a str, &'a str)]); 2]);
-    let own = "Antigravity";
+    const OWN: &str = "Antigravity";
     let cases: [Case; 35] = [
         ("run_command", [(Some("Bash"), &[]), (Some("Bash"), &[])]),
         (
@@ -8875,7 +8885,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
             "^(run_command|edit_file)$",
             [(Some("Bash|Edit"), &[]), (Some("Bash|apply_patch"), &[])],
         ),
-        ("command", [(None, &[(own, "command")]); 2]),
+        ("command", [(None, &[(OWN, "command")]); 2]),
         // Each tool that a part matches.
         (
             "run_.*",
@@ -8902,20 +8912,20 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
             ],
         ),
         // Names that Antigravity has no tool for, so it never runs these.
-        ("Bash", [(None, &[(own, "Bash")]); 2]),
+        ("Bash", [(None, &[(OWN, "Bash")]); 2]),
         (
             "run_command, view_file",
-            [(None, &[(own, "run_command, view_file")]); 2],
+            [(None, &[(OWN, "run_command, view_file")]); 2],
         ),
         (
             "run_command|mcp__github__.*",
-            [(Some("Bash"), &[(own, "mcp__github__.*")]); 2],
+            [(Some("Bash"), &[(OWN, "mcp__github__.*")]); 2],
         ),
         (
             "run_(command|tests)",
-            [(None, &[(own, "run_(command|tests)")]); 2],
+            [(None, &[(OWN, "run_(command|tests)")]); 2],
         ),
-        ("^$", [(None, &[(own, "^$")]); 2]),
+        ("^$", [(None, &[(OWN, "^$")]); 2]),
     ];
     // Each timeout, and the one it becomes.
     let timeouts = [

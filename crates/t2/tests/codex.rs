@@ -655,6 +655,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(PLUGIN under Codex): Such a hook runs outside Codex's sandbox.
 // spec(Run under Codex): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 // spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");

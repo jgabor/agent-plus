@@ -424,6 +424,7 @@ fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
 // The fake upstream answers as a fake model on Anthropic's Messages API:
 // a call of Claude Code's `Bash` tool, and then the message `done`. The real
 // Claude Code reads what the fake writes, so this is the fake's oracle.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_runs_a_tool_in_the_guest() {

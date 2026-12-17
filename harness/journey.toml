@@ -70,7 +70,7 @@ commands = ["ap trace"]
 [[milestone]]
 name = "Host apps"
 summary = "Let apps on your computer drive an agent's desktop"
-commands = []
+commands = ["ap mcp"]
 
 [[milestone]]
 name = "Release"

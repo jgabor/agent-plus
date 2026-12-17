@@ -3,7 +3,7 @@ title: ap commands
 description: A page for each ap command, with its options and exit status.
 weight: 2
 params:
-  spec: [commands, ap-push, ap-pull, ap-mcp]
+  spec: [commands, ap-push, ap-pull]
 ---
 
 `ap` is one binary, and each thing it does is a command, such as
@@ -59,10 +59,8 @@ its arguments and options, what it prints, its exit status, and examples.
 
 ## Not in v0.1.0
 
-- `ap push` and `ap pull` are planned. `ap push` will share an agent
-  through a registry, and `ap pull` will fetch one from a registry.
-- `ap mcp` is only proposed. It would let apps on your host drive an
-  agent's desktop.
+`ap push` and `ap pull` are planned. `ap push` will share an agent through a
+registry, and `ap pull` will fetch one from a registry.
 
 ## Reading a synopsis
 

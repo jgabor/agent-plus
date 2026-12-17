@@ -1608,7 +1608,61 @@ says how a pulled image is approved.
 
 ### ap mcp
 
-*Proposed:* `ap mcp` lets apps on your host drive an agent's desktop.
+`ap mcp <run>` lets an app on your host, such as Claude Desktop, Cursor,
+VS Code, or Codex, drive the desktop of an active run. It is an MCP server on
+its standard input and output, so the app starts it as it starts any local
+MCP server.
+
+- It attaches to a run that is already going, and never starts or stops a VM.
+- It reads and writes one JSON-RPC message per line, in UTF-8, as MCP's
+  transport on standard input and output says, and writes nothing else to
+  standard output.
+- It writes its own messages to standard error.
+- It offers the computer-use tools that the guest's built-in MCP server gives
+  the agent, the ones that [OS](#os) lists, with the same arguments and
+  results.
+- It offers none of the tools that call agents.
+- If the run has finished or doesn't exist, `ap mcp` says so on standard
+  error and exits with status 125, before it reads a message.
+- If the run's agent has any tier but `desktop`, `ap mcp` names that tier on
+  standard error and exits with status 125, before it reads a message.
+- If the run ends while the app is connected, `ap mcp` says so on standard
+  error and exits with status 125.
+- When `ap mcp` can't serve for any other reason, it says why on standard
+  error and exits with status 125.
+- When its standard input closes, `ap mcp` answers each request it has read
+  that the app hasn't cancelled, and exits 0.
+- Ending `ap mcp` leaves the run running.
+- More than one `ap mcp` can be attached to a run at once.
+
+`ap mcp` speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`.
+It picks one for each request:
+
+- A request whose `_meta` names `2026-07-28` is served as that version says,
+  whatever came before it.
+- A request whose `_meta` names any other version is answered with MCP's
+  `Unsupported protocol version` error.
+- That error and the answer to `server/discover` list `2026-07-28` alone,
+  because a client asks for the other two with `initialize`.
+- A request whose `_meta` names no version is served in the form that
+  `2025-11-25` and `2025-06-18` share, whether or not `initialize` came
+  before it.
+- In that form, `initialize` is answered with the version that it asks for if
+  that is `2025-11-25` or `2025-06-18`, and with `2025-11-25` if it asks for
+  any other, such as `2025-03-26`.
+
+In each version, `ap mcp` advertises MCP's `tools` capability, and no other
+capability or extension.
+
+The agent and each app attached to its run share one desktop, so each sees
+what the others do there. The pixel-level tools run one at a time for all of
+them, so one's pixel-level call waits while another's runs.
+
+Starting `ap mcp` is your approval, so it needs no grant, and `ap` asks
+nothing before an app connects. What the guest shows reaches the app, in
+screenshots, window titles, and UI trees. <!-- waived: vendor -->From there,
+it can reach the app's model, and through that model the app's tools on your
+machine.
 
 ### ap boot
 
@@ -1758,7 +1812,10 @@ below.
 
 **Computer use.** In the `desktop` tier, the guest's built-in MCP server
 (see [Agents calling agents](#agents-calling-agents)) gives every harness
-computer-use tools for the agent's own desktop.
+computer-use tools for the agent's own desktop. <!-- waived: pointer -->That
+section says how the server speaks MCP's versions `2026-07-28`, `2025-11-25`,
+and `2025-06-18`. <!-- waived: pointer -->An app on your host can use the same
+tools, as [ap mcp](#ap-mcp) says.
 
 **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
 The screen refreshes 60 times a second, and the compositor tells a window
@@ -3672,7 +3729,14 @@ In the `desktop` tier, the same server provides the computer-use tools (see
 [OS](#os)). The server is named `ap`, and serves MCP's streamable HTTP
 transport at `http://127.0.0.1:999/mcp` in the guest. It refuses a request
 that carries an `Origin` header, as a web page's request does, so a page in
-the guest's browser can't use it.
+the guest's browser can't use it. It speaks MCP's versions `2026-07-28`,
+`2025-11-25`, and `2025-06-18`, and picks one for each request as
+[ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header
+names `2026-07-28`. Such a request is served or refused as that version says,
+whatever its `_meta` names. A request whose header names a version that the
+server doesn't speak is refused with HTTP status 400. In each version, the
+server advertises MCP's `tools` capability, and no other capability or
+extension.
 
 | Tool | Arguments | What it does |
 |---|---|---|

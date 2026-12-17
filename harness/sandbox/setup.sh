@@ -18,9 +18,10 @@ set -eu
 
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
 # git agree with. This PPA has git's newest stable release.
+# The tests of `ap apply` need strace.
 sudo add-apt-repository --yes ppa:git-core/ppa
 sudo DEBIAN_FRONTEND=noninteractive \
-  apt-get install --yes --no-install-recommends git
+  apt-get install --yes --no-install-recommends git strace
 sudo apt-get clean
 sudo rm -rf /var/lib/apt/lists/*
 

@@ -78,8 +78,8 @@
 //!
 //! It takes what overlayfs needs of its upper layer, which a share of your
 //! files refuses: a chown to the owner a file has, `RENAME_WHITEOUT`, which
-//! leaves a whiteout, a `CHAR` numbered 0 0 that is recorded with the move,
-//! `RENAME_EXCHANGE`, and extended attributes, each one a record:
+//! leaves a whiteout, a `CHAR` numbered 0 0 recorded with the old name's
+//! `DELETE`, `RENAME_EXCHANGE`, and extended attributes, each one a record:
 //!
 //! ```text
 //! XATTR "upper/build" "trusted.overlay.opaque" "y"
@@ -1049,17 +1049,20 @@ fn prune(
 }
 
 /// Makes the empty file of each whiteout in `entries` that the tree of a
-/// share of kept state doesn't hold: one that a server recorded with a move,
-/// and stopped before it made. One whose directory isn't there stays out, as
-/// any other entry does.
+/// share of kept state lacks, such as one that a server recorded with a
+/// rename, and stopped before it made. One whose directory isn't there stays
+/// out, as any other entry does.
 fn make_whiteouts(tree: BorrowedFd, entries: &BTreeMap<Vec<u8>, Entry>) -> io::Result<()> {
     let whiteouts = entries.iter().filter(|(_, entry)| **entry == WHITEOUT);
     for (path, _) in whiteouts {
-        let made =
-            sys::create_beneath(tree, &c(path), libc::O_WRONLY | libc::O_EXCL, FILE_MODE).map(drop);
-        match made.as_ref().map_err(io::Error::raw_os_error) {
-            Err(Some(libc::EEXIST | libc::ENOENT | libc::ENOTDIR)) => {}
-            _ => made?,
+        let flags = libc::O_WRONLY | libc::O_EXCL;
+        match sys::create_beneath(tree, &c(path), flags, FILE_MODE) {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EEXIST | libc::ENOENT | libc::ENOTDIR)
+                ) => {}
+            made => drop(made?),
         }
     }
     Ok(())

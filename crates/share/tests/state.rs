@@ -741,8 +741,9 @@ fn an_fsync_of_a_directory_the_other_server_replaced_answers() {
 const A_WHITEOUT: Option<&str> = Some("a whiteout");
 
 /// What a share shows: each directory, as `None`, each regular file, with
-/// what it holds, and each whiteout, as [`A_WHITEOUT`], by path. A name that
-/// can't be looked up or read shows its error.
+/// what it holds, and each whiteout, as [`A_WHITEOUT`], by path. Another
+/// special file shows its mode, and a name that can't be looked up or read
+/// shows its error.
 fn shown(guest: &mut Guest) -> BTreeMap<String, Option<String>> {
     let mut shown = BTreeMap::new();
     let mut dirs = vec![(1, String::new())];

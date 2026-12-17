@@ -37,3 +37,6 @@ opt-level = 3
 
 [profile.dev.package.graviola]
 opt-level = 3
+
+[profile.dev.package.sha1_smol]
+opt-level = 3

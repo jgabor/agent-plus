@@ -79,12 +79,17 @@
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
-//! `/x11-client` with a menu at 250 and 150, of 200 by 100, and lists the
-//! windows until its window, window 1, shows. It calls `pointer_move` to
-//! 400 and 220, and to 401 and 220 by turns, until X has the pointer in the
-//! menu. Then it calls `focus` for window 1, `screenshot`, `click` at 400
-//! and 220, and `windows`, and prints each answer as above. The client
-//! keeps its windows until the machine powers off.
+//! `/x11-client` with two menus of 200 by 100, the first at 250 and 150, and
+//! the second over it at 420 and 120, and lists the windows until its
+//! window, window 1, shows. It calls `pointer_move` until X has the pointer
+//! in the second menu, at a point that only that one covers, and then in the
+//! first. Then it calls `focus` for window 1, `screenshot`, `click` at 400
+//! and 220, on the first menu, and `windows`. It has the client move the
+//! first menu to 500 and 180, under the second, and once X has the pointer
+//! in it there, calls `screenshot`. Then it has the client raise the first
+//! menu, and once X has the pointer in it where the two overlap, calls
+//! `screenshot` again. It prints each answer but `pointer_move`'s as above.
+//! The client keeps its windows until the machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
@@ -416,44 +421,68 @@ fn x11_keys() -> Vec<u8> {
     stdout
 }
 
-/// Opens an X11 window with a menu over it, and clicks the menu, as the
-/// module says, and returns what it prints.
+/// Opens an X11 window with two menus over it, clicks one, and has it moved
+/// and raised, as the module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11_menu() -> Vec<u8> {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::ConnectionExt as _;
+    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
 
     ask(&call("windows", "{}"));
     // XWayland answers a connection once it is ready.
     let (display, screen) = x11rb::connect(None).unwrap();
     let root = display.setup().roots[screen].root;
-    let mut x11 = (Command::new("/x11-client").args(["250", "150", "200", "100"]))
+    let mut x11 = (Command::new("/x11-client"))
+        .args(["250", "150", "200", "100"])
+        .args(["420", "120", "200", "100"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut said = BufReader::new(x11.stdout.take().unwrap());
     x11_id(&mut said, "window");
-    let menu = x11_id(&mut said, "menu");
+    let [first, second] = [(); 2].map(|()| x11_id(&mut said, "menu"));
     windows_until(|said| said.contains(r#""title":"x11-client""#));
-    // X has the pointer in the menu only once the compositor gives the
-    // menu's surface the pointer, which takes a buffer the compositor has,
-    // and XWayland hears of it only after the compositor draws what it has.
-    // The points are off the window, so no other surface takes the pointer
-    // to them.
-    let pointed = || display.query_pointer(root).unwrap().reply().unwrap().child == menu;
-    let points = [r#"{"x":400,"y":220}"#, r#"{"x":401,"y":220}"#];
-    for point in points.iter().cycle() {
-        if pointed() {
-            break;
+    // X has the pointer in a menu only once the compositor gives the menu's
+    // surface the pointer, which takes a buffer the compositor has, and
+    // XWayland hears of it only after the compositor draws what it has. The
+    // points, `x` and `y` and the one beside it, are where no other surface
+    // takes the pointer once the menu is where X has it. Until XWayland
+    // hears, X has the pointer at the last point it heard of, which may be
+    // in the menu too, so the point counts as well.
+    let pointed = |menu: u32, x: i16, y: i16| {
+        for x in [x, x + 1].into_iter().cycle() {
+            ask(&call("pointer_move", &format!(r#"{{"x":{x},"y":{y}}}"#)));
+            let pointer = display.query_pointer(root).unwrap().reply().unwrap();
+            if (pointer.child, pointer.root_x, pointer.root_y) == (menu, x, y) {
+                break;
+            }
         }
-        ask(&call("pointer_move", point));
-    }
+    };
+    // With no event mask, a client message goes to the window's own client.
+    let moved = |menu: u32, x: u32, y: u32, raise: bool| {
+        let data = [x, y, raise.into(), 0, 0];
+        let message = ClientMessageEvent::new(32, menu, AtomEnum::POINT, data);
+        (display.send_event(false, menu, EventMask::NO_EVENT, message)).unwrap();
+        display.flush().unwrap();
+    };
+    pointed(second, 500, 130);
+    pointed(first, 400, 220);
     let mut stdout = Vec::new();
     for answer in [
         ask(&call("focus", r#"{"window":1}"#)),
         ask(&call("screenshot", "{}")),
-        ask(&call("click", points[0])),
+        ask(&call("click", r#"{"x":400,"y":220}"#)),
         ask(&call("windows", "{}")),
+        {
+            moved(first, 500, 180, false);
+            pointed(first, 650, 250);
+            ask(&call("screenshot", "{}"))
+        },
+        {
+            moved(first, 500, 180, true);
+            pointed(first, 560, 200);
+            ask(&call("screenshot", "{}"))
+        },
     ] {
         stdout.extend(framed("answer", &answer));
     }

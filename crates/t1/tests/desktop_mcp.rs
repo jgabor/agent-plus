@@ -888,9 +888,10 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 }
 
 // spec(OS): A window's popups, such as its menus and tooltips, show over it, where its app puts them.
+// spec(OS): As an X11 app moves or restacks its menus and tooltips, they move and restack on the screen.
 // spec(OS): A click on an X11 app's menu or tooltip leaves the keyboard where it was.
 #[test]
-fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard() {
+fn an_x11_app_s_menus_show_where_it_has_them_and_a_click_on_one_keeps_the_keyboard() {
     let compositor = desktop::compositor(COMPOSITOR);
     let client = fs::read(guest_binary::build("x11-client")).unwrap();
     let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
@@ -903,7 +904,7 @@ fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard(
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
-        (Some(0), 4, &b""[..]),
+        (Some(0), 6, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -915,39 +916,52 @@ fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard(
         })
         .collect();
 
-    // The menu, an override-redirect window, shows where the client put
-    // it, over the client's window, and partly past it, though focus
-    // raised the window after the menu opened.
-    assert_eq!(text(&results[0], &["content", "0", "text"]), SETTLED);
-    let png = STANDARD
-        .decode(text(&results[1], &["content", "0", "data"]))
-        .unwrap();
-    let (pixels, ..) = decoded(&png);
-    let mut expected = vec![0; (WIDTH * HEIGHT * 3) as usize];
-    for (x, y, width, height, color) in [
-        (0, 0, 300, 200, [0x33, 0x66, 0xcc]),
-        (250, 150, 200, 100, [0xcc, 0x66, 0x33]),
-    ] {
-        for row in y..y + height {
-            let at = ((row * WIDTH + x) * 3) as usize;
-            for pixel in expected[at..at + width as usize * 3].chunks_mut(3) {
-                pixel.copy_from_slice(&color);
+    // The screenshot shows the client's window, and over it the menus,
+    // bottom first, each with its top left corner and its color.
+    let shows = |result: &Value, menus: [(u32, u32, [u8; 3]); 2]| {
+        let png = STANDARD
+            .decode(text(result, &["content", "0", "data"]))
+            .unwrap();
+        let (pixels, ..) = decoded(&png);
+        let mut expected = vec![0; (WIDTH * HEIGHT * 3) as usize];
+        let menus = menus.map(|(x, y, color)| (x, y, 200, 100, color));
+        for (x, y, width, height, color) in [(0, 0, 300, 200, [0x33, 0x66, 0xcc])]
+            .into_iter()
+            .chain(menus)
+        {
+            for row in y..y + height {
+                let at = ((row * WIDTH + x) * 3) as usize;
+                for pixel in expected[at..at + width as usize * 3].chunks_mut(3) {
+                    pixel.copy_from_slice(&color);
+                }
             }
         }
-    }
-    assert_eq!(
-        first_difference(&pixels, &expected),
-        None,
-        "the first pixel that differs, as x and y\n{stderr}"
-    );
+        assert_eq!(
+            first_difference(&pixels, &expected),
+            None,
+            "the first pixel that differs, as x and y, with {menus:?}\n{stderr}"
+        );
+    };
+    let (first, second) = ([0xcc, 0x66, 0x33], [0x66, 0xcc, 0x33]);
 
-    // A click on the menu leaves the keyboard with the client's window,
-    // and the menu isn't a window the tools list.
+    // The menus, override-redirect windows, show where the client put
+    // them, over the client's window, and partly past it, though focus
+    // raised the window after they opened.
+    assert_eq!(text(&results[0], &["content", "0", "text"]), SETTLED);
+    shows(&results[1], [(250, 150, first), (420, 120, second)]);
+
+    // A click on a menu leaves the keyboard with the client's window, and
+    // a menu isn't a window the tools list.
     assert_eq!(text(&results[2], &["content", "0", "text"]), SETTLED);
     assert_eq!(
         listed(&results[3]),
         ["1 x11-client x11-client 0 0 300 200 true"]
     );
+
+    // The first menu moved and stayed under the second, the window shows
+    // again where it was, and then the client raised it over the second.
+    shows(&results[4], [(500, 180, first), (420, 120, second)]);
+    shows(&results[5], [(420, 120, second), (500, 180, first)]);
 }
 
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |

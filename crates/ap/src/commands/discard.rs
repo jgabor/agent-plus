@@ -1,7 +1,8 @@
 //! `ap discard <agent | run>`, from SPEC.md's `SHARE` section. It throws a
 //! finished run's pending changes away, and refuses while the run is
 //! active, whose share server may still be writing them. It waits for any
-//! other `ap apply` or `ap discard`, of any run.
+//! other `ap apply`, `ap discard`, `ap rm --force`, or `ap reset --force`,
+//! of any run.
 
 use ap::output;
 use store::{Held, Runs};
@@ -35,10 +36,12 @@ fn discard(name: &str) -> Result<(), String> {
         .map_err(|error| format!("can't discard the changes of run {run}: {error}"))
 }
 
-/// Takes the store's lock on pending changes, which `ap apply` and
-/// `ap discard` hold until they finish, and says so if it waits for another.
+/// Takes the store's lock on pending changes, which `ap apply`,
+/// `ap discard`, `ap rm --force`, and `ap reset --force` hold until they
+/// finish, and says so if it waits for another.
 pub(super) fn hold_pending(runs: &Runs) -> Result<Option<Held>, String> {
-    let waiting =
-        || output::eprintln("ap: waiting for another `ap apply` or `ap discard` to finish");
+    let waiting = || {
+        output::eprintln("ap: waiting for another `ap` command to finish with the pending changes")
+    };
     (runs.hold_pending(waiting)).map_err(|error| format!("can't lock the pending changes: {error}"))
 }

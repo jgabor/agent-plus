@@ -18,7 +18,7 @@
 
 mod common;
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
@@ -637,6 +637,55 @@ fn rm_force_deletes_the_pending_changes_of_the_agent_s_finished_runs() {
     assert_eq!(runs.get(&active).unwrap(), None);
     assert!(!runs.list_pending().unwrap().contains(&active));
     assert!(runs.has_pending(&other).unwrap());
+}
+
+// spec(SHARE): `ap rm --force` and `ap reset --force` take turns with them too, so they never delete changes that an `ap apply` is landing.
+// spec(SHARE): Any of the four that waits says so on standard error, even if it then succeeds.
+#[cfg(target_os = "linux")]
+#[test]
+fn rm_force_waits_for_an_apply_that_is_landing_the_changes() {
+    let scratch = Scratch::new("force-waits");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let runs = Runs::new(scratch.store());
+    let (run, pending) = run_sharing(&scratch, "notes", 1);
+    fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();
+    // Held as an `ap apply` of the run holds it.
+    let held = runs.hold_pending(|| {}).unwrap().unwrap();
+    let pending_lock = scratch.store().join("pending");
+    // Held as a run that is starting holds it.
+    let agents = scratch.store().join("agents/.lock");
+    let starting = File::open(&agents).unwrap();
+    starting.lock_shared().unwrap();
+    let mut rm = scratch.spawn(&["rm", "--force", "notes"]);
+    wait_until("ap rm", || {
+        rm.exited() || waits_for_a_lock(rm.id(), Some(&pending_lock))
+    });
+
+    // Nothing is removed yet: not the changes, and not the agent.
+    assert!(runs.has_pending(&run).unwrap());
+    assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
+    drop(held);
+    wait_until("ap rm's turn", || {
+        rm.exited() || waits_for_a_lock(rm.id(), Some(&agents))
+    });
+    // It is its turn now, and no `ap apply` starts until it finishes.
+    assert!(matches!(
+        File::open(&pending_lock).unwrap().try_lock(),
+        Err(TryLockError::WouldBlock)
+    ));
+    assert!(runs.has_pending(&run).unwrap());
+    drop(starting);
+
+    let rm = rm.output();
+    assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    assert_eq!(
+        stderr(&rm),
+        "ap: waiting for another `ap` command to finish with the pending changes\n"
+    );
+    assert_eq!(scratch.ok_in(&scratch.root, &["ls"]), "");
+    assert_eq!(runs.get(&run).unwrap(), None);
+    assert!(!runs.list_pending().unwrap().contains(&run));
 }
 
 // spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.

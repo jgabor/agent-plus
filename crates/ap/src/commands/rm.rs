@@ -17,7 +17,9 @@
 //! agent's name. That holds for the runs an earlier `ap rm` left, too.
 //! `ap rm --force` deletes the pending changes of the finished runs it
 //! removes. An active run keeps them, as it keeps its log, because its
-//! share server may still be writing them.
+//! share server may still be writing them. It waits for any `ap apply` or
+//! `ap discard` before it takes the lock on the agents, so it has removed
+//! nothing while it waits, and no run waits to start.
 //!
 //! It also removes the agent's persisted state, as the PERSIST section
 //! says, with the runs and under the same lock. An active run's share
@@ -29,6 +31,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ap::output;
+
+use super::discard::hold_pending;
 
 /// Reads the arguments of `ap rm` and `ap reset`: an optional `--force`,
 /// then one agent's name, and returns the name and whether `--force` was
@@ -90,12 +94,24 @@ pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
     )
 }
 
+/// With `force`, takes the store's lock on pending changes, which
+/// `ap apply` and `ap discard` hold until they finish. Without it, a run
+/// whose changes haven't all landed still has pending changes, so it is
+/// kept, and needs no lock.
+pub fn hold_forced(runs: &::store::Runs, force: bool) -> Result<Option<::store::Held>, String> {
+    match force {
+        true => hold_pending(runs).map_err(|error| format!("ap: {error}")),
+        false => Ok(None),
+    }
+}
+
 fn remove(name: &str, force: bool) -> Result<(), String> {
     let root = root()?;
     if !::store::valid_name(name) {
         return Err(unknown(name));
     }
     let runs = ::store::Runs::new(&root);
+    let _held = hold_forced(&runs, force)?;
     let pending_runs = match force {
         true => Vec::new(),
         false => runs_where(&runs, name, |run| runs.has_pending(run))

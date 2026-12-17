@@ -1177,6 +1177,7 @@ fn apply_fails_while_the_run_is_active() {
 
 // spec(SHARE): `ap apply` and `ap discard` run one at a time, even for different runs, because two runs can change the same file.
 // spec(SHARE): One that starts while another is running waits for it, and says so on standard error.
+// spec(SHARE): Any of the four that waits says so on standard error, even if it then succeeds.
 #[test]
 fn apply_and_discard_run_one_at_a_time() {
     use std::io::{BufRead, BufReader, Read};
@@ -1205,7 +1206,7 @@ fn apply_and_discard_run_one_at_a_time() {
             let mut line = String::new();
             stderr.read_line(&mut line).unwrap();
             assert_eq!(
-                line, "ap: waiting for another `ap apply` or `ap discard` to finish\n",
+                line, "ap: waiting for another `ap` command to finish with the pending changes\n",
                 "ap {args:?}"
             );
             (child, stderr)

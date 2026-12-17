@@ -70,7 +70,10 @@
 //! over one another as X stacks them, which the compositor asks X on the
 //! connection that redirects the root window's children. Without that one,
 //! the last to map or change is on top. None has an ID, so the tools don't
-//! list it, and a click on it leaves the keyboard where it was.
+//! list it, and a click on it leaves the keyboard where it was. A capture
+//! holds it for the window that its `WM_TRANSIENT_FOR` names, or that the
+//! menu it names is for. One that names no window is for each window of the
+//! same X client, which that connection's setup tells by their X IDs.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -154,7 +157,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{mem, slice};
+use std::{iter, mem, slice};
 use typing::Part;
 use vmm::gpu::{
     MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
@@ -1170,7 +1173,7 @@ struct State {
     xwm: Option<X11Wm>,
     /// The connection that redirects the root window's children, from
     /// before the window manager starts, as the module says. The redirect
-    /// goes with it. Only [`State::place_menu`] reads it, so the 32 bytes
+    /// goes with it. Only [`State::place_menu`] reads from it, so the 32 bytes
     /// that X sends every client for each new keymap wait there until then.
     redirect: Option<RustConnection>,
     shm: ShmState,
@@ -1339,10 +1342,10 @@ impl State {
 
     /// What the window with the ID `id` shows, as [`Headless::pixels`]
     /// says: its geometry, at its [`size`], drawn from its own buffers over
-    /// black.
+    /// black, and over it an X11 window's menus and tooltips.
     fn pixels(&self, id: u32) -> Option<Pixels> {
         let window = self.window(id)?;
-        let geometry = window.geometry();
+        let corner = self.space.element_location(window)?;
         let (width, height) = size(window);
         if width <= 0 || height <= 0 {
             return None;
@@ -1361,8 +1364,14 @@ impl State {
             width,
             height,
         };
-        for (surface, place) in surfaces(window) {
-            draw_surface(&mut canvas, &surface, place.loc - geometry.loc, whole);
+        let menus = (self.menus())
+            .filter(|(menu, _)| (window.x11_surface()).is_some_and(|x11| self.is_for(menu, x11)))
+            .map(|(_, menu)| menu);
+        for (surface, place) in iter::once(window)
+            .chain(menus)
+            .flat_map(|window| self.placed(window))
+        {
+            draw_surface(&mut canvas, &surface, place.loc - corner, whole);
         }
         Some(Pixels {
             width: width.unsigned_abs(),
@@ -1716,14 +1725,20 @@ impl State {
     /// Each surface on the screen, bottom first, so that each covers the
     /// ones under it, with its place there.
     fn on_screen(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
-        let mut places = Vec::new();
-        for window in self.space.elements() {
-            let Some(origin) = self.origin(window) else {
-                continue;
-            };
-            for (surface, place) in surfaces(window) {
-                places.push((surface, Rectangle::new(origin + place.loc, place.size)));
-            }
+        (self.space.elements())
+            .flat_map(|window| self.placed(window))
+            .collect()
+    }
+
+    /// Each surface that `window` draws on, as [`surfaces`] gives them, with
+    /// its place on the screen.
+    fn placed(&self, window: &Window) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+        let Some(origin) = self.origin(window) else {
+            return Vec::new();
+        };
+        let mut places = surfaces(window);
+        for (_, place) in &mut places {
+            place.loc += origin;
         }
         places
     }
@@ -1946,19 +1961,47 @@ impl State {
             .cloned()
     }
 
+    /// The X11 apps' menus and tooltips on the screen, bottom first.
+    fn menus(&self) -> impl Iterator<Item = (&X11Surface, &Window)> {
+        (self.space.elements()).filter_map(|window| {
+            let x11 = window.x11_surface()?;
+            x11.is_override_redirect().then_some((x11, window))
+        })
+    }
+
+    /// Whether `menu`, an X11 app's menu or tooltip, is for the window
+    /// `x11`, as the module says.
+    fn is_for(&self, menu: &X11Surface, x11: &X11Surface) -> bool {
+        let mut named = menu.is_transient_for();
+        // Menus that name each other in a circle name no window, so this
+        // follows no more names than there are menus.
+        for _ in self.menus() {
+            let Some((menu, _)) = (self.menus()).find(|(menu, _)| Some(menu.window_id()) == named)
+            else {
+                break;
+            };
+            named = menu.is_transient_for();
+        }
+        let mut windows = self.mapped().filter_map(|(_, window)| window.x11_surface());
+        if let Some(window) = windows.find(|window| Some(window.window_id()) == named) {
+            return window.window_id() == x11.window_id();
+        }
+        // X gives each client IDs that differ from any other client's
+        // outside this mask.
+        self.redirect.as_ref().is_some_and(|redirect| {
+            let mask = redirect.setup().resource_id_mask;
+            menu.window_id() | mask == x11.window_id() | mask
+        })
+    }
+
     /// Puts `menu`, an X11 app's menu or tooltip, at `at`, and stacks it
     /// among the others as X does. X says what it is right over as it
     /// moves, but that may be a window that doesn't show, so the compositor
     /// asks for the whole stack, when there is more than one to stack.
     fn place_menu(&mut self, menu: Window, at: Point<i32, Logical>) {
         self.space.map_element(menu, at, false);
-        let menus: Vec<(X11Window, Window)> = (self.space.elements())
-            .filter_map(|window| {
-                let x11 = window
-                    .x11_surface()
-                    .filter(|x11| x11.is_override_redirect())?;
-                Some((x11.window_id(), window.clone()))
-            })
+        let menus: Vec<(X11Window, Window)> = (self.menus())
+            .map(|(x11, menu)| (x11.window_id(), menu.clone()))
             .collect();
         let Some(redirect) = self.redirect.as_ref().filter(|_| menus.len() > 1) else {
             return;
@@ -2589,11 +2632,10 @@ impl CompositorHandler for State {
         }
         // What the client said changed, where the surface is. The next draw
         // sees where each of the window's surfaces moved.
-        let at = (surfaces(&window).into_iter())
-            .find(|(shown, _)| shown == surface)
-            .zip(self.origin(&window))
-            .map(|((_, place), origin)| origin + place.loc);
-        if let Some(at) = at {
+        let placed = self.placed(&window);
+        if let Some((_, Rectangle { loc: at, .. })) =
+            placed.into_iter().find(|(shown, _)| shown == surface)
+        {
             self.damage.extend(reported.into_iter().map(|area| Rect {
                 x: area.x.saturating_add(at.x),
                 y: area.y.saturating_add(at.y),

@@ -337,6 +337,11 @@ fn what_sets_a_codex_subagents_effort() {
             arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Full));
         }
         let shown = exec_codex(&scratch, &name, port, arguments);
+        // The Antigravity plugin's hook on `invoke_subagent` ran, whichever
+        // namespace the model's `spawn_agent` is in. Removing the hook's file
+        // makes each run prove its own.
+        let hooked = scratch.ap(&["exec", &name, "rm", NATIVE_SUBAGENT_HOOKED]);
+        assert_eq!(hooked.status.code(), Some(0), "{case}: {shown}");
         let efforts = subagent_efforts(&upstream);
         let outputs = tool_outputs(&upstream).concat();
         match runs_at {
@@ -353,9 +358,6 @@ fn what_sets_a_codex_subagents_effort() {
             }
         }
     }
-    // The Antigravity plugin's hook on `invoke_subagent` ran too.
-    let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_SUBAGENT_HOOKED]);
-    assert_eq!(hooked.status.code(), Some(0), "{hooked:?}");
 }
 
 /// A model catalog that gives Codex's reviewer a policy, a policy template,

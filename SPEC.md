@@ -2869,7 +2869,9 @@ who owns a file on your host.
 **Bringing changes back.** Unapplied copy-on-write changes are kept per run,
 and they survive the end of the run until you apply or discard them. The
 next run starts from your current files, not from earlier unapplied
-changes.
+changes. If a run is killed while the agent renames a file in a
+copy-on-write share, `ap diff` still reads the run, and `ap apply` lands the
+agent's file at its old name or its new one.
 
 When `ap` reads git state that an agent wrote, here or in a persisted
 repository, it reads refs, objects, the index, and ignore files with its

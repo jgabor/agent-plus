@@ -974,6 +974,7 @@ fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {
 // A server that stops part way through a rename, as a kill stops `ap
 // run`'s, leaves the agent's copy in the tree of each file its records
 // name.
+// spec(SHARE): If a run is killed while the agent renames a file in a copy-on-write share, `ap diff` still reads the run, and `ap apply` lands the agent's file at its old name or its new one.
 #[test]
 fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
     // An editor saves by writing a new file and renaming it over yours.

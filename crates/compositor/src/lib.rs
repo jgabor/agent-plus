@@ -1496,8 +1496,9 @@ impl State {
     /// by the keymap that X has when the app asks for it, and not by the one
     /// it was pressed with, as a Wayland client does. Caps Lock is off
     /// meanwhile, so it changes no character. A character past U+FFFF goes
-    /// to an app that takes text as text, because Chromium cuts the one a
-    /// key gives to 16 bits. The others go as keys, which a page can act on.
+    /// as text to an app that takes text, because Chromium before version
+    /// 160 cuts the one a key gives to 16 bits. The others go as keys, which
+    /// a page can act on.
     fn type_part(&mut self, part: &Part) -> Result<bool, String> {
         let keyboard = self.keyboard.clone();
         if self.before_typing.is_none() {

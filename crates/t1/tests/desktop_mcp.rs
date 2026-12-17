@@ -1240,6 +1240,35 @@ const stranger = { window, element: "/org/a11y/atspi/accessible/nothing", action
 console.log(`no element ${said(await call("ui_act", stranger))}`);
 "#;
 
+/// Runs `script` with Node.js after [`CALLS`] and [`LAUNCH`] on `page`, in a
+/// desktop run of an agent named `name`, and returns what it wrote on
+/// stdout and stderr, once it succeeded.
+fn browse(name: &str, script: &str, page: &str) -> (String, String) {
+    let scratch = scratch(name);
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build(name, agentfile);
+    let Run {
+        process: mut run,
+        name,
+        ..
+    } = Run::start(
+        &scratch,
+        &mut scratch.command(&["run", name, "-p", "Browse."]),
+    );
+
+    let script = format!("{CALLS}{LAUNCH}{script}");
+    let node = ["exec", &name, "node", "--input-type=module", "-e"];
+    let browsed = scratch.ap(&[&node[..], &[script.as_str(), page]].concat());
+    let stdout = String::from_utf8_lossy(&browsed.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&browsed.stderr).into_owned();
+    println!("{stdout}{stderr}");
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+    assert_eq!(browsed.status.code(), Some(0), "{stdout}{stderr}");
+    (stdout, stderr)
+}
+
 // spec(OS): | `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
 // spec(OS): | `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
 // spec(OS): The tree is built from each app's AT-SPI data.
@@ -1250,36 +1279,7 @@ console.log(`no element ${said(await call("ui_act", stranger))}`);
 // spec(OS): Chromium that `launch` starts puts its pages' elements in its tree.
 #[test]
 fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree() {
-    let scratch = scratch("browser");
-    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
-    scratch.build("browser", agentfile);
-    let Run {
-        process: mut run,
-        name,
-        ..
-    } = Run::start(
-        &scratch,
-        &mut scratch.command(&["run", "browser", "-p", "Browse."]),
-    );
-
-    let script = format!("{CALLS}{LAUNCH}{BROWSE}");
-    let args = [
-        "exec",
-        &name,
-        "node",
-        "--input-type=module",
-        "-e",
-        &script,
-        PAGE,
-    ];
-    let browsed = scratch.ap(&args);
-    let stdout = String::from_utf8_lossy(&browsed.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&browsed.stderr);
-    println!("{stdout}{stderr}");
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let _ = run.0.wait();
-    assert_eq!(browsed.status.code(), Some(0), "{stdout}{stderr}");
+    let (stdout, stderr) = browse("browser", BROWSE, PAGE);
 
     // Each action either settled or says that it didn't.
     let settled = |line: &str, tool: &str| {
@@ -1400,29 +1400,10 @@ await call("type", { text: "a👩‍💻" });
 console.log(`title ${await title(1, "a👩‍💻 - Chromium")}`);
 "#;
 
-// spec(OS): While an app takes text without keys, as Chromium does while a text field has the keyboard, it gets each character past U+FFFF as text, and not from its key.
+// spec(OS): While a text field in an app such as Chromium has the keyboard, the app gets each character past U+FFFF, such as an emoji, as text, with no key of its own.
 #[test]
 fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
-    let scratch = scratch("writer");
-    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
-    scratch.build("writer", agentfile);
-    let Run {
-        process: mut run,
-        name,
-        ..
-    } = Run::start(
-        &scratch,
-        &mut scratch.command(&["run", "writer", "-p", "Write."]),
-    );
-
-    let script = format!("{CALLS}{LAUNCH}{WRITE}");
-    let node = ["exec", &name, "node", "--input-type=module", "-e"];
-    let wrote = scratch.ap(&[&node[..], &[script.as_str(), FIELD]].concat());
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let _ = run.0.wait();
-    let stdout = String::from_utf8_lossy(&wrote.stdout);
-    let stderr = String::from_utf8_lossy(&wrote.stderr);
+    let (stdout, stderr) = browse("writer", WRITE, FIELD);
     let titles: Vec<&str> = (stdout.lines())
         .filter_map(|line| line.strip_prefix("title "))
         .collect();

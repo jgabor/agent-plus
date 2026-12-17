@@ -9,8 +9,8 @@ use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB, ROWS};
 /// The key beside the left Shift that most keyboards have, but not a US one.
 const KEY_102ND: u16 = 86;
 /// The most characters to type before the window must catch up. Each takes
-/// two events of 24 bytes, and a client's socket has room for that many. A
-/// client that the compositor can't write to is dropped.
+/// 48 bytes at most, as two events, and a client's socket has room for that
+/// many. A client that the compositor can't write to is dropped.
 pub const MOST: usize = 1024;
 
 /// The keys that a keymap can give characters, by their evdev codes: those

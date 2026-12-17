@@ -1,7 +1,10 @@
 //! Wayland's `text-input-v3`, through which the compositor gives an app text
-//! that no key gives. An app enables it while a text field of its has the
+//! that no key gives. An app enables it while one of its text fields has the
 //! keyboard. Smithay's own takes an app's requests only while an input
 //! method is connected, and the desktop has none.
+//!
+//! Chromium needs it only before version 160, which takes a character past
+//! U+FFFF from a key too.
 
 use crate::{Focus, State, surface_of};
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::{
@@ -135,13 +138,13 @@ impl Dispatch<ZwpTextInputV3, ()> for State {
             return;
         };
         match request {
-            zwp_text_input_v3::Request::Enable => input.asked = Some(true),
-            zwp_text_input_v3::Request::Disable => input.asked = Some(false),
+            // An app can ask before it hears that it lost the keyboard, which
+            // counts for nothing.
+            zwp_text_input_v3::Request::Enable if entered => input.asked = Some(true),
+            zwp_text_input_v3::Request::Disable if entered => input.asked = Some(false),
             zwp_text_input_v3::Request::Commit => {
                 input.commits = input.commits.wrapping_add(1);
-                let asked = input.asked.take();
-                // An app can ask before it hears that it lost the keyboard.
-                input.enabled = entered && asked.unwrap_or(input.enabled);
+                input.enabled = input.asked.take().unwrap_or(input.enabled);
             }
             // What the rest say, such as the text around the cursor, is for
             // an input method.

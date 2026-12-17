@@ -462,7 +462,7 @@ fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layou
     compositor.stop();
 }
 
-// spec(OS): While an app takes text without keys, as Chromium does while a text field has the keyboard, it gets each character past U+FFFF as text, and not from its key.
+// spec(OS): While a text field in an app such as Chromium has the keyboard, the app gets each character past U+FFFF, such as an emoji, as text, with no key of its own.
 #[test]
 fn an_app_gets_a_character_past_u_ffff_as_text_while_it_takes_text() {
     let compositor = Compositor::start("compositor-text-input");
@@ -498,21 +498,24 @@ fn an_app_gets_a_character_past_u_ffff_as_text_while_it_takes_text() {
     assert_eq!(typed(&mut window, "漢😀a𠀀"), got("漢<😀>a<𠀀>", "2 2"));
 
     // Another app's window, which has no text input, takes the keyboard.
-    // What the first asks for meanwhile counts for nothing, and it asks
-    // again once the keyboard is back.
+    // What the first asks for meanwhile counts for nothing, even once it
+    // commits it with the keyboard back, so it asks again.
     let mut other = Opened::new(&compositor, "other", None);
     other.show(&directory.join("other"), 40, 40, 0);
     input.enable();
     input.commit();
+    input.enable();
     window.queue.roundtrip(&mut window.client).unwrap();
     assert_eq!(typed(&mut other, "😀"), got("😀", ""));
     let focused = ask(&compositor, ToCompositor::Focus(1));
     assert_eq!(focused, Ok(Carried::Settled));
+    input.commit();
+    window.queue.roundtrip(&mut window.client).unwrap();
     assert_eq!(typed(&mut window, "😀"), got("😀", "leave enter"));
     input.enable();
     input.commit();
     window.queue.roundtrip(&mut window.client).unwrap();
-    assert_eq!(typed(&mut window, "😀"), got("<😀>", "4"));
+    assert_eq!(typed(&mut window, "😀"), got("<😀>", "5"));
 
     // It takes no more.
     input.disable();

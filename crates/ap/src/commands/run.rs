@@ -1966,7 +1966,8 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 
 /// The row `row` of a terminal, cleared, with as much of `text` as fits
 /// before column `columns`, the last, so that it never wraps or scrolls.
-/// The cursor and how text is drawn are saved first, and put back after.
+/// It first ends any synchronized update that the guest began, in which the
+/// terminal would draw nothing of this until it timed out. The cursor and how text is drawn are saved first, and put back after.
 /// In between, the cursor's position counts from the top of the screen, and
 /// text is drawn in ASCII, white on black, whatever the guest set. The
 /// colors are exact, because the guest can redefine your terminal's default
@@ -1978,7 +1979,7 @@ fn bottom_line(row: u16, text: &str, columns: u16) -> String {
         .take(columns.saturating_sub(1).into())
         .collect();
     format!(
-        "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+        "\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
          \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
     )
 }
@@ -4020,7 +4021,7 @@ mod tests {
     /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
         format!(
-            "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+            "\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
              \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
         )
     }

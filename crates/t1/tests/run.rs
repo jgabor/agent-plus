@@ -1290,6 +1290,11 @@ fn ap_attach_streams_a_headless_run_s_output_from_then_on() {
     drop(held);
 }
 
+/// What `ap run` writes before the text of a question, on the bottom row of
+/// a terminal of 24 rows. It ends a synchronized update first.
+const BOTTOM: &str =
+    "\x1b[?2026l\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m";
+
 // spec(Run): **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
 // spec(Run): The harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names in `BROWSER`.
 // spec(Run): On yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as its one argument and no shell.
@@ -1313,8 +1318,7 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let question = format!("ap: open in your browser? [y/N] {url}");
     let shown = &question[..79];
     let screen = run.wait_for(shown);
-    let bottom = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m";
-    let line = format!("{bottom}{shown}\x1b8");
+    let line = format!("{BOTTOM}{shown}\x1b8");
     assert!(screen.contains(&line), "{screen:?}");
     assert!(!opened.exists());
     run.controller.write_all(b"y").unwrap();
@@ -1337,7 +1341,7 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     run.controller.write_all(b"n").unwrap();
     // The next request comes once the answer has cleared the line, or it
     // would be dropped.
-    let cleared = format!("{bottom}\x1b8");
+    let cleared = format!("{BOTTOM}\x1b8");
     run.wait_until("the second answer", |screen| {
         screen.matches(&cleared).count() == 2
     });
@@ -1382,7 +1386,6 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
     let mut run = Interactive::start(&scratch, &["boss"], size(24, 80));
     run.wait_for_report();
     let boss = only_run(&scratch);
-    let bottom = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m";
 
     thread::scope(|scope| {
         // `helper`'s harness asks before it takes a step, as `MODE ask` has
@@ -1394,7 +1397,7 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
         let [helper] = helpers.as_slice() else {
             panic!("{helpers:?}")
         };
-        let line = format!("{bottom}{asked}{helper}? [y/N] ask may I?\x1b8");
+        let line = format!("{BOTTOM}{asked}{helper}? [y/N] ask may I?\x1b8");
         assert!(screen.contains(&line), "{screen:?}");
 
         // While it is open, another called run's question is denied, so
@@ -1409,7 +1412,7 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
         run.controller.write_all(b"y").unwrap();
         let ended = (helper.clone(), Some("end_turn".to_owned()));
         assert_eq!(first.join().unwrap(), ended);
-        run.wait_for(&format!("{bottom}\x1b8"));
+        run.wait_for(&format!("{BOTTOM}\x1b8"));
     });
 
     // The harness echoes each line it reads: the `y` above went nowhere,
@@ -1607,10 +1610,9 @@ fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: u
         screen.matches(question).count() == asked
     });
     run.controller.write_all(&[key]).unwrap();
-    let cleared =
-        "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m\x1b8";
+    let cleared = format!("{BOTTOM}\x1b8");
     run.wait_until("the answer", |screen| {
-        screen.matches(cleared).count() == asked
+        screen.matches(&cleared).count() == asked
     });
 }
 

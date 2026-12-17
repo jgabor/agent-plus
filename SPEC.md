@@ -567,8 +567,9 @@ directory) and writes an image into the local store.
   that nothing draws over the question. Past 1 MiB of it, the question
   closes as a no. One question is open at a time, and a request that arrives
   while one is open is dropped. On yes, `ap` starts your host's opener,
-  `xdg-open` on Linux, with the URL as its one argument and no shell. When `ap run` has no terminal, it opens nothing. A headless run
-  opens nothing either, because it reads none of your
+  `xdg-open` on Linux, with the URL as its one argument and no shell. When
+  `ap run` has no terminal, it opens nothing. A headless run opens nothing
+  either, because it reads none of your
   keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
   (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in

@@ -353,8 +353,49 @@ fn claude_code_lists_what_a_plugin_written_for_codex_gives_it() {
 #[test]
 fn claude_code_runs_an_antigravity_plugins_hook_in_the_plugin() {
     let scratch = Scratch::new("native-hook");
-    let pin = pin("claude");
     let line = native_hook(&scratch, "hooked");
+    let (plugin, _, wrote) = hook_wrote(&scratch, line);
+    assert_eq!(
+        wrote,
+        format!("{plugin}\n{plugin}\n/home/agent/.claude/plugins/data/native-inline\n")
+    );
+}
+
+// spec(PLUGIN across harnesses): A hook's command from a plugin read from `.codex-plugin/plugin.json` runs under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex runs it.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_runs_a_codex_plugins_hook_with_its_variables_set() {
+    let scratch = Scratch::new("codex-hook");
+    let line = native_hook(&scratch, "hooked");
+    // The same plugin, as Codex reads one.
+    let native = scratch.root.join("hooked/native");
+    fs::rename(
+        native.join(".antigravity-plugin"),
+        native.join(".codex-plugin"),
+    )
+    .unwrap();
+    fs::remove_file(native.join("hooks.json")).unwrap();
+    fs::create_dir(native.join("hooks")).unwrap();
+    fs::write(
+        native.join("hooks/hooks.json"),
+        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command",
+            "command": "$PLUGIN_ROOT/scripts/start.sh \"$PLUGIN_DATA\""}]}]}}"#,
+    )
+    .unwrap();
+    let (plugin, directory, wrote) = hook_wrote(&scratch, line);
+    assert_eq!(
+        wrote,
+        format!("{directory}\n{plugin}\n/home/agent/.claude/plugins/data/native-inline\n")
+    );
+}
+
+/// Runs Claude Code in the agent `hooked`, built with the plugin that `line`
+/// installs, and returns where the plugin is in the guest, the directory
+/// Claude Code ran in, and what the plugin's hook wrote to
+/// [`NATIVE_HOOKED`].
+#[cfg(target_os = "linux")]
+fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
+    let pin = pin("claude");
     scratch.build(
         "hooked",
         &format!(
@@ -364,17 +405,20 @@ fn claude_code_runs_an_antigravity_plugins_hook_in_the_plugin() {
         &pin.lock,
     );
     let mut run = Interactive::start(scratch.run("hooked"));
-    let name = listed(&scratch, &mut run);
+    let name = listed(scratch, &mut run);
     let pointer = ap::adapter::claude::plugin_arguments(1);
     let pointer: Vec<&str> = pointer.iter().map(String::as_str).collect();
-    let init = init_event(&scratch, &name, &pointer);
+    let init = init_event(scratch, &name, &pointer);
     let hooked = scratch.ap(&["exec", &name, "cat", NATIVE_HOOKED]);
     assert_eq!(hooked.status.code(), Some(0), "{hooked:?}: {init}");
-    let plugin = &pointer[1];
-    assert_eq!(
-        String::from_utf8_lossy(&hooked.stdout),
-        format!("{plugin}\n{plugin}\n/home/agent/.claude/plugins/data/native-inline\n")
-    );
+    let directory = scratch.ap(&["exec", &name, "pwd"]);
+    (
+        pointer[1].to_string(),
+        String::from_utf8_lossy(&directory.stdout)
+            .trim_end()
+            .to_string(),
+        String::from_utf8(hooked.stdout).unwrap(),
+    )
 }
 
 // The fake upstream answers as a fake model on Anthropic's Messages API:

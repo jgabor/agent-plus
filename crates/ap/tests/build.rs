@@ -8310,6 +8310,8 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
 // spec(PLUGIN across harnesses): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
+// spec(PLUGIN across harnesses): A hook's command from a plugin read from `.codex-plugin/plugin.json` runs under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex runs it.
+// spec(PLUGIN across harnesses): `ap` writes only the `export` before it, because Codex runs a hook in the session's directory, as Claude Code does.
 #[test]
 fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     let scratch = Scratch::new("plugin-to-claude");
@@ -8331,7 +8333,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     fs::write(
         hooked.join("hooks/hooks.json"),
         "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \
-         \"command\", \"command\": \"./check.sh\", \"timeout\": 30}]}], \"Interrupt\": \
+         \"command\", \"command\": \"$PLUGIN_ROOT/check.sh\", \"timeout\": 30}]}], \"Interrupt\": \
          [{\"hooks\": [{\"type\": \"command\", \"command\": \"./stop.sh\"}]}]}}\n",
     )
     .unwrap();
@@ -8391,7 +8393,9 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     assert_eq!(
         file_text(&found, "hooks/hooks.json"),
         "{\n  \"hooks\": {\n    \"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": \
-         [{\"type\": \"command\", \"command\": \"./check.sh\", \"timeout\": 30}]}]\n  }\n}\n"
+         [{\"type\": \"command\", \"command\": \"export \
+         PLUGIN_ROOT=\\\"$CLAUDE_PLUGIN_ROOT\\\" PLUGIN_DATA=\\\"$CLAUDE_PLUGIN_DATA\\\"; \
+         $PLUGIN_ROOT/check.sh\", \"timeout\": 30}]}]\n  }\n}\n"
     );
 
     // An Agent Plugins plugin's hooks are left out, because Codex loads

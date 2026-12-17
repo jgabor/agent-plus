@@ -3313,7 +3313,7 @@ mod tests {
         assert!(driver.machine.outcome(Stop::Shutdown, true).is_err());
     }
 
-    // spec(Grants): The reason that a guest gives for a failed run or command is escaped the same way, and so is what a run's other processes on your host write to standard error.
+    // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.
     #[test]
     fn a_failed_command_ends_the_machine_with_its_reason_escaped() {
         let memory = memory();

@@ -31,7 +31,7 @@
 //! The run process, the share servers, and the network process each read
 //! what the guest sends, so none of them holds your terminal. Each one's
 //! standard error is a pipe that `ap run` reads, and [`Said`] shows what
-//! they say a line at a time, with each control character as `?`.
+//! they say a line at a time, as [`agentfile::printable`] escapes it.
 //!
 //! `ap run` locks the run's record before it starts the share servers, which
 //! makes the run active. The lock belongs to what it opened, and the run
@@ -2652,7 +2652,7 @@ mod tests {
     }
 
     // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
-    // spec(Grants): The reason that a guest gives for a failed run or command is escaped the same way, and so is what a run's other processes on your host write to standard error.
+    // spec(Grants): The reason that a guest gives when the harness or an `ap exec` command can't start is escaped the same way.
     #[test]
     fn a_reason_from_the_run_process_reads_back_escaped() {
         // As a VMM that the guest took over could send it.
@@ -2669,7 +2669,7 @@ mod tests {
         assert_eq!(failed, Some(FromRun::End(expected)));
     }
 
-    // spec(Grants): The reason that a guest gives for a failed run or command is escaped the same way, and so is what a run's other processes on your host write to standard error.
+    // spec(Grants): So are the reason that `ap` gives a client for a session it refuses to start, and what the processes behind a run's VM, network, and shares write to standard error.
     #[test]
     fn what_the_run_s_processes_say_shows_a_line_at_a_time_escaped() {
         let said = "\x1b]52;c;aGk=\x07\u{202e}clipped\n\nthread 'vcpu' panicked\r\nunended";

@@ -1293,4 +1293,33 @@ mod tests {
         err_read.read_to_string(&mut stderr).unwrap();
         assert_eq!(stderr, "called helper ab12cd34\n");
     }
+
+    // spec(Grants): So are the reason that `ap` gives a client for a session it refuses to start, and what the processes behind a run's VM, network, and shares write to standard error.
+    #[test]
+    fn a_session_that_ap_refuses_says_why_escaped() {
+        let scratch = Scratch::new("refused");
+        let frame_path = scratch.0.join("refused.frame");
+        let mut frame = Vec::new();
+        ToClient::Refused("no \x1b[2J\u{202e}share")
+            .send(&mut frame)
+            .unwrap();
+        std::fs::write(&frame_path, &frame).unwrap();
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "cat \"$FRAME\""])
+            .env("FRAME", &frame_path);
+        let refused = start(
+            command,
+            &Start {
+                agent: "helper".to_owned(),
+                cwd: String::new(),
+                share: false,
+                chain: Vec::new(),
+                network: Vec::new(),
+            },
+        );
+        let why = refused.err().unwrap().message;
+        assert_eq!(why, r"no \u{1b}[2J\u{202e}share");
+    }
 }

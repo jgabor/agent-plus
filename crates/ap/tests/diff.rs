@@ -1136,9 +1136,11 @@ fn commits_in_a_repository_with_its_refs_in_reftable_are_counted() {
 }
 
 /// From #834: the agent wrote `big`, a byte more than 512 MiB long, and
-/// `huge`, 10 GiB, which cost almost nothing as sparse files, and `limit`,
+/// `huge`, 8 TiB, which cost almost nothing as sparse files, and `limit`,
 /// 512 MiB long. `ap diff` reads only `limit`, within a fixed memory and
-/// time.
+/// time. A busy machine could need many times the usual half a second of
+/// CPU time to read `limit`, so the test allows far more, and `huge` is so
+/// long that reading it takes longer still.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1146,11 +1148,11 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
     let scratch = Scratch::new("too-large-file");
     let (run, pending) = scratch.run("notes", 1);
     repo::sparse(&pending, "big", (512 << 20) + 1);
-    repo::sparse(&pending, "huge", 10 << 30);
+    repo::sparse(&pending, "huge", 8 << 40);
     repo::sparse(&pending, "limit", 512 << 20);
 
     let mut command = scratch.command(&["diff", &run]);
-    repo::limit_cpu(&mut command, 5);
+    repo::limit_cpu(&mut command, 60);
     repo::limit_memory(&mut command, 2 << 30);
     let output = command.output().unwrap();
 

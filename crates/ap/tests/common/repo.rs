@@ -277,7 +277,7 @@ enum Resource {
 }
 
 /// Limits the CPU time of the process `command` starts to `seconds`, past
-/// which it gets `SIGXCPU` and ends.
+/// which the kernel kills it.
 pub fn limit_cpu(command: &mut Command, seconds: u64) {
     limit(command, Resource::Cpu, seconds);
 }

@@ -2694,8 +2694,8 @@ fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(refused.status.code(), Some(1), "{args:?}");
         let why = format!(
-            "{}: Permission denied (os error 13)\n",
-            partial.join(".ap-1").display()
+            "{}: can't remove the partial copy partial/.ap-1: Permission denied (os error 13)\n",
+            share.display()
         );
         assert!(stderr(&refused).ends_with(&why), "{}", stderr(&refused));
         assert!(scratch.runs().has_pending(&run).unwrap(), "{args:?}");

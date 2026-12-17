@@ -1,0 +1,40 @@
+issue = 2119
+pr = 2716
+commit = "004fdcaa9370553c3daf2040bba8ee9a3d726540"
+base = "3d7531f2afe624874343dfe8eb7a53cafa0c5731"
+date = "2026-12-17"
+host = "linux-x86_64"
+spec = { proven = 1706, promises = 2019 }
+journey = { passing = 18, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 12035024
+boot_ms = 121.15
+desktop_idle_mib = 0.21
+idle_mib = 55.09
+kernel_bytes = 15655304
+noop_build_ms = 1.5
+os_bytes = 183574528
+run_ms = 143.65
+spec_general = 1681
+spec_promises = 2019
+spec_unproven = 313
+version_ms = 0.33
+
+[seconds]
+slot = 4767.7
+place = 0.0
+activity_lock = 0.7
+handoff = 21.3
+start = 25.4
+lint = 18.3
+tests = 389.7
+journey = 456.7
+bench = 41.0
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 17.1, 6 = 0.1, 7 = 0.4, 8 = 37.4, 9 = 0.8, 10 = 5.0, 11 = 6.7, 14 = 15.3, 15 = 3.0, 16 = 264.6, 17 = 13.8, 18 = 3.3, 19 = 19.4, 20 = 8.6, 22 = 37.6, 24 = 0.0, 26 = 0.0, 28 = 0.0 }
+programs = [{ package = "t1", name = "tests/desktop_tier.rs", seconds = 103.2, tests = 14, longest = { name = "a_recording_is_whole_when_the_harness_exits_and_absent_without_a_desktop", seconds = 103.2 }, sum = 1204.8 }, { package = "t1", name = "tests/os.rs", seconds = 99.1, tests = 3, longest = { name = "every_tier_comes_from_debian_13_at_the_one_snapshot", seconds = 99.1 }, sum = 201.5 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 96.6, tests = 83, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 56.3 }, sum = 1405.7 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 92.5, tests = 74, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 60.1 }, sum = 1270.0 }, { package = "xtask", name = "tests/gate.rs", seconds = 91.8, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 54.8 }, sum = 721.2 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 79.7, tests = 42, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 55.0 }, sum = 782.4 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 78.1, tests = 37, longest = { name = "mains_xtask::a_checkout_with_changes_under_xtask_proves_a_pr_with_the_xtask_of_main", seconds = 57.4 }, sum = 782.3 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 69.1, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 69.1 }, sum = 758.0 }, { package = "t1", name = "tests/run.rs", seconds = 56.5, tests = 83, longest = { name = "git_uses_a_github_token_bound_to_github_com_and_no_other", seconds = 36.2 }, sum = 642.6 }, { package = "xtask", name = "tests/nightly.rs", seconds = 53.9, tests = 118, longest = { name = "a_night_whose_gate_fails_ends_its_response_and_its_roadmap_within_its_limit", seconds = 30.0 }, sum = 795.5 }]
+
+[downloads]
+layers = 4
+files = 8

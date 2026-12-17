@@ -42,6 +42,11 @@
 //!   follows only once the tree holds that inode there, so a server that
 //!   stopped inside a move leaves the change made or not made.
 //!
+//!   So does a power loss, after which a filesystem can hold a later change
+//!   and not an earlier one, unless the earlier one was synced. So the
+//!   server syncs what the copy holds and the group before the move, and
+//!   the directory that names the copy before `MOVED`.
+//!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
 //! run starts, and `head`, the commit `HEAD` named then, in hex, or `none`.
@@ -855,8 +860,8 @@ pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
 }
 
 /// Runs `hook` with each descriptor that a sync on this thread syncs,
-/// before it syncs it, until it is set again. A test sees what an fsync
-/// syncs with it.
+/// before it syncs it, until it is set again. A test sees what an fsync or
+/// a rename syncs with it.
 #[doc(hidden)]
 pub fn when_a_descriptor_syncs(hook: Option<Syncing>) {
     SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
@@ -1307,6 +1312,11 @@ impl Cow {
         self.listed.as_ref().map_or(&self.store, |(_, store)| store)
     }
 
+    /// Whether the store that [`Cow::shared`] gives holds `path`.
+    fn is_shared(&self, path: &[u8]) -> bool {
+        self.listed.is_none() || self.is_listed(path)
+    }
+
     /// Whether this is a share of kept state, which shows none of your
     /// files.
     fn kept(&self) -> bool {
@@ -1324,7 +1334,7 @@ impl Cow {
             xattrs: std::mem::take(&mut self.xattrs),
             len: self.shared().recorded.get(),
         };
-        let ours = |path: &[u8]| self.listed.is_none() || self.is_listed(path);
+        let ours = |path: &[u8]| self.is_shared(path);
         let shared = self.shared();
         let read = kept.read(shared.records.as_fd(), shared.tree.as_fd(), &ours);
         (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
@@ -1502,6 +1512,36 @@ impl Cow {
         Ok(before)
     }
 
+    /// Syncs what a move of the copy at `path` to `to` relies on, once it is
+    /// recorded and before the tree changes: what the copy holds, the
+    /// directories above either name that the guest can't know to sync, and
+    /// the records. As for an fsync, only the store that outlives the run
+    /// needs it.
+    fn sync_move(&mut self, path: &[u8], to: &[u8]) -> Result<(), i32> {
+        if !self.is_shared(to) {
+            return Ok(());
+        }
+        match self.open_copy(path, READ_FLAGS) {
+            Ok(copy) => sync(copy.as_fd(), false)?,
+            // A directory, or what your host put in the copy's place.
+            Err(libc::ELOOP | libc::ENXIO) => {}
+            Err(error) => return Err(error),
+        }
+        self.sync_above(path)?;
+        self.sync_above(to)?;
+        self.shared().sync_records()
+    }
+
+    /// Syncs the name that a move gave the copy now at `path`, before a
+    /// record says that the tree shows the move. Any later sync of the
+    /// records puts that record on disk, whether the move is there or not.
+    fn sync_moved(&mut self, path: &[u8]) -> Result<(), i32> {
+        match self.is_shared(path) {
+            true => self.sync_directory(split(path).0),
+            false => Ok(()),
+        }
+    }
+
     /// Records that the tree shows the move to `path`, so that the group
     /// [`Cow::record_move`] wrote counts whatever the tree holds later.
     fn record_moved(&self, path: &[u8]) -> Result<(), i32> {
@@ -1518,6 +1558,8 @@ impl Cow {
         let store = self.store(path);
         if sys::ftruncate(store.records.as_fd(), len).is_ok() {
             store.recorded.set(len);
+            // What is recorded next can end where the last sync did.
+            store.synced.set(store.synced.get().min(len));
         }
     }
 
@@ -2346,16 +2388,13 @@ impl Cow {
         let recorded = self.record_move(&into, self.inode_upper(&from)?, &lines)?;
         // A directory there is empty, as the guest sees it, so it is empty in
         // the tree, and the rename replaces it, or fails and leaves it.
-        let renamed = sys::renameat2(
-            from_dir.as_fd(),
-            &c(from_name),
-            into_dir.as_fd(),
-            &c(into_name),
-            0,
-        );
+        let renamed = self.sync_move(&from, &into).and_then(|()| {
+            let (from, into) = (c(from_name), c(into_name));
+            sys::renameat2(from_dir.as_fd(), &from, into_dir.as_fd(), &into, 0).map_err(errno)
+        });
         if let Err(error) = renamed {
             self.take_back(&into, recorded);
-            return Err(errno(error));
+            return Err(error);
         }
         step();
         self.clear(&from);
@@ -2364,6 +2403,7 @@ impl Cow {
         let old = if whiteout { WHITEOUT } else { Entry::Deleted };
         self.entries.insert(from.clone(), old);
         self.based.extend(based);
+        self.sync_moved(&into)?;
         self.record_moved(&into)?;
         if !together {
             // The other store holds it no more.
@@ -2421,18 +2461,17 @@ impl Cow {
                 }
             }
         }
-        let exchanged = sys::renameat2(
-            from_dir.as_fd(),
-            &c(from_name),
-            into_dir.as_fd(),
-            &c(into_name),
-            libc::RENAME_EXCHANGE,
-        );
+        let synced = (self.sync_move(from, into)).and_then(|()| self.sync_move(into, from));
+        let exchanged = synced.and_then(|()| {
+            let (from, into) = (c(from_name), c(into_name));
+            let flags = libc::RENAME_EXCHANGE;
+            sys::renameat2(from_dir.as_fd(), &from, into_dir.as_fd(), &into, flags).map_err(errno)
+        });
         if let Err(error) = exchanged {
             for (to, len) in recorded {
                 self.take_back(to, len);
             }
-            return Err(errno(error));
+            return Err(error);
         }
         step();
         self.clear(from);
@@ -2440,6 +2479,8 @@ impl Cow {
         for (_, _, moved) in sides {
             self.put(moved);
         }
+        self.sync_moved(into)?;
+        self.sync_moved(from)?;
         for (to, _) in recorded {
             self.record_moved(to)?;
         }
@@ -2742,13 +2783,22 @@ impl Cow {
             (Err(libc::EISDIR), None) => {}
             (Err(error), _) => return Err(error),
         }
-        for above in path.iter().flat_map(|path| parents(path)) {
+        if let Some(path) = &path {
+            self.sync_above(path)?;
+        }
+        self.shared().sync_records()?;
+        Ok(Vec::new())
+    }
+
+    /// Syncs each directory above `path` in the tree that the guest can't
+    /// know to sync.
+    fn sync_above(&mut self, path: &[u8]) -> Result<(), i32> {
+        for above in parents(path) {
             if self.unsynced.contains(above) {
                 self.sync_directory(above)?;
             }
         }
-        self.shared().sync_records()?;
-        Ok(Vec::new())
+        Ok(())
     }
 
     /// Syncs the directory at `path` in the tree, if the tree has one, and

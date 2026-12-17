@@ -9,7 +9,7 @@ use std::env;
 use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -655,6 +655,7 @@ pub fn host_locked(path: &Path, kind: i16) -> bool {
 
 pub const EACCES: i32 = 13;
 pub const EXDEV: i32 = 18;
+pub const EISDIR: i32 = 21;
 pub const ENOTEMPTY: i32 = 39;
 pub const S_IFIFO: u32 = 0o010_000;
 pub const S_IFCHR: u32 = 0o020_000;
@@ -746,6 +747,22 @@ pub fn file_id(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// What a server did, in order, since it was last taken: `sync` and the path
+/// of each file it synced, from the directory that the log is of, and `step`
+/// at each step of a move.
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+
+    fn add(&self, line: String) {
+        self.0.lock().unwrap().push(line);
+    }
+}
+
 /// Where a server stops in a move: how many of its steps are left until
 /// it stops, or none while it shouldn't. A panic ends its thread there, as a
 /// kill ends `ap run`'s share server wherever it is.
@@ -787,6 +804,25 @@ impl Guest {
             Server::new(vec![root]).unwrap()
         });
         (guest, synced)
+    }
+
+    /// A guest of a server of `root`, and what the server syncs and the
+    /// steps of its moves, in order, with each path from `dir`.
+    pub fn logging(root: Root, dir: &Path) -> (Self, Log) {
+        let log = Log::default();
+        let (synced, stepped) = (log.clone(), log.clone());
+        let dir = dir.canonicalize().unwrap();
+        let guest = Self::made(move || {
+            share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
+                let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+                let path = fs::read_link(path).unwrap();
+                let path = path.strip_prefix(&dir).unwrap_or(&path);
+                synced.add(format!("sync {}", path.display()));
+            })));
+            share::when_a_move_steps(Some(Box::new(move || stepped.add("step".to_owned()))));
+            Server::new(vec![root]).unwrap()
+        });
+        (guest, log)
     }
 
     /// An fsync of the file or directory that `handle` has open, as

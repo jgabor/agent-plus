@@ -949,6 +949,37 @@ fn an_fsync_syncs_the_directories_the_server_made_where_a_rename_moved_them() {
     );
 }
 
+// A rename syncs the directories that the server made for either name, or
+// put your file's copy in, before the records that rely on them.
+#[test]
+fn a_rename_syncs_each_directory_the_server_put_a_name_in_for_it() {
+    let host = Tree::new("cow-rename-syncs");
+    for dir in ["a", "b/deep", "c"] {
+        fs::create_dir_all(host.root.join(dir)).unwrap();
+        fs::write(host.root.join(dir).join("file"), "yours").unwrap();
+    }
+    let pending = pending(&host);
+    let (mut guest, log) = Guest::logging(cow_root(&host.root, &pending), &pending);
+    guest.overwrite("c/file", b"the agent's").unwrap();
+    let [a, deep] = ["a", "b/deep"].map(|dir| guest.walk(dir).unwrap());
+    assert_eq!(guest.rename(a, b"file", deep, b"moved", 0), 0);
+    assert_eq!(
+        log.take(),
+        [
+            "step",
+            "sync tree/a/file",
+            "sync tree",
+            "sync tree/a",
+            "sync tree/b",
+            "sync ",
+            "sync records",
+            "step",
+            "sync tree/b/deep",
+            "step",
+        ]
+    );
+}
+
 /// Each path that the records in `pending` leave as the agent's regular
 /// file, read as `ap` reads them.
 fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {

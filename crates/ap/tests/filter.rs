@@ -29,10 +29,10 @@ fn assert_passes(input: &[u8]) {
     assert_filters(input, input);
 }
 
-/// What kitty 0.26.5 does with `input` that the filter must prevent, read as
-/// its `kitty/parser.c` reads it. It drops each byte that isn't UTF-8, and a
-/// DCS skips each character outside printable ASCII. An 8-bit control counts
-/// only in UTF-8.
+/// The bodies of the sequences in `input` that the filter must remove, as
+/// `kitty/parser.c` of kitty 0.26.5 and 0.32.2 reads them. It drops each byte
+/// that isn't UTF-8, and a DCS skips each character outside printable ASCII.
+/// kitty only logs a title report, but this counts it.
 fn kitty_obeys(input: &[u8]) -> Vec<String> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {

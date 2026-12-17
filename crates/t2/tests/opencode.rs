@@ -77,6 +77,23 @@ fn turns(upstream: &Path, prompt: &str, system: &str) -> Vec<(String, Option<Str
         .collect()
 }
 
+/// Waits until `run` has sent `prompt`, and then checks that each of its
+/// [`turns`] went to `model`, with `effort`.
+fn reaches(
+    run: &mut Interactive,
+    upstream: &Path,
+    (prompt, system): (&str, &str),
+    (model, effort): (&str, Option<&str>),
+) {
+    let mut taken = Vec::new();
+    run.wait_until("the prompt to reach the model", WITHIN, |_| {
+        taken = turns(upstream, prompt, system);
+        !taken.is_empty()
+    });
+    let turn = (model.to_owned(), effort.map(str::to_owned));
+    assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+}
+
 // spec(Run under OpenCode): OpenCode asks to trust no directory, so the OpenCode adapter marks none.
 // spec(Run under OpenCode): **Starting OpenCode.** An interactive run starts `opencode --standalone`, and a headless run starts `opencode run --standalone`, with its standard input closed, so each run has a private OpenCode server, which ends with the run.
 // spec(Run under OpenCode): The adapter prepares no first-launch state for OpenCode (see [PERSIST across harnesses](#persist-across-harnesses)).
@@ -155,11 +172,8 @@ fn an_opencode_run_gives_its_model_the_prompt_the_system_text_and_the_effort() {
     let mut command = reaching(scratch.run("opencode"), &upstream);
     command.args(["-i", "-p", prompt]);
     let mut run = Interactive::start(command);
-    run.wait_until("the prompt to reach the model", WITHIN, |_| {
-        !turns(&upstream, prompt, "Be careful.").is_empty()
-    });
-    let taken = turns(&upstream, prompt, "Be careful.");
-    assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+    let turn = ("claude-haiku-5-5", Some("low"));
+    reaches(&mut run, &upstream, (prompt, "Be careful."), turn);
     // No rule opens the catalog's host, so both turns went without it. OpenCode
     // asks for it when it likes, and this run stays open until it has.
     let name = listed(&scratch, &mut run);
@@ -265,12 +279,7 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
             command.args(["-p", given]);
         }
         let mut run = Interactive::start(command);
-        run.wait_until("the prompt to reach the model", WITHIN, |_| {
-            !turns(&upstream, prompt, "").is_empty()
-        });
-        let taken = turns(&upstream, prompt, "");
-        let turn = ("fake".to_owned(), None);
-        assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+        reaches(&mut run, &upstream, (prompt, ""), ("fake", None));
     }
 }
 
@@ -299,10 +308,7 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     run.wait_until("the model's answer", WITHIN, |shown| {
         plain_text(shown).contains(ANSWER)
     });
-    let taken = turns(&upstream, "hello there", "");
-    let turn = ("fake".to_owned(), None);
-    assert!(!taken.is_empty(), "{:?}", requests(&upstream));
-    assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+    reaches(&mut run, &upstream, ("hello there", ""), ("fake", None));
     // No rule opens the other provider's host, so a request to it shows.
     let logs = scratch.ap(&["logs", &name]);
     let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
@@ -353,12 +359,7 @@ fn opencode_picks_the_model_for_what_you_type() {
         let id = field(session.get("data").unwrap(), "id");
         let send = format!("api session.{typed} --param sessionID={id}");
         server(&scratch, &name, "~", &send);
-        run.wait_until("the prompt to reach the model", WITHIN, |_| {
-            !turns(&upstream, prompt, "").is_empty()
-        });
-        let turn = ("other".to_owned(), None);
-        let taken = turns(&upstream, prompt, "");
-        assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+        reaches(&mut run, &upstream, (prompt, ""), ("other", None));
     }
 }
 

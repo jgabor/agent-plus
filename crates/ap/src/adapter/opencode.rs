@@ -145,13 +145,13 @@ const SWITCH: &str = r#"export default {
   id: "ap.first-prompt",
   setup: ({ agent, model, session }) =>
     session.hook("prompt", async ({ sessionID, prompt }) => {
-      if (globalThis.apPrompted || prompt.text !== given) return
+      if (globalThis.apPrompted || !prompt.text.includes(given)) return
       globalThis.apPrompted = true
       const its = await session.get({ sessionID })
       const named = (await agent.get({ agentID: its.agent })).data.model
       const is = (one) => one?.providerID === named?.providerID && one?.id === named?.id
       const offered = (await model.list()).data.find(is)
-      if (!offered || is(its.model)) return
+      if (!offered || (is(its.model) && !named.variant)) return
       const variant = offered.variants.find(({ id }) => id === named.variant)?.id
       await session.switchModel({ sessionID, model: { ...named, variant } })
     }),
@@ -165,10 +165,12 @@ const SWITCH: &str = r#"export default {
 /// all of them have loaded, and before it takes the prompt.
 ///
 /// You can send another prompt first, to a model that you picked, so this knows
-/// its own by the text, which OpenCode changes only for a slash command. OpenCode
-/// can load the file again, so `globalThis` keeps that it came. A turn with a
-/// model that OpenCode doesn't offer, or a variant that the model lacks, would
-/// fail, so this switches to neither.
+/// its own by the text. OpenCode replaces that only for a slash command, and a
+/// plugin of yours can add to it. OpenCode can load the file again, so
+/// `globalThis` keeps that the prompt came. A turn with a model that OpenCode
+/// doesn't offer, or a variant that the model lacks, would fail, so this
+/// switches to neither. With no variant in `MODEL`, a session that has the model
+/// keeps the variant that OpenCode remembers.
 pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     format!("const given = {given}\n{SWITCH}").into_bytes()

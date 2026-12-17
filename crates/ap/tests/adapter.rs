@@ -2526,7 +2526,10 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     let plugin = String::from_utf8(plugin).unwrap();
     let (given, rest) = plugin.split_once('\n').unwrap();
     assert_eq!(given, r#"const given = "say \"hi\" \\\u000a""#);
-    assert!(rest.contains("prompt.text !== given) return"), "{rest}");
+    assert!(
+        rest.contains("!prompt.text.includes(given)) return"),
+        "{rest}"
+    );
     assert_eq!(
         Path::new(opencode::PLUGIN),
         Path::new(opencode::CONFIG_DIR).join("index.js")

@@ -66,7 +66,8 @@
 //! only once it has let the `flock` go, so the other never waits for a run
 //! that stopped. A last line with no newline is one a server stopped
 //! writing, so it goes, and so does whatever the tree holds with no record,
-//! when the next server starts.
+//! when the next server starts. A whiteout whose empty file isn't in the
+//! tree gets one then.
 //!
 //! A share of kept state can keep only the names it lists at its root,
 //! each with everything beneath it. Its directory then holds those alone,
@@ -77,8 +78,8 @@
 //!
 //! It takes what overlayfs needs of its upper layer, which a share of your
 //! files refuses: a chown to the owner a file has, `RENAME_WHITEOUT`, which
-//! leaves a whiteout, a `CHAR` numbered 0 0, `RENAME_EXCHANGE`, and
-//! extended attributes, each one a record:
+//! leaves a whiteout, a `CHAR` numbered 0 0 that is recorded with the move,
+//! `RENAME_EXCHANGE`, and extended attributes, each one a record:
 //!
 //! ```text
 //! XATTR "upper/build" "trusted.overlay.opaque" "y"
@@ -1047,6 +1048,23 @@ fn prune(
     Ok(())
 }
 
+/// Makes the empty file of each whiteout in `entries` that the tree of a
+/// share of kept state doesn't hold: one that a server recorded with a move,
+/// and stopped before it made. One whose directory isn't there stays out, as
+/// any other entry does.
+fn make_whiteouts(tree: BorrowedFd, entries: &BTreeMap<Vec<u8>, Entry>) -> io::Result<()> {
+    let whiteouts = entries.iter().filter(|(_, entry)| **entry == WHITEOUT);
+    for (path, _) in whiteouts {
+        let made =
+            sys::create_beneath(tree, &c(path), libc::O_WRONLY | libc::O_EXCL, FILE_MODE).map(drop);
+        match made.as_ref().map_err(io::Error::raw_os_error) {
+            Err(Some(libc::EEXIST | libc::ENOENT | libc::ENOTDIR)) => {}
+            _ => made?,
+        }
+    }
+    Ok(())
+}
+
 /// Whether `path` in a git directory is where git keeps refs, or beneath
 /// it.
 fn keeps_refs(path: &[u8]) -> bool {
@@ -1207,7 +1225,8 @@ impl Cow {
         let mut kept = Kept::default();
         let read = kept
             .read(records.as_fd(), tree.as_fd(), &ours)
-            .and_then(|_| prune(tree.as_fd(), b"", &kept.entries, &ours));
+            .and_then(|_| prune(tree.as_fd(), b"", &kept.entries, &ours))
+            .and_then(|()| make_whiteouts(tree.as_fd(), &kept.entries));
         let_records_go(records.as_fd())?;
         read?;
         let shared = Store::serving(directory, tree, records, kept.len)?;
@@ -2312,10 +2331,14 @@ impl Cow {
             lines.push(line(&into, &Entry::Deleted));
         }
         moved.lines(&mut lines);
-        let gone = line(&from, &Entry::Deleted);
+        // What the old name is after the move.
+        let mut left = vec![line(&from, &Entry::Deleted)];
+        if whiteout {
+            left.push(line(&from, &WHITEOUT));
+        }
         let together = self.together(&from, &into);
         if together {
-            lines.push(gone.clone());
+            lines.append(&mut left);
         }
         let recorded = self.record_move(&into, self.inode_upper(&from)?, &lines)?;
         // A directory there is empty, as the guest sees it, so it is empty in
@@ -2335,18 +2358,18 @@ impl Cow {
         self.clear(&from);
         self.clear(&into);
         self.put(moved);
-        self.entries.insert(from.clone(), Entry::Deleted);
+        let old = if whiteout { WHITEOUT } else { Entry::Deleted };
+        self.entries.insert(from.clone(), old);
         self.based.extend(based);
         self.record_moved(&into)?;
         if !together {
             // The other store holds it no more.
-            self.record(&from, gone)?;
+            self.record(&from, left.join(&b'\n'))?;
             step();
         }
         if whiteout {
+            // If the server stops first, the next one makes it.
             self.create_upper(&from, libc::O_WRONLY)?;
-            step();
-            self.keep(&from, WHITEOUT)?;
             step();
         }
         self.move_nodes(&into, None);

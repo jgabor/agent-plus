@@ -179,6 +179,29 @@ fn a_file_the_host_replaced_with_another_kind_is_one_the_guest_cant_open() {
     assert!(tree.join("dir/inside").is_file());
 }
 
+// The server that starts makes each whiteout a stopped one left out, but not
+// one whose directory your host removed or replaced with a file.
+#[test]
+fn a_whiteout_whose_directory_is_gone_stops_no_server() {
+    let dir = state("whiteout-unmade");
+    let mut guest = serve(&dir);
+    for name in [&b"gone"[..], b"file"] {
+        let made = guest.mkdir(1, name).unwrap();
+        assert_eq!(guest.mknod(made, b"out", S_IFCHR, 0).map(drop), Ok(()));
+    }
+    write_new(&mut guest, 1, b"kept", b"kept");
+    drop(guest);
+    let tree = dir.join("tree");
+    for name in ["gone", "file"] {
+        fs::remove_dir_all(tree.join(name)).unwrap();
+    }
+    fs::write(tree.join("file"), "").unwrap();
+
+    let mut guest = serve(&dir);
+    assert_eq!(guest.read_file("kept").unwrap(), b"kept");
+    assert!(!tree.join("gone").exists());
+}
+
 #[test]
 fn an_extended_attribute_keeps_to_its_limits_and_flags() {
     let dir = state("xattr-flags");

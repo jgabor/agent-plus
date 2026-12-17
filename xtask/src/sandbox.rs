@@ -45,9 +45,14 @@ const TRIES: u32 = 3;
 /// sandbox still falls back within 5 minutes via the silence probe.
 const COMMAND_TIMEOUT_SECONDS: u64 = 45 * 60;
 const COMMAND_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_TIMEOUT_SECONDS";
-/// How much longer a fork lives than its command's timeout, for it to start
-/// and check out the commit, which has this long.
+/// How much longer a fork lives than its command's timeout and the limit of
+/// the wait for its home directory, for it to start and check out the commit,
+/// which has this long.
 const MARGIN_SECONDS: u64 = 5 * 60;
+/// Time limit for [`SETTLE`]. The moves seen came 40 to 123 seconds after the
+/// first command in the fork started.
+const SETTLE_TIMEOUT_SECONDS: u64 = 5 * 60;
+const SETTLE_TIMEOUT_OVERRIDE: &str = "XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS";
 /// Time limit for a short `boat` RPC (`status`, `list`, `stop`, `rename`,
 /// or `delete`).
 const CALL_TIMEOUT_SECONDS: u64 = 30;
@@ -74,10 +79,19 @@ const FORK_FILE_PREFIX: &str = "sandbox-fork-";
 /// The JSONL file in the shared `xtask` directory that records each `--sandbox`
 /// command, including fallbacks and their reasons.
 const LOG_FILE: &str = "sandbox.log";
+/// Waits until the fork's home directory is on its disk. A fork starts with
+/// `ascii-lazyfs` mounted there, which loads files as they are read, and which
+/// boat.dev moves away once it has loaded them all. A process from before the
+/// move keeps the old mount, and a rename during it can fail. A mount of
+/// `ascii-lazyfs` that stays below the home directory doesn't count. The home
+/// directory of a sandbox that `boat new` makes is on its disk from the start.
+///
+/// This, [`CHECKOUT`], [`XTASK`], and [`CLEAN`] are one line each, so that
+/// each reads as one in the fake `boat`'s record of its calls.
+const SETTLE: &str = "while on=$(df --output=source \"$HOME\") || exit; do case $on in *ascii-lazyfs*) sleep 1 ;; *) exit 0 ;; esac; done";
 /// Checks out the commit to test in the fork's clone, with `origin/main` at
 /// the one to compare it with, both from GitHub. The repository is public, so
-/// the fetch needs no secret. This, [`XTASK`], and [`CLEAN`] are one line
-/// each, so that each reads as one in the fake `boat`'s record of its calls.
+/// the fetch needs no secret.
 const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\"";
 /// Runs `cargo xtask` in the clone, with the arguments given. It turns off
 /// rustc's incremental cache, because rustc can crash on the one that a fork
@@ -594,7 +608,10 @@ fn in_a_fork(
     let silence_limit = silence_timeout();
     signed_in(call_limit).map_err(|why| (None, why))?;
     let seconds = command_timeout();
-    let lifetime = seconds.saturating_add(MARGIN_SECONDS);
+    let settle_limit = settle_timeout();
+    let lifetime = seconds
+        .saturating_add(settle_limit)
+        .saturating_add(MARGIN_SECONDS);
     let fork_path = active_fork_path(root);
     let mut last_fork = None;
     let mut last = String::new();
@@ -632,6 +649,7 @@ fn in_a_fork(
                     &fork,
                     commits,
                     arguments,
+                    settle_limit,
                     seconds,
                     probe_limit,
                     silence_limit,
@@ -662,6 +680,10 @@ fn in_a_fork(
 
 fn command_timeout() -> u64 {
     override_u64(COMMAND_TIMEOUT_OVERRIDE, COMMAND_TIMEOUT_SECONDS).max(1)
+}
+
+fn settle_timeout() -> u64 {
+    override_u64(SETTLE_TIMEOUT_OVERRIDE, SETTLE_TIMEOUT_SECONDS).max(1)
 }
 
 fn call_timeout() -> u64 {
@@ -1197,37 +1219,35 @@ enum Ended {
     Lost(String),
 }
 
-/// Checks out `HEAD` in `fork`, then runs `cargo xtask <arguments>` there for
-/// at most `seconds`. Returns its exit status, which is 1 for one stopped at
-/// the timeout, or why no command there gave one.
+/// Waits until the home directory of `fork` has stopped moving, checks out
+/// `HEAD` there, then runs `cargo xtask <arguments>` there for at most
+/// `seconds`. Returns its exit status, which is 1 for one stopped at the
+/// timeout, or why no command there gave one.
 fn command(
     fork: &str,
     commits: &Commits,
     arguments: &[&str],
+    settle_limit: u64,
     seconds: u64,
     probe_limit: u64,
     silence_limit: u64,
 ) -> Result<i32, String> {
     let lost = |why| format!("{fork} was lost before its command ended: {why}");
-    match exec(
-        fork,
-        &checkout(commits),
-        MARGIN_SECONDS,
-        probe_limit,
-        silence_limit,
-        Out::Stderr,
-    )? {
-        Some(Ended::Exited(0)) => {}
-        Some(Ended::Exited(code)) => {
-            return Err(format!(
-                "the checkout of HEAD in {fork} ended with exit status {code}"
-            ));
-        }
-        Some(Ended::Lost(why)) => return Err(lost(why)),
-        None => {
-            return Err(format!(
-                "the checkout of HEAD in {fork} took over {MARGIN_SECONDS} seconds"
-            ));
+    for (step, argv, limit) in [
+        (
+            "the wait for the home directory",
+            &["sh", "-c", SETTLE][..],
+            settle_limit,
+        ),
+        ("the checkout of HEAD", &checkout(commits), MARGIN_SECONDS),
+    ] {
+        match exec(fork, argv, limit, probe_limit, silence_limit, Out::Stderr)? {
+            Some(Ended::Exited(0)) => {}
+            Some(Ended::Exited(code)) => {
+                return Err(format!("{step} in {fork} ended with exit status {code}"));
+            }
+            Some(Ended::Lost(why)) => return Err(lost(why)),
+            None => return Err(format!("{step} in {fork} took over {limit} seconds")),
         }
     }
     match exec(

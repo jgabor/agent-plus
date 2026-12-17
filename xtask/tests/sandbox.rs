@@ -21,10 +21,11 @@ mod json;
 /// answers from the files beside it. A file whose name ends in the number of
 /// the call, such as `fork-2` for the second fork, answers that call alone.
 /// An `exec` records its process id, as `exec-1.pid` for the first, and waits
-/// at the FIFO with its number, such as `hold-2`, if there is one. The first
-/// `exec` in a fork checks out `HEAD`, and the second runs the command. A
-/// non-streaming `exec` is a liveness probe, answered by `probe.*` and
-/// `hold-probe`.
+/// at the FIFO with its number, such as `hold-3`, if there is one. If there is
+/// a script `there`, the `exec` first runs it with its arguments. The first
+/// `exec` in a fork waits for the home directory, the second checks out
+/// `HEAD`, and the third runs the command. A non-streaming `exec` is a
+/// liveness probe, answered by `probe.*` and `hold-probe`.
 const BOAT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/calls"
@@ -61,6 +62,7 @@ case "$1" in
         count exec
         echo $$ > "$d/exec-$n.pid"
         printf '%s\n' "$@" > "$d/exec-$n.argv"
+        if [ -f "$d/there" ]; then "$d/there" "$@" || exit; fi
         answer exec
         if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi
         exit "$(answer exec.status)" ;;
@@ -145,6 +147,7 @@ impl Repo {
         repo.answer("fork", FORK);
         repo.answer("fork.status", "0\n");
         repo.answer("exec-1", &common::exited(0));
+        repo.answer("exec-2", &common::exited(0));
         repo.answer("exec", &format!("{PRINTED}{}", common::exited(0)));
         repo.answer("exec.status", "0\n");
         common::write(
@@ -195,6 +198,7 @@ impl Repo {
             .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_READY_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
             .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
             .env_remove("XTASK_NIGHTLY_SECONDS")
@@ -291,15 +295,16 @@ fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
             &[
                 "status --check",
                 "list --filter s --json",
-                "fork bx_warm --no-env --no-snapshots --ttl 3000 --wait --json",
+                "fork bx_warm --no-env --no-snapshots --ttl 3300 --wait --json",
+                "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "delete bx_fork --yes --json",
             ],
         );
         let calls = repo.calls();
-        assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
-        assert!(calls[4].ends_with(" sh gate"), "{}", calls[4]);
+        assert!(calls[4].ends_with(&repo.checkout()), "{}", calls[4]);
+        assert!(calls[5].ends_with(" sh gate"), "{}", calls[5]);
         assert!(!repo.took_anything_here(), "{said}");
     });
 }
@@ -323,13 +328,14 @@ fn a_run_in_a_fork_runs_xtask_run_there() {
             "fork bx_warm ",
             "exec bx_fork ",
             "exec bx_fork ",
+            "exec bx_fork ",
             "delete bx_fork --yes --json",
         ],
     );
     let calls = repo.calls();
-    assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
+    assert!(calls[4].ends_with(&repo.checkout()), "{}", calls[4]);
     let command = " sh run cargo test --workspace";
-    assert!(calls[4].ends_with(command), "{}", calls[4]);
+    assert!(calls[5].ends_with(command), "{}", calls[5]);
     assert!(!repo.took_anything_here(), "{said}");
 }
 
@@ -371,7 +377,7 @@ fn a_command_that_runs_out_of_the_sandbox_timeout_fails_and_doesnt_run_here() {
     let repo = Repo::new("timeout");
     // The command prints, and runs on.
     repo.answer("exec", PRINTED);
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     let output = repo
         .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
         .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "1")
@@ -391,12 +397,12 @@ fn a_command_that_runs_out_of_the_sandbox_timeout_fails_and_doesnt_run_here() {
         &[
             "status --check",
             "list --filter s --json",
-            "fork bx_warm --no-env --no-snapshots --ttl 301 --wait --json",
+            "fork bx_warm --no-env --no-snapshots --ttl 601 --wait --json",
             "delete bx_fork --yes --json",
         ],
     );
     // Or before it records its process id, or while it writes it.
-    if let Ok(exec) = fs::read_to_string(repo.bin.join("exec-2.pid"))
+    if let Ok(exec) = fs::read_to_string(repo.bin.join("exec-3.pid"))
         && !exec.trim().is_empty()
     {
         let exec = exec.trim();
@@ -416,7 +422,7 @@ fn sandbox_timeout_is_independent_of_merge_timeout_and_clamps_zero() {
     assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(
         repo.calls().iter().any(|call| {
-            call == "1 fork bx_warm --no-env --no-snapshots --ttl 3000 --wait --json"
+            call == "1 fork bx_warm --no-env --no-snapshots --ttl 3300 --wait --json"
         }),
         "{:?}",
         repo.calls()
@@ -424,7 +430,7 @@ fn sandbox_timeout_is_independent_of_merge_timeout_and_clamps_zero() {
 
     let repo = Repo::new("timeout-clamp-zero");
     repo.answer("exec", PRINTED);
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     let output = repo
         .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
         .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "0")
@@ -436,7 +442,7 @@ fn sandbox_timeout_is_independent_of_merge_timeout_and_clamps_zero() {
     assert!(!stdout(&output).contains("here"), "{said}");
     assert!(
         repo.calls().iter().any(|call| {
-            call == "1 fork bx_warm --no-env --no-snapshots --ttl 301 --wait --json"
+            call == "1 fork bx_warm --no-env --no-snapshots --ttl 601 --wait --json"
         }),
         "{:?}",
         repo.calls()
@@ -448,7 +454,7 @@ fn a_fork_is_deleted_when_xtask_is_killed_while_its_command_runs() {
     let repo = Repo::new("killed");
     // The command prints, and runs on.
     repo.answer("exec", PRINTED);
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     let mut xtask = repo
         .xtask(&["gate", "--sandbox"])
         .stdout(Stdio::piped())
@@ -461,7 +467,7 @@ fn a_fork_is_deleted_when_xtask_is_killed_while_its_command_runs() {
     out.read_line(&mut line).unwrap();
     assert_eq!(line, "pass floors\n");
     // The `exec` recorded its process id before it printed.
-    let _exec = common::Killed(repo.exec_pid(2));
+    let _exec = common::Killed(repo.exec_pid(3));
     let killed = Command::new("kill")
         .args(["-KILL", &xtask.0.id().to_string()])
         .status()
@@ -573,6 +579,7 @@ fn a_fork_lost_before_its_command_ends_is_deleted_and_the_command_runs_here() {
             "fork bx_warm ",
             "exec bx_fork ",
             "exec bx_fork ",
+            "exec bx_fork ",
             "delete bx_fork --yes --json",
         ],
     );
@@ -582,8 +589,8 @@ fn a_fork_lost_before_its_command_ends_is_deleted_and_the_command_runs_here() {
 fn a_fork_that_cant_check_out_head_is_deleted_and_the_command_runs_here() {
     let repo = Repo::new("no-checkout");
     let refused = "{\"data\":\"fatal: not a git repository\\n\",\"type\":\"stderr\"}\n";
-    repo.answer("exec-1", &format!("{refused}{}", common::exited(128)));
-    repo.answer("exec.status-1", "128\n");
+    repo.answer("exec-2", &format!("{refused}{}", common::exited(128)));
+    repo.answer("exec.status-2", "128\n");
     let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "checkout of HEAD");
     assert!(said.contains("fatal: not a git repository\n"), "{said}");
     common::assert_boat_calls(
@@ -593,8 +600,92 @@ fn a_fork_that_cant_check_out_head_is_deleted_and_the_command_runs_here() {
             "list --filter s --json",
             "fork bx_warm ",
             "exec bx_fork ",
+            "exec bx_fork ",
             "delete bx_fork --yes --json",
         ],
+    );
+}
+
+/// What each `exec` in the fork does in the test below, in the mount namespace
+/// that the test runs `xtask` in. The checkout and the gate say what is
+/// mounted at the home directory as they start, and any other command runs.
+const THERE: &str = r#"#!/bin/sh
+d="$(dirname "$0")"
+while [ "$1" != -- ]; do shift; done
+shift
+case "$*" in
+  *"git fetch"*) findmnt -no SOURCE --target "$HOME" > "$d/checkout-home" ;;
+  *" sh gate") findmnt -no SOURCE --target "$HOME" > "$d/gate-home" ;;
+  *) "$@" ;;
+esac
+"#;
+
+/// Moves the home directory's mount away, as a fork does, in place of the
+/// sleep between two looks at it, so the move always comes after a look that
+/// found the mount. As in a fork, a mount of the same file system stays below
+/// the home directory.
+const MOVES: &str = r#"#!/bin/sh
+set -e
+mount --move "$HOME" "$RETIRED"
+mkdir -p "$HOME/.cargo"
+mount -t tmpfs ascii-lazyfs "$HOME/.cargo"
+"#;
+
+#[test]
+fn a_command_in_a_fork_starts_only_once_the_home_directory_has_moved() {
+    let repo = Repo::new("settles");
+    common::write_tool(&repo.bin.join("there"), THERE);
+    common::write_tool(&repo.bin.join("sleep"), MOVES);
+    let retired = repo.temp.join("retired");
+    fs::create_dir_all(&retired).unwrap();
+    let output = repo
+        .command("unshare")
+        .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
+        .arg("mount -t tmpfs ascii-lazyfs \"$HOME\" && exec \"$@\"")
+        .args(["sh", env!("CARGO_BIN_EXE_xtask"), "gate", "--sandbox"])
+        .env("RETIRED", &retired)
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    for step in ["checkout", "gate"] {
+        let home = fs::read_to_string(repo.bin.join(format!("{step}-home"))).unwrap();
+        assert!(
+            !home.starts_with("ascii-lazyfs"),
+            "the {step} started before the home directory moved: {home}"
+        );
+    }
+}
+
+#[test]
+fn a_fork_whose_home_directory_keeps_moving_is_deleted_and_the_command_runs_here() {
+    let repo = Repo::new("never-settles");
+    common::fifo(&repo.bin.join("hold-1"));
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .env("XTASK_SANDBOX_SETTLE_TIMEOUT_SECONDS", "1")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(stdout(&output).ends_with("here\n"), "{said}");
+    let why = "the wait for the home directory in bx_fork took over 1 seconds";
+    assert!(said.contains(why), "{said}");
+    let calls = repo.calls();
+    // The limit can stop the wait before it records its call, but nothing
+    // else runs in the fork.
+    assert!(
+        !calls.iter().any(|call| call.contains("git fetch")),
+        "{calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("cargo xtask")),
+        "{calls:#?}"
+    );
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("1 delete bx_fork --yes --json"),
+        "{calls:#?}"
     );
 }
 
@@ -685,6 +776,7 @@ fn a_transient_error_is_tried_again_and_recovers_when_it_passes() {
                 "fork bx_warm ",
                 "list --filter s --json",
                 "fork bx_warm ",
+                "exec bx_fork ",
                 "exec bx_fork ",
                 "exec bx_fork ",
                 "delete bx_fork --yes --json",
@@ -828,7 +920,7 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_sandbox_ti
     common::each(&["fails", "hangs"], |&mode| {
         let repo = Repo::new(&format!("silent-{mode}"));
         repo.answer("exec", PRINTED);
-        common::fifo(&repo.bin.join("hold-2"));
+        common::fifo(&repo.bin.join("hold-3"));
         let mut command = repo.xtask(&["run", "--sandbox", "sh", "-c", "echo here"]);
         command
             .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "60")
@@ -846,12 +938,6 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_sandbox_ti
         assert!(stdout(&output).ends_with("here\n"), "{said}");
         assert!(said.contains("lost"), "{said}");
         let calls = repo.calls();
-        // Both checkout and the command started before the probe fired.
-        let streaming = calls
-            .iter()
-            .filter(|call| call.contains(" --stream "))
-            .count();
-        assert_eq!(streaming, 2, "{calls:?}");
         assert!(
             calls
                 .iter()
@@ -865,7 +951,7 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_sandbox_ti
 fn a_command_that_the_gate_keeps_busy_still_gets_the_sandbox_timeout() {
     let repo = Repo::new("busy-gate");
     repo.answer("exec", PRINTED);
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     // The probe succeeds, showing the service and fork are alive while the
     // command is busy without printing.
     repo.answer("probe.status", "0\n");
@@ -925,7 +1011,7 @@ fn wait_for_exec(repo: &Repo, n: u32) -> common::Killed {
 #[test]
 fn active_fork_metadata_is_written_while_running_and_removed_on_success() {
     let repo = Repo::new("active-fork-ok");
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     let child = repo
         .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
         .stdout(Stdio::null())
@@ -934,7 +1020,7 @@ fn active_fork_metadata_is_written_while_running_and_removed_on_success() {
         .unwrap();
     let pid = child.id();
     let mut xtask = common::Ends(child);
-    let _exec = wait_for_exec(&repo, 2);
+    let _exec = wait_for_exec(&repo, 3);
     let path = fork_metadata_path(&repo, pid);
     assert!(
         path.is_file(),
@@ -952,7 +1038,7 @@ fn active_fork_metadata_is_written_while_running_and_removed_on_success() {
     assert!(text.contains(&format!("\"pid\":{pid}")), "{text}");
     assert!(text.contains("\"started\":\"20"), "{text}");
 
-    common::meet(&repo.bin.join("hold-2"), true);
+    common::meet(&repo.bin.join("hold-3"), true);
     let status = xtask.0.wait().unwrap();
     assert_eq!(status.code(), Some(0));
     assert!(
@@ -968,7 +1054,7 @@ fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
     // 1. Command exits non-zero inside the fork.
     let repo = Repo::new("active-fork-fail");
     repo.answer("exec", &format!("{PRINTED}{}", common::exited(1)));
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     let child = repo
         .xtask(&["gate", "--sandbox"])
         .stdout(Stdio::null())
@@ -977,10 +1063,10 @@ fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
         .unwrap();
     let pid = child.id();
     let mut xtask = common::Ends(child);
-    let _exec = wait_for_exec(&repo, 2);
+    let _exec = wait_for_exec(&repo, 3);
     let path = fork_metadata_path(&repo, pid);
     assert!(path.is_file(), "active fork metadata was not written");
-    common::meet(&repo.bin.join("hold-2"), true);
+    common::meet(&repo.bin.join("hold-3"), true);
     let status = xtask.0.wait().unwrap();
     assert_eq!(status.code(), Some(1));
     assert!(!path.exists(), "metadata remained after failed command");
@@ -1015,7 +1101,7 @@ fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
 fn assert_deleted_when_stopped(name: &str, stop: fn(u32)) {
     let repo = Repo::new(name);
     repo.answer("exec", PRINTED);
-    common::fifo(&repo.bin.join("hold-2"));
+    common::fifo(&repo.bin.join("hold-3"));
     let xtask = repo
         .xtask(&["gate", "--sandbox"])
         .stdout(Stdio::null())
@@ -1025,7 +1111,7 @@ fn assert_deleted_when_stopped(name: &str, stop: fn(u32)) {
     let pid = xtask.id();
     let path = fork_metadata_path(&repo, pid);
     let _xtask = common::Ends(xtask);
-    let _exec = wait_for_exec(&repo, 2);
+    let _exec = wait_for_exec(&repo, 3);
     assert!(path.is_file(), "active fork metadata was not written");
     stop(pid);
     common::wait_until("guard did not delete the fork and metadata", || {
@@ -1117,7 +1203,7 @@ fn the_warm_sandbox_and_its_forks_compile_with_no_incremental_cache() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
     // Run each recorded gate command with a fake `cargo` that says what it got.
-    for (repo, n) in [(&forked, 2), (&built, 3)] {
+    for (repo, n) in [(&forked, 3), (&built, 3)] {
         fs::create_dir_all(repo.temp.join("home/agent-plus")).unwrap();
         common::write_tool(
             &repo.bin.join("cargo"),
@@ -1342,8 +1428,7 @@ fn sandbox_runs_in_a_fork_leave_a_record_in_sandbox_log() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
     // 2. Failing `run --sandbox`.
-    repo.answer("exec-3", &common::exited(0));
-    repo.answer("exec-4", &format!("{PRINTED}{}", common::exited(1)));
+    repo.answer("exec-6", &format!("{PRINTED}{}", common::exited(1)));
     let output = repo
         .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
         .output()

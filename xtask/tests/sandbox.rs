@@ -810,7 +810,13 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
                 repo.calls()
             );
         }
-        if name != "delete" {
+        if name == "delete" {
+            // The limit is also that of the calls before the fork, so on a
+            // slow machine one of them can run out first, and nothing forks.
+            let forked = repo.calls().iter().any(|call| call.starts_with("1 fork "));
+            let why = "`boat delete bx_fork` timed out after 1 seconds";
+            assert!(!forked || said.contains(why), "{said}");
+        } else {
             assert!(said.contains("timed out"), "{said}");
             assert!(!said.contains("try 2"), "{said}");
         }
@@ -995,12 +1001,24 @@ fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
     );
 
     // 3. `xtask` is killed with SIGKILL while the fork command runs.
-    let repo = Repo::new("active-fork-kill");
+    assert_deleted_when_stopped("active-fork-kill", |pid| {
+        let killed = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+    });
+}
+
+/// Stops a gate in a fork with `stop`, given the process id of its `xtask`,
+/// and asserts that the guard deletes the fork and its metadata.
+fn assert_deleted_when_stopped(name: &str, stop: fn(u32)) {
+    let repo = Repo::new(name);
     repo.answer("exec", PRINTED);
     common::fifo(&repo.bin.join("hold-2"));
     let xtask = repo
         .xtask(&["gate", "--sandbox"])
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -1009,11 +1027,7 @@ fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
     let _xtask = common::Ends(xtask);
     let _exec = wait_for_exec(&repo, 2);
     assert!(path.is_file(), "active fork metadata was not written");
-    let killed = Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    stop(pid);
     common::wait_until("guard did not delete the fork and metadata", || {
         !path.exists()
             && repo
@@ -1021,6 +1035,23 @@ fn active_fork_metadata_is_removed_on_failure_fallback_and_kill() {
                 .last()
                 .is_some_and(|call| call == "1 delete bx_fork --yes --json")
     });
+}
+
+/// Claude Code stops a background command by walking its process tree, so the
+/// guard has to be outside it.
+#[test]
+fn a_fork_is_deleted_when_the_command_and_its_process_tree_are_killed() {
+    assert_deleted_when_stopped("tree-killed", common::stop_tree);
+}
+
+#[test]
+fn a_fork_that_could_not_be_deleted_is_named() {
+    let repo = Repo::new("delete-fails");
+    repo.answer("delete.status", "1\n");
+    let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("`boat delete bx_fork` failed"), "{said}");
 }
 
 fn setup_warm_up_repo(name: &str) -> Repo {

@@ -762,32 +762,11 @@ fn detached(repo: &Repo, program: &str) -> Command {
 const JOINS: &str =
     "merge: PR 9 waits for the run that an earlier command started, and ends as that run ends";
 
-/// Live, non-zombie processes as `(pid, ppid, sid)`.
-fn live_processes() -> Vec<(u32, u32, u32)> {
-    fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| {
-            let pid = entry.ok()?.file_name().into_string().ok()?.parse().ok()?;
-            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            // After the name: the state, the parent, the group, and the
-            // session.
-            let (_, rest) = stat.rsplit_once(')')?;
-            let fields: Vec<&str> = rest.split_whitespace().collect();
-            if fields.first() == Some(&"Z") {
-                return None;
-            }
-            let ppid = fields.get(1)?.parse().ok()?;
-            let sid = fields.get(3)?.parse().ok()?;
-            Some((pid, ppid, sid))
-        })
-        .collect()
-}
-
 /// Kills each process in the session that `leader` leads, and again until
 /// none is left, as Claude Code stops a background command by session.
 fn stop_session(leader: u32) {
     loop {
-        let members: Vec<u32> = live_processes()
+        let members: Vec<u32> = common::live_processes()
             .into_iter()
             .filter(|&(_, _, sid)| sid == leader)
             .map(|(pid, _, _)| pid)
@@ -796,41 +775,6 @@ fn stop_session(leader: u32) {
             return;
         }
         for pid in members {
-            let _ = Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-        }
-    }
-}
-
-/// Kills `root` and every process that descends from it by parent, and again
-/// until none is left, as Claude Code stops a background command by walking
-/// its process tree.
-fn stop_tree(root: u32) {
-    loop {
-        let mut children: std::collections::HashMap<u32, Vec<u32>> =
-            std::collections::HashMap::new();
-        let mut alive = std::collections::HashSet::new();
-        for (pid, ppid, _) in live_processes() {
-            alive.insert(pid);
-            children.entry(ppid).or_default().push(pid);
-        }
-        let mut tree = Vec::new();
-        let mut stack = vec![root];
-        while let Some(pid) = stack.pop() {
-            if alive.contains(&pid) {
-                tree.push(pid);
-            }
-            if let Some(kids) = children.get(&pid) {
-                stack.extend(kids.iter().copied());
-            }
-        }
-        if tree.is_empty() {
-            return;
-        }
-        // Children before parents, so killing a parent doesn't reparent its
-        // children out of reach before they are killed too.
-        for pid in tree.into_iter().rev() {
             let _ = Command::new("kill")
                 .args(["-KILL", &pid.to_string()])
                 .status();
@@ -938,7 +882,7 @@ fn a_merge_whose_command_is_stopped_during_its_proof_goes_on_to_its_verdict() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_whose_command_tree_is_stopped_during_its_proof_goes_on_to_its_verdict() {
-    assert_goes_on_when_stopped("command-tree-stopped", stop_tree);
+    assert_goes_on_when_stopped("command-tree-stopped", common::stop_tree);
 }
 
 /// A merge that goes on without its command still stops at the timeout, and

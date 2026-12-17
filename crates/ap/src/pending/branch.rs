@@ -612,6 +612,15 @@ fn refused(why: impl fmt::Display) -> io::Error {
     io::Error::other(format!("{why}, so everything stays pending"))
 }
 
+/// Syncs your file or directory at `path`, if there is one.
+fn sync_at(path: &Path) -> io::Result<()> {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    match File::open(path) {
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(()),
+        file => sync(&file?),
+    }
+}
+
 fn read_failed(error: git::Error) -> io::Error {
     match error {
         git::Error::Io(error) => error,
@@ -961,6 +970,7 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
     let mut applied = Vec::new();
     for (at, import) in imports.into_iter().enumerate() {
         let share = import.share;
+        import.sync_ref().map_err(|error| (at, error))?;
         let landed = share.landed().map_err(|error| (at, error))?;
         (share.keep(&import.records, &landed, &BTreeMap::new())).map_err(|error| (at, error))?;
         applied.push(import.applied);
@@ -982,11 +992,30 @@ impl Import<'_> {
             let object = object.ok_or_else(|| refused(format!("object {id} is gone")))?;
             yours.write(&object).map_err(read_failed)?;
         }
-        Ok(())
+        let objects = self.share.root.join(".git").join("objects");
+        let dirs: BTreeSet<_> = (self.objects.iter())
+            .map(|id| objects.join(&id.to_string()[..2]))
+            .collect();
+        dirs.iter()
+            .chain([&objects])
+            .try_for_each(|dir| sync_at(dir))
+    }
+
+    /// Syncs the branch, as an older git can't, and each directory where git
+    /// may have written it, for this `ap apply` or one that was stopped, so
+    /// that a crash can't undo it.
+    fn sync_ref(&self) -> io::Result<()> {
+        let git = self.share.root.join(".git");
+        let branch = git.join("refs").join("heads").join(&self.branch);
+        (branch.ancestors())
+            .take_while(|path| *path != git)
+            .try_for_each(sync_at)?;
+        sync_at(&git.join("reftable"))
     }
 
     /// Makes the branch, which mustn't exist, or says why it couldn't. It
-    /// notes the commit first, so the next `ap apply` knows the branch.
+    /// notes the commit first, so the next `ap apply` knows the branch. Git
+    /// syncs a ref only when it is told to.
     fn write_ref(&self) -> Result<(), String> {
         let Some(head) = self.head else {
             return Ok(());
@@ -995,6 +1024,7 @@ impl Import<'_> {
             .map_err(|error| error.to_string())?;
         let mut update = your_git(self.share.root);
         update
+            .args(["-c", "core.fsync=reference"])
             .args(["update-ref", "-m", "ap apply"])
             .arg(format!("refs/heads/{}", self.branch))
             .arg(head.to_string())

@@ -359,8 +359,9 @@ pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str 
 /// runs, its `PLUGIN_ROOT`, and the data directory. It renames the file into
 /// place whole, because the harness of the run itself runs the hook too, beside
 /// the one a test starts. Its `PreToolUse` hook on `run_command` makes the file
-/// [`NATIVE_TOOL_HOOKED`], and the one on `invoke_subagent` makes
-/// [`NATIVE_SUBAGENT_HOOKED`]. Returns the line that installs it.
+/// [`NATIVE_TOOL_HOOKED`], the one on `invoke_subagent` makes
+/// [`NATIVE_SUBAGENT_HOOKED`], and the one on `grep_search` makes
+/// [`NATIVE_SEARCH_HOOKED`]. Returns the line that installs it.
 pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch.root.join(name).join("native");
@@ -374,7 +375,9 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
             "PreToolUse":[{{"matcher":"run_command",
                 "hooks":[{{"command":"touch {NATIVE_TOOL_HOOKED}"}}]}},
                 {{"matcher":"invoke_subagent",
-                "hooks":[{{"command":"touch {NATIVE_SUBAGENT_HOOKED}"}}]}}]}}}}"#
+                "hooks":[{{"command":"touch {NATIVE_SUBAGENT_HOOKED}"}}]}},
+                {{"matcher":"grep_search",
+                "hooks":[{{"command":"touch {NATIVE_SEARCH_HOOKED}"}}]}}]}}}}"#
     );
     fs::write(dir.join("hooks.json"), hooks).unwrap();
     let script = dir.join("scripts/start.sh");
@@ -392,9 +395,10 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
 pub const NATIVE_HOOKED: &str = "/tmp/native-hooked";
 
 /// The files in the guest that the `PreToolUse` hooks of [`native_hook`] make,
-/// before a command, and before a subagent starts.
+/// before a command, before a subagent starts, and before a search.
 pub const NATIVE_TOOL_HOOKED: &str = "/tmp/native-tool-hooked";
 pub const NATIVE_SUBAGENT_HOOKED: &str = "/tmp/native-subagent-hooked";
+pub const NATIVE_SEARCH_HOOKED: &str = "/tmp/native-search-hooked";
 
 /// Waits until `ap ps` lists the run that `run` started, and returns its
 /// name. Fails if `ap run` exits first, or the run never starts.

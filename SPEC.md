@@ -3931,29 +3931,34 @@ Each component of a `PLUGIN` goes where this table says:
   rounded up, and a `timeout` above 2147483647 becomes that, as in a plugin
   rendered for Antigravity.
 - The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity
-  plugin gets the harness's names for the tools that it matches in
-  Antigravity, where it is a regular expression for a whole name. For Claude
-  Code, they are `Bash` for `run_command`, `Read` for `view_file` and
-  `read_file`, `Write` for `write_to_file` and `write_file`, `Edit` for
-  `replace_file_content`, `multi_replace_file_content`, and `edit_file`,
-  `NotebookEdit` for `notebook_edit`, `WebFetch` for `read_url_content`,
-  `WebSearch` for `search_web`, `Agent` for `invoke_subagent`, and `mcp__.*`
-  for `call_mcp_tool`. For Codex, they are `Bash` for `run_command`,
-  `apply_patch` for each tool that is `Write` or `Edit` in Claude Code,
-  `spawn_agent|collaborationspawn_agent` for `invoke_subagent`, whose name in
-  Codex depends on the model, and `mcp__.*` for `call_mcp_tool`. A matcher
-  with `mcp__.*` is written to match whole names, such as `^(Bash|mcp__.*)$`.
-  A matcher that is empty, `*`, or `.*` stays as written, and one with a part
-  that is nothing but `.*`, such as `run_command|.*`, becomes `*`.
+  plugin gets the harness's names for the tools that it matches in Antigravity,
+  where it is a regular expression for a whole name. For Claude Code, they are
+  `Bash` for `run_command`, `Read` for `view_file` and `read_file`, `Write` for
+  `write_to_file` and `write_file`, `Edit` for `replace_file_content`,
+  `multi_replace_file_content`, and `edit_file`, `Glob` for `find_by_name`,
+  `Grep` for `grep_search`, `NotebookEdit` for `notebook_edit`, `WebFetch` for
+  `read_url_content`, `WebSearch` for `search_web`, `Agent` for
+  `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`. For Codex, they are
+  `Bash` for `run_command`, `apply_patch` for each tool that is `Write` or
+  `Edit` in Claude Code, `spawn_agent|collaborationspawn_agent` for
+  `invoke_subagent`, whose name in Codex depends on the model, `webrun` for
+  `search_web` and `read_url_content`, and `mcp__.*` for `call_mcp_tool`. A
+  matcher with `mcp__.*` is written to match whole names, such as
+  `^(Bash|mcp__.*)$`. A matcher that is empty, `*`, or `.*` stays as written,
+  and one with a part that is nothing but `.*`, such as `run_command|.*`,
+  becomes `*`.
 - `ap` splits such a matcher into parts as it does a regular expression for
   Antigravity (see [PLUGIN under Antigravity](#plugin-under-antigravity)), but
   each part has to match a whole name. Each tool that a part matches and `ap`
   knows no name for in the harness is left out with a build warning that names
-  it, such as `grep_search`, because Claude Code and Codex search files with
-  commands, or `view_file` for Codex, which reads them with commands too. A
+  it, such as `list_dir`, because Claude Code and Codex list folders with
+  commands, or `view_file` for Codex, which reads files with commands too. A
   part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is
   left out with a build warning that names it too, and so is a group whose
   matcher has nothing else.
+- A hook on `Glob` or `Grep`, which Claude Code has only in an agent or
+  subagent without `Bash`, or on `webrun`, which Codex has only with some
+  models, runs only there, and gets a build warning that says so.
 
 ### MCP across harnesses
 

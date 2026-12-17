@@ -14,9 +14,10 @@
 //! apart. With yours, it also has your home and your system and global
 //! configuration, so their credential helpers find what they keep, and your
 //! ssh-agent, and it follows no redirect. Either way `git` may use only the
-//! `https` and `ssh` transports, checks every object it receives, checks
-//! nothing out, runs no hook, and holds no object larger than
-//! [`MAX_OBJECT`] in memory.
+//! `https` and `ssh` transports, downloads no pack from a URI that the
+//! remote names, asks no other remote for an object, checks every object it
+//! receives, checks nothing out, runs no hook, and holds no object larger
+//! than [`MAX_OBJECT`] in memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -342,6 +343,8 @@ impl Work {
             "gc.auto=0",
             "maintenance.auto=false",
             "fetch.writeCommitGraph=false",
+            // It downloads no pack from a URI that the remote names.
+            "fetch.uriProtocols=",
             "init.defaultBranch=main",
             // It resolves one delta at a time, and keeps the bases of
             // others in no more than git's default cache, whatever your
@@ -381,6 +384,10 @@ impl Work {
         }
         command
             .env("GIT_TERMINAL_PROMPT", "0")
+            // Your configuration can accept another remote that the remote
+            // names, and no setting here can undo that. This keeps `git`
+            // from asking it for the objects that the remote leaves out.
+            .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_SSH_VARIANT", "ssh")
             .env("LC_ALL", "C")
             // No allocation holds an object larger than one `ap` reads,

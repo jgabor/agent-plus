@@ -40,6 +40,7 @@ pub struct GitServer {
 
 impl GitServer {
     /// Serves the repositories under `root` to those `access` lets fetch.
+    /// The file `gitconfig` there, if any, configures the server's git.
     pub fn start(root: &Path, access: Access) -> GitServer {
         let config = super::tls_config();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -179,7 +180,7 @@ fn backend(
         .arg("http-backend")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", root.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap_or(root))
         .current_dir(root)

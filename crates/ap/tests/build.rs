@@ -4466,6 +4466,130 @@ fn a_source_that_redirects_gets_none_of_your_credentials() {
     }
 }
 
+/// A source whose server names a URI on another host for a file gets none
+/// of your credentials for that host, even when your configuration lets
+/// `git` download packs from such a URI. The source's own server then sends
+/// everything.
+// spec(Sources): With them, `git` downloads nothing from another host that the source names, whatever your configuration says, so a source that leaves out objects for that host to send fails.
+#[test]
+fn a_source_that_names_a_packfile_uri_gets_none_of_your_credentials() {
+    let scratch = Scratch::new("repo-packfile-uri");
+    let (source, other) = private_source_and_other_host(&scratch);
+    append(
+        &scratch.home.join(".gitconfig"),
+        "[fetch]\n\turiProtocols = https\n",
+    );
+    let blob = common::repo::run(&source.bare, &["rev-parse", "HEAD:README.md"]);
+    let pack = "0".repeat(40);
+    let uri = format!("{blob} {pack} {}", other.url("readme.pack"));
+    // Git's server names a URI only to a client that takes its whole answer
+    // in a sideband.
+    for (name, value) in [
+        ("uploadpack.blobPackfileUri", uri.as_str()),
+        ("uploadpack.allowSidebandAll", "true"),
+    ] {
+        common::repo::run(&source.bare, &["config", name, value]);
+    }
+
+    // A plain `git` asks the other host, with your credentials.
+    let plain = scratch.root.join("plain.git");
+    let init = ["init", "-q", "--bare", plain.to_str().unwrap()];
+    common::repo::run(&scratch.root, &init);
+    let output = Command::new("git")
+        .arg("--git-dir")
+        .arg(&plain)
+        .args(["fetch", "-q", "--", &source.url, source.head()])
+        .env("HOME", &scratch.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_SSL_CAINFO",
+            common::git_server::certificate(&scratch.root),
+        )
+        .output()
+        .unwrap();
+    let asked = other.authorizations();
+    assert_eq!(asked, [Some(SIGNED_IN.to_string())], "{}", stderr(&output));
+
+    let url = &source.url;
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
+    let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+    assert_eq!(other.authorizations(), asked);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let image = layer_image(&scratch, "notes", &format!("REPO {url}"));
+    check_clone(
+        &unpacked(&scratch, &image, "/home/agent/git/secret"),
+        &source.work,
+        source.head(),
+    );
+}
+
+/// A source whose server names another host as a promisor remote, which has
+/// the objects that the source leaves out, gets none of your credentials
+/// for that host, even when your configuration accepts it. The server sends
+/// a delta without its base, which `git` would ask that host for. A `git`
+/// too old to accept a remote that a server names asks it for nothing.
+// spec(Sources): With them, `git` downloads nothing from another host that the source names, whatever your configuration says, so a source that leaves out objects for that host to send fails.
+#[test]
+fn a_source_that_names_a_promisor_remote_gets_none_of_your_credentials() {
+    let scratch = Scratch::new("repo-promisor-remote");
+    let (mut source, other) = private_source_and_other_host(&scratch);
+    append(
+        &scratch.home.join(".gitconfig"),
+        &format!("[promisor]\n\tacceptFromServerUrl = {}\n", other.url("*")),
+    );
+    for (name, value) in [
+        ("remote.other.url", other.url("objects.git").as_str()),
+        ("remote.other.promisor", "true"),
+        ("promisor.advertise", "true"),
+    ] {
+        common::repo::run(&source.bare, &["config", name, value]);
+    }
+    // Long enough that git sends the second as a delta of the first.
+    let lines: String = (0..1000).map(|line| format!("{line}\n")).collect();
+    let before = source.advance(&lines);
+    let after = source.advance(&format!("{lines}more\n"));
+    let hook = scratch.root.join("pack-objects");
+    let thin = format!(
+        "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' {after} ^{before} |\n  \
+         git --git-dir='{}/.git' pack-objects -q --revs --thin --stdout\n",
+        source.work.display()
+    );
+    fs::write(&hook, thin).unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(
+        scratch.root.join("served/gitconfig"),
+        format!("[uploadpack]\n\tpackObjectsHook = {}\n", hook.display()),
+    )
+    .unwrap();
+
+    let url = &source.url;
+    // Pinned to a commit, so that the build runs only `git fetch`.
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}@{after}\n")));
+    let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+    assert_eq!(other.authorizations(), []);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains(url.as_str()) && message.contains("unresolved delta"),
+        "{message}"
+    );
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+/// A private source, and a server on another host that it can name, which
+/// has nothing to send. Your global git configuration signs in to any host.
+fn private_source_and_other_host(scratch: &Scratch) -> (Remote, common::git_server::GitServer) {
+    let source = Remote::serve(scratch, "secret", Access::Password(SIGNED_IN));
+    let empty = scratch.root.join("other");
+    fs::create_dir_all(&empty).unwrap();
+    let other = common::git_server::GitServer::start(&empty, Access::Public);
+    append(
+        &scratch.home.join(".gitconfig"),
+        &format!("[http]\n\textraHeader = Authorization: {SIGNED_IN}\n"),
+    );
+    (source, other)
+}
+
 // spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.
 // spec(Sources): With them, `ssh` signs in only with your ssh-agent, and reads none of your ssh configuration.
 #[test]

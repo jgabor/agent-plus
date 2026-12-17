@@ -4115,6 +4115,11 @@ fn helper_ran(scratch: &Scratch) -> PathBuf {
     scratch.root.join("helper-ran")
 }
 
+/// A git configuration that signs in to every host, with a header.
+fn signed_in_header() -> String {
+    format!("[http]\n\textraHeader = Authorization: {SIGNED_IN}\n")
+}
+
 /// Runs `ap build` in `dir` with no terminal and no `--approve`, so that it
 /// can only use what you approved before.
 fn build_unattended(scratch: &Scratch, dir: &Path) -> Output {
@@ -4354,7 +4359,7 @@ fn what_your_credentials_fetched_reaches_no_source_without_the_grant() {
 #[test]
 fn a_private_source_signs_in_from_your_netrc_or_configuration_once_you_approve_it() {
     let netrc = format!("machine localhost login {USER} password {PASSWORD}\n");
-    let header = format!("[http]\n\textraHeader = Authorization: {SIGNED_IN}\n");
+    let header = signed_in_header();
     signs_in_with("repo-netrc", |scratch| scratch.home.join(".netrc"), &netrc);
     signs_in_with(
         "repo-header",
@@ -4373,6 +4378,22 @@ fn a_private_source_uses_the_credential_helper_in_your_system_configuration() {
         "[credential]\n\thelper = \"!f() {{ echo username={USER}; echo password={PASSWORD}; }}; f\"\n"
     );
     signs_in_with("repo-system-helper", Scratch::system_config, &helper);
+}
+
+/// The helper gives nothing unless both hold.
+// spec(Sources): With them, a credential helper finds git's own programs on its `PATH`, and not where `git --exec-path` says.
+#[test]
+fn a_credential_helper_finds_the_programs_of_git_on_its_path() {
+    let helper = format!(
+        "[credential]\n\thelper = \"!f() {{ command -v git-remote-https > /dev/null || exit 1; \
+         test ! -e $(git --exec-path)/git-remote-https || exit 1; \
+         echo username={USER}; echo password={PASSWORD}; }}; f\"\n"
+    );
+    signs_in_with(
+        "repo-helper-path",
+        |scratch| scratch.home.join(".gitconfig"),
+        &helper,
+    );
 }
 
 /// Checks that a build signs in with what `text`, at the end of the file
@@ -4463,6 +4484,238 @@ fn a_source_that_redirects_gets_none_of_your_credentials() {
         );
         assert!(source_lines(&dir).is_empty());
         assert!(scratch.agents().list().unwrap().is_empty());
+    }
+}
+
+/// A source whose server names a URI on another host for a file gets none
+/// of your credentials for that host, even when your configuration lets
+/// `git` download packs from such a URI. The source's own server then sends
+/// everything.
+// spec(Sources): With them, `git` downloads nothing from another host that the source names, whatever your configuration says, so a source that leaves out objects for that host to send fails.
+#[test]
+fn a_source_that_names_a_packfile_uri_gets_none_of_your_credentials() {
+    let scratch = Scratch::new("repo-packfile-uri");
+    let (source, other) = private_source_and_other_host(&scratch, Access::Password(SIGNED_IN));
+    name_packfile_uri(&source, &other);
+    append(
+        &scratch.home.join(".gitconfig"),
+        "[fetch]\n\turiProtocols = https\n",
+    );
+    let asked = fetch_with_plain_git(&scratch, &source, &other);
+
+    let url = &source.url;
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
+    let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+    assert_eq!(other.authorizations(), asked);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let image = layer_image(&scratch, "notes", &format!("REPO {url}"));
+    check_clone(
+        &unpacked(&scratch, &image, "/home/agent/git/secret"),
+        &source.work,
+        source.head(),
+    );
+}
+
+/// A server can name such a URI to a `git` that didn't ask for one, whatever
+/// your configuration says, and `git` downloads it all the same.
+// spec(Sources): With them, `git` downloads nothing from another host that the source names, whatever your configuration says, so a source that leaves out objects for that host to send fails.
+#[test]
+fn a_source_that_insists_on_a_packfile_uri_gets_none_of_your_credentials() {
+    let scratch = Scratch::new("repo-packfile-uri-unasked");
+    let (source, other) = private_source_and_other_host(&scratch, Access::PackfileUris(SIGNED_IN));
+    name_packfile_uri(&source, &other);
+    let asked = fetch_with_plain_git(&scratch, &source, &other);
+
+    let url = &source.url;
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
+    let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+    assert_eq!(other.authorizations(), asked);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains(url.as_str()) && message.contains("named a URI to download them from"),
+        "{message}"
+    );
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+/// A `:` in the path of your download cache would split the directory that
+/// keeps `git` from such a URI in two, so `git` fetches nothing there.
+// spec(Sources): With them, a fetch fails with an error when the path of your cache directory contains a `:`.
+#[test]
+fn a_cache_path_with_a_colon_gives_no_host_your_credentials() {
+    let scratch = Scratch::new("repo-cache-colon");
+    let (source, other) = private_source_and_other_host(&scratch, Access::PackfileUris(SIGNED_IN));
+    name_packfile_uri(&source, &other);
+    let url = &source.url;
+    let pinned = format!("{url}@{}", source.head());
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {pinned}\n")));
+    let cache = scratch.root.join("ca:che");
+    let output = scratch.ap_granting(
+        &dir,
+        &["build"],
+        &[("XDG_CACHE_HOME", &cache)],
+        &format!("CREDENTIALS {url}\n"),
+    );
+    assert_eq!(other.authorizations(), []);
+    assert!(source.server.authorizations().iter().all(Option::is_none));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains(&format!("{}/ap contains a `:`", cache.display())),
+        "{message}"
+    );
+}
+
+/// Configures `source` to name a URI on `other` for its `README.md`.
+fn name_packfile_uri(source: &Remote, other: &common::git_server::GitServer) {
+    let blob = common::repo::run(&source.bare, &["rev-parse", "HEAD:README.md"]);
+    let pack = "0".repeat(40);
+    let uri = format!("{blob} {pack} {}", other.url("readme.pack"));
+    // Git's server names a URI only to a client that takes its whole answer
+    // in a sideband.
+    for (name, value) in [
+        ("uploadpack.blobPackfileUri", uri.as_str()),
+        ("uploadpack.allowSidebandAll", "true"),
+    ] {
+        common::repo::run(&source.bare, &["config", name, value]);
+    }
+}
+
+/// Fetches `source` with your configuration and a `git` that `ap` doesn't
+/// run, checks that it asked `other` once, with your credentials, and
+/// returns what it sent.
+fn fetch_with_plain_git(
+    scratch: &Scratch,
+    source: &Remote,
+    other: &common::git_server::GitServer,
+) -> Vec<Option<String>> {
+    let plain = scratch.root.join("plain.git");
+    let init = ["init", "-q", "--bare", plain.to_str().unwrap()];
+    common::repo::run(&scratch.root, &init);
+    let output = Command::new(scratch.root.join("bin/git"))
+        .arg("--git-dir")
+        .arg(&plain)
+        .args(["fetch", "-q", "--", &source.url, source.head()])
+        .env_clear()
+        .env("HOME", &scratch.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "GIT_SSL_CAINFO",
+            common::git_server::certificate(&scratch.root),
+        )
+        .output()
+        .unwrap();
+    let asked = other.authorizations();
+    assert_eq!(asked, [Some(SIGNED_IN.to_string())], "{}", stderr(&output));
+    asked
+}
+
+/// A source whose server names another host as a promisor remote, which has
+/// the objects that the source leaves out, gets none of your credentials
+/// for that host, even when your configuration accepts it. The server sends
+/// a delta without its base, which `git` would ask that host for. A `git`
+/// too old to accept a remote that a server names asks it for nothing.
+// spec(Sources): With them, `git` downloads nothing from another host that the source names, whatever your configuration says, so a source that leaves out objects for that host to send fails.
+#[test]
+fn a_source_that_names_a_promisor_remote_gets_none_of_your_credentials() {
+    let scratch = Scratch::new("repo-promisor-remote");
+    let (mut source, other) = private_source_and_other_host(&scratch, Access::Password(SIGNED_IN));
+    append(
+        &scratch.home.join(".gitconfig"),
+        &format!("[promisor]\n\tacceptFromServerUrl = {}\n", other.url("*")),
+    );
+    for (name, value) in [
+        ("remote.other.url", other.url("objects.git").as_str()),
+        ("remote.other.promisor", "true"),
+        ("promisor.advertise", "true"),
+    ] {
+        common::repo::run(&source.bare, &["config", name, value]);
+    }
+    // Long enough that git sends the second as a delta of the first.
+    let lines: String = (0..1000).map(|line| format!("{line}\n")).collect();
+    let before = source.advance(&lines);
+    let after = source.advance(&format!("{lines}more\n"));
+    let hook = scratch.root.join("pack-objects");
+    let thin = format!(
+        "cat > /dev/null\nprintf '%s\\n' {after} ^{before} |\n  \
+         git --git-dir='{}/.git' pack-objects -q --revs --thin --stdout\n",
+        source.work.display()
+    );
+    fs::write(&hook, thin).unwrap();
+    fs::write(
+        scratch.root.join("served/gitconfig"),
+        format!("[uploadpack]\n\tpackObjectsHook = sh {}\n", hook.display()),
+    )
+    .unwrap();
+
+    let url = &source.url;
+    // Pinned to a commit, because `git ls-remote` outside a repository
+    // crashes with this configuration.
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}@{after}\n")));
+    let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+    assert_eq!(other.authorizations(), []);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains(url.as_str()) && message.contains("unresolved delta"),
+        "{message}"
+    );
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+/// A source whose server lets `access` fetch, and a server on another host
+/// that it can name, which has nothing to send. Your global git
+/// configuration signs in to any host.
+fn private_source_and_other_host(
+    scratch: &Scratch,
+    access: Access,
+) -> (Remote, common::git_server::GitServer) {
+    let source = Remote::serve(scratch, "secret", access);
+    let empty = scratch.root.join("other");
+    fs::create_dir_all(&empty).unwrap();
+    let other = common::git_server::GitServer::start(&empty, Access::Public);
+    append(&scratch.home.join(".gitconfig"), &signed_in_header());
+    (source, other)
+}
+
+/// A source that your configuration rewrites to another URL follows no
+/// redirect from there either, even when your configuration follows every
+/// redirect from that URL. The fetch without your credentials reads no
+/// configuration, so it asks the source as the Agentfile names it.
+// spec(Sources): With them, `git` follows no redirect, so they reach only the host of the source you approved them for.
+#[test]
+fn a_source_that_your_configuration_rewrites_follows_no_redirect() {
+    let scratch = Scratch::new("repo-rewritten-redirect");
+    let private = Remote::serve(&scratch, "secret", Access::Password(SIGNED_IN));
+    let empty = scratch.root.join("redirects");
+    fs::create_dir_all(&empty).unwrap();
+    let named = common::git_server::GitServer::start(&empty, Access::Private);
+    let redirect =
+        common::git_server::GitServer::start(&empty, Access::Redirect(private.server.port));
+    let marker = credential_helper(&scratch);
+    let (from, to) = (named.url(""), redirect.url(""));
+    append(
+        &scratch.home.join(".gitconfig"),
+        &format!(
+            "[url \"{to}\"]\n\tinsteadOf = {from}\n[http \"{to}\"]\n\tfollowRedirects = true\n"
+        ),
+    );
+    let url = named.url("secret.git");
+    let pinned = format!("{url}@{}", private.head());
+    for source in [&url, &pinned] {
+        let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
+        let requests = redirect.requests();
+        let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+        assert!(redirect.requests() > requests, "{}", stderr(&output));
+        assert_eq!(private.server.authorizations(), []);
+        assert!(!marker.exists(), "a credential helper ran");
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("because the source redirected"),
+            "{}",
+            stderr(&output)
+        );
     }
 }
 

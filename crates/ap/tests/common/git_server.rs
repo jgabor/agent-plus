@@ -23,6 +23,9 @@ pub enum Access {
     /// A client that sends this `Authorization` header. Any other request
     /// gets a 401.
     Password(&'static str),
+    /// As [`Access::Password`], and git answers as if each client had asked
+    /// for the packfile URIs that the repository's configuration names.
+    PackfileUris(&'static str),
     /// No one. Every request gets a 403, as a host answers a client that it
     /// refuses for a reason other than its credentials.
     Forbidden,
@@ -40,6 +43,7 @@ pub struct GitServer {
 
 impl GitServer {
     /// Serves the repositories under `root` to those `access` lets fetch.
+    /// The file `gitconfig` there, if any, configures the server's git.
     pub fn start(root: &Path, access: Access) -> GitServer {
         let config = super::tls_config();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -146,7 +150,9 @@ fn serve(
               Content-Length: 0\r\n\r\n";
         let reply = match access {
             Access::Private => unauthorized.to_vec(),
-            Access::Password(signed_in) if sent.as_deref() != Some(signed_in) => {
+            Access::Password(signed_in) | Access::PackfileUris(signed_in)
+                if sent.as_deref() != Some(signed_in) =>
+            {
                 unauthorized.to_vec()
             }
             Access::Forbidden => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -155,6 +161,18 @@ fn serve(
                  Content-Length: 0\r\n\r\n"
             )
             .into_bytes(),
+            Access::PackfileUris(..) => {
+                // The arguments of git's `fetch` command come after the
+                // packet `0001`.
+                let command = b"command=fetch";
+                let at = (body.windows(command.len()).any(|found| found == command))
+                    .then(|| body.windows(4).position(|found| found == b"0001"))
+                    .flatten();
+                if let Some(at) = at {
+                    body.splice(at + 4..at + 4, *b"0017packfile-uris https");
+                }
+                backend(root, &method, &target, &header, &body)?
+            }
             Access::Public | Access::Password(..) => {
                 backend(root, &method, &target, &header, &body)?
             }
@@ -179,7 +197,7 @@ fn backend(
         .arg("http-backend")
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", root.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap_or(root))
         .current_dir(root)

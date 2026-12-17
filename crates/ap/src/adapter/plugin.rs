@@ -199,9 +199,10 @@ const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
 /// What each tool of Antigravity 1.5.30's is in Claude Code 2.1.323, and in
 /// Codex if it has one, for a hook's matcher. Claude Code has neither `LS` nor
 /// `MultiEdit` any more, so this isn't [`ANTIGRAVITY_MATCHES`] the other way
-/// around. Codex reads and searches files with commands, and names its tools
-/// for a hook as `codex-rs/core/src/tools/hook_names.rs` says at tag
-/// `rust-v0.171.0`.
+/// around. It still has `Glob` and `Grep`, though its release for Linux hides
+/// them by default, and the model searches with `Bash`. Codex reads and
+/// searches files with commands, and names its tools for a hook as
+/// `codex-rs/core/src/tools/hook_names.rs` says at tag `rust-v0.171.0`.
 const FROM_ANTIGRAVITY: [(&str, &str, Option<&str>); 15] = [
     ("run_command", "Bash", Some("Bash")),
     ("view_file", "Read", None),

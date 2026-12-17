@@ -77,9 +77,9 @@ impl Scratch {
         self.command(args).output().unwrap()
     }
 
-    /// Runs `ap apply` on `run`, which must succeed, and returns `strace`'s
+    /// Runs `ap` with `args`, which must succeed, and returns `strace`'s
     /// output of each program it ran and each rename, removal, and sync.
-    fn traced_apply(&self, run: &str) -> String {
+    fn traced(&self, args: &[&str]) -> String {
         let trace = self.root.join("trace");
         let output = Command::new("strace")
             .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
@@ -88,7 +88,7 @@ impl Scratch {
             .arg(&trace)
             .arg("--")
             .arg(env!("CARGO_BIN_EXE_ap"))
-            .args(["apply", run])
+            .args(args)
             .current_dir(&self.root)
             .env_clear()
             .env("HOME", &self.home)
@@ -2205,7 +2205,7 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
     let (run, pending) = scratch.run("notes", 1);
     change(share, &pending, "new.txt", 0o644, b"new\n");
 
-    let text = scratch.traced_apply(&run);
+    let text = scratch.traced(&["apply", &run]);
 
     assert_eq!(scratch.read("new.txt"), "new\n");
     let calls: Vec<_> = text.lines().filter_map(traced).collect();
@@ -2251,7 +2251,7 @@ fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     dir(&pending, "made", 0o311);
     change(share, &pending, "made/new.txt", 0o644, b"new\n");
 
-    let text = scratch.traced_apply(&run);
+    let text = scratch.traced(&["apply", &run]);
 
     let expected = [
         "remove yours/gone",
@@ -2293,7 +2293,7 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
     let journal = format!("{}\nTEMP \"partial/.ap-1\"\n", base(share, "made/a"));
     fs::write(pending.join("landed"), journal).unwrap();
 
-    let text = scratch.traced_apply(&run);
+    let text = scratch.traced(&["apply", &run]);
 
     let expected = [
         "remove partial/.ap-1",
@@ -2302,6 +2302,26 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
         "sync partial",
         "rename pending records",
         "sync pending",
+        "remove the pending tree",
+        "remove pending",
+    ];
+    assert_eq!(steps(&text, share, &pending), expected, "{text}");
+}
+
+/// Nothing names a partial copy once the journal is gone, so its removal
+/// is on disk before that.
+#[test]
+fn a_crash_can_t_undo_the_removal_of_a_partial_copy_by_discard() {
+    let scratch = Scratch::new("synced-discard");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    partial_copy(share, &pending);
+
+    let text = scratch.traced(&["discard", &run]);
+
+    let expected = [
+        "remove partial/.ap-1",
+        "sync partial",
         "remove the pending tree",
         "remove pending",
     ];
@@ -2333,7 +2353,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
         repository.commit("README", "hello, world\n");
         repository.land();
 
-        let text = repository.scratch.traced_apply(&repository.run);
+        let text = repository.scratch.traced(&["apply", &repository.run]);
 
         assert!(repository.has_branch());
         let before = [
@@ -2357,8 +2377,8 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
     }
 }
 
-/// The steps of an `ap apply` that `traced_apply` traced whose order
-/// matters after a crash, for a share and its pending directory, without
+/// The steps of an `ap` that `Scratch::traced` ran whose order matters
+/// after a crash, for a share and its pending directory, without
 /// one that repeats the step before it. Git's own renames and removals
 /// aren't steps, and every directory that holds objects is the same one.
 fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
@@ -2599,6 +2619,119 @@ fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
     assert_eq!(scratch.names("e"), ["big"]);
     assert_eq!(fs::read(share.join("e/big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// The commands that throw away the changes of the run `run` of `notes`.
+fn throwing_away(run: &str) -> [Vec<&str>; 3] {
+    [
+        vec!["discard", run],
+        vec!["rm", "--force", "notes"],
+        vec!["reset", "--force", "notes"],
+    ]
+}
+
+/// Leaves what an `ap apply` killed while it wrote `partial/file` does: an
+/// empty copy beside it, which the share's journal names.
+fn partial_copy(share: &Path, pending: &Path) {
+    write(pending, "partial/file", 0o644, b"the agent's\n");
+    fs::create_dir(share.join("partial")).unwrap();
+    fs::write(share.join("partial/.ap-1"), "").unwrap();
+    fs::write(pending.join("landed"), "TEMP \"partial/.ap-1\"\n").unwrap();
+}
+
+// spec(SHARE): An `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away removes the copy too.
+#[test]
+fn throwing_the_changes_away_removes_what_a_killed_apply_left() {
+    use std::os::unix::process::ExitStatusExt;
+    for at in 0..3 {
+        let scratch = Scratch::new(&format!("interrupted-thrown-away-{at}"));
+        scratch.agent("notes");
+        let share = &scratch.share;
+        fs::write(share.join("big"), "yours\n").unwrap();
+        let (run, pending) = scratch.run("notes", 1);
+        change(share, &pending, "big", 0o644, &vec![b'x'; 1 << 20]);
+        let mut apply = scratch.command(&["apply", &run]);
+        limit_file_size(&mut apply, libc::SIG_DFL);
+        let killed = apply.output().unwrap();
+        assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ));
+        let names = scratch.names("");
+        assert!(
+            names.iter().any(|name| name.starts_with(".ap-")),
+            "{names:?}"
+        );
+        let args = &throwing_away(&run)[at];
+
+        let output = scratch.ap(args);
+
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "", "{args:?}");
+        assert_eq!(scratch.names(""), ["big"], "{args:?}");
+        assert_eq!(scratch.read("big"), "yours\n", "{args:?}");
+        assert!(!pending.exists(), "{args:?}");
+    }
+}
+
+// spec(SHARE): One that can't remove the copy says why, exits 1, and keeps the run's changes pending.
+#[test]
+fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
+    for at in 0..3 {
+        let scratch = Scratch::new(&format!("stuck-copy-{at}"));
+        scratch.agent("notes");
+        let share = &scratch.share;
+        let (run, pending) = scratch.run("notes", 1);
+        partial_copy(share, &pending);
+        let partial = share.join("partial");
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o555)).unwrap();
+        let args = &throwing_away(&run)[at];
+
+        let refused = scratch.ap(args);
+
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        let why = format!(
+            "{}: Permission denied (os error 13)\n",
+            partial.join(".ap-1").display()
+        );
+        assert!(stderr(&refused).ends_with(&why), "{}", stderr(&refused));
+        assert!(scratch.runs().has_pending(&run).unwrap(), "{args:?}");
+
+        let output = scratch.ap(args);
+
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(scratch.names("partial").is_empty(), "{args:?}");
+        assert!(!pending.exists(), "{args:?}");
+    }
+}
+
+/// `ap discard` is the way out when `ap apply` can't read a share, so it
+/// looks at your files only where the journal names a partial copy, and
+/// passes over a record that it can't read.
+#[test]
+fn discard_throws_away_the_changes_of_a_share_that_apply_can_t_read() {
+    let scratch = Scratch::new("unread-share");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "a", 0o644, b"the agent's\n");
+    fs::write(pending.join("landed"), "bad\nBASE \"a\" none\n").unwrap();
+    let moved = scratch.root.join("moved");
+    fs::rename(share, &moved).unwrap();
+    symlink(&moved, share).unwrap();
+    assert_eq!(scratch.ap(&["apply", &run]).status.code(), Some(1));
+
+    let output = scratch.ap(&["discard", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!pending.exists());
 }
 
 /// From #1801: `ap apply` empties and removes your directory before it

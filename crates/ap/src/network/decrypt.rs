@@ -22,8 +22,8 @@
 //! On a host whose every request must carry a placeholder, as `AUTH key`'s
 //! must, anything else is refused: TLS that names another host or none,
 //! traffic that isn't TLS, a server that speaks first, and a request with
-//! more than the placeholder in a header that [`Injection`] allows, or with
-//! no such header.
+//! more than the placeholder in a header that [`Injection`] allows, with no
+//! such header, or with trailers.
 
 use std::cell::Cell;
 use std::fmt;
@@ -535,6 +535,9 @@ impl Decrypted {
                         self.passing(by_name);
                         return self.guest_sent(&raw, decryption, injection, decide);
                     }
+                }
+                if required {
+                    self.check.refuse_trailers();
                 }
                 let decryption = decryption.ok_or_else(|| refused("TLS it can't decrypt"))?;
                 let name = ServerName::try_from(self.name.clone()).map_err(io::Error::other)?;

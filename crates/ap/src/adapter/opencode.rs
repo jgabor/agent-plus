@@ -145,7 +145,8 @@ const SWITCH: &str = r#"export default {
   id: "ap.first-prompt",
   setup: ({ agent, model, session }) =>
     session.hook("prompt", async ({ sessionID, prompt }) => {
-      if (globalThis.apPrompted || !prompt.text.includes(given)) return
+      const own = given.startsWith("/") ? prompt.text === given : prompt.text.includes(given)
+      if (globalThis.apPrompted || !own) return
       globalThis.apPrompted = true
       const its = await session.get({ sessionID })
       const named = (await agent.get({ agentID: its.agent })).data.model
@@ -165,8 +166,9 @@ const SWITCH: &str = r#"export default {
 /// all of them have loaded, and before it takes the prompt.
 ///
 /// You can send another prompt first, to a model that you picked, so this knows
-/// its own by the text. OpenCode replaces that only for a slash command, and a
-/// plugin of yours can add to it. OpenCode can load the file again, so
+/// its own by the text, which a plugin of yours can add to. OpenCode replaces it
+/// for a slash command, so this never sees that one come, and a later prompt that
+/// only names the command isn't it. OpenCode can load the file again, so
 /// `globalThis` keeps that the prompt came. A turn with a model that OpenCode
 /// doesn't offer, or a variant that the model lacks, would fail, so this
 /// switches to neither. With no variant in `MODEL`, a session that has the model

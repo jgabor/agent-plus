@@ -343,8 +343,8 @@ fn opencode_picks_the_model_for_what_you_type() {
     for (picked, typed, prompt) in [
         (
             "other",
-            r#"prompt --data '{"text":"typed words"}'"#,
-            "typed words",
+            r#"prompt --data '{"text":"typed words about /models"}'"#,
+            "typed words about /models",
         ),
         (
             "fake",
@@ -1580,12 +1580,8 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
     let mut command = reaching(scratch.run("opencode"), &upstream);
     command.args(["--resume", "-i", "-p", "second words"]);
     let mut run = Interactive::start(command);
-    run.wait_until("the prompt to reach the model", WITHIN, |_| {
-        !turns(&upstream, "second words", "first words").is_empty()
-    });
-    let second = turns(&upstream, "second words", "");
-    let turn = ("claude-haiku-5-5".to_owned(), Some("low".to_owned()));
-    assert!(second.iter().all(|one| *one == turn), "{second:?}");
+    let turn = ("claude-haiku-5-5", Some("low"));
+    reaches(&mut run, &upstream, ("second words", "first words"), turn);
     let name = listed(&scratch, &mut run);
     let session = first_of(&scratch, &name, SESSIONS).unwrap();
     assert_eq!(field(&session, "agent"), "build", "{session:?}");

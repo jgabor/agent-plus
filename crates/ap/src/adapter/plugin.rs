@@ -720,18 +720,20 @@ fn at_startup(matcher: &Value) -> bool {
 
 /// `command`, from a hook of a plugin read in `format`, as `harness` runs it.
 /// Antigravity 1.5.30 runs a hook in the folder of its `hooks.json`, with
-/// `PLUGIN_ROOT` and `PLUGIN_DATA` set. Claude Code and Codex run one in the
-/// session's directory, Claude Code with only its own two variables set, and
-/// Codex with both pairs, as `codex-rs/hooks/src/engine/discovery.rs` says at
+/// `PLUGIN_ROOT` and `PLUGIN_DATA` set. Claude Code and Codex don't run one
+/// in the plugin's folder. Claude Code sets only its own two variables, and
+/// Codex sets both pairs, as `codex-rs/hooks/src/engine/discovery.rs` says at
 /// tag `rust-v0.171.0`. A `cd` that fails exits 1, because 2 would block what
 /// the hook is for.
 fn hook_command(command: &str, harness: Harness, format: Format) -> String {
+    const EXPORT: &str =
+        "export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ";
     match (harness, format) {
         (Harness::Antigravity, _) => antigravity_command(command),
-        (Harness::Claude, Format::Antigravity) => format!(
-            "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
-             PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; {command}"
-        ),
+        (Harness::Claude, Format::Antigravity) => {
+            format!("cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; {EXPORT}{command}")
+        }
+        (Harness::Claude, Format::Codex) => format!("{EXPORT}{command}"),
         (Harness::Codex, Format::Antigravity) => {
             format!("cd \"$PLUGIN_ROOT\" || exit 1; {command}")
         }

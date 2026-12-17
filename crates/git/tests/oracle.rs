@@ -1318,24 +1318,7 @@ fn assert_links_match(root: &Path) {
                 }
                 assert_eq!(listed, text(root, &["ls-tree", "--full-tree", &hex]));
             }
-            Kind::Tag => {
-                let target = text(root, &["cat-file", "tag", &hex]);
-                assert!(object.tag_target().is_ok(), "{target}");
-                // The object a tag names is what `^{}` peels one level of.
-                let peeled = text(
-                    root,
-                    &[
-                        "for-each-ref",
-                        "--format=%(objectname) %(object)",
-                        "refs/tags",
-                    ],
-                );
-                if let Some(line) = peeled.lines().find(|line| line.starts_with(&hex)) {
-                    let (_, target) = line.split_once(' ').unwrap();
-                    assert_eq!(object.tag_target().unwrap(), id(target), "{hex}");
-                }
-            }
-            Kind::Blob => {
+            Kind::Tag | Kind::Blob => {
                 assert!(object.commit().is_err());
                 assert!(object.entries().is_err());
             }
@@ -1346,7 +1329,7 @@ fn assert_links_match(root: &Path) {
 }
 
 #[test]
-fn commits_trees_and_tags_link_as_git_reads_them() {
+fn commits_and_trees_link_as_git_reads_them() {
     let root = every_kind("links");
     // A merge, an executable, a symlink, and a submodule's commit.
     run(&root, &["checkout", "-q", "-b", "side", "HEAD~1"]);

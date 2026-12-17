@@ -1048,6 +1048,35 @@ fn a_long_chain_of_large_deltas_is_said_first() {
     }
 }
 
+/// From #1844: the agent's pack is a few KiB, and holds 20 trees of 40 MiB
+/// that each name your `README` 1.7 million times, and then the next tree.
+/// `ap diff` counts the commits within a fixed memory, which holds the
+/// largest of the trees, and not every entry of them all.
+#[cfg(target_os = "linux")]
+#[test]
+fn commits_whose_nested_trees_name_one_file_many_times_are_counted() {
+    let scratch = Scratch::new("nested");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    let readme = repo::run(&guest, &["rev-parse", "HEAD:README"]);
+    repo::commit_nested(&guest, "nested", 20, &readme);
+    repo::land(&guest, share, &pending);
+
+    let mut command = scratch.command(&["diff", &run]);
+    repo::limit_cpu(&mut command, 600);
+    repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected = format!("branch ap/notes/{run} would carry 1 commit\n");
+    assert_eq!(stdout(&output), expected);
+}
+
 /// From #832: the agent's `HEAD`, once its git checked out a new branch,
 /// its `refs/heads/main`, a loose ref, or its `packed-refs`, once its git
 /// packed its refs, is a byte more than 512 MiB long, or 10 GiB, which

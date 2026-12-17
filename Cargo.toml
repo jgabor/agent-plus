@@ -24,8 +24,9 @@ strip = true
 debug = false
 
 # Building and running an agent compresses, decompresses, and hashes images of
-# hundreds of megabytes. Unoptimized, these crates take much of the CPU time of
-# the tests that do it with a debug build.
+# hundreds of megabytes, and `ap diff` hashes as much of an agent's git objects.
+# Unoptimized, these crates take much of the CPU time of the tests that do it
+# with a debug build.
 [profile.dev.package.structured-zstd]
 opt-level = 3
 
@@ -36,4 +37,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.graviola]
+opt-level = 3
+
+[profile.dev.package.sha1_smol]
 opt-level = 3

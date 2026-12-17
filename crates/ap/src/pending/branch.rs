@@ -59,6 +59,9 @@ pub(super) const MAX_OBJECT: usize = 512 << 20;
 /// a chain of deltas that copies far more than the agent wrote. This is
 /// five times what the 80,000 objects of Agent+'s own history take.
 const MAX_OBJECTS: u64 = 64 << 30;
+/// How many objects a walk of its history could read within that, at most,
+/// since each counts as at least `git::LEAST`.
+const MAX_OTHERS: u64 = MAX_OBJECTS / git::LEAST;
 /// The author and committer of the last commit.
 const IDENTITY: &str = "Agent+ <ap@localhost>";
 
@@ -217,32 +220,24 @@ impl<'a> Agent<'a> {
         head: Id,
         found: &mut dyn FnMut(&Object) -> Result<(), git::Error>,
     ) -> Result<usize, git::Error> {
-        let mut seen = HashMap::new();
-        let mut stack = vec![(head, Some(Kind::Commit))];
+        let mut named = Named {
+            yours: &self.yours,
+            kinds: HashMap::new(),
+            others: 0,
+            unread: Vec::new(),
+        };
+        named.add(head, Kind::Commit)?;
         let mut commits = 0;
-        while let Some((id, named)) = stack.pop() {
-            if let Some(&kind) = seen.get(&id) {
-                check_kind(&id, named, kind)?;
-                continue;
-            }
-            if let Some(kind) = self.yours.kind(&id)? {
-                check_kind(&id, named, kind)?;
-                seen.insert(id, kind);
-                continue;
-            }
+        while let Some((id, kind)) = named.unread.pop() {
             let object = self.object(&id)?;
-            check_kind(&id, named, object.kind)?;
-            seen.insert(id, object.kind);
+            check_kind(&id, kind, object.kind)?;
             match object.kind {
                 Kind::Commit => {
                     let commit = object.commit()?;
-                    stack.push((commit.tree, Some(Kind::Tree)));
-                    stack.extend(
-                        commit
-                            .parents
-                            .into_iter()
-                            .map(|id| (id, Some(Kind::Commit))),
-                    );
+                    named.add(commit.tree, Kind::Tree)?;
+                    for parent in commit.parents {
+                        named.add(parent, Kind::Commit)?;
+                    }
                     commits += 1;
                 }
                 Kind::Tree => {
@@ -250,15 +245,14 @@ impl<'a> Agent<'a> {
                         match entry.mode {
                             // A submodule's commit is in its own repository.
                             GITLINK => {}
-                            TREE => stack.push((entry.id, Some(Kind::Tree))),
-                            _ => stack.push((entry.id, Some(Kind::Blob))),
+                            TREE => named.add(entry.id, Kind::Tree)?,
+                            _ => named.add(entry.id, Kind::Blob)?,
                         }
                     }
                 }
-                // A tag says the type of what it names, which `git fsck`
-                // checks.
-                Kind::Tag => stack.push((object.tag_target()?, None)),
-                Kind::Blob => {}
+                // No tag gets here, because no commit or tree names one, so
+                // `check_kind` refused it.
+                Kind::Blob | Kind::Tag => {}
             }
             found(&object)?;
         }
@@ -531,14 +525,53 @@ fn below(path: &[u8]) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     }
 }
 
-/// Fails unless `kind`, the type of the object `id`, is the type the object
-/// that names it says, if it says one.
-fn check_kind(id: &Id, named: Option<Kind>, kind: Kind) -> Result<(), git::Error> {
-    match named {
-        Some(named) if named != kind => Err(git::Error::Corrupt(format!(
+/// The objects that a walk of the agent's history has named, each once, so
+/// that what it holds doesn't grow with how often a tree names one.
+struct Named<'a> {
+    yours: &'a Repository,
+    /// The type that the first object to name each says it is.
+    kinds: HashMap<Id, Kind>,
+    /// How many of them your repository doesn't have.
+    others: u64,
+    /// The ones of those that the walk has yet to read.
+    unread: Vec<(Id, Kind)>,
+}
+
+impl Named<'_> {
+    /// Adds the object `id`, which another one names as a `kind`. The walk
+    /// reads it unless it is yours, and refuses more than it could read.
+    fn add(&mut self, id: Id, kind: Kind) -> Result<(), git::Error> {
+        if let Some(&before) = self.kinds.get(&id) {
+            return match before == kind {
+                true => Ok(()),
+                false => Err(git::Error::Corrupt(format!(
+                    "the agent's history names object {id} as a {before}, and as a {kind}"
+                ))),
+            };
+        }
+        self.kinds.insert(id, kind);
+        if let Some(yours) = self.yours.kind(&id)? {
+            return check_kind(&id, kind, yours);
+        }
+        self.others += 1;
+        if self.others > MAX_OTHERS {
+            return Err(git::Error::Corrupt(
+                "the objects take more than the limit in all to read".to_owned(),
+            ));
+        }
+        self.unread.push((id, kind));
+        Ok(())
+    }
+}
+
+/// Fails unless `kind`, the type of the object `id`, is `named`, the type
+/// that the object that names it says.
+fn check_kind(id: &Id, named: Kind, kind: Kind) -> Result<(), git::Error> {
+    match named == kind {
+        true => Ok(()),
+        false => Err(git::Error::Corrupt(format!(
             "the agent's history names object {id} as a {named}, but it is a {kind}"
         ))),
-        _ => Ok(()),
     }
 }
 
@@ -1114,5 +1147,30 @@ mod tests {
             assert_eq!(agent.read.get().0, 2 * paths, "{record}");
             assert_eq!(records.looked_up.get(), 2 * looked_up, "{record}");
         }
+    }
+
+    /// From #1844: the walk of the agent's history holds the name of no more
+    /// objects than it could read within 64 GiB, and says so at the next
+    /// one. One named again counts once.
+    // spec(SHARE): They do the same when they would read more than 64 GiB of the agent's objects in all, to walk its history, or after that to read the tree of its `HEAD`.
+    // spec(SHARE): Each object, with its delta, counts as at least 16 KiB.
+    #[test]
+    fn a_history_that_names_more_objects_than_the_limit_holds_is_refused() {
+        let yours = Repository::at("/nonexistent");
+        let mut named = Named {
+            yours: &yours,
+            kinds: HashMap::new(),
+            others: (64 << 30) / (16 << 10) - 1,
+            unread: Vec::new(),
+        };
+        let id = |byte| Id([byte; 20]);
+
+        named.add(id(1), Kind::Blob).unwrap();
+        named.add(id(1), Kind::Blob).unwrap();
+        let refused = named.add(id(2), Kind::Blob).unwrap_err();
+
+        assert_eq!(named.unread, [(id(1), Kind::Blob)]);
+        let why = "the objects take more than the limit in all to read";
+        assert_eq!(refused.to_string(), why);
     }
 }

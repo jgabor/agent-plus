@@ -531,8 +531,11 @@ impl Host {
             target.truncate(len as usize);
             return Ok(Yours::Symlink(target));
         }
+        if metadata.is_dir() {
+            return Ok(Yours::None);
+        }
         if !metadata.is_file() {
-            return Ok(Yours::Other);
+            return Ok(Yours::Special);
         }
         let Some(file) = self.open(path, libc::O_RDONLY | libc::O_NONBLOCK)? else {
             return Ok(Yours::None);
@@ -947,6 +950,7 @@ fn bytes_path(path: &[u8]) -> &Path {
 
 /// Your file at a path.
 enum Yours {
+    /// Nothing, or a directory, which no diff shows.
     None,
     File {
         mode: u32,
@@ -954,8 +958,8 @@ enum Yours {
         data: Option<Vec<u8>>,
     },
     Symlink(Vec<u8>),
-    /// A directory or a special file, which no diff shows.
-    Other,
+    /// A FIFO, a socket, or a device.
+    Special,
 }
 
 /// The agent's file at a path.
@@ -1778,23 +1782,28 @@ fn leaves(
 }
 
 /// Prints one path's change: a unified diff for a text file, and one line
-/// for a binary file, a mode change, or a symlink.
+/// for a binary file, a mode change, a symlink, or a special file of yours.
 fn render(out: &mut Vec<u8>, path: &[u8], yours: Yours, theirs: Theirs) {
+    let delete = |out: &mut Vec<u8>, what: &str| {
+        out.extend(format!("delete {what} ").bytes());
+        quote(out, b"", path);
+        out.push(b'\n');
+    };
     let yours = match yours {
         Yours::Symlink(old) => {
             match &theirs {
                 Theirs::Symlink(new) if *new == old => return,
                 Theirs::Symlink(_) => {}
-                _ => {
-                    out.extend(b"delete symlink ");
-                    quote(out, b"", path);
-                    out.push(b'\n');
-                }
+                _ => delete(out, "symlink"),
             }
             None
         }
+        Yours::Special => {
+            delete(out, "special file");
+            None
+        }
         Yours::File { mode, data } => Some((mode, data)),
-        Yours::None | Yours::Other => None,
+        Yours::None => None,
     };
     let theirs = match theirs {
         Theirs::Symlink(target) => {

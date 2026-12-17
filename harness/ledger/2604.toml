@@ -1,0 +1,38 @@
+issue = 2604
+pr = 2768
+commit = "cbd0dd196ff244b21c050fe2c6c1b9a00a81425c"
+base = "c6e9d39796a0eb13f7218119722883cceb76f378"
+date = "2026-12-17"
+host = "linux-x86_64"
+spec = { proven = 1727, promises = 2040 }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12162000
+boot_ms = 118.09
+desktop_idle_mib = 0.21
+idle_mib = 55.63
+kernel_bytes = 15655304
+noop_build_ms = 1.54
+os_bytes = 183574528
+run_ms = 142.71
+spec_general = 1697
+spec_promises = 2040
+spec_unproven = 313
+version_ms = 0.26
+
+[seconds]
+slot = 5285.7
+place = 0.0
+activity_lock = 0.0
+handoff = 30.6
+start = 9.1
+lint = 37.1
+tests = 419.9
+steps = {  }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 118.5, tests = 83, longest = { name = "refresh::a_failed_refresh_turns_that_pr_red_and_goes_on_to_the_next", seconds = 72.6 }, sum = 1748.5 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 113.5, tests = 74, longest = { name = "basics::a_change_request_that_was_answered_does_not_block", seconds = 70.0 }, sum = 1621.3 }, { package = "xtask", name = "tests/gate.rs", seconds = 111.7, tests = 48, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 82.2 }, sum = 629.4 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 103.8, tests = 42, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 84.4 }, sum = 1221.6 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 99.6, tests = 37, longest = { name = "mains_xtask::a_checkout_of_main_proves_a_pr_with_the_xtask_of_main", seconds = 76.8 }, sum = 1215.9 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 84.8, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 84.8 }, sum = 880.5 }, { package = "xtask", name = "tests/nightly.rs", seconds = 51.2, tests = 118, longest = { name = "a_night_whose_gate_fails_ends_its_response_and_its_roadmap_within_its_limit", seconds = 29.9 }, sum = 725.1 }, { package = "ap", name = "tests/apply.rs", seconds = 48.5, tests = 94, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 48.4 }, sum = 180.3 }, { package = "ap", name = "unittests src/lib.rs", seconds = 41.3, tests = 203, longest = { name = "window::tests::a_recording_uses_motion_hints_to_reduce_bits_and_tolerates_corrupt_hints", seconds = 41.1 }, sum = 121.1 }, { package = "ap", name = "tests/build.rs", seconds = 41.0, tests = 232, longest = { name = "a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 38.5 }, sum = 266.0 }]
+
+[downloads]
+layers = 0
+files = 0

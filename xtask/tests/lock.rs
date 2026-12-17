@@ -1345,3 +1345,114 @@ fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     assert!(run.0.wait().unwrap().success());
     assert_ne!(common::state(&apart.0), "T", "its session stayed still");
 }
+
+/// Runs `cargo` in `worktree` as a worker does, outside any `xtask`, with what
+/// runs these tests left out. `cargo xtask` there is the `xtask` under test.
+#[cfg(target_os = "linux")]
+fn plain_cargo(worktree: &Path, args: &[&str]) -> Output {
+    Command::new("cargo")
+        .args(args)
+        .current_dir(worktree)
+        .env("PATH", common::path(&[]))
+        .env("CARGO_HOME", common::cargo_home())
+        .env("REAL_XTASK", env!("CARGO_BIN_EXE_xtask"))
+        .env_remove("XTASK_STARTED")
+        .env_remove(HOLD_ENV)
+        .env_remove(PLACE_ENV)
+        .env_remove(PLACES_ENV)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap()
+}
+
+/// In a worker's worktree, a `cargo` that `xtask` didn't start is refused
+/// before it compiles, lints, or runs a test, even one that is already built,
+/// and takes no place. One under `cargo xtask run` takes that run's place and
+/// no other. Setting up the main checkout changes nothing there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
+    let main = workspace("plain-cargo");
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for path in [".cargo/config.toml", ".gitignore", "scripts/worktree.toml"] {
+        common::write(&main, path, &fs::read_to_string(ours.join(path)).unwrap());
+    }
+    for path in ["scripts/setup-worktree.sh", "scripts/worktree-cargo.sh"] {
+        common::write_tool(
+            &main.join(path),
+            &fs::read_to_string(ours.join(path)).unwrap(),
+        );
+    }
+    common::write(&main, "xtask/Cargo.toml", &common::manifest("xtask"));
+    common::write(
+        &main,
+        "xtask/src/main.rs",
+        "use std::os::unix::process::CommandExt;\nfn main() {\n    let real = std::env::var_os(\"REAL_XTASK\").unwrap();\n    panic!(\"{}\", std::process::Command::new(real).args(std::env::args_os().skip(1)).exec());\n}\n",
+    );
+    common::crates(&main, &[("xtask", ""), ("demo", "#[test]\nfn one() {}\n")]);
+    fs::remove_file(main.join("xtask/src/lib.rs")).unwrap();
+    git_init(&main, "main");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&main)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["add", "--all"]);
+    git(&["commit", "-q", "-m", "x"]);
+    let worktree = main.join("target/7-x");
+    git(&["worktree", "add", "-q", "-b", "7-x", "target/7-x"]);
+    for checkout in [&main, &worktree] {
+        let status = Command::new("sh")
+            .arg("scripts/setup-worktree.sh")
+            .current_dir(checkout)
+            .env_remove("T3CODE_PROJECT_ROOT")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    assert!(!main.join(".cargo/worktree.toml").exists());
+
+    let takes = || {
+        let lines = record(&main.join(".git/xtask"));
+        lines
+            .iter()
+            .filter(|line| line.contains("\"take\":"))
+            .count()
+    };
+    let refused = |args: &[&str]| {
+        let output = plain_cargo(&worktree, args);
+        let err = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "cargo {args:?} ran: {err}");
+        assert!(err.contains("`cargo xtask run`"), "{args:?}: {err}");
+        err
+    };
+    for args in [
+        &["build"][..],
+        &["test"],
+        &["clippy"],
+        &["test", "--package", "xtask"],
+        &["clippy", "--package", "xtask"],
+    ] {
+        refused(args);
+    }
+    assert_eq!(takes(), 0);
+
+    let output = plain_cargo(
+        &worktree,
+        &["xtask", "run", "cargo", "test", "--package", "demo"],
+    );
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(said.contains("test one ... ok"), "{said}");
+    assert_eq!(takes(), 1);
+
+    let err = refused(&["test", "--package", "demo"]);
+    assert!(!err.contains("Compiling"), "it was built already: {err}");
+    assert_eq!(takes(), 1);
+}

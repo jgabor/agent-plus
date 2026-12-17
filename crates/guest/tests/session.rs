@@ -3,6 +3,7 @@
 //! fake host, with no VM.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
+use extensions::json;
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 use guest::session::{self, Drive, Out, PassThrough};
 
@@ -622,6 +623,58 @@ fn a_plugin_s_server_names_start_with_the_plugin_s_as_antigravity_writes_it() {
             session::server_names(config.as_bytes(), Some(plugin)),
             [made]
         );
+    }
+}
+
+#[test]
+fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
+    // What Antigravity 1.5.30 gave each server of a plugin in the project's
+    // `.agents/plugins`: its directory, `PLUGIN_ROOT`, and no data directory.
+    let config = br#"{"mcpServers": {
+        "bare": {"command": "./run.sh"},
+        "full": {"command": "${PLUGIN_ROOT}/x", "args": ["${PLUGIN_ROOT}/a", "[${PLUGIN_DATA}]", "${HOME}"],
+            "cwd": "sub", "env": {"A": "${PLUGIN_ROOT}", "PLUGIN_ROOT": "mine"}, "timeoutSeconds": 5},
+        "up": {"command": "x", "cwd": "${PLUGIN_ROOT}/../.."},
+        "away": {"command": "x", "cwd": "/usr"},
+        "data": {"command": "x", "cwd": "${PLUGIN_DATA}"},
+        "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"}}}"#;
+    let servers: Vec<(String, String)> = session::project_plugin_servers(config, "my.kit", "/p/k")
+        .into_iter()
+        .map(|(name, server)| (name, json::text(&server, json::Layout::Compact)))
+        .collect();
+    let expected = [
+        ("my_kit_bare", r#"{"command":"./run.sh","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_full", r#"{"command":"${PLUGIN_ROOT}/x","args":["/p/k/a","[]","${HOME}"],"timeoutSeconds":5,"cwd":"/p/k/sub","env":{"A":"/p/k","PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_up", r#"{"command":"x","cwd":"/p/k/../..","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_away", r#"{"command":"x","cwd":"/usr","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_data", r#"{"command":"x","cwd":"/p/k/","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_web", r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}"}"#),
+        ("my_kit_", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+    ]
+    .map(|(name, server)| (name.to_owned(), server.to_owned()));
+    assert_eq!(servers, expected);
+}
+
+#[test]
+fn antigravity_loads_a_plugin_whose_manifest_it_reads_and_that_is_not_disabled() {
+    use extensions::plugin::{ANTIGRAVITY, ANTIGRAVITY_SCHEMA, GEMINI, ROOT, SCHEMA};
+    for file in [ANTIGRAVITY, GEMINI, ROOT] {
+        for (manifest, loads) in [
+            (r#"{"name": "k"}"#, true),
+            ("{}", true),
+            (r#"{"disabled": false}"#, true),
+            (r#"{"disabled": true}"#, false),
+            ("[]", false),
+            ("{", false),
+        ] {
+            let loaded = session::plugin_loads(file, manifest.as_bytes());
+            assert_eq!(loaded, loads, "{file} {manifest}");
+        }
+    }
+    for (schema, loads) in [(ANTIGRAVITY_SCHEMA, true), (SCHEMA, false)] {
+        let manifest = format!(r#"{{"$schema": "{schema}"}}"#);
+        assert_eq!(session::plugin_loads(ROOT, manifest.as_bytes()), loads);
+        assert!(session::plugin_loads(ANTIGRAVITY, manifest.as_bytes()));
     }
 }
 

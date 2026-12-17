@@ -24,7 +24,9 @@
 //! model those servers. So when the adapter names the [`Servers`], the
 //! session opens only once the guest says that each has started, with
 //! [`Out::Await`] and [`Drive::servers_started`], which it says by
-//! [`SERVERS_WITHIN`] at the latest.
+//! [`SERVERS_WITHIN`] at the latest. Antigravity 1.5.30 starts a project's
+//! servers only once it takes a prompt, so until then the guest lists them
+//! with the user's, as [`crate::agent::add_project_servers`] says.
 //!
 //! Then it passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
@@ -49,6 +51,9 @@ use acp::{
     ToolCallUpdate, VERSION, Value,
 };
 use extensions::json;
+use extensions::plugin::{ANTIGRAVITY_SCHEMA, ROOT};
+use std::mem;
+use std::path::Path;
 use std::time::Duration;
 
 /// How long after a harness's session opens its first prompt waits for the
@@ -66,18 +71,117 @@ pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 /// Antigravity 1.5.30 names it, with a `_` for each character of `plugin`
 /// but an ASCII letter or digit, `_`, and `-`.
 pub fn server_names(config: &[u8], plugin: Option<&str>) -> Vec<String> {
+    let names = named_servers(config, plugin)
+        .into_iter()
+        .map(|(name, _)| name);
+    (names)
+        .filter(|name| {
+            let mut parts = name.split('/');
+            !name.contains('\0') && parts.all(|part| !matches!(part, "" | "." | ".."))
+        })
+        .collect()
+}
+
+/// Each server in `config`, the contents of an `mcp_config.json`, by the
+/// name that [`server_names`] says Antigravity gives it, or none, if
+/// `config` isn't JSON with such an object.
+pub fn named_servers(config: &[u8], plugin: Option<&str>) -> Vec<(String, Value)> {
     let prefix = plugin.map_or_else(String::new, |plugin| {
         let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
         let plugin = plugin.chars().map(|c| if kept(c) { c } else { '_' });
         plugin.chain(['_']).collect()
     });
     (members(config, "mcpServers").into_iter())
-        .map(|(name, _)| format!("{prefix}{name}"))
-        .filter(|name| {
-            let mut parts = name.split('/');
-            !name.contains('\0') && parts.all(|part| !matches!(part, "" | "." | ".."))
-        })
+        .map(|(name, server)| (format!("{prefix}{name}"), server))
         .collect()
+}
+
+/// Each server in `config`, the `mcp_config.json` of the plugin `plugin` at
+/// `directory` in a project's `.agents/plugins`, as a server outside any
+/// plugin that starts as Antigravity 1.5.30 starts the plugin's. Antigravity
+/// starts a command in the plugin's directory, and sets `PLUGIN_ROOT` to it.
+/// In `args`, `env`, and `cwd`, it expands `${PLUGIN_ROOT}`, and
+/// `${PLUGIN_DATA}` to nothing, because only a plugin of the user's has a
+/// data directory. It expands nothing else.
+pub fn project_plugin_servers(
+    config: &[u8],
+    plugin: &str,
+    directory: &str,
+) -> Vec<(String, Value)> {
+    let expand = |value: Value| match value {
+        Value::String(text) => {
+            Value::String((text.replace("${PLUGIN_DATA}", "")).replace("${PLUGIN_ROOT}", directory))
+        }
+        other => other,
+    };
+    let mut servers = named_servers(config, Some(plugin));
+    for (_, server) in &mut servers {
+        let Value::Object(members) = server else {
+            continue;
+        };
+        if !members.iter().any(|(key, _)| key == "command") {
+            continue;
+        }
+        let mut cwd = directory.to_owned();
+        let mut env = Vec::new();
+        for (key, value) in mem::take(members) {
+            match (key.as_str(), value) {
+                ("cwd", value) => {
+                    if let Value::String(below) = expand(value) {
+                        let below = Path::new(directory).join(below);
+                        cwd = below.to_string_lossy().into_owned();
+                    }
+                }
+                ("env", Value::Object(variables)) => {
+                    env = (variables.into_iter())
+                        .filter(|(name, _)| name != "PLUGIN_ROOT")
+                        .map(|(name, value)| (name, expand(value)))
+                        .collect();
+                }
+                ("args", Value::Array(args)) => {
+                    let args = args.into_iter().map(expand).collect();
+                    members.push((key, Value::Array(args)));
+                }
+                (_, value) => members.push((key, value)),
+            }
+        }
+        env.push((
+            "PLUGIN_ROOT".to_owned(),
+            Value::String(directory.to_owned()),
+        ));
+        members.push(("cwd".to_owned(), Value::String(cwd)));
+        members.push(("env".to_owned(), Value::Object(env)));
+    }
+    servers
+}
+
+/// Whether Antigravity 1.5.30 loads the plugin whose manifest, the first of
+/// its three that the plugin has, is `file` and holds `manifest`. It loads
+/// none whose manifest says it is disabled, and reads a [`ROOT`] with
+/// another format's `$schema` as that format's.
+pub fn plugin_loads(file: &str, manifest: &[u8]) -> bool {
+    let manifest = std::str::from_utf8(manifest).ok().and_then(json::parse);
+    let Some(manifest @ Value::Object(_)) = manifest else {
+        return false;
+    };
+    let schema = manifest.get("$schema").and_then(Value::as_str);
+    matches!(manifest.get("disabled"), None | Some(Value::Bool(false)))
+        && (file != ROOT || schema.is_none_or(|schema| schema == ANTIGRAVITY_SCHEMA))
+}
+
+/// `config`, the contents of an `mcp_config.json`, with `servers` after its
+/// own. None, if it isn't a JSON object, or its `mcpServers` isn't one.
+pub fn with_servers(config: &[u8], servers: Vec<(String, Value)>) -> Option<Vec<u8>> {
+    let config = std::str::from_utf8(config).ok().and_then(json::parse);
+    let Some(Value::Object(mut members)) = config else {
+        return None;
+    };
+    match members.iter_mut().find(|(key, _)| key == "mcpServers") {
+        Some((_, Value::Object(own))) => own.extend(servers),
+        Some(_) => return None,
+        None => members.push(("mcpServers".to_owned(), Value::Object(servers))),
+    }
+    Some(json::text(&Value::Object(members), json::Layout::Indented).into_bytes())
 }
 
 /// The directory of each plugin that `config`, the contents of Antigravity's

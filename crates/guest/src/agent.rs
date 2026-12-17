@@ -122,9 +122,11 @@ use crate::linux::{
 use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
-    ProtocolError, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
+    PassThroughConfig, ProtocolError, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
 };
 use crate::session::{self, Drive, Out};
+use extensions::json::Value;
+use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
@@ -443,8 +445,19 @@ pub fn session(
     relays: Option<&Relays>,
 ) -> Result<(), ProtocolError> {
     let from_host = channel.split_reader()?;
+    // Before the harness starts, because it starts the servers as it does.
+    let added = match &driver {
+        Driver::PassThrough(PassThroughConfig {
+            servers: Some(servers),
+            ..
+        }) => add_project_servers(servers, Path::new(OsStr::from_bytes(directory)))
+            .inspect_err(|error| eprintln!("ap: can't add the project's MCP servers: {error}"))
+            .ok()
+            .flatten(),
+        _ => None,
+    };
     let cwd = String::from_utf8_lossy(directory).into_owned();
-    let from_host = FromHost::Session(from_host, driver, cwd);
+    let from_host = FromHost::Session(from_host, Box::new(driver), cwd, added);
     run(command, channel, from_host, harness_refused, relays, None)
 }
 
@@ -731,6 +744,12 @@ pub fn place(root: &Path, file: &GuestFile) -> io::Result<File> {
         .open(&path)?;
     written.write_all(&file.contents)?;
     Ok(written)
+}
+
+/// Replaces what `file` holds with `contents`.
+fn rewrite(file: &File, contents: &[u8]) -> io::Result<()> {
+    file.set_len(0)?;
+    file.write_all_at(contents, 0)
 }
 
 /// Writes `contents` at `path`, with `mode`, and gives it to `agent` if it
@@ -1305,9 +1324,7 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     for (file, handle) in start.files.iter().zip(&written) {
         if let Some(contents) = resolve(file) {
             let path = OsStr::from_bytes(&file.path).to_string_lossy();
-            (handle.set_len(0))
-                .and_then(|()| handle.write_all_at(&contents, 0))
-                .map_err(|error| format!("can't write {path}: {error}"))?;
+            rewrite(handle, &contents).map_err(|error| format!("can't write {path}: {error}"))?;
         }
     }
     // A file the agent keeps gets what the run adds to it, for the
@@ -1505,8 +1522,14 @@ enum FromHost {
     /// Only a request to stop, and the program's input is empty.
     Stop(Box<dyn Read + Send>),
     /// A session's ACP messages, which the driver takes, with the session's
-    /// working directory.
-    Session(Box<dyn Read + Send>, Driver, String),
+    /// working directory, and the servers to take out of the harness's file
+    /// once they have started.
+    Session(
+        Box<dyn Read + Send>,
+        Box<Driver>,
+        String,
+        Option<AddedServers>,
+    ),
 }
 
 /// Where [`feed`] puts what the host sends for a program.
@@ -1577,7 +1600,7 @@ fn run(
             feed(input, stdin, child.id(), stopped);
         }
         FromHost::Stop(input) => feed(input, Input::Empty, child.id(), stopped),
-        FromHost::Session(input, driver, cwd) => {
+        FromHost::Session(input, driver, cwd, added) => {
             let passed = Arc::new(Mutex::new(Some(updates.clone())));
             feed(
                 input,
@@ -1585,8 +1608,8 @@ fn run(
                 child.id(),
                 stopped,
             );
-            let driver = session::start(driver, &cwd);
-            session = Some((driver, passed, write_lines(child.stdin.take())));
+            let driver = session::start(*driver, &cwd);
+            session = Some((driver, passed, write_lines(child.stdin.take()), added));
         }
     }
     if let Some(stdout) = child.stdout.take() {
@@ -1613,8 +1636,9 @@ fn run(
     wait(status, updates, ended_writer);
     match session {
         None => report(&received, channel, relays, transcripts),
-        Some((driver, passed, to_harness)) => {
-            converse(&received, channel, driver, passed, &to_harness, relays)
+        Some((driver, passed, to_harness, added)) => {
+            let harness = (&to_harness, added);
+            converse(&received, channel, driver, passed, harness, relays)
         }
     }
 }
@@ -1640,7 +1664,8 @@ fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
 
 /// Passes a session's messages between the host and the program through
 /// `driver`, which sends the program's first lines, and sends what the
-/// program writes to standard error. Once the program has ended, it sends
+/// program writes to standard error. It takes `added` out of the program's
+/// file once the servers have started. Once the program has ended, it sends
 /// what the program left, then, once the host has taken what each of
 /// `relays` has left, its status, or why its session couldn't open.
 fn converse(
@@ -1648,7 +1673,7 @@ fn converse(
     channel: &mut impl Write,
     (mut driver, mut sent): (Box<dyn Drive>, Vec<Out>),
     passed: Arc<Mutex<Option<SyncSender<Update>>>>,
-    to_harness: &Sender<Option<Vec<u8>>>,
+    (to_harness, mut added): (&Sender<Option<Vec<u8>>>, Option<AddedServers>),
     relays: Option<&Relays>,
 ) -> Result<(), ProtocolError> {
     let (mut status, mut failed) = (None, None);
@@ -1673,7 +1698,9 @@ fn converse(
                     drop(to_harness.send(None));
                 }
                 Out::End => drop(to_harness.send(None)),
-                Out::Await(servers) => await_servers(servers, Arc::clone(&passed)),
+                Out::Await(servers) => {
+                    await_servers(servers, added.take(), Arc::clone(&passed));
+                }
             }
         }
         sent = match received.recv() {
@@ -1717,11 +1744,18 @@ fn converse(
 const SERVERS_EVERY: Duration = Duration::from_millis(10);
 
 /// Waits on a thread of its own for [`wait_for_servers`], for
-/// [`session::SERVERS_WITHIN`], and then passes [`Update::ServersStarted`]
-/// to `updates`.
-fn await_servers(servers: Servers, updates: Arc<Mutex<Option<SyncSender<Update>>>>) {
+/// [`session::SERVERS_WITHIN`], takes `added` out of the harness's file, and
+/// then passes [`Update::ServersStarted`] to `updates`.
+fn await_servers(
+    servers: Servers,
+    added: Option<AddedServers>,
+    updates: Arc<Mutex<Option<SyncSender<Update>>>>,
+) {
     thread::spawn(move || {
         wait_for_servers(&servers, session::SERVERS_WITHIN);
+        if let Some(Err(error)) = added.map(AddedServers::take_out) {
+            eprintln!("ap: can't take the project's MCP servers out: {error}");
+        }
         pass(&updates, Update::ServersStarted);
     });
 }
@@ -1754,15 +1788,7 @@ pub fn wait_for_servers(servers: &Servers, within: Duration) {
 /// symlink, and one that can't be read at once names nothing, so no FIFO
 /// the agent put there holds the session up.
 fn configured_servers(config: &Path) -> Vec<String> {
-    let read = |file: PathBuf| {
-        let mut contents = Vec::new();
-        let read = open_unfollowed(&file)
-            .and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut contents));
-        if read.is_err() {
-            contents.clear();
-        }
-        contents
-    };
+    let read = |file: PathBuf| contents(open_unfollowed(&file));
     let file = extensions::mcp::Format::Antigravity.file();
     let mut names = session::server_names(&read(config.join(file)), None);
     let off = session::plugins_off(&read(config.join("config.json")));
@@ -1776,6 +1802,130 @@ fn configured_servers(config: &Path) -> Vec<String> {
         }
     }
     names
+}
+
+/// What `file` holds, to [`MAX_BODY`], or nothing, if it can't be read.
+fn contents(file: io::Result<File>) -> Vec<u8> {
+    let mut contents = Vec::new();
+    let read = file.and_then(|file| file.take(MAX_BODY as u64).read_to_end(&mut contents));
+    if read.is_err() {
+        contents.clear();
+    }
+    contents
+}
+
+/// The servers that [`add_project_servers`] added to a harness's file.
+pub struct AddedServers {
+    path: PathBuf,
+    file: File,
+    /// What the file held, or `None` if there was none.
+    before: Option<Vec<u8>>,
+}
+
+impl AddedServers {
+    /// Puts the harness's file back as it was. Antigravity 1.5.30 keeps the
+    /// servers it has started, or is starting, because the project's own
+    /// files still name them, and from then on only those files count.
+    pub fn take_out(self) -> io::Result<()> {
+        match &self.before {
+            Some(before) => rewrite(&self.file, before),
+            None => fs::remove_file(&self.path),
+        }
+    }
+}
+
+/// Adds the servers of the project at `directory` to the user's in
+/// `servers.config`, so that the harness starts them as it starts those, and
+/// [`wait_for_servers`] waits for them. Antigravity 1.5.30 on its own starts
+/// them only once it takes a prompt, whose model requests don't list them,
+/// and nothing else that `agy acp` takes starts them. A name that a server of
+/// the user's or of a plugin of the user's has isn't added, because the
+/// harness runs that one. Returns `None` if there is nothing to add.
+///
+/// The file is in the run's own root, even over a kept home, because SPEC.md
+/// reserves its path, so nothing on the host sees what is added.
+pub fn add_project_servers(
+    servers: &Servers,
+    directory: &Path,
+) -> io::Result<Option<AddedServers>> {
+    let config = Path::new(&servers.config);
+    let mut taken = configured_servers(config);
+    let mut added = project_servers(config, directory);
+    added.retain(|(name, _)| {
+        let new = !taken.contains(name);
+        taken.push(name.clone());
+        new
+    });
+    if added.is_empty() {
+        return Ok(None);
+    }
+    let path = config.join(extensions::mcp::Format::Antigravity.file());
+    let before = match open_unfollowed(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        file => {
+            let mut before = Vec::new();
+            file?.read_to_end(&mut before)?;
+            Some(before)
+        }
+    };
+    let Some(with) = session::with_servers(before.as_deref().unwrap_or(b"{}"), added) else {
+        return Ok(None);
+    };
+    if before.is_none() {
+        make_mountpoint_in_root(&path, true)?;
+    }
+    let file = (File::options().write(true))
+        .custom_flags(O_NOFOLLOW)
+        .open(&path)?;
+    rewrite(&file, &with)?;
+    Ok(Some(AddedServers { path, file, before }))
+}
+
+/// The servers that Antigravity 1.5.30 starts for the project at
+/// `directory`, by the name it gives each, with the one it runs first where
+/// two have the same name. Its files are in `.agents` in `directory`, and in
+/// each directory above it up to the first with a `.git`, if one has it: an
+/// `mcp_config.json`, and one for each plugin in `plugins`, unless `config`
+/// turns that plugin off. It follows a symlink to any of them.
+fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
+    // A FIFO there holds nothing up.
+    let read = |path: PathBuf| {
+        File::options()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)
+    };
+    let file = extensions::mcp::Format::Antigravity.file();
+    let top = (directory.ancestors()).position(|above| above.join(".git").exists());
+    let mut agents: Vec<PathBuf> = (directory.ancestors().take(top.unwrap_or(0) + 1))
+        .map(|above| above.join(".agents"))
+        .collect();
+    agents.reverse();
+    let mut servers: Vec<(String, Value)> = (agents.iter())
+        .flat_map(|agents| session::named_servers(&contents(read(agents.join(file))), None))
+        .collect();
+    let off = session::plugins_off(&contents(open_unfollowed(&config.join("config.json"))));
+    for agents in &agents {
+        let plugins = fs::read_dir(agents.join("plugins")).into_iter().flatten();
+        let mut plugins: Vec<PathBuf> = plugins.flatten().map(|plugin| plugin.path()).collect();
+        plugins.sort();
+        for plugin in plugins {
+            let name = plugin.file_name().and_then(OsStr::to_str);
+            let (Some(name), Some(directory)) = (name, plugin.to_str()) else {
+                continue;
+            };
+            let manifest = ([ANTIGRAVITY, GEMINI, ROOT].into_iter())
+                .find_map(|manifest| Some((manifest, read(plugin.join(manifest)).ok()?)));
+            if let Some((manifest, opened)) = manifest
+                && session::plugin_loads(manifest, &contents(Ok(opened)))
+                && !off.iter().any(|off| off == name)
+            {
+                let config = contents(read(plugin.join(file)));
+                servers.extend(session::project_plugin_servers(&config, name, directory));
+            }
+        }
+    }
+    servers
 }
 
 /// Passes what the host sends to the program's input, as `input` says, and
@@ -2367,8 +2517,9 @@ mod tests {
         let from_host = match session {
             true => FromHost::Session(
                 Box::new(io::empty()),
-                Driver::PassThrough(Default::default()),
+                Box::new(Driver::PassThrough(Default::default())),
                 "/".into(),
+                None,
             ),
             false => FromHost::Nothing,
         };
@@ -2538,8 +2689,9 @@ mod tests {
                 "session" => {
                     let from_host = FromHost::Session(
                         stop,
-                        Driver::PassThrough(Default::default()),
+                        Box::new(Driver::PassThrough(Default::default())),
                         "/".into(),
+                        None,
                     );
                     run(
                         command,

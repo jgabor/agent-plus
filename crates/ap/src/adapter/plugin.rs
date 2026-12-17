@@ -196,8 +196,35 @@ const ANTIGRAVITY_MATCHES: [(&str, &[&str]); 13] = [
 /// The name a matcher has for every MCP server's tools in Antigravity 1.5.30.
 const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
 
-/// The names of Antigravity 1.5.30's own tools that
-/// `agy plugin import claude` keeps in a matcher.
+/// What each tool of Antigravity 1.5.30's is in Claude Code 2.1.323, and in
+/// Codex if it has one, for a hook's matcher. Claude Code has neither `LS` nor
+/// `MultiEdit` any more, so this isn't [`ANTIGRAVITY_MATCHES`] the other way
+/// around. Codex reads and searches files with commands, and names its tools
+/// for a hook as `codex-rs/core/src/tools/hook_names.rs` says at tag
+/// `rust-v0.171.0`.
+const FROM_ANTIGRAVITY: [(&str, &str, Option<&str>); 15] = [
+    ("run_command", "Bash", Some("Bash")),
+    ("view_file", "Read", None),
+    ("read_file", "Read", None),
+    ("write_to_file", "Write", Some("apply_patch")),
+    ("write_file", "Write", Some("apply_patch")),
+    ("replace_file_content", "Edit", Some("apply_patch")),
+    ("multi_replace_file_content", "Edit", Some("apply_patch")),
+    ("edit_file", "Edit", Some("apply_patch")),
+    ("notebook_edit", "NotebookEdit", None),
+    ("find_by_name", "Glob", None),
+    ("grep_search", "Grep", None),
+    ("read_url_content", "WebFetch", None),
+    ("search_web", "WebSearch", None),
+    ("invoke_subagent", "Agent", Some("spawn_agent")),
+    (ANTIGRAVITY_MCP_TOOL, MCP_TOOLS, Some(MCP_TOOLS)),
+];
+
+/// What matches the name of every MCP server's tool in Claude Code and Codex.
+const MCP_TOOLS: &str = "mcp__.*";
+
+/// The names of Antigravity 1.5.30's own tools, as
+/// `agy plugin import claude` keeps them in a matcher.
 const ANTIGRAVITY_OWN_MATCHES: [&str; 27] = [
     "ask_question",
     "browser_subagent",
@@ -427,14 +454,14 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
             continue;
         }
-        if harness == Harness::Antigravity
+        if (harness == Harness::Antigravity || plugin.format == Format::Antigravity)
             && plugin::ANTIGRAVITY_GROUPED.contains(&event)
             && let Some(Value::String(matcher)) = member(&mut group, "matcher")
         {
-            let (tools, unknown) = antigravity_matcher(matcher);
-            for part in unknown {
+            let (tools, unknown) = tool_matcher(matcher, harness);
+            for (other, part) in unknown {
                 warn(format!(
-                    "`ap` knows no Antigravity tool for `{part}`, so it leaves out the plugin \
+                    "`ap` knows no {other} tool for `{part}`, so it leaves out the plugin \
                      `{name}`'s `{event}` hooks for it"
                 ));
             }
@@ -452,9 +479,17 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 let kind = Value::String("command".to_string());
                 fields.insert(0, ("type".to_string(), kind));
             }
-            if harness == Harness::Antigravity {
+            // What a handler without a `timeout` gets: 60 seconds, as
+            // `agy plugin import claude` writes, where Antigravity 1.5.30
+            // gives 30, or those 30, where Claude Code and Codex give 600.
+            let missing = match (harness, plugin.format) {
+                (Harness::Antigravity, _) => Some(60),
+                (_, Format::Antigravity) => Some(30),
+                _ => None,
+            };
+            if let Some(missing) = missing {
                 let given = fields.iter().find(|(key, _)| key == "timeout");
-                let timeout = antigravity_timeout(given.map(|(_, value)| value)).to_string();
+                let timeout = hook_timeout(given.map(|(_, value)| value), missing).to_string();
                 fields.retain(|(key, _)| key != "timeout");
                 fields.push(("timeout".to_string(), Value::Number(timeout)));
             }
@@ -1118,46 +1153,89 @@ fn hook_command(command: &str, harness: Harness, format: Format) -> String {
 }
 
 /// `matcher`, from a hook on a tool of a plugin written for another harness,
-/// with Antigravity's names for the tools that it matches in Claude Code, or
-/// `None` without any, and each part of it that `ap` knows no tool for.
-/// Antigravity 1.5.30 always matches the whole name.
-fn antigravity_matcher(matcher: &str) -> (Option<String>, Vec<&str>) {
+/// with `harness`'s names for the tools that it matches, or `None` without any.
+/// With it comes each tool or part of the matcher that this leaves out, after
+/// the name of the harness that `ap` knows no such tool in. For Antigravity,
+/// the matcher is read as Claude Code reads it. For any other harness, it is
+/// from an Antigravity plugin, and Antigravity 1.5.30 always matches the whole
+/// name.
+fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'static str, &str)>) {
     if matches!(matcher, "" | "*" | ".*") {
         return (Some(matcher.to_string()), Vec::new());
     }
+    let to_antigravity = harness == Harness::Antigravity;
+    let written = if to_antigravity {
+        parts(matcher)
+    } else {
+        let mut found = Vec::new();
+        matches_in(matcher, [true, true], 0, &mut found);
+        found
+    };
+    let antigravity = super::name(Harness::Antigravity);
     let mut tools: Vec<&str> = Vec::new();
     let mut unknown = Vec::new();
-    for part in parts(matcher) {
+    for part in written {
         if part.name.is_empty() {
             if part.start && part.end {
                 continue;
             }
             return (Some("*".to_string()), Vec::new());
         }
-        let every_mcp_tool = !part.end
-            && match part.start {
-                true => "mcp__".starts_with(part.name),
-                false => "mcp__".contains(part.name),
-            };
-        let found: Vec<&str> = (ANTIGRAVITY_MATCHES.iter())
-            .filter(|(tool, _)| part.covers(tool))
-            .flat_map(|(_, tools)| tools.iter().copied())
-            .chain((ANTIGRAVITY_OWN_MATCHES.into_iter()).filter(|tool| part.name == *tool))
-            .chain(every_mcp_tool.then_some(ANTIGRAVITY_MCP_TOOL))
-            .collect();
+        // Each tool's name, or the one of Antigravity's that `harness` lacks.
+        let found: Vec<Result<&str, &str>> = match to_antigravity {
+            true => antigravity_tools(&part).into_iter().map(Ok).collect(),
+            false => (ANTIGRAVITY_OWN_MATCHES.into_iter())
+                .filter(|tool| part.covers(tool))
+                .map(|tool| from_antigravity(tool, harness).ok_or(tool))
+                .collect(),
+        };
         if found.is_empty() {
-            unknown.push(part.written);
+            unknown.push((antigravity, part.written));
         }
         for tool in found {
-            if !tools.contains(&tool) {
-                tools.push(tool);
+            match tool {
+                Ok(tool) if !tools.contains(&tool) => tools.push(tool),
+                Ok(_) => {}
+                Err(tool) => unknown.push((super::name(harness), tool)),
             }
         }
     }
     if tools.is_empty() && unknown.is_empty() {
-        unknown.push(matcher);
+        unknown.push((antigravity, matcher));
     }
-    ((!tools.is_empty()).then(|| tools.join("|")), unknown)
+    let names = tools.join("|");
+    let names = match tools.contains(&MCP_TOOLS) {
+        // Claude Code and Codex look for a regular expression anywhere in a
+        // name, so `Edit` would match `NotebookEdit`.
+        true => format!("^({names})$"),
+        false => names,
+    };
+    ((!tools.is_empty()).then_some(names), unknown)
+}
+
+/// Antigravity's names for the tools that `part` of a matcher matches in
+/// Claude Code, and for a tool of its own that `part` names.
+fn antigravity_tools(part: &Match) -> Vec<&'static str> {
+    let every_mcp_tool = !part.end
+        && match part.start {
+            true => "mcp__".starts_with(part.name),
+            false => "mcp__".contains(part.name),
+        };
+    (ANTIGRAVITY_MATCHES.iter())
+        .filter(|(tool, _)| part.covers(tool))
+        .flat_map(|(_, tools)| tools.iter().copied())
+        .chain((ANTIGRAVITY_OWN_MATCHES.into_iter()).filter(|tool| part.name == *tool))
+        .chain(every_mcp_tool.then_some(ANTIGRAVITY_MCP_TOOL))
+        .collect()
+}
+
+/// `harness`'s name for Antigravity's `tool`, if `ap` knows one.
+fn from_antigravity(tool: &str, harness: Harness) -> Option<&'static str> {
+    let &(_, claude, codex) = (FROM_ANTIGRAVITY.iter()).find(|(own, ..)| *own == tool)?;
+    match harness {
+        Harness::Codex => codex,
+        _ => Some(claude),
+    }
 }
 
 /// The alternatives of `matcher`, from a hook of a plugin written for another
@@ -1271,11 +1349,11 @@ fn alternatives(text: &str) -> Option<Vec<&str>> {
     (groups == 0 && !class).then_some(found)
 }
 
-/// The seconds a hook's handler with `timeout` gets: 60 without one above 0,
-/// as `agy plugin import claude` writes, where Antigravity 1.5.30 gives 30.
-/// Antigravity skips a hooks file with a timeout that isn't a whole number of
-/// 32 bits.
-fn antigravity_timeout(timeout: Option<&Value>) -> i32 {
+/// The seconds a hook's handler with `timeout` gets: `missing` without one
+/// above 0. Antigravity 1.5.30 skips a hooks file with a timeout that isn't a
+/// whole number of 32 bits, and Codex one whose timeout is negative or a
+/// fraction, because its `HookHandlerConfig` reads a `u64`.
+fn hook_timeout(timeout: Option<&Value>, missing: i32) -> i32 {
     let seconds = match timeout {
         Some(Value::Number(number)) => number.parse().unwrap_or(0.0),
         _ => 0.0_f64,
@@ -1283,7 +1361,7 @@ fn antigravity_timeout(timeout: Option<&Value>) -> i32 {
     if seconds > 0.0 {
         seconds.ceil() as i32
     } else {
-        60
+        missing
     }
 }
 

@@ -3952,6 +3952,33 @@ Each component of a `PLUGIN` goes where this table says:
 - A hook handler from an Antigravity plugin with no `type` gets the type
   `command`, which is Antigravity's default, because Claude Code and Codex
   load no handler without one.
+- A hook handler from an Antigravity plugin whose `timeout` is missing or
+  isn't a number above 0 gets 30 seconds, which is what Antigravity gives one
+  without, and not the 600 of Claude Code and Codex. A fraction of a second is
+  rounded up, and a `timeout` above 2147483647 becomes that, as in a plugin
+  rendered for Antigravity.
+- The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity
+  plugin gets the harness's names for the tools that it matches in
+  Antigravity, where it is a regular expression for a whole name. For Claude
+  Code, they are `Bash` for `run_command`, `Read` for `view_file` and
+  `read_file`, `Write` for `write_to_file` and `write_file`, `Edit` for
+  `replace_file_content`, `multi_replace_file_content`, and `edit_file`,
+  `NotebookEdit` for `notebook_edit`, `Glob` for `find_by_name`, `Grep` for
+  `grep_search`, `WebFetch` for `read_url_content`, `WebSearch` for
+  `search_web`, `Agent` for `invoke_subagent`, and `mcp__.*` for
+  `call_mcp_tool`. For Codex, they are `Bash` for `run_command`, `apply_patch`
+  for each tool that is `Write` or `Edit` in Claude Code, `spawn_agent` for
+  `invoke_subagent`, and `mcp__.*` for `call_mcp_tool`. A matcher with
+  `mcp__.*` is written to match whole names, such as `^(Bash|mcp__.*)$`. A
+  matcher that is empty, `*`, or `.*` stays as written, and one with a part
+  that is nothing but `.*`, such as `run_command|.*`, becomes `*`.
+- In such a matcher, `ap` reads the same parts as in a regular expression for
+  Antigravity. Each tool that a part matches and `ap` knows no name for in the
+  harness, such as `list_dir`, or `view_file` for Codex, which reads files
+  with commands, is left out with a build warning that names it. A part that
+  matches no tool that `ap` knows in Antigravity, such as `Bash`, is left out
+  with a build warning that names it too, and so is a group whose matcher has
+  nothing else.
 
 ### MCP across harnesses
 

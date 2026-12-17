@@ -9874,6 +9874,53 @@ fn antigravity_shows_a_plugin_s_server_after_its_plugin() {
     );
 }
 
+// spec(PLUGIN under Antigravity): Antigravity writes `<plugin>` there with a `_` for each character of the plugin's name but an ASCII letter or digit, `_`, and `-`, so the server `x` of a plugin `a.b` is `a_b_x`.
+// spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+#[test]
+fn two_servers_that_antigravity_writes_by_one_name_fail() {
+    let scratch = Scratch::new("plugin-antigravity-server-names");
+    let dir = scratch.project("notes", "");
+    let server = "{\"mcpServers\": {\"x\": {\"command\": \"./server.sh\"}}}";
+    for (path, name) in [
+        ("dot", "a.b"),
+        ("low", "a_b"),
+        ("dash", "a-b"),
+        ("e", "\u{e9}"),
+    ] {
+        let plugin = dir.join(path);
+        antigravity_plugin(&plugin, name);
+        // Antigravity shows a subagent without its plugin.
+        fs::remove_dir_all(plugin.join("agents")).unwrap();
+        fs::write(plugin.join("mcp_config.json"), server).unwrap();
+    }
+    for name in ["a_b_x", "a.b_x", "__x"] {
+        let server = server.replace("\"x\"", &format!("{name:?}"));
+        mcp_source(&dir.join(name), ".mcp.json", &server);
+    }
+    let build = |lines: [&str; 2]| {
+        let [first, second] = lines;
+        let agentfile = format!("AGENT antigravity:1.5.30\nOS minimal\n{first}\n{second}\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        let output = scratch.ap(&dir, &["build"]);
+        (output.status.code(), stderr(&output))
+    };
+    for (lines, name) in [
+        (["PLUGIN ./dot", "MCP ./a_b_x"], "a_b_x"),
+        (["PLUGIN ./dot", "PLUGIN ./low"], "a_b_x"),
+        (["PLUGIN ./e", "MCP ./__x"], "__x"),
+    ] {
+        let error = format!("Agentfile:4: an MCP server named `{name}` comes from line 3 too\n");
+        assert_eq!(build(lines), (Some(1), error), "{lines:?}");
+    }
+    for lines in [
+        ["PLUGIN ./dash", "MCP ./a_b_x"],
+        ["PLUGIN ./dot", "MCP ./a.b_x"],
+    ] {
+        let (code, message) = build(lines);
+        assert_eq!(code, Some(0), "{lines:?}: {message}");
+    }
+}
+
 // spec(PLUGIN): A plugin rendered for Antigravity, or read from Antigravity's manifest, whose name can't be the name of a folder, such as `..`, is an error that names it, because Antigravity keeps each plugin in a folder named after it.
 #[test]
 fn a_plugin_whose_name_cant_be_a_folder_s_fails_under_antigravity() {

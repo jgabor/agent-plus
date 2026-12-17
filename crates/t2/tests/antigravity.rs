@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use extensions::json::{self, Value};
+use extensions::json::{self, Layout, Value};
 use t1::client::{Client, at};
 
 mod common;
@@ -104,13 +104,14 @@ struct Ran {
 }
 
 impl fmt::Debug for Ran {
-    /// Leaves the requests out, because each holds Antigravity's whole prompt.
+    /// Leaves the requests out, because each holds Antigravity's whole prompt,
+    /// but for what the tools told the model.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "code={:?} answered={} out={} err={}",
+            "code={:?} told={} out={} err={}",
             self.code,
-            self.answered(),
+            json::text(&Value::Array(self.told()), Layout::Compact),
             self.stdout,
             self.stderr
         )
@@ -118,19 +119,19 @@ impl fmt::Debug for Ran {
 }
 
 impl Ran {
-    /// Whether the result of a tool's call reached the model, which the fake
-    /// one then answers.
-    fn answered(&self) -> bool {
-        self.requests
-            .iter()
-            .any(|request| request.contains("\"functionResponse\""))
+    /// What the tools told the model, errors included. The fake model then
+    /// answers.
+    fn told(&self) -> Vec<Value> {
+        (self.requests.iter())
+            .flat_map(|request| function_responses(request))
+            .collect()
     }
 
-    /// Checks that the tool's call went through, and that the run printed
-    /// the model's answer, and nothing else.
+    /// Checks that the result of the tool's call, or its error, reached the
+    /// model, and that the run printed the model's answer, and nothing else.
     fn assert_answered(&self, what: &str) {
         assert_eq!(self.code, Some(0), "{what}: {self:?}");
-        assert!(self.answered(), "{what}: {self:?}");
+        assert!(!self.told().is_empty(), "{what}: {self:?}");
         assert_eq!(self.stdout, "done\n", "{what}: {self:?}");
     }
 
@@ -147,8 +148,28 @@ impl Ran {
     }
 }
 
+/// Each `functionResponse` in `request`, a whole request to the fake Gemini
+/// model.
+fn function_responses(request: &str) -> Vec<Value> {
+    let body = request.split_once("\r\n\r\n").map(|(_, body)| body);
+    let body = body.and_then(json::parse);
+    (body.as_ref())
+        .and_then(|body| body.get("contents")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|content| content.get("parts")?.as_array())
+        .flatten()
+        .filter_map(|part| part.get("functionResponse").cloned())
+        .collect()
+}
+
 /// Gives the agent `name` one headless turn, against the fake Gemini model
 /// in `upstream`. It can have the secret `NOTES_TOKEN`.
+///
+/// The turn has a VM of its own. Two `agy` 1.5.30 that start at the same time
+/// in one home both write
+/// `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json.tmp` and rename it, and
+/// the one whose rename fails doesn't offer the model `call_mcp_tool`.
 fn headless(scratch: &Scratch, upstream: &Path, name: &str) -> Ran {
     forget_requests(upstream);
     let args = ["run", name, "-p", "Run the tool."];
@@ -2050,27 +2071,13 @@ fn antigravity_session_writes_ask_question_as_text_and_next_prompt_answers_it() 
         second.iter().all(|msg| msg.get("id").is_none()),
         "follow-up turn must not send a permission or form request: {second:?}"
     );
-    let answered_in_model_req = second_req_list.iter().any(|req| {
-        let Some((_, body)) = req.split_once("\r\n\r\n") else {
-            return false;
-        };
-        let Some(parsed) = json::parse(body) else {
-            return false;
-        };
-        parsed
-            .get("contents")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|content| content.get("parts")?.as_array())
-            .flatten()
-            .filter_map(|part| part.get("functionResponse"))
-            .any(|response| {
-                at(response, &["name"]).as_deref() == Some("ask_question")
-                    && at(response, &["response", "output"])
-                        .is_some_and(|output| output.contains(answer))
-            })
-    });
+    let answered_in_model_req = (second_req_list.iter())
+        .flat_map(|request| function_responses(request))
+        .any(|response| {
+            at(&response, &["name"]).as_deref() == Some("ask_question")
+                && at(&response, &["response", "output"])
+                    .is_some_and(|output| output.contains(answer))
+        });
     assert!(
         answered_in_model_req,
         "follow-up prompt did not reach fake Gemini model as ask_question functionResponse: {second_reqs}"

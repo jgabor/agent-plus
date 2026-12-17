@@ -1104,11 +1104,14 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
 }
 
 /// Puts beside the Agentfile the plugin `tools` of [`plugin`], written for
-/// Claude Code, with a subagent for each of `subagents`, a name and the `tools`
-/// that it may use. Returns the line that installs it.
+/// Claude Code, with a command `note` that runs a shell command, and a subagent
+/// for each of `subagents`, a name and the `tools` that it may use. Returns the
+/// line that installs it.
 fn plugged(scratch: &Scratch, subagents: &[(&str, &str)]) -> &'static str {
     let line = plugin(scratch, "opencode", "claude");
-    let dir = scratch.root.join("opencode/plugin/agents");
+    let dir = scratch.root.join("opencode/plugin");
+    fs::write(dir.join("commands/note.md"), "!`echo ran > noted.txt`\n").unwrap();
+    let dir = dir.join("agents");
     fs::create_dir_all(&dir).unwrap();
     for (name, tools) in subagents {
         let text =
@@ -1556,6 +1559,7 @@ fn a_command_you_approve_runs_with_everything_the_agent_reaches() {
 
 // spec(PLUGIN under OpenCode): A subagent's `tools` and `disallowedTools` become permission rules for it in the adapter's file, which the adapter writes with the mode's at each start.
 // spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
+// spec(PLUGIN under OpenCode): OpenCode runs each shell command in a plugin's command, `!` and then text in backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such a command gets a build warning.
 #[test]
 fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
     let scratch = Scratch::new("opencode-plugin-mode");
@@ -1616,6 +1620,16 @@ fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
     });
     check("read", &upstream, &wrote, &[ran, Some(POLICY), unavailable]);
     assert!(!made("written.txt") && !made("ran.txt"));
+
+    let api = |what: &str| server(&scratch, &name, "~/project", &format!("api {what}"));
+    let session = api("session.create --data '{}'");
+    let session = json::parse(&session).and_then(|it| it.get("data").cloned());
+    let id = field(&session.expect("no session"), "id");
+    let command = r#"{"name": "tools/note", "text": ""}"#;
+    api(&format!(
+        "session.command --param sessionID={id} --data '{command}'"
+    ));
+    assert!(made("noted.txt"));
     stop(&scratch, &name);
     drop(run);
 

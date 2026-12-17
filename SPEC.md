@@ -4512,9 +4512,8 @@ ends then, with status 1.
   subagent's `description`, `model`, `tools`, and `disallowedTools`. A `model`
   of `inherit` gets no warning, because OpenCode gives a command or a subagent
   with no `model` the conversation's. A skill's folder is installed as it is,
-  and each field of its `SKILL.md` that OpenCode ignores, such as the tools that
-  it allows, gets a build warning, unless the field only describes the skill, as
-  `license` does.
+  and each field of its `SKILL.md` that Claude Code acts on and OpenCode
+  ignores, such as the tools that it allows, gets a build warning.
 - OpenCode runs each shell command in a plugin's command, `!` and then text in
   backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such
   a command gets a build warning.
@@ -4522,9 +4521,9 @@ ends then, with status 1.
   the adapter's file, which the adapter writes with the mode's at each start.
   So a tool that the plugin allows still asks, or is refused, as the mode
   says, and a project's configuration can't loosen either. A tool in `tools`
-  that OpenCode doesn't have gets a build warning, and is left out. `mcp__*` in
-  `disallowedTools` gets one too, because OpenCode can't name the tools of every
-  MCP server.
+  that OpenCode doesn't have gets a build warning, and is left out. In either
+  field, `mcp__*` and a tool of another plugin's MCP server get one too, and are
+  left out, because `ap` can't tell which tools OpenCode has for them.
 - OpenCode has one permission for every tool that edits files, so a subagent
   that may use one of them may use each, and one that may not use one of them
   may use none. A subagent written for Antigravity that names its `tools` keeps

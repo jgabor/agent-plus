@@ -30,8 +30,9 @@
 //!   them, and as its `agy plugin validate` and `agy plugin list` read them.
 //!
 //! Every byte comes from a stranger. Each JSON file may have no more than
-//! [`mcp::MAX_FILE`] bytes, and the front matter of a subagent or a command
-//! no more than [`skill::MAX_FRONT_MATTER`].
+//! [`mcp::MAX_FILE`] bytes, which is also as much of a command's file as is
+//! read, and the front matter of a subagent or a command no more than
+//! [`skill::MAX_FRONT_MATTER`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -203,7 +204,7 @@ pub struct Command {
     /// that sets it, and its name there.
     pub fields: Vec<(String, String)>,
     /// Only for OpenCode, whether its text runs a shell command, with `!` and
-    /// then text in backticks, in as much of its file as is read.
+    /// then text in backticks, in the first [`mcp::MAX_FILE`] bytes of its file.
     pub runs_shell: bool,
 }
 
@@ -282,10 +283,28 @@ fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Option<&'f str>
     }
 }
 
-/// Whether `text`, a command's, has Claude Code and OpenCode 2.5.1 run a shell
-/// command in it: `!` and then text in backticks.
+/// Whether `text`, a command's, can have OpenCode 2.5.1 run a shell command in
+/// it: `!` and then text in backticks, with nothing between them but arguments,
+/// which can be empty.
 fn runs_shell(text: &str) -> bool {
-    (text.split("!`").skip(1)).any(|rest| rest.find('`').is_some_and(|end| end > 0))
+    (text.match_indices('`')).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + 1..]);
+        without_arguments(before).ends_with('!') && after.find('`').is_some_and(|end| end > 0)
+    })
+}
+
+/// `text` without the arguments at its end: `$ARGUMENTS`, or a `$` and a number
+/// from 1.
+fn without_arguments(mut text: &str) -> &str {
+    loop {
+        let name = text.trim_end_matches(|c: char| c.is_ascii_digit());
+        let is_number = !matches!(text[name.len()..].chars().next(), None | Some('0'));
+        let number = name.strip_suffix('$').filter(|_| is_number);
+        match number.or_else(|| text.strip_suffix("$ARGUMENTS")) {
+            Some(rest) => text = rest,
+            None => return text,
+        }
+    }
 }
 
 /// The tools that a subagent's `tools` or `disallowedTools` lists, as text
@@ -415,9 +434,9 @@ pub enum Problem {
 /// `open` opens a file. A manifest that it can't open, such as one behind a
 /// symlink, fails the plugin when it comes first, and a root `plugin.json`
 /// that it can't open could have either `$schema`. No more than
-/// [`mcp::MAX_FILE`]` + 1` bytes of a JSON file are read, and no more than
-/// [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's, a subagent's, or a
-/// command's, so a file that is too long is never read whole.
+/// [`mcp::MAX_FILE`]` + 1` bytes of a JSON or a command's file are read, and no
+/// more than [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's or a subagent's, so
+/// a file that is too long is never read whole.
 pub fn read<'a, R: io::Read>(
     directory: &str,
     paths: impl IntoIterator<Item = &'a str>,
@@ -1069,8 +1088,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 return Ok(());
             }
         };
-        let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
-        let (fields, body) = skill::fields(&bytes);
+        let bytes = self.bytes(file, mcp::MAX_FILE)?;
+        let (fields, body) = skill::fields(&bytes[..bytes.len().min(skill::MAX_FRONT_MATTER + 1)]);
         *start = body;
         command.runs_shell = runs_shell(&String::from_utf8_lossy(&bytes[body..]));
         let text = |key| filled(&fields, key).map(|text| text.trim().to_string());

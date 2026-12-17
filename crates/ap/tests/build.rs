@@ -10189,11 +10189,11 @@ fn rich_plugin(dir: &Path) {
         ),
         (
             "skills/lint/SKILL.md",
-            "---\nname: lint\ndescription: Lints the code.\nallowed-tools: Read\nmodel: opus\nlicense: MIT\nversion: 1.0\n---\n\nRun the linter.\n",
+            "---\nname: lint\ndescription: Lints the code.\nallowed-tools: Read\nmodel: opus\nlicense: MIT\nauthor: us\n---\n\nRun the linter.\n",
         ),
         (
             "agents/review.md",
-            "---\nname: reviewer\ndescription: Reviews.\nmodel: inherit\ncolor: blue\ntools: Read, Bash(git:*), KillShell, mcp__plugin_tools_notes__add\ndisallowedTools: Write, KillShell, mcp__*\n---\nReview it.\n",
+            "---\nname: reviewer\ndescription: Reviews.\nmodel: inherit\ncolor: blue\ntools: Read, Bash(git:*), KillShell, mcp__plugin_tools_notes__add\ndisallowedTools: Write, KillShell, mcp__*, mcp__plugin_other_notes__add\n---\nReview it.\n",
         ),
         (
             "agents/deep/look.md",
@@ -10226,8 +10226,8 @@ fn rich_plugin(dir: &Path) {
 // spec(PLUGIN under OpenCode): Under OpenCode, a field that OpenCode can't take, such as a `model` with no provider, or the tools that a command allows, gets a build warning that names the component's file and the field, and is left out.
 // spec(PLUGIN under OpenCode): Under OpenCode, `ap` keeps a command's `description` and `model`, and a subagent's `description`, `model`, `tools`, and `disallowedTools`.
 // spec(PLUGIN under OpenCode): A `model` of `inherit` gets no warning, because OpenCode gives a command or a subagent with no `model` the conversation's.
-// spec(PLUGIN under OpenCode): A skill's folder is installed as it is, and each field of its `SKILL.md` that OpenCode ignores, such as the tools that it allows, gets a build warning, unless the field only describes the skill, as `license` does.
-// spec(PLUGIN under OpenCode): `mcp__*` in `disallowedTools` gets one too, because OpenCode can't name the tools of every MCP server.
+// spec(PLUGIN under OpenCode): A skill's folder is installed as it is, and each field of its `SKILL.md` that Claude Code acts on and OpenCode ignores, such as the tools that it allows, gets a build warning.
+// spec(PLUGIN under OpenCode): In either field, `mcp__*` and a tool of another plugin's MCP server get one too, and are left out, because `ap` can't tell which tools OpenCode has for them.
 // spec(PLUGIN under OpenCode): OpenCode runs each shell command in a plugin's command, `!` and then text in backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such a command gets a build warning.
 // spec(PLUGIN under OpenCode): A tool in `tools` that OpenCode doesn't have gets a build warning, and is left out.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
@@ -10270,7 +10270,8 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
             "`ap` leaves out `allowed-tools` in the plugin `tools`'s `commands/hello.md`, because `ap` writes no such field for OpenCode",
             "`ap` leaves out `argumentHint` in the plugin `tools`'s `.claude-plugin/plugin.json`, because `ap` writes no such field for OpenCode",
             "`ap` leaves out `color` in the plugin `tools`'s `agents/review.md`, because `ap` writes no such field for OpenCode",
-            "`ap` leaves out `mcp__*` from `disallowedTools` in the plugin `tools`'s `agents/review.md`, because OpenCode can't name the tools of every MCP server",
+            "`ap` leaves out `mcp__*` from `disallowedTools` in the plugin `tools`'s `agents/review.md`, because `ap` can't tell which tools OpenCode has for it",
+            "`ap` leaves out `mcp__plugin_other_notes__add` from `disallowedTools` in the plugin `tools`'s `agents/review.md`, because `ap` can't tell which tools OpenCode has for it",
             "`ap` leaves out `model` in the plugin `tools`'s `commands/hello.md`, because it names no provider, as OpenCode's `<provider>/<model>` does",
             "`ap` leaves out the plugin `tools`'s output styles in `output-styles`, because `ap` renders none for OpenCode",
         ],

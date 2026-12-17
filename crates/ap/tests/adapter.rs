@@ -2262,6 +2262,16 @@ fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
             "ap_start_agent * allow",
         ]
     );
+    // A server's name can have a `__` too, so each can be the one before the tool.
+    let tools = "disallowedTools: mcp__plugin_tools_my__notes___add\n";
+    assert_eq!(
+        subagent_rules(tools, Mode::Full),
+        [
+            "* * allow",
+            "my_notes___add * deny",
+            "my__notes__add * deny",
+        ]
+    );
     // None of the tools is one that OpenCode has, so it may use none.
     let none = subagent_rules("tools: KillShell\n", Mode::Full);
     assert_eq!(none, ["* * deny", "external_directory * allow"]);
@@ -2270,7 +2280,7 @@ fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
         (".antigravity-plugin/plugin.json", r#"{"name": "tools"}"#),
         (
             "mcp_config.json",
-            r#"{"mcpServers": {"my notes": {"command": "cat"}}}"#,
+            r#"{"mcpServers": {"my 🚀notes": {"command": "cat"}}}"#,
         ),
         (
             "agents/a.md",
@@ -2286,7 +2296,7 @@ fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
             "read * allow",
             "glob * allow",
             "grep * allow",
-            "my_notes_* * allow",
+            "my___notes_* * allow",
         ]
     );
 }

@@ -1699,7 +1699,8 @@ fn a_subagent_has_the_model_and_each_field_of_its_front_matter() {
     assert_eq!(agent.fields, ["color", "hooks", "model", "name"]);
 }
 
-// What OpenCode 2.5.1 runs is `!` and then text in backticks.
+// What OpenCode 2.5.1 runs is `!` and then text in backticks, once it has put
+// the command's arguments in, which can be nothing.
 #[test]
 fn opencode_gets_whether_a_command_s_text_runs_a_shell_command() {
     for (text, runs) in [
@@ -1709,6 +1710,11 @@ fn opencode_gets_whether_a_command_s_text_runs_a_shell_command() {
         ("Go !`` and `date`.\n", false),
         ("Go !`date\n", false),
         ("Go !`` and !`date\nand more`.\n", true),
+        ("Go: !`echo hi!`.\n", true),
+        ("Go: !$2`date` and $1.\n", true),
+        ("Go: !$10$ARGUMENTS`date`.\n", true),
+        ("Go: !$0`date` and $2`date`.\n", false),
+        (&format!("{}!`date`\n", "\n".repeat(MAX_FRONT_MATTER)), true),
     ] {
         let source = Source::new(&[("commands/go.md", text)]);
         let command = source.plugin(Harness::OpenCode).commands.remove(0);

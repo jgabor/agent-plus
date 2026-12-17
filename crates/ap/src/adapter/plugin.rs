@@ -155,16 +155,21 @@ const OPENCODE_TOOLS: [(&str, &[&str]); 36] = [
     ("ask_question", &["question"]),
 ];
 
-/// The fields in a skill's front matter that OpenCode 2.5.1 takes, and those that
-/// only describe the skill, which no harness acts on.
-const OPENCODE_SKILL_FIELDS: [&str; 7] = [
-    "name",
-    "description",
-    "metadata",
-    "disable-model-invocation",
-    "license",
-    "compatibility",
-    "version",
+/// The fields in a skill's front matter that Claude Code 2.1.323 acts on, and
+/// OpenCode 2.5.1 ignores.
+const OPENCODE_IGNORES: [&str; 12] = [
+    "agent",
+    "allowed-tools",
+    "argument-hint",
+    "arguments",
+    "context",
+    "effort",
+    "hooks",
+    "model",
+    "paths",
+    "shell",
+    "user-invocable",
+    "when_to_use",
 ];
 
 /// What a hook's matcher names each of Claude Code's tools by in Antigravity
@@ -692,11 +697,10 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                      OpenCode reads, which `ap` puts the plugin's components in"
                 ));
             }
-            // OpenCode skips what it can't take in a skill's front matter.
             for skill in &plugin.skills {
                 let file = extensions::skill::skill_md(&skill.directory);
-                let ignored = (skill.fields.iter())
-                    .filter(|key| !OPENCODE_SKILL_FIELDS.contains(&key.as_str()));
+                let ignored =
+                    (skill.fields.iter()).filter(|key| OPENCODE_IGNORES.contains(&key.as_str()));
                 rendering.warnings.extend(ignored.map(|key| {
                     format!("{shown} ignores `{key}` in the plugin `{name}`'s `{file}`")
                 }));
@@ -851,7 +855,7 @@ fn opencode_agent(agent: &Agent, plugin: &Plugin) -> (String, Vec<String>) {
         .collect();
     warnings.extend(opencode_limits(agent, plugin).1.iter().map(|(key, tool)| {
         let why = match tool.starts_with("mcp__") {
-            true => "OpenCode can't name the tools of every MCP server",
+            true => "`ap` can't tell which tools OpenCode has for it",
             false => "OpenCode has no such tool",
         };
         format!(
@@ -897,8 +901,9 @@ pub fn opencode_subagents(plugin: &Plugin) -> Vec<(String, Limits)> {
 }
 
 /// What the `tools` and `disallowedTools` of `agent`, from `plugin`, let it do
-/// in OpenCode, and what OpenCode can't take, after the field that names it: each
-/// of its `tools` that OpenCode doesn't have, and the tools of every MCP server.
+/// in OpenCode, and what has no equivalent there, after the field that names it:
+/// each of its `tools` that OpenCode doesn't have, and each MCP server's tool that
+/// [`opencode_actions`] finds none for.
 /// One that may use only some tools still needs the permission for a file outside
 /// OpenCode's workspace, as `explore` does. One written for Antigravity can't name
 /// an MCP server's tool, and has each server's, so it keeps its plugin's.
@@ -956,7 +961,10 @@ fn once_each(actions: impl IntoIterator<Item = Action>) -> Vec<Action> {
 /// named `plugin` names it, or none when OpenCode doesn't have it. Claude Code
 /// names a tool of an MCP server `mcp__<server>__<tool>`, and every one of a
 /// server without its tool, and has `plugin_<plugin>_` before the name of a
-/// plugin's server. It reads no more than the name of a tool with a rule in
+/// plugin's server. A server's name can hold a `__` too, so there is one for each
+/// place where it can end. There is none for `mcp__*`, every server's tools, or
+/// for another plugin's server, because nothing says where the plugin's name
+/// ends. Claude Code reads no more than the name of a tool with a rule in
 /// parentheses, such as `Bash(git:*)`.
 fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
     let name = tool.split('(').next().unwrap_or_default();
@@ -966,17 +974,26 @@ fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
             actions.iter().map(|&action| action.into()).collect()
         });
     };
-    let (server, tool) = match of_server.split_once("__") {
-        Some((server, tool)) if !tool.is_empty() => (server, tool),
-        Some((server, _)) => (server, "*"),
-        None => (of_server, "*"),
-    };
     let own = format!("plugin_{}_", opencode_name(plugin));
-    let server = server.strip_prefix(&own).unwrap_or(server);
-    match server {
-        "" | "*" => Vec::new(),
-        server => vec![server_action(server, tool)],
+    let of_server = match of_server.strip_prefix(&own) {
+        Some(own) => own,
+        None if of_server.starts_with("plugin_") => return Vec::new(),
+        None => of_server,
+    };
+    if of_server.is_empty() || of_server.starts_with('*') {
+        return Vec::new();
     }
+    let ends = (1..of_server.len()).filter_map(|at| {
+        let (server, rest) = of_server.split_at_checked(at)?;
+        Some((server, rest.strip_prefix("__")?))
+    });
+    let mut actions: Vec<Action> = ends
+        .map(|(server, tool)| server_action(server, if tool.is_empty() { "*" } else { tool }))
+        .collect();
+    if actions.is_empty() {
+        actions.push(server_action(of_server, "*"));
+    }
+    actions
 }
 
 /// The permission that OpenCode 2.5.1 asks for `tool` of the MCP server named
@@ -987,11 +1004,15 @@ fn server_action(server: &str, tool: &str) -> Action {
 }
 
 /// `name` as OpenCode 2.5.1, and Claude Code, have it in the name of a tool:
-/// with a `_` for each character but ASCII letters, digits, `_`, and `-`.
+/// with a `_` for each UTF-16 unit but ASCII letters, digits, `_`, and `-`.
 fn opencode_name(name: &str) -> String {
     let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-    name.chars()
-        .map(|c| if kept(c) { c } else { '_' })
+    name.encode_utf16()
+        .map(|unit| {
+            char::from_u32(unit.into())
+                .filter(|&c| kept(c))
+                .unwrap_or('_')
+        })
         .collect()
 }
 

@@ -900,7 +900,6 @@ fn runner(confine: &Path, root: &Path, paths: &[PathBuf]) -> String {
     format!("target.'cfg(all())'.runner = [{}]", words.join(", "))
 }
 
-
 /// A test program that a plan hashes: its package and part, the name that
 /// cargo gives it, where its build put it, what it declares, and the files of
 /// the tree that its digest of inputs covers.

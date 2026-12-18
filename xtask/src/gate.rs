@@ -364,7 +364,11 @@ fn test_t2(
     results: &mut testrun::Results,
     failed: &mut Failed,
 ) -> Result<bool, Problem> {
-    let harnesses: Vec<&str> = t2.programs.iter().filter_map(|p| harness_of(&p.selects)).collect();
+    let harnesses: Vec<&str> = t2
+        .programs
+        .iter()
+        .filter_map(|p| harness_of(&p.selects))
+        .collect();
     let Some(affected) = affected_harnesses(root, &harnesses)? else {
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
@@ -382,7 +386,8 @@ fn test_t2(
             if left_out.len() == 1 { "its" } else { "their" },
         );
         t2.programs.retain(|program| {
-            harness_of(&program.selects).is_none_or(|harness| !left_out.iter().any(|each| each == harness))
+            harness_of(&program.selects)
+                .is_none_or(|harness| !left_out.iter().any(|each| each == harness))
         });
     }
     if let Some(merging) = merging {

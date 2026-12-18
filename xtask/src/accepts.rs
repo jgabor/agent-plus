@@ -1405,7 +1405,7 @@ fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Prob
 /// which the bench builds. A test fails while a package is on neither list,
 /// or while this one isn't what they are built from.
 #[cfg(test)]
-const BENCHED: [&str; 16] = [
+const BENCHED: [&str; 17] = [
     "acp",
     "agentfile",
     "ap",
@@ -1416,6 +1416,7 @@ const BENCHED: [&str; 16] = [
     "fake-harness",
     "git",
     "guest",
+    "landlock",
     "lint",
     "net",
     "netstack",

@@ -176,7 +176,13 @@ fn restrict_rights(only: Option<u64>, roots: &[(BorrowedFd, Access)]) -> io::Res
     // SAFETY: both calls match the kernel's signatures. Landlock needs
     // `no_new_privs`.
     unsafe {
-        check(c_long::from(prctl(NO_NEW_PRIVS, 1 as c_long, 0 as c_long, 0 as c_long, 0 as c_long)))?;
+        check(c_long::from(prctl(
+            NO_NEW_PRIVS,
+            1 as c_long,
+            0 as c_long,
+            0 as c_long,
+            0 as c_long,
+        )))?;
         check(syscall(RESTRICT_SELF, ruleset_fd.as_raw_fd(), 0u32))?;
     }
     Ok(true)

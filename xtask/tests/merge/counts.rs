@@ -593,31 +593,48 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
 /// which it reads at run time, so that its bytes are the same in every tree.
 const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let data = std::path::Path::new(&manifest).join(\"../../data.txt\");\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
 
+/// The `landlock` package, whose `confine` holds a test program to what it
+/// declares, with a manifest that needs no workspace settings.
+const LANDLOCK: [(&str, &str); 3] = [
+    (
+        "crates/landlock/Cargo.toml",
+        "[package]\nname = \"landlock\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"confine\"\npath = \"src/main.rs\"\n",
+    ),
+    (
+        "crates/landlock/src/lib.rs",
+        include_str!("../../../crates/landlock/src/lib.rs"),
+    ),
+    (
+        "crates/landlock/src/main.rs",
+        include_str!("../../../crates/landlock/src/main.rs"),
+    ),
+];
+
 /// A proof records each test program with its digests. A gate whose base
 /// holds that record runs only the programs whose bytes, or the files that
 /// they declare, changed, and names the others with the proof's commit. A
-/// program that reads a file it doesn't declare fails the `reads` check.
+/// program that reads a file it doesn't declare fails.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     let base = record(0, 0, "");
     let reads = format!("//! Reads `data.txt`.\n\n{READS_DATA}");
+    // As the real workspace does, so no debug info holds the tree's path.
+    let manifest =
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[profile.dev]\ndebug = false\n";
+    let on_main = [
+        ("Cargo.toml", manifest),
+        ("harness/ledger/3.toml", base.as_str()),
+        ("data.txt", "one\n"),
+        ("crates/demo/tests/reads.rs", reads.as_str()),
+    ];
     let repo = Repo::with(
         "kept-result",
-        &[
-            ("harness/ledger/3.toml", base.as_str()),
-            ("data.txt", "one\n"),
-            ("crates/demo/tests/reads.rs", reads.as_str()),
-        ],
+        &[&on_main[..], &LANDLOCK[..]].concat(),
         &[("crates/demo/tests/plain.rs", "#[test]\nfn plain() {}\n")],
     );
     let output = repo.merge();
     assert_merged(&repo, &output);
-    assert!(
-        stdout(&output).contains("pass reads\n"),
-        "{}",
-        stdout(&output)
-    );
     let proven = repo.head();
     let record = repo.origin(&["show", &format!("{proven}:harness/ledger/7.toml")]);
     for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
@@ -638,13 +655,19 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     let (code, out, err) = gate("crates/demo/notes.txt", "notes\n");
     assert_eq!(code, Some(0), "{out}{err}");
     for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
-        assert!(out.contains(&format!("reuse tests demo {name}\n")), "{out}");
+        assert!(
+            out.contains(&format!("reuse tests demo {name}\n")),
+            "{out}{err}"
+        );
     }
+    let tested = (record.lines())
+        .find_map(|line| line.strip_prefix("commit = "))
+        .unwrap()
+        .trim_matches('"');
     let from = format!(
-        "tests: demo tests/reads.rs and what it reads are as they were in the proof of {proven}"
+        "tests: demo tests/reads.rs and what it reads are as they were in the proof of {tested}"
     );
     assert!(err.contains(&from), "{err}");
-    assert!(out.contains("pass reads\n"), "{out}");
 
     let (code, out, err) = gate("data.txt", "two\n");
     assert_eq!(code, Some(0), "{out}{err}");
@@ -654,9 +677,6 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
 
     let (code, out, err) = gate("crates/demo/tests/sneaky.rs", READS_DATA);
     assert_eq!(code, Some(1), "{out}{err}");
-    assert!(out.contains("fail reads\n"), "{out}");
-    assert!(
-        err.contains("reads: demo tests/sneaky.rs read `data.txt`, which it doesn't declare"),
-        "{err}"
-    );
+    assert!(out.contains("fail tests\n"), "{out}");
+    assert!(err.contains("kind: PermissionDenied"), "{err}");
 }

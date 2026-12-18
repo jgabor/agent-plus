@@ -14,8 +14,8 @@ use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-use landlock::{self, Access};
 use crate::sys;
+use landlock::{self, Access};
 
 /// A request is the access and modification times, as two `struct
 /// timespec`s of two little-endian words each, what it names, and a path

@@ -60,7 +60,10 @@ mod linux {
         }
         drop(roots);
         let error = Command::new(program).args(command_arguments).exec();
-        Err(format!("couldn't run {}: {error}", Path::new(program).display()))
+        Err(format!(
+            "couldn't run {}: {error}",
+            Path::new(program).display()
+        ))
     }
 
     /// Every entry beside `tree` and beside each directory above it, which

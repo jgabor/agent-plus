@@ -76,6 +76,15 @@ timed() {
   seconds=$(awk "BEGIN { printf \"%.1f\", $end - $start }")
   echo "case $mode $name seconds=$seconds disk_kib=$((after - before)) status=$status"
   sed "s/^/out $name | /" "$logs/$name.out"
+  # The counts that the gate's tests report, summed over its test programs,
+  # and its counts of promises, so that two builds' gates can be compared.
+  awk -v name="$name" '/^test result:/ {
+      passed += $4; failed += $6; ignored += $8; programs++
+    }
+    / \.\.\. ok$/ { ok++ }
+    END { printf "count %s programs=%d passed=%d failed=%d ignored=%d ok=%d\n",
+      name, programs, passed, failed, ignored, ok }' "$logs/$name.err"
+  grep '^hills:' "$logs/$name.err" | sed "s/^/count $name | /" || true
   grep '^mbx\[cache\]' "$logs/$name.err" | sed "s/^/mbx $name | /" || true
   if [ "$status" -ne 0 ]; then
     tail -n 30 "$logs/$name.err" | sed "s/^/err $name | /"

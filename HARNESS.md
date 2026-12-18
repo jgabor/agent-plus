@@ -256,17 +256,16 @@ Four budgets count the spec score of a record's commit, so the bench doesn't
 measure them either. `spec_promises` counts its promises, `spec_general` the
 promises that aren't under the `Harnesses` heading or a heading nested in it,
 `spec_unproven` the promises that no passing check proves, and
-`spec_general_unproven` the general promises that no passing check proves. Every
-record whose proof ran the tests reads each of them that its commit's budget
-file lists, and a record whose proof ran no test keeps its base record's. Each
-can have a target, a band, both, or neither. A band compares the record's value
-with the value in its base record. A value more than the band above it fails
-`merge` and `prepare`, unless the PR body has a `Budget reason:` line. The
-failure names the budget, both values, and the band, and the reason goes into
-the record's `reason`. A base record without the value compares nothing.
-`spec_promises` has no target and no band yet, and neither has
-`spec_general_unproven`. `spec_unproven` has a band of 20 promises and no
-target, so it is never missed.
+`spec_general_unproven` those of them that `spec_general` counts. Every record
+whose proof ran the tests reads each of them that its commit's budget file
+lists, and a record whose proof ran no test keeps its base record's. Each can
+have a target, a band, both, or neither. A band compares the record's value with
+the value in its base record. A value more than the band above it fails `merge`
+and `prepare`, unless the PR body has a `Budget reason:` line. The failure names
+the budget, both values, and the band, and the reason goes into the record's
+`reason`. A base record without the value compares nothing. `spec_promises` has
+no target and no band yet, and neither has `spec_general_unproven`.
+`spec_unproven` has a band of 20 promises and no target, so it is never missed.
 
 `spec_general` has a target and no band, so no PR owes a reason for it. Its
 target moves in steps of 500, so each raise that the owner merges accepts 500

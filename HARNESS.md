@@ -1876,9 +1876,11 @@ is a PR of its own.
 - The job that runs the gate has a token that can only read. It posts no
   `xtask/gate` status, and it merges and labels nothing.
 - A newer push replaces a run that is queued, not one that runs.
-- The gate gets the merge timeout, because a hang is one of the faults it is
-  for. A gate that runs out of time fails. The job has a longer limit, for the
-  steps before the gate, and a job that reaches it files no issue.
+- The gate gets 45 minutes, because a hang is one of the faults it is for. That
+  is longer than the merge timeout, because a runner is slower than the
+  owner's machines. A gate that runs out of time fails. The job has a longer
+  limit, for the steps before the gate, and a job that reaches it files no
+  issue.
 - When the gate fails there, a second job files one open issue titled
   `` The gate fails on a GitHub runner at `main` ``, with the commit, a link to
   the run, and the gate's `fail` lines when it printed any. While that issue is

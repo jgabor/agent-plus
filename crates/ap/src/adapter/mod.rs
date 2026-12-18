@@ -1572,7 +1572,7 @@ mod tests {
             let indent = line.len() - trimmed.len();
             if !trimmed.is_empty()
                 && let Some((_, arm_indent)) = active_arm
-                && indent < arm_indent
+                && indent <= arm_indent
             {
                 active_arm = None;
             }

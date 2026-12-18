@@ -413,21 +413,14 @@ pub fn run_selected(
     Ok(results)
 }
 
-/// Says whether the package's tests passed.
+/// Runs the package's programs, and says whether its tests passed.
 pub fn run_package(
     root: &Path,
-    package: &str,
+    package: Package,
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
-    let packages: Vec<Package> = workspace::packages(root)?
-        .into_iter()
-        .filter(|each| each.name == package)
-        .collect();
-    if packages.is_empty() {
-        return Err(Problem(format!("no package is called {package}")));
-    }
-    run_packages(root, &packages, &[], hold, results)
+    run_packages(root, &[package], &[], hold, results)
 }
 
 /// One `cargo test` of a run: a package's build, or one part of its tests.

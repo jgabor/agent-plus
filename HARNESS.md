@@ -526,9 +526,15 @@ that crate itself, the gate prints a warning on stderr and still passes.
 **Adapter changes.** A change is an adapter change when the tree, with its
 untracked files, differs from its base under `crates/ap/src/adapter/`,
 `crates/ap/src/lock.rs`, `crates/t2/`, `crates/fake-upstream/`, `guest/os/`,
-or `guest/kernel/`. The gate runs `t2` for an adapter change, and for a tree
-that is `main` as it is: one with no base, or no change from it but in
-`harness/ledger/`. It prints `pass t2` or `fail t2` on a line of its own.
+or `guest/kernel/`, or in a harness's own file under `crates/guest/`. Each
+test program in `crates/t2/tests/` checks one harness, and a harness's own
+file is one whose name without its extension, or a directory it is in, is
+the program's name, such as `crates/ap/src/adapter/codex.rs`. The gate runs
+`t2` for an adapter change, and for a tree that is `main` as it is: one with
+no base, or no change from it but in `harness/ledger/`. When each adapter
+path that changed is a harness's own file, it runs only those harnesses'
+programs, with the rest of `t2`, and names on stderr the programs it left
+out, and why. It prints `pass t2` or `fail t2` on a line of its own.
 Otherwise it prints `skip t2` and leaves `t2` out. A `t2` check counts toward
 the spec score only when `t2` runs, so a promise needs a check in another
 tier too. The gate's `spec` check fails a promise that a `t2` check quotes

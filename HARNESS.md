@@ -259,12 +259,12 @@ promises that aren't under the `Harnesses` heading or a heading nested in it,
 `spec_general_unproven` those of them that `spec_general` counts. Every record
 whose proof ran the tests reads each of them that its commit's budget file
 lists, and a record whose proof ran no test keeps its base record's. Each can
-have a target, a band, both, or neither. A band compares the record's value with
-the value in its base record. A value more than the band above it fails `merge`
-and `prepare`, unless the PR body has a `Budget reason:` line. The failure names
-the budget, both values, and the band, and the reason goes into the record's
-`reason`. A base record without the value compares nothing. `spec_promises` has
-no target and no band yet, and neither has `spec_general_unproven`.
+have a target, a band, both, or neither. A band compares the record's value
+with the value in its base record. A value more than the band above it fails
+`merge` and `prepare`, unless the PR body has a `Budget reason:` line. The
+failure names the budget, both values, and the band, and the reason goes into
+the record's `reason`. A base record without the value compares nothing.
+`spec_promises` and `spec_general_unproven` have no target and no band yet.
 `spec_unproven` has a band of 20 promises and no target, so it is never missed.
 
 `spec_general` has a target and no band, so no PR owes a reason for it. Its

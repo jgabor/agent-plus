@@ -40,6 +40,10 @@ pub struct Package {
     /// The workspace's packages that a build of this one compiles, itself
     /// included, in name order. Dev-dependencies aren't.
     pub built_from: Vec<String>,
+    /// The workspace's packages that a build of its tests compiles: those it
+    /// is built from, and its own dev-dependencies with what they are built
+    /// from, in name order.
+    pub tested_with: Vec<String>,
     /// What `cargo test` runs of it, in parts that each run alone: each part
     /// as the options of `cargo test` that select it. The unit tests of its
     /// library, binaries, examples, and benches that `cargo test` tests are
@@ -106,18 +110,21 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             directory: directory.to_path_buf(),
             fake: false,
             built_from: Vec::new(),
+            tested_with: Vec::new(),
             programs: programs(package).ok_or_else(unexpected)?,
         });
     }
-    for package in &mut packages {
-        package.fake = linked(&package.name, &dependencies, true)
-            .iter()
-            .any(|name| name.starts_with("fake-"));
-        package.built_from = linked(&package.name, &dependencies, false)
-            .into_iter()
+    let own = |names: BTreeSet<&str>| -> Vec<String> {
+        (names.into_iter())
             .filter(|name| dependencies.contains_key(*name))
             .map(str::to_string)
-            .collect();
+            .collect()
+    };
+    for package in &mut packages {
+        let tested_with = linked(&package.name, &dependencies, true);
+        package.fake = tested_with.iter().any(|name| name.starts_with("fake-"));
+        package.tested_with = own(tested_with);
+        package.built_from = own(linked(&package.name, &dependencies, false));
     }
     Ok(packages)
 }

@@ -43,7 +43,10 @@ fn with_outside(name: &str) -> Repo {
                 "pub fn f() -> u32 {\n    outside::one()\n}\n",
             ),
         ],
-        &[(JOURNEY_READS, "x\n")],
+        &[
+            (JOURNEY_READS, "x\n"),
+            ("crates/demo/tests/one.rs", "#[test]\nfn one() {}\n"),
+        ],
     )
 }
 

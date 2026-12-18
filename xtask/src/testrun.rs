@@ -388,24 +388,28 @@ fn threads(cpus: Option<usize>, at_once: usize, override_value: Option<&OsStr>) 
 }
 
 pub fn run(root: &Path, hold: &mut Hold) -> Result<Results, Problem> {
-    run_except(root, hold, None)
+    run_selected(root, hold, &|_| true, &|_| false)
 }
 
-/// Runs every package's tests but those of `left_out`.
-pub fn run_except(
+/// Runs the tests of each package that `runs` takes, and lists those of each
+/// other package that `lists` takes, as `list` says.
+pub fn run_selected(
     root: &Path,
     hold: &mut Hold,
-    left_out: Option<&str>,
+    runs: &dyn Fn(&str) -> bool,
+    lists: &dyn Fn(&str) -> bool,
 ) -> Result<Results, Problem> {
     let mut results = Results {
         by_test: HashMap::new(),
         all_passed: true,
     };
-    let packages: Vec<Package> = workspace::packages(root)?
+    let (ran, rest): (Vec<Package>, Vec<Package>) = workspace::packages(root)?
         .into_iter()
-        .filter(|package| Some(package.name.as_str()) != left_out)
+        .partition(|package| runs(&package.name));
+    let listed: Vec<Package> = (rest.into_iter())
+        .filter(|package| lists(&package.name))
         .collect();
-    run_packages(root, &packages, hold, &mut results)?;
+    run_packages(root, &ran, &listed, hold, &mut results)?;
     Ok(results)
 }
 
@@ -423,7 +427,7 @@ pub fn run_package(
     if packages.is_empty() {
         return Err(Problem(format!("no package is called {package}")));
     }
-    run_packages(root, &packages, hold, results)
+    run_packages(root, &packages, &[], hold, results)
 }
 
 /// One `cargo test` of a run: a package's build, or one part of its tests.
@@ -439,6 +443,8 @@ struct Job<'a> {
 /// passed. A part that fails leaves the others to finish, and a package that
 /// doesn't build runs no part.
 ///
+/// Each package of `listed` is built too, and runs no test, as `list` says.
+///
 /// Before each `cargo test`, waiting work goes first, as `Hold::between`
 /// says. It can let go of the place and the activity lock, which every part
 /// that runs shares, so it runs only while none does. While some run and work
@@ -446,6 +452,7 @@ struct Job<'a> {
 fn run_packages(
     root: &Path,
     packages: &[Package],
+    listed: &[Package],
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
@@ -474,6 +481,28 @@ fn run_packages(
         } else {
             passed = false;
             results.all_passed = false;
+        }
+    }
+    for package in listed {
+        hold.between()?;
+        let job = Job {
+            package: &package.name,
+            selects: &build,
+        };
+        let built = watch(spawn(root, &job, hold, threads)?, threads)?.passed;
+        let tests = if built {
+            list(root, &package.name, hold)?
+        } else {
+            None
+        };
+        match tests {
+            Some(tests) => results.by_test.extend(
+                (tests.into_iter()).map(|function| ((package.name.clone(), function), true)),
+            ),
+            None => {
+                passed = false;
+                results.all_passed = false;
+            }
         }
     }
     let (sender, receiver) = channel();
@@ -587,6 +616,45 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
     command
         .spawn()
         .map_err(|e| limit::couldnt_start(&command, e))
+}
+
+/// The function of each test of `package` that a run would run: each that
+/// `cargo test -- --list` lists, but those that `--ignored` lists too. A run
+/// runs the tests of a package only when it, or something it reads, differs
+/// from the base, whose proof ran them and passed. So a package that didn't
+/// run counts each of these as passed, and its spec count is a run's. Says
+/// nothing if a listing failed.
+fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, Problem> {
+    let mut listings = Vec::new();
+    for selects in [&["--", "--list"][..], &["--", "--list", "--ignored"]] {
+        let selects: Vec<String> = selects.iter().map(|word| word.to_string()).collect();
+        let job = Job {
+            package,
+            selects: &selects,
+        };
+        let output = spawn(root, &job, hold, None)?
+            .wait_with_output()
+            .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
+        let _ = io::stderr().lock().write_all(&output.stderr);
+        if !output.status.success() {
+            return Ok(None);
+        }
+        listings.push(listed(&String::from_utf8_lossy(&output.stdout)));
+    }
+    let ignored = listings.pop().expect("two listings");
+    let mut tests = listings.pop().expect("two listings");
+    tests.retain(|test| !ignored.contains(test));
+    Ok(Some(tests))
+}
+
+/// The function of each test in the output of libtest's `--list`, which
+/// gives a test as `path::to::name: test`.
+fn listed(output: &str) -> Vec<String> {
+    (output.lines())
+        .filter_map(|line| line.strip_suffix(": test"))
+        .filter_map(function_of)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Gives `command` a home of its own in the target directory of `root`, so

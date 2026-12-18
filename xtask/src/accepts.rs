@@ -686,7 +686,7 @@ pub fn prove(
     starting: &dyn Fn(&str),
     telling: &dyn Fn(u8) -> Result<(), Problem>,
 ) -> Result<Result<Vec<Proof>, Failed>, Problem> {
-    let stack = Stack::read(tree, stack)?;
+    let mut stack = Stack::read(tree, stack)?;
     let top = stack.top();
     let prepare = top.mode != Mode::Merge;
     let mut failed = Failed::new();
@@ -713,12 +713,14 @@ pub fn prove(
     let merging = Merging {
         starting,
         untested: stack.untested(),
+        since: stack.since.as_deref(),
     };
     let (mut failed, tested) = gate::check(tree, &mut hold, Some(&merging))?;
     let Some(tested) = tested else {
         gate::conclude(&failed);
         return Ok(Err(failed));
     };
+    stack.ran = tested.ran.clone();
     let judged = stack.judge_spec(tree, tested, prepare)?;
     failed.extend(judged.iter().flat_map(|(_, own)| own));
     gate::conclude(&failed);
@@ -786,6 +788,10 @@ struct Stack<'s, 'a> {
     main: String,
     /// The base's record, which the first PR is judged against.
     base: Option<Record>,
+    /// The commit that holds the base's record.
+    since: Option<String>,
+    /// The packages whose tests ran, when some didn't.
+    ran: Option<Vec<String>>,
     /// Whether no level changed what a test reads since the base's record.
     untested: bool,
     /// The place in the stack of the one PR that changed what the journey
@@ -823,6 +829,7 @@ impl<'s, 'a> Stack<'s, 'a> {
         let main = base::find(tree)?
             .ok_or_else(|| Problem("there is no origin/main after the fetch".to_string()))?;
         let held = ledger::newest_held(tree, &main)?;
+        let held_at = held.as_ref().map(|(_, written)| written.clone());
         // The first PR's change, as the journey and the tests see it, runs
         // from the commit that holds the base's record, so a change that
         // merged after that record, with no record of its own, is in it. With
@@ -872,6 +879,8 @@ impl<'s, 'a> Stack<'s, 'a> {
             levels,
             main,
             base: held.map(|(record, _)| record),
+            since: held_at,
+            ran: None,
             untested,
             walker,
             bencher,
@@ -912,6 +921,7 @@ impl<'s, 'a> Stack<'s, 'a> {
         let Tested {
             score: top,
             results,
+            ..
         } = tested;
         let mut floor = self.base.as_ref().map_or(0, |base| base.proven);
         let (last, lower) = self.levels.split_last().expect("a stack has a PR");
@@ -953,6 +963,7 @@ impl<'s, 'a> Stack<'s, 'a> {
             unproven: score.unproven.len(),
             general_unproven: score.general_unproven,
             tested: !self.untested,
+            ran: self.ran.clone(),
             passing,
             steps,
             walked,
@@ -2037,6 +2048,7 @@ mod tests {
         let tested = Tested {
             score,
             results: Some(results),
+            ran: None,
         };
         let judged = stack.judge_spec(&tree, tested, false).unwrap();
         let proven: Vec<usize> = judged.iter().map(|(score, _)| score.proven).collect();

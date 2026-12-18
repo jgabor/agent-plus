@@ -27,6 +27,9 @@ pub struct Record {
     /// Whether the proof ran the tests. When it didn't, the spec counts are
     /// its base record's.
     pub tested: bool,
+    /// The packages whose tests the proof ran, when it left some out. A
+    /// record without it ran every package's, or none.
+    pub ran: Option<Vec<String>>,
     pub passing: usize,
     pub steps: usize,
     /// Whether the proof walked the journey. When it didn't, the journey
@@ -274,7 +277,11 @@ impl Record {
                     prs.join(", ")
                 )
             });
-        let tested = if self.tested { "" } else { ", tested = false" };
+        let mut tested = if self.tested { "" } else { ", tested = false" }.to_string();
+        if let Some(ran) = &self.ran {
+            let ran: Vec<String> = ran.iter().map(|name| toml::quoted(name)).collect();
+            tested.push_str(&format!(", ran = [{}]", ran.join(", ")));
+        }
         let walked = if self.walked { "" } else { ", walked = false" };
         let mut text = format!(
             "issue = {}\npr = {}\ncommit = {}\n{base}{batch}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {}{tested} }}\njourney = {{ passing = {}, steps = {}{walked} }}\nreason = {}\n\n[budgets]\n",
@@ -330,6 +337,16 @@ impl Record {
             proven: count(spec, "proven")?,
             promises: count(spec, "promises")?,
             tested: flag(spec, "tested")?,
+            ran: match spec.get("ran") {
+                Some(_) => Some(
+                    (spec.strs("ran"))
+                        .ok_or_else(|| "`ran` isn't a list of packages".to_string())?
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                ),
+                None => None,
+            },
             passing: count(journey, "passing")?,
             steps: count(journey, "steps")?,
             walked: flag(journey, "walked")?,
@@ -515,6 +532,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
         unproven: score.unproven.len(),
         general_unproven: score.general_unproven,
         tested: true,
+        ran: None,
         passing,
         steps,
         walked: true,
@@ -544,6 +562,8 @@ pub struct Scores {
     /// How many of those aren't under the `Harnesses` heading.
     pub general_unproven: usize,
     pub tested: bool,
+    /// The packages whose tests ran, when some didn't.
+    pub ran: Option<Vec<String>>,
     pub passing: usize,
     pub steps: usize,
     pub walked: bool,
@@ -594,6 +614,7 @@ pub fn compose(
         proven: scores.proven,
         promises: scores.promises,
         tested: scores.tested,
+        ran: scores.ran,
         passing: scores.passing,
         steps: scores.steps,
         walked: scores.walked,
@@ -767,6 +788,7 @@ mod tests {
             proven: 417,
             promises: 812,
             tested: true,
+            ran: None,
             passing: 7,
             steps: 19,
             walked: true,

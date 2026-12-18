@@ -125,7 +125,7 @@ fn a_command_the_proof_runs_cannot_pause_the_timeout() {
 /// would stop the merge. A proof's work between that call and its doc tests
 /// adds nothing unless it takes most of those 24 seconds. That leaves each
 /// proof 20 seconds for what comes before the call and after its doc tests,
-/// the rest of the merge included. The PR changes a file that no budget reads,
+/// the rest of the merge included. The PR changes files that no budget reads,
 /// so no bench runs then. Only a stall of about 20 seconds there, or a proof
 /// whose work alone takes most of the timeout, stops the merge.
 #[test]

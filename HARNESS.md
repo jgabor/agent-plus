@@ -546,8 +546,9 @@ the tree is `main` as it is, so the nightly job and the runner gate run every
 package's tests. A package's tests read:
 
 - what every build reads: `.cargo/`, `Cargo.lock`, the workspace's
-  `Cargo.toml`, and `rust-toolchain.toml`, and what runs every test and
-  gives it its environment: `xtask/src/testrun.rs` and `xtask/src/limit.rs`.
+  `Cargo.toml`, and `rust-toolchain.toml`, and what decides how every test
+  runs: `xtask/src/testrun.rs`, `xtask/src/limit.rs`, and
+  `xtask/src/workspace.rs`.
 - each package that a build of its tests compiles, as Cargo's dependencies,
   dev-dependencies, and build-dependencies say.
 - each package and path that a string in its own Rust files names, and each
@@ -564,7 +565,8 @@ xtask's code names every package as what its checks read, so for xtask only
 Cargo's dependencies count, and a change under `crates/` alone runs none of
 its tests. So the xtask tests that check the packages' files, such as those
 that a pin's check names its sources, and that no test reads what `UNTESTED`
-lists, run for such a change only in the nightly job.
+lists, run for such a change only once it is on `main`, in the runner gate
+and the nightly job.
 
 For each package whose tests don't run, the gate prints `skip tests
 <package>`, and says why on stderr. When such a package has a check, the gate

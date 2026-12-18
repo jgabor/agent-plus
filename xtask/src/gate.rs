@@ -137,8 +137,8 @@ pub struct Merging<'a> {
 pub struct Tested {
     pub score: score::Score,
     pub results: Option<testrun::Results>,
-    /// The packages whose tests ran, in the workspace's order, when some
-    /// didn't.
+    /// The packages whose tests ran, in the workspace's order and `t2` last,
+    /// when some didn't.
     pub ran: Option<Vec<String>>,
 }
 
@@ -427,13 +427,14 @@ fn outside_the_ledger(root: &Path, commit: &str) -> Result<Vec<String>, Problem>
 /// What every package's tests read, each a path or a directory that ends in
 /// `/`: what every build reads, and the code that runs the tests and gives
 /// them their environment. A change to one runs every package's tests.
-const EVERY_TEST: [&str; 6] = [
+const EVERY_TEST: [&str; 7] = [
     ".cargo/",
     "Cargo.lock",
     "Cargo.toml",
     "rust-toolchain.toml",
     "xtask/src/limit.rs",
     "xtask/src/testrun.rs",
+    "xtask/src/workspace.rs",
 ];
 
 /// The package whose code names every other package, and paths in each, as
@@ -3378,6 +3379,7 @@ mod external;
             ".cargo/config.toml",
             "xtask/src/testrun.rs",
             "xtask/src/limit.rs",
+            "xtask/src/workspace.rs",
         ] {
             assert_eq!(runs(&packages, &reads, &[path]), every, "{path}");
         }
@@ -3547,7 +3549,8 @@ mod external;
 
     /// The definition of done of the issue that made the selection, on this
     /// tree. A change under `crates/` alone doesn't run this test, so it
-    /// asserts nothing that such a change could break.
+    /// asserts little that such a change could break: only that `t1` and `t2`
+    /// name nothing in `xtask/`.
     #[test]
     fn this_tree_runs_no_test_of_t1_or_t2_for_xtask_alone_or_of_xtask_for_ap_alone() {
         let root = workspace::root().unwrap();

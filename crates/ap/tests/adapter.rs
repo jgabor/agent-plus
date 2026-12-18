@@ -3415,17 +3415,26 @@ fn opencode_resumed_interactive_prompt_uses_the_plugin() {
         )]))
     );
 
+    let prompt = "/greet \"hi\"\nexit";
     let plugin = String::from_utf8(opencode::resume_prompt(
-        b"/greet \"hi\"\nexit",
+        prompt.as_bytes(),
         opencode::RESUME_SESSION,
     ))
     .unwrap();
-    assert!(
-        plugin.starts_with(
-            "const given = \"/greet \\\"hi\\\"\\nexit\"\n\
-             const file = \"/tmp/.ap-opencode-session\"\n"
-        ),
-        "{plugin}"
+    let mut lines = plugin.lines();
+    let given = lines
+        .next()
+        .unwrap()
+        .strip_prefix("const given = ")
+        .unwrap();
+    assert_eq!(
+        json::parse(given),
+        Some(json::Value::String(prompt.to_owned()))
+    );
+    let file = lines.next().unwrap().strip_prefix("const file = ").unwrap();
+    assert_eq!(
+        json::parse(file),
+        Some(json::Value::String(opencode::RESUME_SESSION.to_owned()))
     );
     assert!(plugin.contains("session.command("), "{plugin}");
     assert!(plugin.contains("session.prompt("), "{plugin}");

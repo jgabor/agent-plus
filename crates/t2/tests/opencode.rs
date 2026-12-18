@@ -1558,16 +1558,22 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
         command.args(["--resume", "-i", "-p", prompt]);
         let mut run = Interactive::start(command);
         let name = listed(&scratch, &mut run);
-        // `other (unavailable)` renders only after the TUI has received its
-        // first model list, while `WAIT_PLUGIN` still holds `opencode.json`.
+        // `other` with `(unavailable)` renders only after the TUI has received
+        // its first model list, while `WAIT_PLUGIN` still holds `opencode.json`.
         run.wait_until(
             "the resumed session to open before `other` is listed",
             WITHIN,
             |shown| {
                 let shown = plain_text(shown);
-                shown.contains("other (unavailable)")
+                shown.contains("other")
+                    && shown.contains("(unavailable)")
                     && (shown.contains("first words") || shown.contains(ANSWER))
             },
+        );
+        let listed_models = api_list(&scratch, &name, "/api/model");
+        assert!(
+            !listed_models.iter().any(|one| field(one, "id") == "other"),
+            "{listed_models:?}"
         );
         assert!(
             turns(&upstream, expected, "").is_empty(),

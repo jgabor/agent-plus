@@ -3550,8 +3550,8 @@ mod external;
         for name in ["agentfile", "guest", XTASK] {
             assert!(spec.iter().any(|ran| ran == name), "{name} in {spec:?}");
         }
-        assert_eq!(runs("LICENSE"), Vec::<String>::new());
         for path in [
+            "LICENSE",
             "AGENTS.md",
             "HARNESS.md",
             "README.md",

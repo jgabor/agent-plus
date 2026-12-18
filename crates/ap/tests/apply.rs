@@ -156,6 +156,14 @@ impl Scratch {
     }
 }
 
+/// Tests make directories the agent can't list or write in, which nothing
+/// could delete afterwards, so a scratch makes them writable when it goes.
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        writable(&self.root);
+    }
+}
+
 /// Makes every directory at or beneath `path` one you can write in, so an
 /// earlier run of a test that left a read-only one can be removed.
 fn writable(path: &Path) {
@@ -988,7 +996,6 @@ fn only_a_directory_apply_makes_gets_the_agent_s_mode() {
     let output = scratch.ap(&["apply", &run]);
 
     let modes = (mode(&share.join("yours")), mode(&share.join("was-a-file")));
-    writable(share);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(scratch.read("was-a-file/file"), "b\n");
     assert_eq!(modes, (0o700, 0o555));
@@ -2472,7 +2479,6 @@ fn a_failed_write_in_a_read_only_directory_lands_later() {
     assert_eq!(mode(&share.join("sealed")) & 0o200, 0o200);
     let output = scratch.ap(&["apply", &run]);
     let sealed = mode(&share.join("sealed"));
-    writable(share);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(fs::read(share.join("sealed/big")).unwrap(), large);
     assert_eq!(sealed, 0o555);
@@ -2569,7 +2575,6 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let sealed = mode(&share.join("b"));
-    writable(share);
     assert_eq!(stdout(&output), "");
     assert_eq!(scratch.names(""), ["a", "b", "big"]);
     assert_eq!(fs::read(share.join("big")).unwrap(), large);

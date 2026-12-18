@@ -6,13 +6,15 @@
 //! still fail with `Directory not empty`, because rust-analyzer sees
 //! `Cargo.toml` go and starts a check that writes `target/flycheck0/`. Git
 //! then forgets the worktree and leaves the directory. This command deletes
-//! what is left, at the path git recorded before the removal.
+//! what is left, at the path git recorded before the removal. Tests can
+//! leave a directory its owner can't list, so it opens each one first.
 //!
 //! It removes the worktree under the lock a merge adds its tree under. A
 //! removal that leaves `.git/worktrees` empty removes it, and an add that has
 //! just made it would fail.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -89,14 +91,36 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Gives the owner read, write, and search permission on the directory `dir`
+/// and each one beneath it that lacks one, so `fs::remove_dir_all` can empty
+/// them. It follows no symlink, and leaves any failure for that to report.
+fn open(dir: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    let mode = metadata.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            open(&entry.path());
+        }
+    }
+}
+
 /// Deletes `path` until it stays gone for one wait.
 fn delete(path: &Path) -> Result<(), String> {
     let mut last = None;
     for _ in 0..ATTEMPTS {
-        if exists(path)
-            && let Err(e) = fs::remove_dir_all(path)
-        {
-            last = Some(e);
+        if exists(path) {
+            open(path);
+            if let Err(e) = fs::remove_dir_all(path) {
+                last = Some(e);
+            }
         }
         #[expect(
             clippy::disallowed_methods,

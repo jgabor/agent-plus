@@ -541,6 +541,125 @@ fn an_uncommitted_edit_on_an_adapter_path_runs_t2() {
     assert_fails(&repo.gate(), "t2", "planted_in_t2");
 }
 
+/// A test program of `t2` that fails, for the harness it is named for.
+fn failing_harness(harness: &str) -> String {
+    format!("#[test]\nfn planted_in_{harness}() {{\n    panic!(\"planted\");\n}}\n")
+}
+
+/// A workspace whose `t2` package has a failing test program for each of two
+/// harnesses that no list in `xtask` names, `alpha` and `beta`, beside the
+/// packages that hold their adapters and their guest code.
+fn with_two_harnesses(name: &str) -> Repo {
+    let t2 = common::manifest("t2");
+    let ap = common::manifest("ap");
+    let guest = common::manifest("guest");
+    let alpha = failing_harness("alpha");
+    let beta = failing_harness("beta");
+    Repo::new(
+        name,
+        CHECK_ONE,
+        &[
+            ("crates/t2/Cargo.toml", t2.as_str()),
+            ("crates/t2/src/lib.rs", NO_CHECK),
+            ("crates/t2/tests/alpha.rs", alpha.as_str()),
+            ("crates/t2/tests/beta.rs", beta.as_str()),
+            ("crates/ap/Cargo.toml", ap.as_str()),
+            ("crates/ap/src/lib.rs", NO_CHECK),
+            ("crates/guest/Cargo.toml", guest.as_str()),
+            ("crates/guest/src/lib.rs", NO_CHECK),
+        ],
+    )
+}
+
+#[test]
+fn a_change_to_one_harness_s_own_files_runs_only_its_t2_program() {
+    let alpha = failing_harness("alpha");
+    let paths: Vec<(usize, &str, &str)> = [
+        ("crates/ap/src/adapter/alpha.rs", "// changed\n"),
+        ("crates/guest/src/alpha.rs", "// changed\n"),
+        ("crates/t2/tests/alpha.rs", alpha.as_str()),
+        ("crates/t2/tests/alpha/probe.rs", "// changed\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (path, content))| (index, path, content))
+    .collect();
+    common::each(&paths, |&(index, path, content)| {
+        let repo = with_two_harnesses(&format!("t2-one-harness-{index}"));
+        repo.write(path, &format!("{content}// edited\n"));
+        repo.commit();
+        let output = repo.gate();
+        assert_fails(&output, "t2", "planted_in_alpha");
+        assert!(
+            !stderr(&output).contains("planted_in_beta"),
+            "{path}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("t2: left out beta, because"),
+            "{path}: {}",
+            stderr(&output)
+        );
+    });
+}
+
+#[test]
+fn a_change_to_a_file_the_harnesses_share_runs_every_t2_program() {
+    let paths: Vec<(usize, &str)> = [
+        "crates/ap/src/adapter/mod.rs",
+        "crates/ap/src/adapter/plugin.rs",
+        "crates/ap/src/lock.rs",
+        "crates/t2/tests/common/mod.rs",
+        "guest/os/pin.toml",
+    ]
+    .into_iter()
+    .enumerate()
+    .collect();
+    common::each(&paths, |&(index, path)| {
+        let repo = with_two_harnesses(&format!("t2-shared-{index}"));
+        repo.write(path, "// changed\n");
+        repo.commit();
+        let output = repo.gate();
+        assert_fails(&output, "t2", "planted_in_alpha");
+        assert!(
+            stderr(&output).contains("planted_in_beta"),
+            "{path}: {}",
+            stderr(&output)
+        );
+        assert!(
+            !stderr(&output).contains("left out"),
+            "{path}: {}",
+            stderr(&output)
+        );
+    });
+}
+
+#[test]
+fn a_change_to_two_harnesses_runs_both_t2_programs() {
+    let repo = with_two_harnesses("t2-two-harnesses");
+    repo.write("crates/ap/src/adapter/alpha.rs", "// changed\n");
+    repo.write("crates/guest/src/beta.rs", "// changed\n");
+    repo.commit();
+    let output = repo.gate();
+    assert_fails(&output, "t2", "planted_in_alpha");
+    assert!(
+        stderr(&output).contains("planted_in_beta"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// The guest's code for every harness is tested by T1, with the fake harness.
+#[test]
+fn a_change_to_the_guest_s_shared_code_leaves_t2_out() {
+    let repo = with_two_harnesses("t2-guest-shared");
+    repo.write("crates/guest/src/agent.rs", "// changed\n");
+    repo.commit();
+    let output = repo.gate();
+    assert_passes(&output);
+    assert!(stdout(&output).contains("skip t2\n"), "{}", stdout(&output));
+}
+
 /// A tree with no change from its base is `main` as it is, as the nightly job,
 /// the runner gate, and the refresh's proof of `main` test it.
 #[test]

@@ -1,8 +1,10 @@
 //! Fetches each pinned OS layer for tests once, so that a test's store can
 //! start with it, and only the tests about fetching it download it.
 
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Mutex, PoisonError};
@@ -13,10 +15,23 @@ const PIN: &str = include_str!("../../../guest/os/pin.toml");
 /// The level `ap build` keeps the OS layer at.
 const LEVEL: i8 = 3;
 /// Where a store keeps each layer, compressed and uncompressed.
-const DIRECTORIES: [&str; 2] = ["zstd-layers", "plain-layers"];
+pub const DIRECTORIES: [&str; 2] = ["zstd-layers", "plain-layers"];
+/// The verified stamp inside a seed directory.
+pub const STAMP: &str = "verified";
 
 /// The layers of the `desktop` tier's OS image, lowest first.
 pub const DESKTOP: [&str; 4] = ["minimal", "standard", "desktop", "compositor"];
+
+/// How [`seed_in`] produced the seed directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seed {
+    /// The verified stamp matched both layer files, without full validation.
+    Stamped,
+    /// Full validation passed under the lock, and it tried to write the stamp.
+    Validated,
+    /// The seed was missing or invalid, so it was fetched and rebuilt.
+    Rebuilt,
+}
 
 /// Puts the pinned `OS minimal` layer in the store at `root`, compressed and
 /// uncompressed, as a build that fetched it leaves it.
@@ -57,10 +72,11 @@ fn put_layer(root: &Path, name: &str) {
     }
 }
 
-/// A store that holds only the pinned layer `name`, checked against
-/// `pin.toml` once in each process. Test binaries make and check it under a
-/// lock, and its directory moves into place only when it's complete, so none
-/// can use part of one, even after a killed one.
+/// A store that holds only the pinned layer `name`, cached once in each
+/// process. Test binaries reuse an unchanged seed via its verified stamp
+/// without locking, and fall back to checking or rebuilding it under a lock;
+/// its directory moves into place only when it's complete, so none can use
+/// part of one, even after a killed one.
 fn seed(name: &str) -> PathBuf {
     static SEEDS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
     let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -76,22 +92,48 @@ fn seed(name: &str) -> PathBuf {
 fn make_seed(name: &str) -> PathBuf {
     let digest = pinned(name, "sha256");
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest");
+    let url = pinned(name, "url");
+    seed_in(&directory, digest, |download| {
+        assert!(
+            crate::download(curl(), url, download),
+            "curl couldn't fetch the OS layer"
+        );
+    })
+    .0
+}
+
+/// Makes the store that [`seed`] gives for `digest` in `directory`, calling
+/// `fetch` to write the layer's uncompressed bytes to the given path only when
+/// no valid seed is already there.
+///
+/// Checks the seed's verified stamp before taking `os-<digest>.lock`, so
+/// separate test binaries don't serialize to decompress and hash an unchanged
+/// seed. Falls back to full validation in [`complete`], and re-seeds through
+/// `fetch` when either layer file is missing, partial, stale, or corrupt.
+pub fn seed_in(directory: &Path, digest: &str, fetch: impl FnOnce(&Path)) -> (PathBuf, Seed) {
     let seed = directory.join(format!("os-{digest}"));
-    fs::create_dir_all(&directory).expect("target/guest should be writable");
+    if stamped(&seed, digest) {
+        return (seed, Seed::Stamped);
+    }
+    fs::create_dir_all(directory).expect("target/guest should be writable");
     let lock = File::create(directory.join(format!("os-{digest}.lock"))).unwrap();
     lock.lock().unwrap();
-    if complete(&seed, digest) {
-        return seed;
+    if stamped(&seed, digest) {
+        return (seed, Seed::Stamped);
+    }
+    if let Some(before) = expected_stamp(&seed, digest)
+        && complete(&seed, digest)
+        && expected_stamp(&seed, digest).as_deref() == Some(before.as_str())
+    {
+        let _ = write_stamp(&seed, &before);
+        return (seed, Seed::Validated);
     }
     let _ = fs::remove_dir_all(&seed);
     let partial = directory.join(format!(".os-{digest}.{}", process::id()));
     let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).unwrap();
     let download = partial.join("download");
-    assert!(
-        crate::download(curl(), pinned(name, "url"), &download),
-        "curl couldn't fetch the OS layer"
-    );
+    fetch(&download);
     assert!(
         crate::digest_matches(&download, digest),
         "the downloaded OS layer doesn't match pin.toml"
@@ -101,8 +143,62 @@ fn make_seed(name: &str) -> PathBuf {
     fs::remove_file(&download).unwrap();
     assert_eq!(layers.put(&data, LEVEL).unwrap(), digest);
     drop(layers.open(digest).unwrap());
+    let stamp = expected_stamp(&partial, digest).expect("fresh seed should hold both layer files");
+    // Unlike the validated path above, `partial` is newly created and owned by
+    // this process, so a write failure here is an environment error.
+    write_stamp(&partial, &stamp).unwrap();
     fs::rename(&partial, &seed).unwrap();
-    seed
+    (seed, Seed::Rebuilt)
+}
+
+/// The stamp text that `seed` must hold for `digest` to skip [`complete`],
+/// recording device, inode, size, and mtime for both regular layer files.
+fn expected_stamp(seed: &Path, digest: &str) -> Option<String> {
+    let mut stamp = format!("v1\ndigest {digest}\nlevel {LEVEL}\n");
+    for directory in DIRECTORIES {
+        let meta = fs::symlink_metadata(seed.join(directory).join(digest)).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        writeln!(
+            stamp,
+            "{directory} {} {} {} {} {}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+        )
+        .unwrap();
+    }
+    Some(stamp)
+}
+
+/// Whether `seed`'s verified stamp exists as a regular file and matches both
+/// layer files' current metadata.
+fn stamped(seed: &Path, digest: &str) -> bool {
+    let Some(expected) = expected_stamp(seed, digest) else {
+        return false;
+    };
+    let path = seed.join(STAMP);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return false;
+    };
+    meta.file_type().is_file()
+        && meta.len() == expected.len() as u64
+        && fs::read_to_string(&path).ok().as_deref() == Some(expected.as_str())
+}
+
+/// Atomically writes `content` to `seed`'s verified stamp via a sibling
+/// temporary file and rename. Callers hold `os-<digest>.lock`.
+fn write_stamp(seed: &Path, content: &str) -> io::Result<()> {
+    let tmp = seed.join(format!(".{STAMP}.{}", process::id()));
+    let target = seed.join(STAMP);
+    let result = fs::write(&tmp, content).and_then(|()| fs::rename(&tmp, &target));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// The `curl` command the OS layer downloads with, which `t1::download`

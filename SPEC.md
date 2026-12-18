@@ -4590,7 +4590,7 @@ the other hosts that OpenCode's own sign-in to that provider needs.
   through OpenCode's server once its plugins and models have loaded, so the
   prompt reaches the session's model even when OpenCode lists it after the
   session opens. A slash command that OpenCode's server knows runs as a
-  command, and an interface-only command such as `exit` is sent as a prompt.
+  command, and an interface-only command such as `/exit` is sent as a prompt.
 
 #### NETWORK under OpenCode
 

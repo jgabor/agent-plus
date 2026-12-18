@@ -3249,7 +3249,7 @@ printf '%s\n' "$@" >> asked
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
 // spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
 // spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
-// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `exit` is sent as a prompt.
+// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `/exit` is sent as a prompt.
 #[test]
 fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     let start = |program: &str, taking, model, effort, mode, session_file| {

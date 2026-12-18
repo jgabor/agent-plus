@@ -1519,7 +1519,7 @@ export default {
 "#;
 
 // spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
-// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `exit` is sent as a prompt.
+// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `/exit` is sent as a prompt.
 #[test]
 fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
     let scratch = Scratch::new("opencode-resume-late");
@@ -1551,7 +1551,7 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
     for (prompt, expected) in [
         ("second words", "second words"),
         ("/greet world", "command saw: world"),
-        ("exit", "exit"),
+        ("/exit", "/exit"),
     ] {
         forget_requests(&upstream);
         let mut command = reaching(scratch.run("opencode"), &upstream);

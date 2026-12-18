@@ -2776,10 +2776,15 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         option = option.filter(|prompt| !prompt.is_empty());
         prompt = Some(Vec::new());
     }
-    let resumed_prompt = option.as_deref().filter(|_| args.resume);
+    let (resumed_prompt, passed_prompt) = match args.resume {
+        true => (option, None),
+        false => (None, option),
+    };
     if harness == Harness::OpenCode {
         let image = configured(ap::adapter::opencode::CONFIG)?;
-        let plugin = resumed_prompt.map(ap::adapter::opencode::resume_prompt);
+        let plugin = resumed_prompt
+            .as_deref()
+            .map(ap::adapter::opencode::resume_prompt);
         written.push((
             ap::adapter::opencode::CONFIG,
             ap::adapter::opencode::config(
@@ -2914,17 +2919,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             settings.model.as_deref(),
             settings.effort,
             settings.mode,
-            resumed_prompt.map(|_| ap::adapter::opencode::RESUME_SESSION),
+            resumed_prompt
+                .as_ref()
+                .map(|_| ap::adapter::opencode::RESUME_SESSION),
         ),
         false => argv,
     };
     let argv = (argv.into_iter().map(String::into_bytes))
-        .chain(
-            (resumed_prompt.is_none())
-                .then_some(option)
-                .flatten()
-                .map(|prompt| ap::adapter::opencode::prompt(&prompt)),
-        )
+        .chain(passed_prompt.map(|prompt| ap::adapter::opencode::prompt(&prompt)))
         .collect();
 
     let start = Start {

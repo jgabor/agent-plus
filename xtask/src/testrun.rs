@@ -760,15 +760,16 @@ fn build(
 
 /// A line of a test program's root file that starts with this says what the
 /// program reads of the tree while it runs, each path from the root in
-/// backticks, as in ``//! Reads `SPEC.md` and `harness/journey/`.`` A path
-/// that ends in `/` is a directory, and names each path under it. The
+/// backticks, as in ``//! Its tests read `SPEC.md` and `harness/journey/`.``
+/// A path that ends in `/` is a directory, and names each path under it. The
 /// sentence can go on over the `//!` lines after it, and ends with a `.`.
-const DECLARES: &str = "//! Reads ";
+const DECLARES: &str = "//! Its tests read ";
 
-/// What follows `DECLARES` in a program that reads the whole tree. Nothing it
-/// reads can be undeclared, so it doesn't run under `confine`, and its digest
-/// changes with any file in the tree.
-const WHOLE_TREE: &str = "the whole tree.";
+/// What follows `DECLARES` in a program that reads the whole tree, then a
+/// `.`, or a `,` and the reason. Nothing it reads can be undeclared, so it
+/// doesn't run under `confine`, and its digest changes with any file in the
+/// tree.
+const WHOLE_TREE: &str = "the whole tree";
 
 /// What a test program declares that it reads of the tree.
 #[derive(Debug, PartialEq)]
@@ -806,7 +807,8 @@ fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
     if sentence.is_empty() {
         return Ok(Declared::Paths(Vec::new()));
     }
-    if sentence == WHOLE_TREE {
+    if (sentence.strip_prefix(WHOLE_TREE)).is_some_and(|rest| rest == "." || rest.starts_with(','))
+    {
         return Ok(Declared::Tree);
     }
     let paths: Vec<String> = (sentence.split('`').skip(1).step_by(2))
@@ -1767,7 +1769,7 @@ mod tests {
         };
         assert_eq!(
             declared(
-                "//! Tests.\n//!\n//! Reads `SPEC.md` and\n//! `harness/journey/`.\n\nfn main() {}\n"
+                "//! Tests.\n//!\n//! Its tests read `SPEC.md` and\n//! `harness/journey/`.\n\nfn main() {}\n"
             ),
             Ok(Declared::Paths(vec![
                 "SPEC.md".to_string(),
@@ -1775,15 +1777,26 @@ mod tests {
             ]))
         );
         assert_eq!(declared("fn main() {}\n"), Ok(Declared::Paths(Vec::new())));
-        assert_eq!(declared("//! Reads the whole tree.\n"), Ok(Declared::Tree));
+        assert_eq!(
+            declared("//! Reads `nothing` that a declaration says.\n"),
+            Ok(Declared::Paths(Vec::new()))
+        );
+        assert_eq!(
+            declared("//! Its tests read the whole tree.\n"),
+            Ok(Declared::Tree)
+        );
+        assert_eq!(
+            declared("//! Its tests read the whole tree, because they run\n//! `cargo`.\n"),
+            Ok(Declared::Tree)
+        );
         for wrong in [
-            "//! Reads `harness/journey`.\n",
-            "//! Reads `SPEC.md/`.\n",
-            "//! Reads `../SPEC.md`.\n",
-            "//! Reads `missing.md`.\n",
-            "//! Reads `SPEC.md`\nfn main() {}\n",
-            "//! Reads nothing named.\n",
-            "//! Reads `SPEC.md`.\n//! Reads `SPEC.md`.\n",
+            "//! Its tests read `harness/journey`.\n",
+            "//! Its tests read `SPEC.md/`.\n",
+            "//! Its tests read `../SPEC.md`.\n",
+            "//! Its tests read `missing.md`.\n",
+            "//! Its tests read `SPEC.md`\nfn main() {}\n",
+            "//! Its tests read nothing named.\n",
+            "//! Its tests read `SPEC.md`.\n//! Its tests read `SPEC.md`.\n",
         ] {
             assert!(declared(wrong).is_err(), "{wrong}");
         }

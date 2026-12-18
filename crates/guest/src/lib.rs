@@ -1,6 +1,6 @@
 //! The guest's init: the work of PID 1 inside the microVM.
 //!
-//! Reads `SPEC.md`.
+//! Its tests read `SPEC.md`.
 
 pub mod agent;
 pub mod antigravity;

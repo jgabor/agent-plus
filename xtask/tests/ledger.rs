@@ -1,7 +1,7 @@
 //! Runs `record` and `score` in real git repositories.
 //!
-//! Its tests run `xtask`, cargo, and git on the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 #![cfg_attr(
     not(target_os = "linux"),

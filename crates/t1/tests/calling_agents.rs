@@ -3,8 +3,8 @@
 //! `ap` build and run an agent of the fake harness with `OS minimal`, on the
 //! layer that `guest/os/pin.toml` pins, which `t1::os` fetches once.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

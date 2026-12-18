@@ -3,8 +3,8 @@
 //! `guest/os/pin.toml` pins, and runs it. `t1::os` fetches the layers from
 //! their releases once, and each test's store starts with them.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

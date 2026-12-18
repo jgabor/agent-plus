@@ -1,8 +1,8 @@
 //! Runs the real gate against workspaces with planted dependencies. A fixture
 //! crate named `cc` stands in for the real one, so these checks work offline.
 //!
-//! Its tests run `xtask`, cargo, and git on the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 use std::fs;
 use std::os::unix::fs::symlink;

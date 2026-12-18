@@ -1,8 +1,8 @@
 //! `ap boot` itself: a static `ap`, run as a program on the host, boots the
 //! pinned kernel with itself as the guest's init.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

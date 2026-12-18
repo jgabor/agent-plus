@@ -2,8 +2,8 @@
 //! one, then boots it, headless or in a terminal, and reads what the harness
 //! saw.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

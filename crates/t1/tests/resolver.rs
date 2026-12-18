@@ -7,8 +7,8 @@
 //! only a loopback interface, so that it can listen on the loopback's DNS
 //! port, and so that no answer can come from anywhere but `ap`.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

@@ -9,8 +9,8 @@
 //! hold it. On the host, it reads the environment and arguments of each
 //! process that `ap run` started.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

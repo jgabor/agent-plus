@@ -593,23 +593,6 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
 /// which it reads at run time, so that its bytes are the same in every tree.
 const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let data = std::path::Path::new(&manifest).join(\"../../data.txt\");\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
 
-/// The `landlock` package, whose `confine` holds a test program to what it
-/// declares, with a manifest that needs no workspace settings.
-const LANDLOCK: [(&str, &str); 3] = [
-    (
-        "crates/landlock/Cargo.toml",
-        "[package]\nname = \"landlock\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"confine\"\npath = \"src/main.rs\"\n",
-    ),
-    (
-        "crates/landlock/src/lib.rs",
-        include_str!("../../../crates/landlock/src/lib.rs"),
-    ),
-    (
-        "crates/landlock/src/main.rs",
-        include_str!("../../../crates/landlock/src/main.rs"),
-    ),
-];
-
 /// A proof records each test program with its digests. A gate whose base
 /// holds that record runs only the programs whose bytes, or the files that
 /// they declare, changed, and names the others with the proof's commit. A
@@ -617,8 +600,24 @@ const LANDLOCK: [(&str, &str); 3] = [
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
+    /// The `landlock` package, whose `confine` holds a test program to what it
+    /// declares, with a manifest that needs no workspace settings.
+    const LANDLOCK: [(&str, &str); 3] = [
+        (
+            "crates/landlock/Cargo.toml",
+            "[package]\nname = \"landlock\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"confine\"\npath = \"src/main.rs\"\n",
+        ),
+        (
+            "crates/landlock/src/lib.rs",
+            include_str!("../../../crates/landlock/src/lib.rs"),
+        ),
+        (
+            "crates/landlock/src/main.rs",
+            include_str!("../../../crates/landlock/src/main.rs"),
+        ),
+    ];
     let base = record(0, 0, "");
-    let reads = format!("//! Reads `data.txt`.\n\n{READS_DATA}");
+    let reads = format!("//! Its tests read `data.txt`.\n\n{READS_DATA}");
     // As the real workspace does, so no debug info holds the tree's path.
     let manifest =
         "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[profile.dev]\ndebug = false\n";

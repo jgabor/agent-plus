@@ -6,8 +6,8 @@
 //! at your terminal would. Another check ends `ap acp`'s input while it
 //! holds a session's VM back from booting.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

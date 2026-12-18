@@ -9,8 +9,8 @@
 //! The last check confines a process as the network process confines
 //! itself when it may connect, and makes one attempt in it.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

@@ -1,8 +1,8 @@
 //! POSIX shared memory and named semaphores in the guest, running as `agent`,
 //! and sharing the 256 MiB writable memory limit with `/tmp` and the root.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

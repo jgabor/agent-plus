@@ -1,7 +1,7 @@
 //! Mounts a stored layer in a real guest, from a read-only virtio-blk disk.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

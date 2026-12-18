@@ -6,7 +6,7 @@
 //! adapter, for a change that means to change them. Read the diff before you
 //! commit it.
 //!
-//! Reads `crates/ap/tests/golden/`.
+//! Its tests read `crates/ap/tests/golden/`.
 
 mod common;
 

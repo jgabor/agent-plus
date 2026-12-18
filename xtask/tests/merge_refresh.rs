@@ -1,8 +1,8 @@
 //! A refresh, and the PRs that wait for the owner. What the programs of the
 //! merge tests share is in merge/shared.rs.
 //!
-//! Its tests run `xtask`, cargo, and git on the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 #![cfg_attr(
     not(target_os = "linux"),

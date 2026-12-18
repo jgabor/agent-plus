@@ -4,8 +4,8 @@
 //! it, unless a check leaves it out or puts the probe in its place. The
 //! harness is `desktop-probe`, which says what it does.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

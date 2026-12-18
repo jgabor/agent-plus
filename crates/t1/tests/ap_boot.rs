@@ -1,8 +1,8 @@
 //! The boot API that `ap boot` uses, on a real guest. `ap_boot_command` runs
 //! `ap` itself as the init.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

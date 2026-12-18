@@ -11,7 +11,7 @@
 //! and a blank line after each case. Every encoder's headers are the same
 //! as `raw-data`'s for that story.
 //!
-//! Reads `crates/net/tests/fixtures/hpack/`.
+//! Its tests read `crates/net/tests/fixtures/hpack/`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

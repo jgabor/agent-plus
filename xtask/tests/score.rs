@@ -1,7 +1,7 @@
 //! Runs `cargo xtask score` against throwaway workspaces.
 //!
-//! Its tests run `xtask`, cargo, and git on the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 use std::fs;
 use std::path::{Path, PathBuf};

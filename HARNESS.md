@@ -583,9 +583,11 @@ those that ran.
 
 **Test programs whose result is kept.** Each test program but the doc tests
 says in its root file what it reads of the tree while it runs, each path from
-the root in backticks, as in ``//! Reads `SPEC.md` and `harness/journey/`.``
-The sentence can go on over the `//!` lines after it. A path that ends in `/`
-names each path under it, and ``//! Reads the whole tree.`` names every path.
+the root in backticks, as in
+``//! Its tests read `SPEC.md` and `harness/journey/`.`` The sentence can go
+on over the `//!` lines after it. A path that ends in `/` names each path
+under it, and ``//! Its tests read the whole tree.`` names every path. A `,`
+can take the place of its `.`, with the reason after it.
 A program that says nothing reads nothing but what every test reads, above. A
 declaration that names a path the tree doesn't have fails the `tests` check.
 

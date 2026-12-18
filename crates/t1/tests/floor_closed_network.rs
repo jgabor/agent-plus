@@ -9,8 +9,8 @@
 //! process confines itself, and makes one attempt in it, as
 //! `floor_vmm_confined` does for the run process.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

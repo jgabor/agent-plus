@@ -4,9 +4,8 @@
 //! serves `/`, and a file there is past the top of the mount the agent
 //! found it through, where no name it knows leads to it.
 //!
-//! Its tests mount file systems, which Landlock refuses, so `confine`
-//! can't hold them to what they read.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they mount file systems, which
+//! `confine` can't allow.
 
 #![cfg(target_os = "linux")]
 

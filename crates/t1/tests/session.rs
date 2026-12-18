@@ -5,8 +5,8 @@
 //! `ap stop` take it as they take any run. The client answers the questions
 //! that `ap` asks it.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

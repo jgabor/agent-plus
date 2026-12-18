@@ -2,9 +2,8 @@
 //! this process: each request is a FUSE request as a guest's kernel would
 //! send it, and the rules are ones `ap run` gives a share.
 //!
-//! Its tests mount file systems, which Landlock refuses, so `confine`
-//! can't hold them to what they read.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they mount file systems, which
+//! `confine` can't allow.
 
 #![cfg(target_os = "linux")]
 

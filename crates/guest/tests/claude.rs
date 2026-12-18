@@ -2,7 +2,7 @@
 //! [`driven`] plays them. A line that Claude Code wrote starts with
 //! `claude> `.
 //!
-//! Reads `crates/guest/tests/golden/claude/`.
+//! Its tests read `crates/guest/tests/golden/claude/`.
 
 mod driven;
 

@@ -41,8 +41,8 @@
 //! the host reads what the VMM said changed as the window does, once the
 //! machine has ended, so a change off the screen is refused there.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

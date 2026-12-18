@@ -4,8 +4,8 @@
 //! when its connection closes, and when `ap api` ends. `ap attach` prints a
 //! session's log, and the commands that take a run take a session.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

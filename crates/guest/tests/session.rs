@@ -2,8 +2,8 @@
 //! the guest agent running the fake harness, which speaks ACP itself, for a
 //! fake host, with no VM.
 //!
-//! Its tests build guest programs with cargo, which reads the workspace.
-//! Reads the whole tree.
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
 use extensions::json;

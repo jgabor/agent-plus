@@ -611,13 +611,17 @@ const CLOCK: &str = "/tmp/clock";
 /// `build_blocked` names, once that is there. The agent isn't root, so nothing
 /// in the guest can set the guest's own clock. OpenCode 2.5.1 reads how long it
 /// has retried from this one.
+///
+/// Until then the clock runs `behind`, so each retry is already due when
+/// OpenCode draws it. That draws the retry as `Retry due`, as a busy machine
+/// can, and never as `Retrying in`.
 const CLOCK_PLUGIN: &str = r#"import { readFileSync } from "node:fs"
 const now = Date.now
 Date.now = () => {
   try {
     return Number(readFileSync(clock, "utf8"))
   } catch {
-    return now()
+    return now() - behind
   }
 }
 export default { id: "clock", setup: () => {} }
@@ -627,7 +631,8 @@ export default { id: "clock", setup: () => {} }
 fn build_blocked(scratch: &Scratch) {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
-    let plugin = format!("const clock = \"{CLOCK}\"\n{CLOCK_PLUGIN}");
+    let behind = 10 * MINUTE;
+    let plugin = format!("const clock = \"{CLOCK}\"\nconst behind = {behind}\n{CLOCK_PLUGIN}");
     fs::write(dir.join("clock.js"), plugin).unwrap();
     build(
         scratch,

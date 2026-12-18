@@ -1,0 +1,38 @@
+issue = 2827
+pr = 2841
+commit = "8bed8e6f8328fc0310fd1d78b495746e58e04b48"
+base = "936b256e95067f81e569321207515523fd4a1b12"
+date = "2026-12-18"
+host = "linux-x86_64"
+spec = { proven = 1733, promises = 2075, ran = ["ap", "control", "guest", "erofs", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12166096
+boot_ms = 121.69
+desktop_idle_mib = 0.2
+idle_mib = 55.71
+kernel_bytes = 15655304
+noop_build_ms = 1.48
+os_bytes = 183574528
+run_ms = 148.39
+spec_general = 1728
+spec_general_unproven = 308
+spec_promises = 2075
+spec_unproven = 342
+version_ms = 0.29
+
+[seconds]
+slot = 0.0
+place = 71.6
+activity_lock = 0.0
+start = 30.6
+lint = 39.4
+tests = 217.8
+steps = {  }
+programs = [{ package = "t1", name = "tests/acp.rs", seconds = 41.5, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 41.5 }, sum = 69.2 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 38.6 }, { package = "ap", name = "tests/apply.rs", seconds = 32.3, tests = 96, longest = { name = "nested_trees_that_name_one_missing_file_many_times_stay_pending", seconds = 28.5 }, sum = 155.4 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1, tests = 39, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 64.9 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 27.1, tests = 14, longest = { name = "a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree", seconds = 27.0 }, sum = 247.3 }, { package = "t1", name = "tests/ap_boot.rs", seconds = 25.4, tests = 3, longest = { name = "a_guest_that_powers_off_without_reporting_ready_is_a_failure", seconds = 25.4 }, sum = 63.0 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 24.8, tests = 14, longest = { name = "ap_run_record_records_the_desktop_from_when_it_starts_until_ap_stop", seconds = 24.8 }, sum = 323.6 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 24.7, tests = 3, longest = { name = "ap_boot_boots_a_machine_that_holds_no_agent", seconds = 24.7 }, sum = 72.9 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 24.2, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 24.2 }, sum = 24.2 }, { package = "t1", name = "tests/run.rs", seconds = 24.0, tests = 84, longest = { name = "ap_stop_resumes_a_suspended_ap_run_and_stops_the_run", seconds = 11.8 }, sum = 232.5 }]
+
+[downloads]
+layers = 0
+files = 0

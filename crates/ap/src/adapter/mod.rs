@@ -214,19 +214,69 @@ pub struct Kept {
 /// A directory in the guest, and the names in it that hold a sign-in.
 type SignInFiles = (&'static str, &'static [&'static str]);
 
+/// Claude Code's configuration directory, which holds [`claude::INSTRUCTIONS`],
+/// [`claude::SETTINGS`], and [`claude::SKILLS`], and when
+/// [`claude::CONFIG_DIR_VARIABLE`] names it, its sign-in and first-launch
+/// state. It lives here because [`LOGIN_FILES`] leaves every harness's sign-in
+/// out of every harness's `PERSIST home`.
+const CLAUDE_CONFIG_DIR: &str = "/home/agent/.claude";
+/// The names in [`CLAUDE_CONFIG_DIR`] that hold Claude Code's sign-in, from
+/// SPEC.md's `PERSIST` table, which only `AUTH login` keeps.
+const CLAUDE_CREDENTIALS: &[&str] = &[".credentials.json"];
+/// The names in [`CLAUDE_CONFIG_DIR`] that `AUTH login` keeps for Claude Code,
+/// from SPEC.md's `PERSIST` table: the sign-in, and the first-launch state.
+/// Claude Code replaces each by rename.
+const CLAUDE_SIGNED_IN: &[&str] = &[CLAUDE_CREDENTIALS[0], ".claude.json"];
+
+/// The directory every run of Codex names in `CODEX_HOME`: `~/.codex`, which
+/// Codex uses when `CODEX_HOME` is unset. It holds [`codex::INSTRUCTIONS`]
+/// and [`codex::CONFIGURATION`]. It lives here because [`LOGIN_FILES`] leaves
+/// every harness's sign-in out of every harness's `PERSIST home`.
+const CODEX_HOME_DIRECTORY: &str = "/home/agent/.codex";
+/// The names in [`CODEX_HOME_DIRECTORY`] that `AUTH login` keeps for Codex,
+/// from SPEC.md's `PERSIST` table: the sign-in, which Codex replaces by
+/// rename, and the two locks Codex takes to change it.
+const CODEX_SIGNED_IN: &[&str] = &["auth.json", "auth.lock", "auth.json.lock"];
+
+/// Each directory where Antigravity's Google sign-in writes, and the names in
+/// it that `AUTH login` keeps, from SPEC.md's `PERSIST` table: its CLI state
+/// directory with the unified OAuth token files, and its XDG configuration
+/// directory with `credential-user-scope`.
+const ANTIGRAVITY_SIGN_IN_DIRECTORIES: &[SignInFiles] = &[
+    (
+        "/home/agent/.gemini/antigravity-cli",
+        &[
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-unified-session",
+        ],
+    ),
+    (
+        "/home/agent/.config/antigravity",
+        &["credential-user-scope"],
+    ),
+];
+
+/// The directory of OpenCode's data, which holds [`OPENCODE_DATABASE`], and
+/// its logs and worktrees, which end with a run.
+const OPENCODE_DATA_DIR: &str = "/home/agent/.local/share/opencode";
+/// OpenCode's database, which holds its sign-ins and its sessions, and the
+/// write-ahead log and the index of it that SQLite keeps beside it. They are
+/// names in [`OPENCODE_DATA_DIR`].
+const OPENCODE_DATABASE: &[&str] = &["opencode.db", "opencode.db-wal", "opencode.db-shm"];
+
 /// Each harness's configuration directory, and the names in it that hold
 /// its sign-in, from SPEC.md's `PERSIST` table, which only `AUTH login`
 /// keeps. Claude Code's first-launch state isn't one of them. OpenCode's is the
 /// directory of its data.
 const LOGIN_FILES: [SignInFiles; 5] = [
-    (claude::CONFIG_DIR, claude::CREDENTIALS),
-    (codex::HOME_DIRECTORY, codex::SIGNED_IN),
-    antigravity::SIGN_IN_DIRECTORIES[0],
-    antigravity::SIGN_IN_DIRECTORIES[1],
-    (opencode::DATA_DIR, opencode::DATABASE),
+    (CLAUDE_CONFIG_DIR, CLAUDE_CREDENTIALS),
+    (CODEX_HOME_DIRECTORY, CODEX_SIGNED_IN),
+    ANTIGRAVITY_SIGN_IN_DIRECTORIES[0],
+    ANTIGRAVITY_SIGN_IN_DIRECTORIES[1],
+    (OPENCODE_DATA_DIR, OPENCODE_DATABASE),
 ];
 // `LOGIN_FILES` names each of Antigravity's sign-in directories.
-const _: () = assert!(antigravity::SIGN_IN_DIRECTORIES.len() == 2);
+const _: () = assert!(ANTIGRAVITY_SIGN_IN_DIRECTORIES.len() == 2);
 
 /// How a run of a harness locks its persisted session history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,13 +358,13 @@ pub fn persisted(
         bool,
     ) = match harness {
         Harness::Claude => (
-            &[(claude::CONFIG_DIR, claude::SIGNED_IN)],
+            &[(CLAUDE_CONFIG_DIR, CLAUDE_SIGNED_IN)],
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
             Some(claude::SESSIONS),
             claude::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::Codex => (
-            &[(codex::HOME_DIRECTORY, codex::SIGNED_IN)],
+            &[(CODEX_HOME_DIRECTORY, CODEX_SIGNED_IN)],
             &[
                 codex::INSTRUCTIONS,
                 codex::CONFIGURATION,
@@ -325,7 +375,7 @@ pub fn persisted(
             codex::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::Antigravity => (
-            antigravity::SIGN_IN_DIRECTORIES,
+            ANTIGRAVITY_SIGN_IN_DIRECTORIES,
             &[
                 antigravity::INSTRUCTIONS,
                 antigravity::SKILLS,
@@ -336,7 +386,7 @@ pub fn persisted(
             antigravity::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::OpenCode => (
-            &[(opencode::DATA_DIR, opencode::DATABASE)],
+            &[(OPENCODE_DATA_DIR, OPENCODE_DATABASE)],
             &[opencode::INSTRUCTIONS, opencode::SKILLS],
             None,
             opencode::SIGN_IN_HOLDS_HISTORY,
@@ -388,7 +438,7 @@ pub fn persisted(
         }
     }
     if login && harness == Harness::Claude {
-        environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
+        environment.push((claude::CONFIG_DIR_VARIABLE, CLAUDE_CONFIG_DIR));
     }
     if let Some(path) = history.filter(|_| sessions || home) {
         kept.push(Kept {

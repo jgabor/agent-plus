@@ -15,7 +15,7 @@
 //! it.
 
 use agentfile::Harness;
-use extensions::json::{Layout, Value};
+use extensions::json::{Layout, Value, string as json};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Agent, Format, LeftOut, Part, Plugin};
 
@@ -1368,8 +1368,4 @@ fn antigravity_hooks(name: &str, events: &[(&str, Vec<Value>)]) -> Vec<u8> {
         events.join(",\n")
     )
     .into_bytes()
-}
-
-fn json(text: &str) -> String {
-    claude::json_string(text)
 }

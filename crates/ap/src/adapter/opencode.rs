@@ -26,9 +26,9 @@
 //! no project's policy wins over one in [`CONFIG`].
 //!
 //! OpenCode keeps every sign-in and every session in one SQLite database, the
-//! first of [`DATABASE`], with a write-ahead log, which can't be shared between
-//! VMs. `ap` never opens it. [`resume`] has OpenCode say in the guest which
-//! session is the latest.
+//! first of [`super::OPENCODE_DATABASE`], with a write-ahead log, which can't
+//! be shared between VMs. `ap` never opens it. [`resume`] has OpenCode say in
+//! the guest which session is the latest.
 
 use std::collections::BTreeMap;
 
@@ -141,15 +141,6 @@ pub fn resume_prompt(prompt: &[u8]) -> Vec<u8> {
 
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
-
-/// The directory of OpenCode's data, which holds [`DATABASE`], and its logs and
-/// worktrees, which end with a run.
-pub const DATA_DIR: &str = "/home/agent/.local/share/opencode";
-
-/// OpenCode's database, which holds its sign-ins and its sessions, and the
-/// write-ahead log and the index of it that SQLite keeps beside it. They are
-/// names in [`DATA_DIR`].
-pub const DATABASE: &[&str] = &["opencode.db", "opencode.db-wal", "opencode.db-shm"];
 
 /// The variable that turns OpenCode's updater off.
 pub const DISABLE_AUTOUPDATE: &str = "OPENCODE_DISABLE_AUTOUPDATE";

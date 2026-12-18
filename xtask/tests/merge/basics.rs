@@ -58,10 +58,12 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
         &[
             ("harness/ledger/3.toml", base.as_str()),
             ("guest/os/pin.toml", OS_PIN),
+            ("crates/demo/src/lib.rs", ONE_TEST),
         ],
+        // A change to `demo`'s tests runs them, and no bench.
         &[
             ("harness/journey/one.sh", FETCHES),
-            ("crates/demo/src/lib.rs", ONE_TEST),
+            ("crates/demo/tests/two.rs", "#[test]\nfn two() {}\n"),
         ],
     );
     let output = repo.merge();

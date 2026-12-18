@@ -505,14 +505,15 @@ fn set_clock(scratch: &Scratch, name: &str, time: u64) {
     scratch.ap(&["exec", name, "sh", "-c", &script]);
 }
 
-/// The first of what the server of the run `name` lists for `what`.
-fn first_of(scratch: &Scratch, name: &str, what: &str) -> Option<Value> {
-    let answer = ask_server(scratch, name, "~", what);
-    Some(answer.get("data")?.as_array()?.first()?.clone())
+/// The first of what the server of the run `name` lists at `path`. It asks
+/// with [`GET`], because OpenCode's own client gives the server 5 seconds to
+/// answer, which a busy machine can take.
+fn first_of(scratch: &Scratch, name: &str, path: &str) -> Option<Value> {
+    api_list(scratch, name, path).first().cloned()
 }
 
-/// What lists the one session of a run.
-const SESSIONS: &str = "api session.list";
+/// Where the server lists the one session of its run.
+const SESSIONS: &str = "/api/session";
 
 /// The newest turn of the run `name`, once there is one and `done` accepts it.
 fn turn(
@@ -526,7 +527,7 @@ fn turn(
     run.wait_until(what, WITHIN, |_| {
         turn = first_of(scratch, name, SESSIONS).and_then(|session| {
             let id = field(&session, "id");
-            let turns = format!("api get '/api/session/{id}/message?type=assistant&order=desc'");
+            let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
             first_of(scratch, name, &turns)
         });
         turn.as_ref().is_some_and(&done)

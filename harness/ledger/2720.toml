@@ -1,0 +1,39 @@
+issue = 2720
+pr = 2845
+commit = "e90fa8ce1f4e3c45fed334bbc5fda19a71ee951a"
+base = "5faa9bc16c586bfa60a066915eaafcc6305c2d9f"
+date = "2026-12-18"
+host = "linux-x86_64"
+spec = { proven = 1733, promises = 2075, ran = ["t2"] }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12166096
+boot_ms = 121.69
+desktop_idle_mib = 0.2
+idle_mib = 55.71
+kernel_bytes = 15655304
+noop_build_ms = 1.48
+os_bytes = 183574528
+run_ms = 148.39
+spec_general = 1728
+spec_general_unproven = 308
+spec_promises = 2075
+spec_unproven = 342
+version_ms = 0.29
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 5.1
+lint = 19.2
+tests = 39.5
+t2 = 205.4
+steps = {  }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 198.1, tests = 19, longest = { name = "a_project_that_allows_everything_doesnt_loosen_the_mode", seconds = 198.1 }, sum = 2744.9 }, { package = "t2", name = "tests/antigravity.rs", seconds = 190.2, tests = 15, longest = { name = "antigravity_headless_turns_in_each_mode_against_fake_gemini", seconds = 190.2 }, sum = 2311.7 }, { package = "t2", name = "tests/codex.rs", seconds = 132.0, tests = 14, longest = { name = "codex_works_in_a_share_in_each_sandboxed_mode", seconds = 131.9 }, sum = 1740.5 }, { package = "t2", name = "tests/claude.rs", seconds = 99.4, tests = 16, longest = { name = "claude_code_lists_what_a_plugin_written_for_codex_gives_it", seconds = 99.4 }, sum = 1071.3 }, { package = "t2", name = "doc-tests", seconds = 0.1, tests = 0, sum = 0.0 }, { package = "t2", name = "unittests src/lib.rs", seconds = 0.0, tests = 0, sum = 0.0 }]
+
+[downloads]
+layers = 0
+files = 0

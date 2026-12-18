@@ -1,10 +1,9 @@
 //! `gate --sandbox` and `run --sandbox`, which run the gate, or `cargo xtask
 //! run <command>`, in a fork of the warm boat.dev sandbox, and the build of
 //! the warm sandbox, by the nightly job or `warm`, as Worker in HARNESS.md
-//! says. Nothing
-//! here takes a place, a lock, or a target directory. When no fork gives the
-//! command's exit status, the command runs here, as it would without
-//! `--sandbox`, and later `--sandbox` commands in the repository skip
+//! says. Nothing here takes a place, a lock, or a target directory. When no
+//! fork gives the command's exit status, the command runs here, as it would
+//! without `--sandbox`, and later `--sandbox` commands in the repository skip
 //! boat.dev for 30 minutes.
 
 use crate::group;
@@ -25,7 +24,8 @@ use std::time::{Duration, Instant};
 const WARM: &str = "agent-plus-warm";
 /// The name of the sandbox that the nightly job builds, until it becomes the
 /// warm one. No fork looks for it, so a build that is killed leaves the warm
-/// sandbox as it was, and the next build that passes deletes what it left.
+/// sandbox as it was, and a later build that passes deletes what it left,
+/// once it has stopped.
 const BUILD: &str = "agent-plus-build";
 /// The script that readies a fresh sandbox, and where `boat new` writes it in
 /// the sandbox, which a stop doesn't keep.
@@ -167,10 +167,10 @@ pub fn build(
         return Ok(None);
     };
     // The worktree may hold another script, so the build sends the one at
-    // `commit`, from a file of its own outside the repository.
-    let script = env::temp_dir().join(format!("xtask-setup-{}.sh", process::id()));
-    let content = base::git(root, &["cat-file", "blob", &blob])?;
-    fs::write(&script, &content.stdout)
+    // `commit`, from a file of its own in the shared `xtask` directory.
+    let script = lock::directory(root)?.join(format!("setup-{}.sh", process::id()));
+    let content = base::git_text(root, &["cat-file", "blob", &blob])?;
+    fs::write(&script, content)
         .map_err(|e| Problem(format!("couldn't write {}: {e}", script.display())))?;
     let label = format!("{SETUP_LABEL}={blob}");
     let call_limit = call_timeout();
@@ -323,14 +323,23 @@ fn stop(sandbox: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
 }
 
 /// Deletes each sandbox that `warm` replaces: the warm sandboxes before it,
-/// and what an earlier build left.
+/// and what an earlier build left. Only a stopped sandbox made before `warm`
+/// goes, so that a build that runs at the same time keeps its sandbox, and
+/// of two builds that pass together, the later one stays warm.
 fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), String> {
     let wind_down = call_limit.min(limit::STOP_SECONDS);
     let timeout = || deadline.limit(call_limit).unwrap_or(wind_down);
-    let failed: Vec<String> = listed(&["--all"], timeout())
-        .map_err(|fail| fail.into_reason())?
+    let sandboxes = listed(&["--all"], timeout()).map_err(|fail| fail.into_reason())?;
+    // Without when `warm` was made, nothing is known to be older, and the
+    // next build that passes deletes what it leaves.
+    let Some(made) = sandboxes.iter().find(|new| new.id == warm) else {
+        return Ok(());
+    };
+    let made = made.created.clone();
+    let failed: Vec<String> = sandboxes
         .into_iter()
-        .filter(|old| old.id != warm && [WARM, BUILD].contains(&old.name.as_str()))
+        .filter(|old| [WARM, BUILD].contains(&old.name.as_str()))
+        .filter(|old| old.state == "stopped" && old.created < made)
         .filter_map(|old| {
             call(&["delete", &old.id, "--yes", "--json"], timeout())
                 .err()

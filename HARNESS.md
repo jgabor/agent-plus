@@ -1016,7 +1016,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask run [--sandbox] <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. The command runs with a scratch home, as each run of the tests does: `HOME` is a directory in the target directory, kept from one run to the next, `CARGO_HOME` and `RUSTUP_HOME` stay where the caller would find them, and the caller's `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` are left out. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr. With `--sandbox`, it runs `cargo xtask run <command>` in a fork of the warm sandbox, as `gate --sandbox` does |
 | `cargo xtask places [--since <hours>]` | Prints, from the [record of the places](#check-tiers), what took a place in the last 24 hours, or the hours given, by command, and then what holds one now |
 | `cargo xtask nightly` | Runs the [nightly sequence](#nightly-job) |
-| `cargo xtask warm` | Fetches `main`, and makes the [warm sandbox](#worker) again at `origin/main`, as the nightly job's `sandbox` step does, with the nightly limit, and without the rest of the job. It takes no place, lock, or target directory here. It exits 1 when the gate on `main` fails there, and 2 when the build fails |
+| `cargo xtask warm` | Fetches `main`, and makes the [warm sandbox](#worker) again at `origin/main`, as the nightly job's `sandbox` step does, with the nightly limit, and without the rest of the job. It takes no place, lock, or target directory here. It exits 1 when the gate on `main` fails there, and 2 when the build fails or `main` has no setup script |
 | `cargo xtask report` | Builds the nightly report from the ledger |
 | `cargo xtask roadmap [--details]` | Prints the [roadmap](#roadmap), or its details, and writes nothing |
 | `cargo xtask remove` | Removes the worktree it runs in, and its local branch. It exits 1 and keeps both when git refuses a worktree with changes. When git fails after it starts deleting, `remove` deletes what is left at the path git recorded, and deletes the branch only once the directory stays gone |
@@ -1370,13 +1370,17 @@ clears apt caches after installing packages), and runs the gate there on
 and non-cache leftovers from `target/` while keeping compiled Cargo build
 directories, `target/guest/`, and `target/tmp/t2-cache/`, then stops the
 sandbox. Once the stop has finished its snapshot, it makes it the warm
-sandbox, and deletes the one before, and what an earlier run left. When the
+sandbox, and deletes the one before, and what an earlier run left. It
+deletes only stopped sandboxes made before its own, so a build that runs at
+the same time keeps its sandbox, and of two that pass together, the later one
+stays warm. When the
 gate fails, the warm sandbox from before stays, and the report names the
 failure.
 A stopped sandbox keeps its disk for at least 14 days, so a missed night
 costs only a colder target, unless the setup script changed. The warm
 sandbox is a cache, as a target directory is, so losing it costs time and
 nothing else.
+
 `cargo xtask warm` makes the warm sandbox again in the same way, at any
 time, at `origin/main` once it fetches `main`, with the setup script there,
 so that a change to the script needn't wait for the nightly job. It runs only
@@ -1928,8 +1932,9 @@ does the following on `main`:
    that no line reads as one of the job's own. When the build fails, or is
    killed, before its sandbox becomes the warm one, the warm sandbox from
    before stays. A build that fails then deletes the sandbox it made. One
-   that is killed leaves it, named `agent-plus-build`, and the next build
-   that passes deletes it. A tree without the setup script skips the check.
+   that is killed leaves it, named `agent-plus-build`, and a later build
+   that passes deletes it once it has stopped. A tree without the setup
+   script skips the check.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the check of each harness's channel, T3, the journey, fuzzing,
    and mutation testing. T2 and journey step 8 test the harnesses at their

@@ -1402,6 +1402,14 @@ fn warm_repo(name: &str) -> (Repo, String, String) {
     repo.git(&["-C", other, "push", "-q", "origin", "main"]);
     let main = repo.git(&["-C", other, "rev-parse", "HEAD"]);
     repo.answer("exec", &common::exited(0));
+    // What `boat list --all` says once the build's sandbox is warm. One made
+    // later, and the running one, are other builds, and stay.
+    let made = r#"{"id":"bx_new","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-09T03:00:00.000Z"},
+{"id":"bx_later","name":"agent-plus-build","state":"stopped","createdAt":"2026-12-09T04:00:00.000Z"},"#;
+    repo.answer(
+        "list",
+        &repo.list().replacen("\n{", &format!("\n{made}\n{{"), 1),
+    );
     (repo, main, script.to_string())
 }
 
@@ -1461,7 +1469,6 @@ fn warm_builds_the_warm_sandbox_again_at_main_and_replaces_the_old_one() {
             "1 list --all --json",
             "1 delete bx_old --yes --json",
             "1 delete bx_warm --yes --json",
-            "1 delete bx_building --yes --json",
         ]
     );
     assert!(!repo.took_anything_here(), "the build took something here");

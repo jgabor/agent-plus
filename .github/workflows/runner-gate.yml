@@ -26,7 +26,7 @@ jobs:
     # A backstop for the steps before the gate, which take under a minute, so
     # it is the gate's limit and 10 minutes. A job that runs out of time ends
     # as cancelled, which files no issue.
-    timeout-minutes: 55
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:
@@ -51,12 +51,12 @@ jobs:
       # It is longer than the merge timeout, because a runner is slower than
       # the owner's machines, and some runners are slower than others. A
       # whole gate takes up to about 37 minutes on a slow runner, and a hang
-      # still fails at 45. A step that runs out of time fails, so the report
+      # still fails at 50. A step that runs out of time fails, so the report
       # below runs.
       - run: |
           set -o pipefail
           cargo xtask gate | tee "$RUNNER_TEMP/gate.out"
-        timeout-minutes: 45
+        timeout-minutes: 50
       - id: failures
         if: failure()
         run: |

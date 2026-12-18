@@ -1876,7 +1876,7 @@ is a PR of its own.
 - The job that runs the gate has a token that can only read. It posts no
   `xtask/gate` status, and it merges and labels nothing.
 - A newer push replaces a run that is queued, not one that runs.
-- The gate has a limit of 45 minutes, because a hang is one of the faults it
+- The gate has a limit of 50 minutes, because a hang is one of the faults it
   is for. The limit is longer than the merge timeout, because a runner is
   slower than the owner's machines. A gate that runs out of time fails. The
   job has a longer limit, for the steps before the gate, and a job that

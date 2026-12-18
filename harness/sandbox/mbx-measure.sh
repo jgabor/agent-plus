@@ -93,6 +93,15 @@ size() {
   du -sk "$1/" 2>/dev/null | cut -f 1
 }
 
+# Prints what case `$1` left in worktree `$2`: the size of its target
+# directory, where that is, and the size of mbx's store.
+report() {
+  echo "target $1 kib=$(size "$2/target") link=$(readlink "$2/target" || echo none)"
+  if [ "$mode" = mbx ]; then
+    echo "store $1 kib=$(size "$MBX_CACHE_DIR")"
+  fi
+}
+
 # In the fork: times each case, and checks what the issue asks.
 inside() {
   mode=$1 first=$2 next=$3
@@ -142,43 +151,44 @@ inside() {
   fi
   a=$HOME/wt/a b=$HOME/wt/b c=$HOME/wt/c
 
-  # A new worktree's gate at `main`.
+  # A new worktree's gate at `main`, and then its release `ap`.
   git -C "$repo" update-ref refs/remotes/origin/main "$first"
   worktree "$a" "$first"
   timed gate-new "$a" cargo xtask gate
-  echo "target gate-new kib=$(size "$a/target")"
+  report gate-new "$a"
+  timed release-first "$a" cargo build --release --locked --package ap
+  report release-first "$a"
+  echo "digest release-first $(sha256sum <"$a/target/release/ap" | cut -d ' ' -f 1)"
+  # A gate's target directory holds about 23 GiB, and the fork's disk can't
+  # hold two, so the worktree goes, as a worker's does after its merge.
+  git -C "$repo" worktree remove --force "$a"
 
   # A second new worktree, at the next commit of `main`.
   git -C "$repo" update-ref refs/remotes/origin/main "$next"
   worktree "$b" "$next"
   timed gate-next "$b" cargo xtask gate
-  echo "target gate-next kib=$(size "$b/target")"
+  report gate-next "$b"
 
   # A one-line change to `crates/ap` in the same worktree.
   echo '// A one-line change, to measure a build.' >>"$b/crates/ap/src/main.rs"
   git -C "$b" -c user.name=measure -c user.email=measure@localhost \
     commit --quiet --all --message 'Change one line'
   timed gate-change "$b" cargo xtask gate
-  echo "target gate-change kib=$(size "$b/target")"
+  report gate-change "$b"
+  git -C "$repo" worktree remove --force "$b"
 
-  # The gate's lints for Linux and macOS, in a new worktree at `main`.
+  # The gate's lints for Linux and macOS, in a new worktree at `main`, and
+  # then the release `ap`, which mbx can restore from what the first stored.
   worktree "$c" "$next"
   # shellcheck disable=SC2086 # $lint is the words of a command.
   timed clippy-linux "$c" cargo $lint -- -D warnings
   # shellcheck disable=SC2086
   timed clippy-macos "$c" cargo $lint --target "$macos" -- -D warnings
-  echo "target clippy kib=$(size "$c/target")"
-
-  # The release `ap`, once in the first worktree, and then in the last, which
-  # mbx can restore from what the first stored.
-  timed release-first "$a" cargo build --release --locked --package ap
+  report clippy "$c"
   timed release-last "$c" cargo build --release --locked --package ap
-  echo "digest release-first $(sha256sum <"$a/target/release/ap" | cut -d ' ' -f 1)"
+  report release-last "$c"
   echo "digest release-last $(sha256sum <"$c/target/release/ap" | cut -d ' ' -f 1)"
 
-  for dir in "$a" "$b" "$c"; do
-    echo "link ${dir##*/} $(readlink "$dir/target" || echo none)"
-  done
   echo "disk $(used) KiB used at the end"
   if [ "$mode" = mbx ]; then
     echo "store kib=$(size "$MBX_CACHE_DIR")"

@@ -525,18 +525,23 @@ that crate itself, the gate prints a warning on stderr and still passes.
 
 **Adapter changes.** A change is an adapter change when the tree, with its
 untracked files, differs from its base under `crates/ap/src/adapter/`,
-`crates/ap/src/lock.rs`, `crates/t2/`, `crates/fake-upstream/`, `guest/os/`,
-or `guest/kernel/`. The gate runs `t2` for an adapter change, and for a tree
-that is `main` as it is: one with no base, or no change from it but in
-`harness/ledger/`. It prints `pass t2` or `fail t2` on a line of its own.
-Otherwise it prints `skip t2` and leaves `t2` out. A `t2` check counts toward
-the spec score only when `t2` runs, so a promise needs a check in another
-tier too. The gate's `spec` check fails a promise that a `t2` check quotes
-before the tests run when no check in another tier quotes it, and after the
-tests when no passing check in another tier proves it. A check in a package
-that links a `fake-*` crate earns no score, so it doesn't count. The nightly
-job tests `main` as it is, so its gate runs `t2`, and that run is its T2
-check.
+`crates/ap/src/lock.rs`, `crates/t2/`, `crates/fake-upstream/`, `guest/os/`, or
+`guest/kernel/`, or in a harness's own file under `crates/guest/src/`. Each test
+program in `crates/t2/tests/` checks one harness, and a harness's own file is
+one whose name without its extension, or a directory it is in, is the name of
+one of those programs, such as `crates/ap/src/adapter/codex.rs`. The gate runs
+`t2` for an adapter change, and for a tree that is `main` as it is: one with no
+base, or no change from it but in `harness/ledger/`. When each adapter path that
+changed is a harness's own file, it runs only those harnesses' programs, with
+the rest of `t2`, and names on stderr the programs it left out, and why. It
+prints `pass t2` or `fail t2` on a line of its own. Otherwise it prints
+`skip t2` and leaves `t2` out. A `t2` check counts toward the spec score only
+when its program runs, so a promise needs a check in another tier too. The
+gate's `spec` check fails a promise that a `t2` check quotes before the tests
+run when no check in another tier quotes it, and after the tests when no passing
+check in another tier proves it. A check in a package that links a `fake-*`
+crate earns no score, so it doesn't count. The nightly job tests `main` as it
+is, so its gate runs `t2`, and that run is its T2 check.
 
 **Packages whose tests run.** The gate runs a package's tests only when it,
 or something that its tests read, differs from the base: in a merge, the

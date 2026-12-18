@@ -68,6 +68,10 @@ const ADAPTER_PATHS: [&str; 6] = [
     "guest/kernel/",
 ];
 
+/// The guest's code. Its own files for one harness are adapter paths too, and
+/// T1 tests the rest with the fake harness.
+const GUEST_CODE: &str = "crates/guest/src/";
+
 /// The checks that a published layer's pin holds what this tree builds, each
 /// as its package, its test program, and its name. A PR's pin can go stale
 /// in its rebase, when another PR changed what the layer is built from, so
@@ -293,39 +297,87 @@ fn test(
         kept.copy(Side::Store);
     }
     record("tests", results.all_passed(), failed);
-    let has_t2 = packages.iter().any(|package| package.name == T2_PACKAGE);
-    let t2_ran = has_t2 && needs_t2(root)?;
-    if t2_ran {
-        if let Some(merging) = merging {
-            (merging.starting)(T2_PACKAGE);
-        }
-        let kept = Kept::harnesses(root)?;
-        for kept in &kept {
-            kept.copy(Side::Tree);
-        }
-        let passed = testrun::run_package(root, T2_PACKAGE, hold, &mut results)?;
-        for kept in &kept {
-            kept.copy(Side::Store);
-        }
-        record("t2", passed, failed);
-    } else if has_t2 {
-        println!("skip t2");
-        eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
+    let left_some_out = !skipped.is_empty();
+    let mut ran: Vec<String> = (ran.into_iter())
+        .map(|package| package.name.clone())
+        .collect();
+    if let Some(t2) = (packages.into_iter()).find(|package| package.name == T2_PACKAGE)
+        && test_t2(root, t2, hold, merging, &mut results, failed)?
+    {
+        ran.push(T2_PACKAGE.to_string());
     }
     let score = score::compute(root, &results)?;
-    let ran = (!skipped.is_empty()).then(|| {
-        let t2 = packages
-            .iter()
-            .filter(|package| package.name == T2_PACKAGE && t2_ran);
-        (ran.into_iter().chain(t2))
-            .map(|package| package.name.clone())
-            .collect()
-    });
     Ok(Some(Tested {
         score,
         results: Some(results),
-        ran,
+        ran: left_some_out.then_some(ran),
     }))
+}
+
+/// Runs the test programs of `t2` that the change can affect, records `t2`,
+/// and says whether it ran. A program for a harness that the change can't
+/// affect is left out, and the rest of `t2` runs.
+fn test_t2(
+    root: &Path,
+    mut t2: Package,
+    hold: &mut Hold,
+    merging: Option<&Merging>,
+    results: &mut testrun::Results,
+    failed: &mut Failed,
+) -> Result<bool, Problem> {
+    let harnesses: Vec<&str> = t2.programs.iter().filter_map(|p| harness_of(p)).collect();
+    let Some(affected) = affected_harnesses(root, &harnesses)? else {
+        println!("skip t2");
+        eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
+        return Ok(false);
+    };
+    let left_out: Vec<String> = harnesses
+        .iter()
+        .filter(|harness| !affected.contains(*harness))
+        .map(|harness| harness.to_string())
+        .collect();
+    if !left_out.is_empty() {
+        eprintln!(
+            "t2: left out {}, because the change touches no adapter path that the harnesses share, and none of {} own files",
+            series(&left_out),
+            if left_out.len() == 1 { "its" } else { "their" },
+        );
+        t2.programs.retain(|program| {
+            harness_of(program).is_none_or(|harness| !left_out.iter().any(|each| each == harness))
+        });
+    }
+    if let Some(merging) = merging {
+        (merging.starting)(T2_PACKAGE);
+    }
+    let kept = Kept::harnesses(root)?;
+    for kept in &kept {
+        kept.copy(Side::Tree);
+    }
+    let passed = testrun::run_package(root, t2, hold, results)?;
+    for kept in &kept {
+        kept.copy(Side::Store);
+    }
+    record("t2", passed, failed);
+    Ok(true)
+}
+
+/// The harness that a test program of `t2` checks: the name of an
+/// integration test, such as `claude` for `crates/t2/tests/claude.rs`.
+fn harness_of(program: &[String]) -> Option<&str> {
+    match program {
+        [select, name] if select == "--test" => Some(name),
+        _ => None,
+    }
+}
+
+/// Names as a list in a sentence, such as `a, b, and c`.
+fn series(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
 }
 
 /// Whether a package has a check, which a spec comment quotes.
@@ -399,19 +451,44 @@ fn changed_paths(root: &Path, commit: &str) -> Result<(Vec<String>, HashSet<Stri
     Ok((paths, untracked_set))
 }
 
-/// Whether the tree, with its untracked files, differs from its base on an
-/// adapter path, a file or a directory that ends in `/`. A tree with no base,
-/// or one that differs from it only in the ledger, where an earlier attempt at
-/// a record may be, is `main` as it is, which T2 checks too.
-fn needs_t2(root: &Path) -> Result<bool, Problem> {
+/// Which of `harnesses` the change can affect, or none if the tree, with its
+/// untracked files, differs from its base on no adapter path. An adapter path
+/// is one under `ADAPTER_PATHS`, each a file or a directory that ends in `/`,
+/// or a harness's own file under `GUEST_CODE`. A harness's own file is one
+/// whose name without its extension, or a directory it is in, is named for
+/// the harness. It affects only that harness, and any other adapter path
+/// affects them all. A tree with no base, or one that differs from it only in
+/// the ledger, where an earlier attempt at a record may be, is `main` as it
+/// is, which T2 checks too.
+fn affected_harnesses<'a>(
+    root: &Path,
+    harnesses: &[&'a str],
+) -> Result<Option<HashSet<&'a str>>, Problem> {
+    let every = || Some(harnesses.iter().copied().collect());
     let paths = match base::find(root)? {
         Some(commit) => outside_the_ledger(root, &commit)?,
         None => Vec::new(),
     };
-    Ok(paths.is_empty()
-        || paths
+    if paths.is_empty() {
+        return Ok(every());
+    }
+    let mut affected = HashSet::new();
+    for path in &paths {
+        let named = Path::new(path).with_extension("");
+        let own: Vec<&str> = harnesses
             .iter()
-            .any(|path| accepts::covers(&ADAPTER_PATHS, path)))
+            .copied()
+            .filter(|harness| named.iter().any(|part| part == *harness))
+            .collect();
+        let adapter = accepts::covers(&ADAPTER_PATHS, path);
+        if adapter && own.is_empty() {
+            return Ok(every());
+        }
+        if adapter || path.starts_with(GUEST_CODE) {
+            affected.extend(own);
+        }
+    }
+    Ok((!affected.is_empty()).then_some(affected))
 }
 
 /// What differs from `commit`, as `changed_paths` says, but in the ledger,

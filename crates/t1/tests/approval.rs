@@ -3,6 +3,9 @@
 //! with the static `ap` in a scratch home, so that it can answer while its
 //! prompt waits. Checks in `run.rs` follow the request in an interactive and
 //! a headless `ap run`.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

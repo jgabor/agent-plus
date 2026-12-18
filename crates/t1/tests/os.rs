@@ -6,6 +6,9 @@
 //! Each tier's pinned layers also boot straight from the store, to check in
 //! the guest how the images are made: from Debian 13 at one snapshot, on our
 //! kernel and init, with no bootloader.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

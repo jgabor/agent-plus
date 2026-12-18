@@ -1,4 +1,7 @@
 //! An agent's layers, stacked under overlayfs as the guest's root.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

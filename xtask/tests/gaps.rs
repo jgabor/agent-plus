@@ -1,4 +1,7 @@
 //! Runs `cargo xtask gaps` against throwaway repositories.
+//!
+//! Its tests run `xtask`, cargo, and git on the workspace.
+//! Reads the whole tree.
 
 #![cfg_attr(
     not(target_os = "linux"),

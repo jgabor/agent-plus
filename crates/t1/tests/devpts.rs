@@ -1,6 +1,9 @@
 //! `devpts` on `/dev/pts` at guest boot: non-interactive runs and sessions can
 //! open `/dev/ptmx` and allocate PTYs as user `agent` without ever calling
 //! `open_terminal()`.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

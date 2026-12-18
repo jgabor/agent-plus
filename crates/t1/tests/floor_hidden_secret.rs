@@ -8,6 +8,9 @@
 //! and sends the placeholder to the upstream in each place a request can
 //! hold it. On the host, it reads the environment and arguments of each
 //! process that `ap run` started.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

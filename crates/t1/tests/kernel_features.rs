@@ -1,6 +1,9 @@
 //! Boots the pinned kernel, and checks in the guest that it has what a run
 //! mounts and drives, what a harness needs to start and to sandbox its
 //! commands, and the transport for shares.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

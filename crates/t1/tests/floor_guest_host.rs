@@ -40,6 +40,9 @@
 //! desktop has. That machine shares its screen, as `ap run --gui` does, and
 //! the host reads what the VMM said changed as the window does, once the
 //! machine has ended, so a change off the screen is refused there.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

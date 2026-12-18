@@ -1,8 +1,9 @@
 //! `confine <tree> [<path>...] -- <program> [<argument>...]` runs a program
-//! that may read anything outside `tree`, and inside it only the paths
-//! given, and what is beneath them. It may still write anywhere its user
-//! may. The gate runs each test program that declares what it reads this
-//! way, so a test that reads a file it didn't declare fails.
+//! that may read any file outside `tree`, and inside it only the paths
+//! given, and the files beneath them. It may still list any directory, and
+//! change anything its user may. The gate runs each test program that
+//! declares what it reads this way, so a test that reads a file it didn't
+//! declare fails.
 
 #[cfg(target_os = "linux")]
 fn main() {

@@ -6,6 +6,9 @@
 //! also calls them from inside a run with `ap exec`, as any code in the
 //! agent can, which is how a called run calls, and how two calls go on at
 //! once.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

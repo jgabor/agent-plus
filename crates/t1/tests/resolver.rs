@@ -6,6 +6,9 @@
 //! It runs in a user and network namespace of its own, where the host has
 //! only a loopback interface, so that it can listen on the loopback's DNS
 //! port, and so that no answer can come from anywhere but `ap`.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

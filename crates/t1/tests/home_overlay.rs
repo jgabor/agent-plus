@@ -8,6 +8,9 @@
 //!
 //! It reads the host's extended attributes as Linux names them, so it
 //! builds on Linux alone.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

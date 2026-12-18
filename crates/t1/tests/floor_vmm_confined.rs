@@ -9,6 +9,9 @@
 //! works or fails, so only a process killed at that call passes. A second
 //! check watches a real `ap boot` while its guest runs, and finds it under a
 //! filter of its own.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

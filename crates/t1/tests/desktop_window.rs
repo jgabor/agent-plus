@@ -6,6 +6,9 @@
 //! finds it through the environment, as it will in `ap run`, so each test
 //! starts this program again with that environment, and its check runs
 //! there.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

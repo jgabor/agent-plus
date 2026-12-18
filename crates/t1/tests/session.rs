@@ -4,6 +4,9 @@
 //! static `ap`'s, in a scratch home, and `ap ps`, `ap logs`, `ap exec`, and
 //! `ap stop` take it as they take any run. The client answers the questions
 //! that `ap` asks it.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

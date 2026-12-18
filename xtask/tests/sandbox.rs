@@ -2,6 +2,9 @@
 //! which records each call and plays back the service's answers, in a
 //! repository whose `origin` is a bare repository beside it. No test reaches
 //! boat.dev, and none finds the real `boat` on `PATH`.
+//!
+//! Its tests run `xtask`, cargo, and git on the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

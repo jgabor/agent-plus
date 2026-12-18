@@ -2,6 +2,8 @@
 //! [`driven`] plays them. A line that Codex's app server wrote starts with
 //! `codex> `. Codex's lines have the shapes that `codex app-server` 0.171.0
 //! writes, less a few fields that the driver doesn't read.
+//!
+//! Reads `crates/guest/tests/golden/codex/`.
 
 mod driven;
 

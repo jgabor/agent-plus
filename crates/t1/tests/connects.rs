@@ -8,6 +8,9 @@
 //! and changes the host's resolver configuration while the run goes on.
 //! The last check confines a process as the network process confines
 //! itself when it may connect, and makes one attempt in it.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

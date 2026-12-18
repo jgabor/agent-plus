@@ -2,6 +2,9 @@
 //! `OS` line, whose harness is the fake one, on the OS layers that
 //! `guest/os/pin.toml` pins, and runs it. `t1::os` fetches the layers from
 //! their releases once, and each test's store starts with them.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

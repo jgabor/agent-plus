@@ -5,6 +5,9 @@
 //! host directory mounted there, and starts a script as the harness, which
 //! looks at the directory and writes in it. The guest runs through the API
 //! `ap boot` uses.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

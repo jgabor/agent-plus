@@ -3,6 +3,9 @@
 //! it, like any run. No tier has a desktop yet, so the machine comes from
 //! `boot::boot_desktop`, and the probe grows the memory as the init will
 //! when the desktop starts.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

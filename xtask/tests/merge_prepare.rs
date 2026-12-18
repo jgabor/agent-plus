@@ -1,6 +1,9 @@
 //! A merge's steps, the counts it compares, the score it writes, the
 //! compositor's layer, and `prepare`. What the programs of the merge tests
 //! share is in merge/shared.rs.
+//!
+//! Its tests run `xtask`, cargo, and git on the workspace.
+//! Reads the whole tree.
 
 #![cfg_attr(
     not(target_os = "linux"),

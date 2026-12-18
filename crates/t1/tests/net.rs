@@ -2,6 +2,9 @@
 //! Ethernet frames reach one host socket, the peer this test plays. The
 //! guest boots in a process of its own, because that process confines
 //! itself, as a run's does.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

@@ -3,6 +3,9 @@
 //! the fake harness, takes two turns, and closes it. A session also ends
 //! when its connection closes, and when `ap api` ends. `ap attach` prints a
 //! session's log, and the commands that take a run take a session.
+//!
+//! Its tests build guest programs with cargo, which reads the workspace.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

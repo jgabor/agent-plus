@@ -1,4 +1,7 @@
 //! Runs `score` and `gate` against workspaces whose tests quote a spec.
+//!
+//! Its tests run `xtask`, cargo, and git on the workspace.
+//! Reads the whole tree.
 
 use std::fs;
 use std::path::{Path, PathBuf};

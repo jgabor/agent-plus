@@ -13,7 +13,7 @@ use std::ffi::{c_int, c_long};
 use std::fs::File;
 use std::io;
 use std::mem::ManuallyDrop;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
@@ -112,20 +112,29 @@ fn check(result: c_long) -> io::Result<c_long> {
 /// file, each as its access says, for the rest of its life. Returns false,
 /// and changes nothing, on a kernel without Landlock.
 pub fn restrict(roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
-    restrict_rights(None, roots)
+    let rules: Vec<(BorrowedFd, u64)> = (roots.iter())
+        .map(|(root, access)| (*root, allowed(access)))
+        .collect();
+    restrict_rights(u64::MAX, &rules)
 }
 
-/// Lets this process read files and list directories only beneath `roots`,
-/// or a root that is a file, for the rest of its life. It may still write,
-/// make, and remove anything its user may. Returns false, and changes
-/// nothing, on a kernel without Landlock.
+/// Lets this process read what a file holds only beneath `roots`, or a root
+/// that is a file, for the rest of its life. It may still list any
+/// directory, and write, make, move, and remove anything its user may.
+/// Returns false, and changes nothing, on a kernel without Landlock.
 pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
-    let roots: Vec<(BorrowedFd, Access)> = roots.iter().map(|root| (*root, Access::Read)).collect();
-    restrict_rights(Some(READ_FILE | READ_DIR), &roots)
+    // Landlock refuses to move or link a file to another directory unless a
+    // rule allows it, even when the ruleset handles nothing else.
+    let everything = File::open("/")?;
+    let rules: Vec<(BorrowedFd, u64)> = (roots.iter().map(|root| (*root, READ_FILE)))
+        .chain([(everything.as_fd(), REFER)])
+        .collect();
+    restrict_rights(READ_FILE | REFER, &rules)
 }
 
-/// Restricts the rights in `only`, or every right this kernel knows of.
-fn restrict_rights(only: Option<u64>, roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
+/// Restricts the rights in `only` that this kernel knows of, but where a
+/// rule allows them: each a root, and the rights it allows beneath it.
+fn restrict_rights(only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
     // SAFETY: asking for the version takes no pointer.
     let version = unsafe {
         syscall(
@@ -138,7 +147,7 @@ fn restrict_rights(only: Option<u64>, roots: &[(BorrowedFd, Access)]) -> io::Res
     if version < 1 {
         return Ok(false);
     }
-    let handled = handled(version) & only.unwrap_or(u64::MAX);
+    let handled = handled(version) & only;
     let ruleset = Ruleset {
         handled_access_fs: handled,
     };
@@ -153,10 +162,13 @@ fn restrict_rights(only: Option<u64>, roots: &[(BorrowedFd, Access)]) -> io::Res
     })?;
     // SAFETY: the descriptor is new, and nothing else owns it.
     let ruleset_fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    for (root, access) in roots {
-        let mut rights = allowed(access) & handled;
+    for (root, rights) in rules {
+        let mut rights = rights & handled;
         if !is_directory(*root)? {
             rights &= FILE_RIGHTS;
+        }
+        if rights == 0 {
+            continue;
         }
         let rule = PathBeneath {
             allowed_access: rights,
@@ -200,7 +212,6 @@ fn is_directory(fd: BorrowedFd) -> io::Result<bool> {
 mod tests {
     use super::*;
     use std::fs::{self, File, OpenOptions};
-    use std::os::fd::AsFd;
     use std::path::Path;
     use std::process::Command;
 
@@ -254,7 +265,10 @@ mod tests {
         let inside = fs::read(base.join("root/inside")).map(drop);
         let outside = fs::read(base.join("outside")).map(drop);
         let written = fs::write(base.join("outside"), "changed");
+        let listed = fs::read_dir(base).map(drop);
+        let moved = fs::rename(base.join("file"), base.join("root/file"));
         println!("inside {inside:?} outside {outside:?} written {written:?}");
+        println!("listed {listed:?} moved {moved:?}");
     }
 
     /// Runs the test `name` of this program, with `variable` set to a new
@@ -291,13 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn a_process_restricted_in_reading_reads_only_beneath_its_roots_and_writes_anywhere() {
+    fn a_process_restricted_in_reading_reads_only_beneath_its_roots_and_changes_anything() {
         let output = restricted("tests::reading_restricted_process", READING_VARIABLE);
         assert!(
             output.contains(&format!("inside Ok(()) outside {DENIED}")),
             "{output}"
         );
         assert!(output.contains("written Ok(())"), "{output}");
+        assert!(output.contains("listed Ok(()) moved Ok(())"), "{output}");
     }
 
     #[test]

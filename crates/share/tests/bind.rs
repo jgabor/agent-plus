@@ -3,6 +3,10 @@
 //! there starts with the path of a root that is `/`. So the server below
 //! serves `/`, and a file there is past the top of the mount the agent
 //! found it through, where no name it knows leads to it.
+//!
+//! Its tests mount file systems, which Landlock refuses, so `confine`
+//! can't hold them to what they read.
+//! Reads the whole tree.
 
 #![cfg(target_os = "linux")]
 

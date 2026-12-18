@@ -610,17 +610,19 @@ sets both while a test runs.
 **What a test program reads.** The gate runs each test program that declares
 paths under `confine`, as cargo's runner. `confine` is the binary of the
 `landlock` package, and it uses Landlock to let the program, and each process
-it starts, read anything outside the tree, and in the tree only what the
+it starts, read any file outside the tree, and in the tree only what the
 program declares, what every test reads, the target directory, and `.git`. A
-read of any other file in the tree, or a listing of any other directory, is
-refused, so the program fails, and so does the `tests` check. Landlock doesn't
-check `stat`, so a program can see that a file it doesn't declare is there.
-What a test runs from the target directory is one of its package's binaries,
-or what it builds there from files that it declares. The doc tests, and a
-program that reads the whole tree, don't run under `confine`. A workspace
-without the `landlock` package, or a machine whose kernel has no Landlock,
-runs each program as it is. The gate says so on stderr, and a program that
-declares paths then keeps no result of its own.
+read of any other file in the tree is refused, so the program fails, and so
+does the `tests` check. Landlock checks neither `stat` nor a listing, so a
+program can see that a file it doesn't declare is there. What a test runs
+from the target directory is one of its package's binaries, or what it
+builds there from files that it declares. A program that runs cargo on the
+workspace reads the whole tree, and so does one that mounts a file system,
+which Landlock refuses. The doc tests, and a program that reads the whole
+tree, don't run under `confine`. A workspace without the `landlock` package,
+or a machine whose kernel has no Landlock, runs each program as it is. The
+gate says so on stderr, and a program that declares paths then keeps no
+result of its own.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

@@ -1,5 +1,8 @@
 //! Runs `nightly` on a broken `main`, with a real bare origin and a fake `gh`
 //! on `PATH`, so that no test reaches GitHub.
+//!
+//! Its tests run `xtask`, cargo, and git on the workspace.
+//! Reads the whole tree.
 
 use std::env;
 use std::fs;

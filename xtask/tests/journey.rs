@@ -1,4 +1,7 @@
 //! Runs `journey` against small workspaces with their own `ap` and steps.
+//!
+//! Its tests run `xtask`, cargo, and git on the workspace.
+//! Reads the whole tree.
 
 #![cfg_attr(
     not(target_os = "linux"),

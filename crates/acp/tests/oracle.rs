@@ -9,6 +9,8 @@
 //!
 //! Each file in `messages/` is one message. Its name starts with the method
 //! that it is, or that it answers, with the `/` as a `-`.
+//!
+//! Reads `crates/acp/tests/messages/` and `crates/acp/tests/schema/`.
 
 mod theirs;
 

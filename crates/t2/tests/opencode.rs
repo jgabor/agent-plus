@@ -1499,3 +1499,91 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
     assert_eq!(field(&session, "agent"), "build", "{session:?}");
     stop(&scratch, &name);
 }
+
+/// Where [`WAIT_PLUGIN`] looks for the file that lets OpenCode's configuration
+/// plugins, and so the model from `opencode.json`, finish loading.
+const LIST_MODEL: &str = "/tmp/list-model";
+
+/// Holds plugin activation until [`LIST_MODEL`] exists, so a resumed
+/// interactive OpenCode opens its session before the model from `opencode.json`
+/// is listed.
+const WAIT_PLUGIN: &str = r#"import { existsSync } from "node:fs"
+export default {
+  id: "wait",
+  setup: () =>
+    new Promise((resolve) => {
+      const check = () => (existsSync(gate) ? resolve() : setTimeout(check, 50))
+      check()
+    }),
+}
+"#;
+
+#[test]
+fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
+    let scratch = Scratch::new("opencode-resume-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("wait.js"),
+        format!("const gate = \"{LIST_MODEL}\"\n{WAIT_PLUGIN}"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("greet.md"),
+        "---\ndescription: Greets.\n---\ncommand saw: $ARGUMENTS\n",
+    )
+    .unwrap();
+    let build = |lines: &str| {
+        let lines = format!(
+            "AUTH login\nPERSIST sessions\nADD ./greet.md ~/.opencode/commands/greet.md\n{lines}"
+        );
+        build_with_provider(&scratch, port, "anthropic", &lines);
+    };
+    build("MODEL anthropic/fake\n");
+    headless(&scratch, &upstream, "first words");
+
+    build("ADD ./wait.js ~/.opencode/plugins/wait.js\nMODEL anthropic/other\n");
+    let turn = ("other".to_owned(), None);
+    for (prompt, expected) in [
+        ("second words", "second words"),
+        ("/greet world", "command saw: world"),
+        ("exit", "exit"),
+    ] {
+        forget_requests(&upstream);
+        let mut command = reaching(scratch.run("opencode"), &upstream);
+        command.args(["--resume", "-i", "-p", prompt]);
+        let mut run = Interactive::start(command);
+        let name = listed(&scratch, &mut run);
+        // `other (unavailable)` renders only after the TUI has received its
+        // first model list, while `WAIT_PLUGIN` still holds `opencode.json`.
+        run.wait_until(
+            "the resumed session to open before `other` is listed",
+            WITHIN,
+            |shown| {
+                let shown = plain_text(shown);
+                shown.contains("other (unavailable)")
+                    && (shown.contains("first words") || shown.contains(ANSWER))
+            },
+        );
+        assert!(
+            turns(&upstream, expected, "").is_empty(),
+            "{prompt}: {:?}",
+            requests(&upstream)
+        );
+        let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
+        assert_eq!(released.status.code(), Some(0), "{released:?}");
+        run.wait_until("the prompt to reach the model", WITHIN, |shown| {
+            let shown = plain_text(shown);
+            assert!(
+                !shown.contains("Model unavailable"),
+                "OpenCode dropped {prompt:?} before the model was listed: {shown}"
+            );
+            !turns(&upstream, expected, "first words").is_empty()
+        });
+        let taken = turns(&upstream, expected, "first words");
+        assert!(taken.iter().all(|one| *one == turn), "{prompt}: {taken:?}");
+        stop(&scratch, &name);
+    }
+}

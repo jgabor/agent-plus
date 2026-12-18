@@ -166,17 +166,27 @@ pub fn build(
     let Some(blob) = setup_at(root, commit)? else {
         return Ok(None);
     };
-    // The worktree may hold another script, so the build sends the one at
-    // `commit`, from a file of its own in the shared `xtask` directory.
-    let script = lock::directory(root)?.join(format!("setup-{}.sh", process::id()));
-    let content = base::git_text(root, &["cat-file", "blob", &blob])?;
-    fs::write(&script, content)
-        .map_err(|e| Problem(format!("couldn't write {}: {e}", script.display())))?;
+    // The build sends the script at `commit`. When the worktree holds
+    // another, or none, as a worktree for other work can, it sends a copy of
+    // its own, in the shared `xtask` directory.
+    let here = base::git(root, &["hash-object", "--", SETUP])?;
+    let same = here.status.success() && String::from_utf8_lossy(&here.stdout).trim() == blob;
+    let mut copy = None;
+    if !same {
+        let path = lock::directory(root)?.join(format!("setup-{}.sh", process::id()));
+        let content = base::git_text(root, &["cat-file", "blob", &blob])?;
+        fs::write(&path, content)
+            .map_err(|e| Problem(format!("couldn't write {}: {e}", path.display())))?;
+        copy = Some(path);
+    }
+    let script = copy.clone().unwrap_or_else(|| root.join(SETUP));
     let label = format!("{SETUP_LABEL}={blob}");
     let call_limit = call_timeout();
     let mut made = None;
     let warmed = warm_up(&script, &label, commit, lifetime, &deadline, &mut made);
-    let _ = fs::remove_file(&script);
+    if let Some(copy) = &copy {
+        let _ = fs::remove_file(copy);
+    }
     let stays = "the warm sandbox stays as it was, because";
     let built = match (warmed, &made) {
         (Ok(true), Some(sandbox)) => {

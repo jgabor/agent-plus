@@ -1546,7 +1546,7 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
     build("MODEL anthropic/fake\n");
     headless(&scratch, &upstream, "first words");
 
-    build("ADD ./wait.js ~/.opencode/plugins/wait.js\nMODEL anthropic/other\n");
+    build("ADD ./wait.js ~/.opencode/plugins/wait.js\nMODEL anthropic/other#no-such-variant\n");
     let turn = ("other".to_owned(), None);
     for (prompt, expected) in [
         ("second words", "second words"),
@@ -1585,7 +1585,7 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
         run.wait_until("the prompt to reach the model", WITHIN, |shown| {
             let shown = plain_text(shown);
             assert!(
-                !shown.contains("Model unavailable"),
+                !shown.contains("Model unavailable") && !shown.contains("Variant unavailable"),
                 "OpenCode dropped {prompt:?} before the model was listed: {shown}"
             );
             !turns(&upstream, expected, "first words").is_empty()

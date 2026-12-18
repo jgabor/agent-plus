@@ -74,8 +74,7 @@ export default {
     } catch {
       return
     }
-    if (!sessionID || globalThis.apResumed) return
-    globalThis.apResumed = true
+    if (!sessionID) return
     let active = false
     session.hook("prompt", async ({ sessionID: id }) => {
       if (!active || id !== sessionID) return
@@ -117,26 +116,26 @@ export default {
         active = false
       }
     }
-    void send().catch(() => {})
+    void send().catch((error) => console.error("ap.resume-prompt:", error))
   },
 }
 "#;
 
 /// The plugin that submits `prompt` to the resumed session whose ID [`resume`]
-/// wrote to `session_file`. OpenCode 2.5.1's interface submits `--prompt` once,
-/// as soon as any model list returns, and drops it with "Model unavailable" if
-/// the session's model loads later. Submitting through OpenCode's server waits
-/// for plugin activation, so every provider, model, and command is loaded first.
+/// wrote to [`RESUME_SESSION`]. OpenCode 2.5.1's interface submits `--prompt`
+/// once, as soon as any model list returns, and drops it with "Model
+/// unavailable" if the session's model loads later. Submitting through
+/// OpenCode's server waits for plugin activation, so every provider, model, and
+/// command is loaded first.
 ///
-/// While [`resume`] runs `opencode api`, `session_file` doesn't exist yet, so
-/// the plugin does nothing there. When interactive OpenCode starts, it reads
-/// and removes `session_file`, and `globalThis` keeps a plugin reload from
-/// sending the prompt again. A server slash command runs as a command, and an
-/// unavailable variant is cleared on the session before the turn, as OpenCode's
-/// interface does.
-pub fn resume_prompt(prompt: &[u8], session_file: &str) -> Vec<u8> {
+/// While [`resume`] runs `opencode api`, [`RESUME_SESSION`] doesn't exist yet,
+/// so the plugin does nothing there. When interactive OpenCode starts, it reads
+/// and removes [`RESUME_SESSION`], so a plugin reload never sends the prompt
+/// again. A server slash command runs as a command, and an unavailable variant
+/// is cleared on the session before the turn, as OpenCode's interface does.
+pub fn resume_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
-    let file = json::string(session_file);
+    let file = json::string(RESUME_SESSION);
     format!("const given = {given}\nconst file = {file}\n{RESUME_PROMPT}").into_bytes()
 }
 

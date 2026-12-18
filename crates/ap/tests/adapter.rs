@@ -3248,6 +3248,8 @@ printf '%s\n' "$@" >> asked
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
 // spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
+// spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
+// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `exit` is sent as a prompt.
 #[test]
 fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     let start = |program: &str, taking, model, effort, mode, session_file| {
@@ -3300,14 +3302,16 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         .status()
         .unwrap();
     assert!(written.success(), "{written}");
-    let run = |mut argv: Vec<String>, list: Option<&str>, prompt: &str| {
-        for left in ["list", "asked"] {
+    let run = |mut argv: Vec<String>, list: Option<&str>, prompt: Option<&str>| {
+        for left in ["list", "asked", "session"] {
             let _ = fs::remove_file(root.join(left));
         }
         if let Some(list) = list {
             fs::write(root.join("list"), list).unwrap();
         }
-        argv.push(prompt.to_owned());
+        if let Some(prompt) = prompt {
+            argv.push(prompt.to_owned());
+        }
         let ran = std::process::Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(&app)
@@ -3321,7 +3325,7 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         run(
             start(program, taking, model, None, Mode::Full, None),
             list,
-            prompt,
+            Some(prompt),
         )
     };
     // A title can hold anything, as JSON writes it.
@@ -3384,25 +3388,37 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         ),
     ] {
         let argv = start(program, Taking::Interactive, model, effort, mode, None);
-        let (status, _, stderr) = run(argv, Some(list), "hi");
+        let (status, _, stderr) = run(argv, Some(list), Some("hi"));
         assert_eq!((status, &stderr[..]), (Some(0), ""));
         let asked = fs::read_to_string(root.join("asked")).unwrap();
         let after = asked.split_once("--param\nlimit=1\n").unwrap().1;
         assert_eq!(after, expected, "{model:?} {effort:?} {mode:?}");
     }
-}
 
-// spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
-// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `exit` is sent as a prompt.
-#[test]
-fn opencode_resumed_interactive_prompt_uses_the_plugin() {
-    // This is the adapter's share: `/etc/opencode/opencode.json` names
-    // `/etc/opencode` only when the plugin is written, `resume` writes the
-    // resumed session ID to the file right before it starts OpenCode, and the
-    // plugin submits the prompt or server slash command through OpenCode's
-    // server. Real OpenCode proves what follows from that in T2.
-    assert_eq!(opencode::PLUGIN, "/etc/opencode/index.js");
-    assert_eq!(opencode::RESUME_SESSION, "/tmp/.ap-opencode-session");
+    // An interactive resume with a prompt writes the session ID only after
+    // `session.list` succeeds, and enables the server plugin in `CONFIG`. Real
+    // OpenCode proves what follows from that in T2.
+    let session_file = root.join("session");
+    let with_file = || {
+        start(
+            program,
+            Taking::Interactive,
+            model,
+            None,
+            Mode::Full,
+            Some(session_file.to_str().unwrap()),
+        )
+    };
+    let (status, _, _) = run(with_file(), Some(r#"{"data":[]}"#), None);
+    assert_eq!(status, Some(125));
+    assert!(!session_file.exists());
+
+    let (status, stdout, stderr) = run(with_file(), Some(r#"{"data":[{"id":"ses_late"}]}"#), None);
+    assert_eq!(
+        (status, stdout.as_str(), stderr.as_str()),
+        (Some(0), "--session\nses_late\n--standalone\n", "")
+    );
+    assert_eq!(fs::read_to_string(&session_file).unwrap(), "ses_late\n");
 
     let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
     let without = parse(&opencode::config(None, None, Mode::Auto, &[], false, None));
@@ -3414,13 +3430,8 @@ fn opencode_resumed_interactive_prompt_uses_the_plugin() {
             opencode::CONFIG_DIR.to_owned()
         )]))
     );
-
     let prompt = "/greet \"hi\"\nexit";
-    let plugin = String::from_utf8(opencode::resume_prompt(
-        prompt.as_bytes(),
-        opencode::RESUME_SESSION,
-    ))
-    .unwrap();
+    let plugin = String::from_utf8(opencode::resume_prompt(prompt.as_bytes())).unwrap();
     let mut lines = plugin.lines();
     let given = lines
         .next()
@@ -3436,58 +3447,6 @@ fn opencode_resumed_interactive_prompt_uses_the_plugin() {
         json::parse(file),
         Some(json::Value::String(opencode::RESUME_SESSION.to_owned()))
     );
-    assert!(plugin.contains("session.command("), "{plugin}");
-    assert!(plugin.contains("session.prompt("), "{plugin}");
-
-    // `resume` writes the session ID only after `session.list` succeeds, and
-    // leaves no file behind when `session.list` fails.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("opencode-resume-plugin");
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    let program = root.join("opencode");
-    let written = std::process::Command::new("sh")
-        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .args([program.as_os_str(), STAND_IN.as_ref()])
-        .status()
-        .unwrap();
-    assert!(written.success(), "{written}");
-    let session_file = root.join("session");
-    let run_resume = |list: &str| {
-        let _ = fs::remove_file(&session_file);
-        fs::write(root.join("list"), list).unwrap();
-        let mut argv = vec![program.to_str().unwrap().to_owned()];
-        argv.extend(opencode::arguments(
-            Taking::Interactive,
-            Some("a/b"),
-            None,
-            Mode::Full,
-        ));
-        let argv = opencode::resume(
-            argv,
-            "notes",
-            "/home/agent/app",
-            Some("a/b"),
-            None,
-            Mode::Full,
-            Some(session_file.to_str().unwrap()),
-        );
-        std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .current_dir(&root)
-            .output()
-            .unwrap()
-    };
-    let empty = run_resume(r#"{"data":[]}"#);
-    assert_eq!(empty.status.code(), Some(125));
-    assert!(!session_file.exists());
-
-    let found = run_resume(r#"{"data":[{"id":"ses_late"}]}"#);
-    assert_eq!(found.status.code(), Some(0), "{found:?}");
-    assert_eq!(
-        String::from_utf8(found.stdout).unwrap(),
-        "--session\nses_late\n--standalone\n"
-    );
-    assert_eq!(fs::read_to_string(&session_file).unwrap(), "ses_late\n");
 }
 
 // spec(Run): **Updates.** Harness self-updates are disabled.

@@ -30,6 +30,10 @@ const BUILD: &str = "agent-plus-build";
 /// the sandbox, which a stop doesn't keep.
 const SETUP: &str = "harness/sandbox/setup.sh";
 const SETUP_THERE: &str = "/tmp/setup.sh";
+/// The label that names the blob id of the setup script that set the warm
+/// sandbox up. A fork is made only when it is the blob id of the script at
+/// `HEAD`, because a fork has only what that script installed.
+const SETUP_LABEL: &str = "setup";
 /// How many seconds the build waits between two looks at its stop.
 const LOOK_AGAIN: u64 = 5;
 /// Starts each line that this file says about a sandbox, and each line that a
@@ -147,9 +151,11 @@ pub fn build(
     if !script.exists() {
         return Ok(None);
     }
+    let blob = base::git_text(root, &["hash-object", "--", SETUP])?;
+    let label = format!("{SETUP_LABEL}={}", blob.trim());
     let call_limit = call_timeout();
     let mut made = None;
-    let warmed = warm_up(&script, commit, lifetime, &deadline, &mut made);
+    let warmed = warm_up(&script, &label, commit, lifetime, &deadline, &mut made);
     let stays = "the warm sandbox stays as it was, because";
     let built = match (warmed, &made) {
         (Ok(true), Some(sandbox)) => {
@@ -176,11 +182,13 @@ pub fn build(
 }
 
 /// Makes a sandbox to become the warm one, which `made` names as soon as it
-/// is made, sets it up, and runs the gate there at `commit`. Once the gate
-/// passed, stops the sandbox, and once the stop has finished its snapshot,
-/// gives it the warm sandbox's name. Says whether the gate passed.
+/// is made, labels it with `label`, which names the setup script, sets it
+/// up, and runs the gate there at `commit`. Once the gate passed, stops the
+/// sandbox, and once the stop has finished its snapshot, gives it the warm
+/// sandbox's name. Says whether the gate passed.
 fn warm_up(
     script: &Path,
+    label: &str,
     commit: &str,
     lifetime: u64,
     deadline: &Deadline,
@@ -196,7 +204,8 @@ fn warm_up(
     let ttl = lifetime.to_string();
     let file = format!("{SETUP_THERE}={}", script.display());
     let arguments = [
-        "new", "--no-env", "--name", BUILD, "--ttl", &ttl, "--file", &file, "--json",
+        "new", "--no-env", "--name", BUILD, "--ttl", &ttl, "--file", &file, "--label", label,
+        "--json",
     ];
     let sandbox = ready(&arguments, left(ready_limit)?, false, |sandbox| {
         *made = Some(sandbox.to_string());
@@ -324,6 +333,7 @@ fn sandboxed(
 ) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commits = commits(&root)?;
+    let setup = setup_at_head(&root)?;
     let started = now_stamp();
     let started_at = Instant::now();
     let log = |fork: Option<&str>, exit: i32, reason: Option<&str>| {
@@ -352,14 +362,16 @@ fn sandboxed(
         log(None, result_exit(&result), Some(&reason));
         return result;
     }
-    match in_a_fork(&root, &commits, arguments) {
+    match in_a_fork(&root, &commits, setup.as_deref(), arguments) {
         Ok((fork, code)) => {
             clear_fallback(&root);
             log(Some(&fork), code, None);
             process::exit(code);
         }
-        Err((fork, why)) => {
-            record_fallback(&root, &why);
+        Err(Unforked { fork, why, lasts }) => {
+            if lasts {
+                record_fallback(&root, &why);
+            }
             say(&format!("{why}, so the command runs here"));
             let result = here();
             log(fork.as_deref(), result_exit(&result), Some(&why));
@@ -556,6 +568,30 @@ struct Commits {
     base: String,
 }
 
+/// The blob id of the setup script at `HEAD`, or `None` if there is none.
+fn setup_at_head(root: &Path) -> Result<Option<String>, Problem> {
+    let entry = base::git_text(root, &["ls-tree", "HEAD", "--", SETUP])?;
+    Ok(entry.split_whitespace().nth(2).map(str::to_string))
+}
+
+/// Why no fork gave the command's exit status, and the last fork made, if
+/// any. A fallback `lasts` for 30 minutes unless `HEAD` alone caused it.
+struct Unforked {
+    fork: Option<String>,
+    why: String,
+    lasts: bool,
+}
+
+impl Unforked {
+    fn lasting(fork: Option<String>, why: String) -> Unforked {
+        Unforked {
+            fork,
+            why,
+            lasts: true,
+        }
+    }
+}
+
 /// The commits that a fork fetches from GitHub. A worktree with changes, or a
 /// `HEAD` that no branch on GitHub holds, is a problem, because the fork
 /// would test something else.
@@ -593,20 +629,22 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
 }
 
 /// Forks the warm sandbox, and runs `cargo xtask <arguments>` there at
-/// `commits`. Returns the fork id and exit status, or the last created fork id
-/// (if any) and why no fork gave an exit status. Only a transient error is
-/// tried again, and each try looks for the warm sandbox again, because the
-/// nightly job may have replaced it.
+/// `commits`, when `setup`, the blob id of the setup script at `HEAD`, set
+/// the warm sandbox up. Returns the fork id and exit status, or why no fork
+/// gave an exit status. Only a transient error is tried again, and each try
+/// looks for the warm sandbox again, because the nightly job may have
+/// replaced it.
 fn in_a_fork(
     root: &Path,
     commits: &Commits,
+    setup: Option<&str>,
     arguments: &[&str],
-) -> Result<(String, i32), (Option<String>, String)> {
+) -> Result<(String, i32), Unforked> {
     let call_limit = call_timeout();
     let ready_limit = ready_timeout();
     let probe_limit = probe_timeout();
     let silence_limit = silence_timeout();
-    signed_in(call_limit).map_err(|why| (None, why))?;
+    signed_in(call_limit).map_err(|why| Unforked::lasting(None, why))?;
     let seconds = command_timeout();
     let settle_limit = settle_timeout();
     let lifetime = seconds
@@ -617,9 +655,22 @@ fn in_a_fork(
     let mut last = String::new();
     for attempt in 1..=TRIES {
         let warm = match warm(call_limit) {
-            Ok(Some(warm)) => warm,
-            Ok(None) => return Err((last_fork, format!("no stopped sandbox is named {WARM}"))),
-            Err(Fail::Permanent(why)) => return Err((last_fork, why)),
+            Ok(Some(warm)) if setup.is_some() && warm.setup.as_deref() == setup => warm.id,
+            Ok(Some(warm)) => {
+                return Err(Unforked {
+                    fork: last_fork,
+                    why: format!(
+                        "the warm sandbox {} wasn't set up with HEAD's {SETUP}",
+                        warm.id
+                    ),
+                    lasts: false,
+                });
+            }
+            Ok(None) => {
+                let why = format!("no stopped sandbox is named {WARM}");
+                return Err(Unforked::lasting(last_fork, why));
+            }
+            Err(Fail::Permanent(why)) => return Err(Unforked::lasting(last_fork, why)),
             Err(Fail::Transient(why)) => {
                 say(&format!("try {attempt} of {TRIES} failed: {why}"));
                 last = why;
@@ -627,7 +678,7 @@ fn in_a_fork(
             }
         };
         let mut guard = Guard::start(fork_path.as_deref(), call_limit).map_err(|e| {
-            (
+            Unforked::lasting(
                 last_fork.clone(),
                 format!("couldn't start the guard that deletes a fork: {e}"),
             )
@@ -662,8 +713,8 @@ fn in_a_fork(
         drop(active_fork);
         match ended {
             Ok((fork, Ok(code))) => return Ok((fork, code)),
-            Ok((fork, Err(why))) => return Err((Some(fork), why)),
-            Err(Fail::Permanent(why)) => return Err((last_fork, why)),
+            Ok((fork, Err(why))) => return Err(Unforked::lasting(Some(fork), why)),
+            Err(Fail::Permanent(why)) => return Err(Unforked::lasting(last_fork, why)),
             Err(Fail::Transient(why)) => {
                 say(&format!(
                     "try {attempt} of {TRIES} to fork {warm} failed: {why}"
@@ -672,7 +723,7 @@ fn in_a_fork(
             }
         }
     }
-    Err((
+    Err(Unforked::lasting(
         last_fork,
         format!("{TRIES} tries to fork the warm sandbox failed: {last}"),
     ))
@@ -1077,12 +1128,14 @@ fn answer(arguments: &[&str], timeout: u64) -> Result<Json, Fail> {
         .map_err(|e| Fail::Permanent(format!("`boat {}` printed no JSON: {e}", arguments[0])))
 }
 
-/// A sandbox as `boat list` lists it.
+/// A sandbox as `boat list` lists it, with its [`SETUP_LABEL`], if it has
+/// one.
 struct Listed {
     id: String,
     name: String,
     state: String,
     created: String,
+    setup: Option<String>,
 }
 
 /// The sandboxes that `boat list` lists, given `states`, such as `--all`.
@@ -1095,6 +1148,10 @@ fn listed(states: &[&str], timeout: u64) -> Result<Vec<Listed>, Fail> {
         let text = sandbox.get(key).and_then(Json::as_str);
         text.unwrap_or_default().to_string()
     };
+    let label = |sandbox: &Json, key: &str| {
+        let labels = sandbox.get("labels")?;
+        labels.get(key)?.as_str().map(str::to_string)
+    };
     let sandboxes = (listing.get("sandboxes").and_then(Json::as_arr)).unwrap_or_default();
     Ok(sandboxes
         .iter()
@@ -1103,18 +1160,18 @@ fn listed(states: &[&str], timeout: u64) -> Result<Vec<Listed>, Fail> {
             name: text(sandbox, "name"),
             state: text(sandbox, "state"),
             created: text(sandbox, "createdAt"),
+            setup: label(sandbox, SETUP_LABEL),
         })
         .filter(|sandbox| !sandbox.id.is_empty())
         .collect())
 }
 
-/// The id of the warm sandbox, if there is one.
-fn warm(timeout: u64) -> Result<Option<String>, Fail> {
+/// The warm sandbox, if there is one.
+fn warm(timeout: u64) -> Result<Option<Listed>, Fail> {
     let warm = listed(&["--filter", "s"], timeout)?
         .into_iter()
         .filter(|sandbox| sandbox.name == WARM && sandbox.state == "stopped")
-        .max_by(|a, b| a.created.cmp(&b.created))
-        .map(|sandbox| sandbox.id);
+        .max_by(|a, b| a.created.cmp(&b.created));
     Ok(warm)
 }
 

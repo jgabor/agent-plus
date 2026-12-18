@@ -1345,13 +1345,18 @@ directory on the Linux machine.
 - When no sandbox gives an exit status, the command says why on stderr, and
   runs on the Linux machine as it would without `--sandbox`, so the worker
   waits for a place as before. That happens when `boat` is missing or isn't
-  signed in, when there is no warm sandbox, when the guard can't start, when
-  a call to `boat` times out, when forking fails, when the fork's home
-  directory isn't on its disk by the limit, when the fork can't check out
-  `HEAD`, or when the sandbox is lost before its command ends. After a
-  fallback, each `--sandbox` command in the repository runs locally at once
+  signed in, when there is no warm sandbox, when the warm sandbox wasn't set
+  up with the script in `harness/sandbox/` at `HEAD`, when the guard can't
+  start, when a call to `boat` times out, when forking fails, when the
+  fork's home directory isn't on its disk by the limit, when the fork can't
+  check out `HEAD`, or when the sandbox is lost before its command ends. The
+  nightly job labels the warm sandbox with the blob id of the script that set
+  it up, and a warm sandbox with no label counts as set up with another. After
+  a fallback, each `--sandbox` command in the repository runs locally at once
   for the next 30 minutes, and says on stderr why and since when. The first
-  command after that tries boat.dev again.
+  command after that tries boat.dev again. A fallback for the setup script
+  starts no such wait, because only commands at a `HEAD` with another script
+  would skip boat.dev for it.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
   installs nothing on the machine.
 

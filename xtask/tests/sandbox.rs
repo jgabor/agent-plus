@@ -550,7 +550,9 @@ fn a_warm_sandbox_set_up_by_another_script_forks_nothing_and_the_command_runs_he
     let why = "bx_warm wasn't set up with HEAD's harness/sandbox/setup.sh";
     let blob = repo.git(&["rev-parse", &format!("HEAD:{SETUP}")]);
     let other_label = repo.list().replace(&blob, &"1".repeat(40));
-    let no_label = repo.list().replace(&format!("{{\"setup\":\"{blob}\"}}"), "{}");
+    let no_label = repo
+        .list()
+        .replace(&format!("{{\"setup\":\"{blob}\"}}"), "{}");
     assert_ne!(no_label, repo.list());
     for list in [other_label, no_label] {
         repo.answer("list", &list);

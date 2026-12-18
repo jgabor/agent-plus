@@ -352,7 +352,7 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
         .into_iter()
         .filter(|old| [WARM, BUILD].contains(&old.name.as_str()))
         // `boat` gives each time in UTC to the millisecond, so the text
-        // sorts as the time does, as for the warm sandbox's.
+        // sorts as the time does, as `warm` assumes when it picks the newest.
         .filter(|old| old.created < made)
         .filter_map(|old| {
             call(&["delete", &old.id, "--yes", "--json"], timeout())

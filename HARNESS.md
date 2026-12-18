@@ -1373,8 +1373,9 @@ sandbox, and deletes the one before, and what an earlier run left. When the
 gate fails, the warm sandbox from before stays, and the report names the
 failure.
 A stopped sandbox keeps its disk for at least 14 days, so a missed night
-costs only a colder target. The warm sandbox is a cache, as a target
-directory is, so losing it costs time and nothing else.
+costs only a colder target, unless the setup script changed. The warm
+sandbox is a cache, as a target directory is, so losing it costs time and
+nothing else.
 
 A gate in a sandbox is the worker's own check before it opens a PR. It is
 never proof for `merge`, `prepare`, or `land`, which run their own gate on

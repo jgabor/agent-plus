@@ -147,12 +147,13 @@ pub fn build(
     lifetime: u64,
     deadline: Deadline,
 ) -> Result<Option<Verdict>, Problem> {
-    let script = root.join(SETUP);
-    if !script.exists() {
+    // The nightly job runs at a clean `HEAD`, so the script there is the
+    // file that the build sends.
+    let Some(blob) = setup_at_head(root)? else {
         return Ok(None);
-    }
-    let blob = base::git_text(root, &["hash-object", "--", SETUP])?;
-    let label = format!("{SETUP_LABEL}={}", blob.trim());
+    };
+    let script = root.join(SETUP);
+    let label = format!("{SETUP_LABEL}={blob}");
     let call_limit = call_timeout();
     let mut made = None;
     let warmed = warm_up(&script, &label, commit, lifetime, &deadline, &mut made);
@@ -325,8 +326,9 @@ fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
 
 /// Runs `cargo xtask <arguments>` in a fork, at `HEAD`, and exits with its
 /// exit status there, as a merge's supervisor ends as the merge does. If no
-/// fork gives its exit status, says why, records the fallback for 30 minutes,
-/// and runs `here`. Either way, appends one JSON record to [`LOG_FILE`].
+/// fork gives its exit status, says why, records the fallback for 30 minutes
+/// unless `HEAD` alone caused it, and runs `here`. Either way, appends one
+/// JSON record to [`LOG_FILE`].
 fn sandboxed(
     arguments: &[&str],
     here: impl FnOnce() -> Result<Verdict, Problem>,

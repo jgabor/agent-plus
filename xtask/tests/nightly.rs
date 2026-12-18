@@ -2004,14 +2004,16 @@ fn sandbox_repo(name: &str) -> Repo {
 }
 
 /// The calls that build a sandbox and run the gate there, at `head`, up to
-/// the end of the gate.
+/// the end of the gate. The sandbox is labeled with the blob id of the setup
+/// script it runs, which each fork compares with its own.
 fn build_calls(repo: &Repo) -> Vec<String> {
     let script = repo.root.join("harness/sandbox/setup.sh");
+    let blob = repo.git(&["hash-object", "--", "harness/sandbox/setup.sh"]);
     let exec = "exec bx_new --timeout 0 --stream --json --";
     vec![
         "status --check".to_string(),
         format!(
-            "new --no-env --name agent-plus-build --ttl 6600 --file /tmp/setup.sh={} --json",
+            "new --no-env --name agent-plus-build --ttl 6600 --file /tmp/setup.sh={} --label setup={blob} --json",
             script.display()
         ),
         format!("{exec} sh /tmp/setup.sh"),

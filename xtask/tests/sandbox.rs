@@ -91,13 +91,20 @@ esac
 "#;
 
 /// Two stopped sandboxes have the warm sandbox's name, and the newer one is
-/// warm. Neither the one with another name nor the running one counts.
+/// warm. Neither the one with another name nor the running one counts. The
+/// warm one's `setup` label is [`SETUP_BLOB`], which [`Repo::list`] replaces
+/// with the blob id of the setup script at `HEAD`.
 const LIST: &str = r#"{"pageInfo":{"hasMore":false,"limit":200,"nextCursor":null},"sandboxes":[
-{"id":"bx_other","name":"something-else","state":"stopped","createdAt":"2026-12-08T10:00:00.000Z"},
-{"id":"bx_old","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-07T03:00:00.000Z"},
-{"id":"bx_warm","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-08T03:00:00.000Z"},
+{"id":"bx_other","name":"something-else","state":"stopped","createdAt":"2026-12-08T10:00:00.000Z","labels":{}},
+{"id":"bx_old","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-07T03:00:00.000Z","labels":{"setup":"0000000000000000000000000000000000000000"}},
+{"id":"bx_warm","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-08T03:00:00.000Z","labels":{"setup":"SETUP_BLOB"}},
 {"id":"bx_building","name":"agent-plus-warm","state":"running","createdAt":"2026-12-08T09:00:00.000Z"}]}
 "#;
+
+/// The script that sets the warm sandbox up, and what [`LIST`] says in its
+/// place until [`Repo::list`] puts the script's blob id there.
+const SETUP: &str = "harness/sandbox/setup.sh";
+const SETUP_BLOB: &str = "SETUP_BLOB";
 
 const FORK: &str = r#"{"event":"created","id":"bx_fork"}
 {"event":"state","id":"bx_fork","state":"provisioning"}
@@ -143,7 +150,6 @@ impl Repo {
         fs::create_dir_all(repo.temp.join("home")).unwrap();
         common::write_tool(&repo.bin.join("boat"), BOAT);
         repo.answer("status", "0\n");
-        repo.answer("list", LIST);
         repo.answer("fork", FORK);
         repo.answer("fork.status", "0\n");
         repo.answer("exec-1", &common::exited(0));
@@ -156,6 +162,7 @@ impl Repo {
             "[workspace]\nmembers = []\nresolver = \"3\"\n",
         );
         common::write(&repo.root, ".gitignore", "/target\n");
+        common::write(&repo.root, SETUP, "#!/bin/sh\n");
         let origin = parent.join("origin.git");
         let origin = origin.to_str().unwrap();
         repo.git(&["init", "-q", "--bare", "-b", "main", origin]);
@@ -168,7 +175,14 @@ impl Repo {
         common::write(&repo.root, "work.txt", "work\n");
         repo.commit("Work");
         repo.git(&["push", "-q", "origin", "1-work"]);
+        repo.answer("list", &repo.list());
         repo
+    }
+
+    /// [`LIST`], with the warm sandbox set up by the script at `HEAD`.
+    fn list(&self) -> String {
+        let blob = self.git(&["rev-parse", &format!("HEAD:{SETUP}")]);
+        LIST.replace(SETUP_BLOB, &blob)
     }
 
     /// Sets the fake `boat`'s answer `name`.
@@ -515,7 +529,8 @@ fn without_a_warm_sandbox_the_command_runs_here() {
     let repo = Repo::new("no-warm");
     repo.answer(
         "list",
-        &LIST
+        &repo
+            .list()
             .replace(
                 "\"bx_old\",\"name\":\"agent-plus-warm\"",
                 "\"bx_old\",\"name\":\"x\"",
@@ -530,12 +545,47 @@ fn without_a_warm_sandbox_the_command_runs_here() {
 }
 
 #[test]
+fn a_warm_sandbox_set_up_by_another_script_forks_nothing_and_the_command_runs_here() {
+    let repo = Repo::new("other-setup");
+    let why = "bx_warm wasn't set up with HEAD's harness/sandbox/setup.sh";
+    let blob = repo.git(&["rev-parse", &format!("HEAD:{SETUP}")]);
+    let other_label = repo.list().replace(&blob, &"1".repeat(40));
+    let no_label = repo.list().replace(&format!("{{\"setup\":\"{blob}\"}}"), "{}");
+    assert_ne!(no_label, repo.list());
+    for list in [other_label, no_label] {
+        repo.answer("list", &list);
+        fs::remove_file(repo.bin.join("calls")).ok();
+        assert_runs_here(&repo, without_boat(Some(&repo.bin)), why);
+        common::assert_boat_calls(repo.calls(), &["status --check", "list --filter s --json"]);
+    }
+
+    // A HEAD that changes the script falls back from the warm sandbox that the
+    // script before it set up.
+    repo.answer("list", &repo.list());
+    common::write(&repo.root, SETUP, "#!/bin/sh\napt-get install -y ffmpeg\n");
+    repo.commit("Change the setup");
+    repo.git(&["push", "-q", "origin", "1-work"]);
+    fs::remove_file(repo.bin.join("calls")).ok();
+    assert_runs_here(&repo, without_boat(Some(&repo.bin)), why);
+    common::assert_boat_calls(repo.calls(), &["status --check", "list --filter s --json"]);
+
+    // It depends on HEAD alone, so it starts no time of skipping boat.dev,
+    // and the next command whose script set the warm sandbox up forks it.
+    let record = repo.root.join(".git/xtask/sandbox-fallback");
+    assert!(!record.exists(), "a setup mismatch recorded a fallback");
+    repo.answer("list", &repo.list());
+    let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+}
+
+#[test]
 fn after_three_tries_to_fork_fail_the_command_runs_here() {
     let repo = Repo::new("forks-fail");
     for n in 1..=3 {
         repo.answer(
             &format!("list-{n}"),
-            &LIST.replace("bx_warm", &format!("bx_warm{n}")),
+            &repo.list().replace("bx_warm", &format!("bx_warm{n}")),
         );
         repo.answer(&format!("fork.status-{n}"), "1\n");
     }

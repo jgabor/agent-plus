@@ -2342,6 +2342,34 @@ fn nightly_does_not_file_a_sandbox_action_on_one_failure_or_when_one_is_open() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn nightly_files_no_sandbox_action_after_two_failing_nights_while_boat_is_signed_in() {
+    // The gate fails in the new sandbox but passes here, so tonight's
+    // `sandbox` check fails for a reason that signing in doesn't fix.
+    let repo = sandbox_repo("sandbox-signed-in-two-nights");
+    repo.set_boat("exec-3", &gate_there(1));
+    let head = repo.short("HEAD");
+    repo.set_issues(REPORT_ISSUE);
+    repo.set_report_comments(&[(
+        "o",
+        &format!("# Nightly report for `{head}`\n\nChecks: 2 passed, 1 failed (`sandbox`)\n"),
+    )]);
+    let output = repo.xtask(&["nightly"]);
+    let out = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let comment = repo.comment();
+    assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
+    assert!(comment.contains("**Failed: sandbox.** "), "{comment}");
+    assert!(!repo.bin.join("created-title").exists(), "{out}");
+    assert!(
+        out.contains("nightly: boat is signed in, so the failing sandbox files no issue"),
+        "{out}"
+    );
+    let calls = repo.boat_calls();
+    assert_eq!(calls.last().unwrap(), "1 status --check", "{calls:#?}");
+}
+
 #[test]
 fn a_report_that_cant_be_posted_is_an_error() {
     let repo = Repo::new("no-comments");

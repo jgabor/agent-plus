@@ -137,7 +137,7 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
 /// `warm`, which builds the warm sandbox again at `origin/main`, once it is
 /// fetched, as the nightly job's `sandbox` step does, with the nightly
 /// limit, and without the rest of the job.
-pub fn warm() -> Result<Verdict, Problem> {
+pub fn make_warm() -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commit = merge::fetch_main(&root)?;
     let seconds = limit::seconds(nightly::SECONDS_OVERRIDE, nightly::SECONDS)?;

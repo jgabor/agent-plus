@@ -121,7 +121,7 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["report", "--json"] => report::run(true),
         ["report", ..] => Err(Problem(format!("`report` takes only `--json`\n\n{USAGE}"))),
         ["nightly"] => nightly::run(),
-        ["warm"] => sandbox::warm(),
+        ["warm"] => sandbox::make_warm(),
         ["roadmap"] => roadmap::run(false),
         ["roadmap", "--details"] => roadmap::run(true),
         ["roadmap", ..] => Err(Problem(format!(

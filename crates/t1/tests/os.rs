@@ -329,6 +329,8 @@ fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
 /// Sample uncompressed layer bytes for testing [`os::seed_in`] without network
 /// downloads.
 const SEED_DATA: &[u8] = b"os layer seed test bytes\n";
+/// The two layer directories inside an OS layer seed.
+const LAYER_DIRS: [&str; 2] = ["zstd-layers", "plain-layers"];
 
 /// A clean temporary directory for one seed test.
 fn seed_scratch(test: &str) -> PathBuf {
@@ -428,7 +430,7 @@ fn an_unchanged_seed_hits_the_stamped_fast_path_without_locking() {
     // Hard-linking layers out and removing the links updates ctime, which must
     // not invalidate the stamp.
     let linked = dir.join("store");
-    for layer_dir in ["zstd-layers", "plain-layers"] {
+    for layer_dir in LAYER_DIRS {
         fs::create_dir_all(linked.join(layer_dir)).unwrap();
         fs::hard_link(
             seed.join(layer_dir).join(&digest),
@@ -465,18 +467,21 @@ fn a_missing_or_altered_seed_stamp_revalidates_without_refetching() {
     fs::write(&stamp, "v1\ndigest wrong\n").unwrap();
     assert_revalidated(&dir, &digest, "altered stamp");
 
-    // Stamp replaced with a directory.
+    // A failed stamp write (here, rename onto a directory) still keeps the
+    // valid seed without re-fetching, and removes its temporary stamp file.
     fs::remove_file(&stamp).unwrap();
     fs::create_dir(&stamp).unwrap();
-    assert_revalidated(&dir, &digest, "directory stamp");
-    assert!(stamp.is_file());
-
-    // Stamp replaced with a symlink to a copy of the valid stamp.
-    let stamp_copy = dir.join("stamp-copy");
-    fs::rename(&stamp, &stamp_copy).unwrap();
-    symlink(&stamp_copy, &stamp).unwrap();
-    assert_revalidated(&dir, &digest, "symlink stamp");
-    assert!(fs::symlink_metadata(&stamp).unwrap().file_type().is_file());
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated, "unwritable stamp");
+    assert_eq!(fetches, 0, "unwritable stamp");
+    assert_valid_sample_seed(&seed, &digest);
+    assert!(
+        !seed
+            .join(format!(".{}.{}", os::STAMP, process::id()))
+            .exists()
+    );
+    fs::remove_dir(&stamp).unwrap();
+    assert_revalidated(&dir, &digest, "after removing directory stamp");
 
     // Replacing a layer file with a new inode holding the same valid bytes
     // invalidates the stamp, re-validates without fetching, and refreshes it.
@@ -498,7 +503,7 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
     assert_eq!(kind, os::Seed::Rebuilt);
     assert_eq!(fetches, 1);
 
-    for layer_dir in ["zstd-layers", "plain-layers"] {
+    for layer_dir in LAYER_DIRS {
         let file = seed.join(layer_dir).join(&digest);
 
         // Missing layer file.

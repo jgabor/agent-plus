@@ -7,7 +7,6 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use store::Layers;
@@ -73,11 +72,11 @@ fn put_layer(root: &Path, name: &str) {
     }
 }
 
-/// A store that holds only the pinned layer `name`, checked against
-/// `pin.toml` once in each process. Test binaries reuse an unchanged seed via
-/// its verified stamp without locking, and fall back to validating or
-/// rebuilding it under a lock whose directory moves into place only when
-/// complete, so none can use part of one, even after a killed one.
+/// A store that holds only the pinned layer `name`, cached once in each
+/// process. Test binaries reuse an unchanged seed via its verified stamp
+/// without locking, and fall back to checking or rebuilding it under a lock
+/// whose directory moves into place only when complete, so none can use part
+/// of one, even after a killed one.
 fn seed(name: &str) -> PathBuf {
     static SEEDS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
     let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -125,13 +124,13 @@ pub fn seed_in(directory: &Path, digest: &str, fetch: impl FnOnce(&Path)) -> (Pa
     if let Some(before) = expected_stamp(&seed, digest)
         && complete(&seed, digest)
         && expected_stamp(&seed, digest).as_deref() == Some(before.as_str())
-        && write_stamp(&seed, &before).is_ok()
     {
+        let _ = write_stamp(&seed, &before);
         return (seed, Seed::Validated);
     }
-    remove_any(&seed);
+    let _ = fs::remove_dir_all(&seed);
     let partial = directory.join(format!(".os-{digest}.{}", process::id()));
-    remove_any(&partial);
+    let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).unwrap();
     let download = partial.join("download");
     fetch(&download);
@@ -148,12 +147,6 @@ pub fn seed_in(directory: &Path, digest: &str, fetch: impl FnOnce(&Path)) -> (Pa
     write_stamp(&partial, &stamp).unwrap();
     fs::rename(&partial, &seed).unwrap();
     (seed, Seed::Rebuilt)
-}
-
-/// Removes `path` whether it is a directory, file, or symlink, ignoring
-/// errors.
-fn remove_any(path: &Path) {
-    let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
 }
 
 /// The stamp text that `seed` must hold for `digest` to skip [`complete`],
@@ -195,18 +188,11 @@ fn stamped(seed: &Path, digest: &str) -> bool {
 }
 
 /// Atomically writes `content` to `seed`'s verified stamp via a sibling
-/// temporary file and rename.
+/// temporary file and rename. Callers hold `os-<digest>.lock`.
 fn write_stamp(seed: &Path, content: &str) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let tmp = seed.join(format!(".{STAMP}.{}.{seq}", process::id()));
+    let tmp = seed.join(format!(".{STAMP}.{}", process::id()));
     let target = seed.join(STAMP);
-    let result = fs::write(&tmp, content).and_then(|()| {
-        if fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_dir()) {
-            fs::remove_dir_all(&target)?;
-        }
-        fs::rename(&tmp, &target)
-    });
+    let result = fs::write(&tmp, content).and_then(|()| fs::rename(&tmp, &target));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

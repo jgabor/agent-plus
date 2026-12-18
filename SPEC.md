@@ -4586,6 +4586,11 @@ the other hosts that OpenCode's own sign-in to that provider needs.
 - Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and
   `EFFORT`, and to the OpenCode agent that its `MODE` starts with. With no
   `MODEL`, the session keeps the model it had.
+- Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>`
+  through OpenCode's server once its plugins and models have loaded, so the
+  prompt reaches the session's model even when OpenCode lists it after the
+  session opens. A slash command that OpenCode's server knows runs as a
+  command, and an interface-only command such as `exit` is sent as a prompt.
 
 #### NETWORK under OpenCode
 

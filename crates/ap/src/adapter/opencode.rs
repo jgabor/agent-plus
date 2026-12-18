@@ -53,6 +53,93 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
+/// The file of [`resume_prompt`]. A plugin in [`CONFIG`] is a directory, whose
+/// `index.js` OpenCode loads.
+pub const PLUGIN: &str = "/etc/opencode/index.js";
+
+/// Where [`resume`] writes the resumed session's ID for [`resume_prompt`],
+/// right before it starts interactive OpenCode with a prompt.
+pub const RESUME_SESSION: &str = "/tmp/.ap-opencode-session";
+
+/// What [`PLUGIN`] holds after `given` and `file`, which [`resume_prompt`]
+/// writes before it.
+const RESUME_PROMPT: &str = r#"import { readFileSync, unlinkSync } from "node:fs"
+export default {
+  id: "ap.resume-prompt",
+  setup: ({ model, session }) => {
+    let sessionID
+    try {
+      sessionID = readFileSync(file, "utf8").trim()
+      unlinkSync(file)
+    } catch {
+      return
+    }
+    if (!sessionID || globalThis.apResumed) return
+    globalThis.apResumed = true
+    let active = false
+    session.hook("prompt", async ({ sessionID: id }) => {
+      if (!active || id !== sessionID) return
+      active = false
+      const its = await session.get({ sessionID })
+      const offered = (await model.list()).data.find(
+        (one) => one.providerID === its.model?.providerID && one.id === its.model?.id,
+      )
+      if (
+        offered &&
+        its.model.variant &&
+        its.model.variant !== "default" &&
+        !offered.variants.some(({ id }) => id === its.model.variant)
+      ) {
+        await session.switchModel({
+          sessionID,
+          model: { providerID: its.model.providerID, id: its.model.id },
+        })
+      }
+    })
+    const send = async () => {
+      active = true
+      try {
+        if (given.startsWith("/")) {
+          const space = given.slice(1).search(/\s/)
+          const name = space === -1 ? given.slice(1) : given.slice(1, space + 1)
+          const text = space === -1 ? "" : given.slice(space + 2)
+          if (name) {
+            try {
+              await session.command({ sessionID, name, text })
+              return
+            } catch (error) {
+              if (!String(error?.message ?? error).includes("Command not found")) throw error
+            }
+          }
+        }
+        await session.prompt({ sessionID, text: given })
+      } finally {
+        active = false
+      }
+    }
+    void send().catch(() => {})
+  },
+}
+"#;
+
+/// The plugin that submits `prompt` to the resumed session whose ID [`resume`]
+/// wrote to `session_file`. OpenCode 2.5.1's interface submits `--prompt` once,
+/// as soon as any model list returns, and drops it with "Model unavailable" if
+/// the session's model loads later. Submitting through OpenCode's server waits
+/// for plugin activation, so every provider, model, and command is loaded first.
+///
+/// While [`resume`] runs `opencode api`, `session_file` doesn't exist yet, so
+/// the plugin does nothing there. When interactive OpenCode starts, it reads
+/// and removes `session_file`, and `globalThis` keeps a plugin reload from
+/// sending the prompt again. A server slash command runs as a command, and an
+/// unavailable variant is cleared on the session before the turn, as OpenCode's
+/// interface does.
+pub fn resume_prompt(prompt: &[u8], session_file: &str) -> Vec<u8> {
+    let given = json::string(&String::from_utf8_lossy(prompt));
+    let file = json::string(session_file);
+    format!("const given = {given}\nconst file = {file}\n{RESUME_PROMPT}").into_bytes()
+}
+
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
 
@@ -395,8 +482,9 @@ fn object(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
 }
 
 /// What [`CONFIG`] holds for a run whose workspace has `directories` besides
-/// its working directory: no updates, `model` with `effort`, `mode`, and what
-/// the `image` has there, which is the servers from [`mcp`], if it has any.
+/// its working directory: no updates, `model` with `effort`, `mode`,
+/// [`PLUGIN`] when `plugin` says that the run has it, and what the `image` has
+/// there, which is the servers from [`mcp`], if it has any.
 ///
 /// Each of [`agents`] is here with all that decides what it may do, because a
 /// project can give it rules, and can turn it off, and then it comes back with
@@ -410,6 +498,7 @@ pub fn config(
     effort: Option<Effort>,
     mode: Mode,
     directories: &[&str],
+    plugin: bool,
     image: Option<&[u8]>,
 ) -> Vec<u8> {
     let text = |text: &str| Value::String(text.to_owned());
@@ -434,6 +523,10 @@ pub fn config(
     if mode == Mode::Read {
         let edits = written(&[rule("tool.use", "edit:*", DENY)]);
         members.push(("policies".to_owned(), edits));
+    }
+    if plugin {
+        let plugins = Value::Array(vec![text(CONFIG_DIR)]);
+        members.push(("plugins".to_owned(), plugins));
     }
     members.extend([
         ("default_agent".to_owned(), text(start)),
@@ -481,7 +574,8 @@ pub fn prompt(prompt: &[u8]) -> Vec<u8> {
 
 /// What [`resume`] runs in the working directory. Its arguments are the
 /// agent's name, the directory as `ap` names it, the members that the session
-/// gets for its agent and its model, as OpenCode lists them, and then OpenCode
+/// gets for its agent and its model, as OpenCode lists them, the path where it
+/// writes the session ID for [`resume_prompt`] (or empty), and then OpenCode
 /// with its own. A member that is empty leaves the session as it was.
 ///
 /// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
@@ -494,8 +588,8 @@ pub fn prompt(prompt: &[u8]) -> Vec<u8> {
 /// one, and OpenCode gives a session no metadata that names an agent or a model.
 /// The variables have a prefix, because a shell hands on a change to one that
 /// `ENV` set. Status 125 is the one that `ap run` fails with.
-const RESUME: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_opencode=$5
-shift 5
+const RESUME: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
+shift 6
 ap_listed=$("$ap_opencode" api --standalone session.list \
   --param directory="$(pwd -P)" --param parentID=null \
   --param archived=false --param order=desc --param limit=1) || exit
@@ -520,13 +614,15 @@ case $1 in
   run) shift; set -- run --session "$ap_id" "$@" ;;
   *) set -- --session "$ap_id" "$@" ;;
 esac
+[ -z "$ap_session_file" ] || printf '%s\n' "$ap_id" > "$ap_session_file" || exit
 exec "$ap_opencode" "$@"
 "#;
 
 /// `argv`, which starts OpenCode, as a start that resumes its latest session in
 /// the working directory, `directory`, by its ID, with `model`, `effort`, and
-/// the agent of `mode`. It fails when there is none, as `ap run` does for
-/// another harness's `agent`.
+/// the agent of `mode`. When `session_file` is `Some`, it writes the session ID
+/// there right before it starts OpenCode, for [`resume_prompt`]. It fails when
+/// there is no session, as `ap run` does for another harness's `agent`.
 pub fn resume(
     argv: Vec<String>,
     agent: &str,
@@ -534,6 +630,7 @@ pub fn resume(
     model: Option<&str>,
     effort: Option<Effort>,
     mode: Mode,
+    session_file: Option<&str>,
 ) -> Vec<String> {
     let its_agent = format!(r#""agent":"{}""#, first_agent(mode));
     let reference = reference(model, effort);
@@ -549,7 +646,11 @@ pub fn resume(
     ["/bin/sh", "-c", RESUME, "sh", agent, directory]
         .map(str::to_owned)
         .into_iter()
-        .chain([its_agent, its_model])
+        .chain([
+            its_agent,
+            its_model,
+            session_file.unwrap_or_default().to_owned(),
+        ])
         .chain(argv)
         .collect()
 }

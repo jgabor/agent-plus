@@ -261,14 +261,16 @@ mod tests {
         };
         let base = Path::new(&base);
         let root = File::open(base.join("root")).unwrap();
+        fs::create_dir_all(base.join("root/below")).unwrap();
         assert!(restrict_reading(&[root.as_fd()]).unwrap());
         let inside = fs::read(base.join("root/inside")).map(drop);
         let outside = fs::read(base.join("outside")).map(drop);
         let written = fs::write(base.join("outside"), "changed");
         let listed = fs::read_dir(base).map(drop);
-        let moved = fs::rename(base.join("file"), base.join("root/file"));
+        let moved = fs::rename(base.join("root/inside"), base.join("root/below/inside"));
+        let made_readable = fs::rename(base.join("file"), base.join("root/file"));
         println!("inside {inside:?} outside {outside:?} written {written:?}");
-        println!("listed {listed:?} moved {moved:?}");
+        println!("listed {listed:?} moved {moved:?} made readable {made_readable:?}");
     }
 
     /// Runs the test `name` of this program, with `variable` set to a new
@@ -313,6 +315,8 @@ mod tests {
         );
         assert!(output.contains("written Ok(())"), "{output}");
         assert!(output.contains("listed Ok(()) moved Ok(())"), "{output}");
+        let cross_device = "made readable Err(Os { code: 18, kind: CrossesDevices";
+        assert!(output.contains(cross_device), "{output}");
     }
 
     #[test]

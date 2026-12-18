@@ -9,9 +9,13 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use agentfile::Os;
@@ -320,4 +324,273 @@ fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
             assert!(!package.starts_with(bootish), "{package}");
         }
     }
+}
+
+/// Sample uncompressed layer bytes for testing [`os::seed_in`] without network
+/// downloads.
+const SEED_DATA: &[u8] = b"os layer seed test bytes\n";
+
+/// A clean temporary directory for one seed test.
+fn seed_scratch(test: &str) -> PathBuf {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("os-seed-{test}-{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// Calls [`os::seed_in`] with a fetch closure that writes [`SEED_DATA`],
+/// returning the seed directory, how it was produced, and how many times
+/// `fetch` ran.
+fn seed_sample(dir: &Path, digest: &str) -> (PathBuf, os::Seed, usize) {
+    let mut fetches = 0;
+    let (seed, kind) = os::seed_in(dir, digest, |download| {
+        fetches += 1;
+        fs::write(download, SEED_DATA).unwrap();
+    });
+    (seed, kind, fetches)
+}
+
+/// Calls [`os::seed_in`] while holding an exclusive lock on `os-<digest>.lock`,
+/// proving the stamped fast path neither serializes on the lock nor calls
+/// `fetch`.
+fn assert_stamped_without_lock(dir: &Path, digest: &str) -> PathBuf {
+    let lock = File::create(dir.join(format!("os-{digest}.lock"))).unwrap();
+    lock.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let dir_owned = dir.to_path_buf();
+    let digest_owned = digest.to_owned();
+    let worker = thread::spawn(move || {
+        let result = os::seed_in(&dir_owned, &digest_owned, |_| {
+            panic!("fast path should not fetch");
+        });
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok((seed, kind)) => {
+            drop(lock);
+            worker.join().unwrap();
+            assert_eq!(kind, os::Seed::Stamped);
+            seed
+        }
+        Err(error) => {
+            drop(lock);
+            let _ = worker.join();
+            panic!("seed_in blocked on os-{digest}.lock instead of taking the fast path: {error}");
+        }
+    }
+}
+
+/// Checks that `seed` holds valid `zstd-layers` and `plain-layers` copies of
+/// [`SEED_DATA`].
+fn assert_valid_sample_seed(seed: &Path, digest: &str) {
+    let layers = Layers::new(seed);
+    assert_eq!(layers.get(digest).unwrap(), SEED_DATA);
+    assert_eq!(
+        fs::read(seed.join("plain-layers").join(digest)).unwrap(),
+        SEED_DATA
+    );
+}
+
+#[test]
+fn an_unchanged_seed_hits_the_stamped_fast_path_without_locking() {
+    let dir = seed_scratch("fast-path");
+    let digest = store::sha256(SEED_DATA);
+
+    let (seed, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Rebuilt);
+    assert_eq!(fetches, 1);
+    assert!(seed.join(os::STAMP).is_file());
+    assert_valid_sample_seed(&seed, &digest);
+
+    // An unchanged seed skips `os-<digest>.lock` and full validation.
+    assert_eq!(assert_stamped_without_lock(&dir, &digest), seed);
+
+    // Hard-linking layers out and removing the links updates ctime, which must
+    // not invalidate the stamp.
+    let linked = dir.join("store");
+    for layer_dir in ["zstd-layers", "plain-layers"] {
+        fs::create_dir_all(linked.join(layer_dir)).unwrap();
+        fs::hard_link(
+            seed.join(layer_dir).join(&digest),
+            linked.join(layer_dir).join(&digest),
+        )
+        .unwrap();
+    }
+    fs::remove_dir_all(&linked).unwrap();
+    assert_eq!(assert_stamped_without_lock(&dir, &digest), seed);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_missing_or_altered_seed_stamp_revalidates_without_refetching() {
+    let dir = seed_scratch("stamp");
+    let digest = store::sha256(SEED_DATA);
+
+    let (seed, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Rebuilt);
+    assert_eq!(fetches, 1);
+
+    let stamp = seed.join(os::STAMP);
+
+    // Missing stamp.
+    fs::remove_file(&stamp).unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated);
+    assert_eq!(fetches, 0);
+    assert_stamped_without_lock(&dir, &digest);
+
+    // Truncated stamp.
+    fs::write(&stamp, "").unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated);
+    assert_eq!(fetches, 0);
+    assert_stamped_without_lock(&dir, &digest);
+
+    // Altered stamp contents.
+    fs::write(&stamp, "v1\ndigest wrong\n").unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated);
+    assert_eq!(fetches, 0);
+    assert_stamped_without_lock(&dir, &digest);
+
+    // Stamp replaced with a directory.
+    fs::remove_file(&stamp).unwrap();
+    fs::create_dir(&stamp).unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated);
+    assert_eq!(fetches, 0);
+    assert!(stamp.is_file());
+    assert_stamped_without_lock(&dir, &digest);
+
+    // Replacing a layer file with a new inode holding the same valid bytes
+    // invalidates the stamp, re-validates without fetching, and refreshes it.
+    let plain = seed.join("plain-layers").join(&digest);
+    let copy = seed.join("plain-layers").join("copy");
+    fs::copy(&plain, &copy).unwrap();
+    fs::rename(&copy, &plain).unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated);
+    assert_eq!(fetches, 0);
+    assert_stamped_without_lock(&dir, &digest);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
+    let dir = seed_scratch("corrupt");
+    let digest = store::sha256(SEED_DATA);
+
+    let (seed, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Rebuilt);
+    assert_eq!(fetches, 1);
+
+    for layer_dir in ["zstd-layers", "plain-layers"] {
+        let file = seed.join(layer_dir).join(&digest);
+
+        // Missing layer file.
+        fs::remove_file(&file).unwrap();
+        let (_, kind, fetches) = seed_sample(&dir, &digest);
+        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: missing");
+        assert_eq!(fetches, 1, "{layer_dir}: missing");
+        assert_valid_sample_seed(&seed, &digest);
+        assert_stamped_without_lock(&dir, &digest);
+
+        // Truncated layer file.
+        OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(1)
+            .unwrap();
+        let (_, kind, fetches) = seed_sample(&dir, &digest);
+        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: truncated");
+        assert_eq!(fetches, 1, "{layer_dir}: truncated");
+        assert_valid_sample_seed(&seed, &digest);
+        assert_stamped_without_lock(&dir, &digest);
+
+        // Replaced layer file with a different inode, same size, and same mtime.
+        let orig = fs::symlink_metadata(&file).unwrap();
+        let orig_mtime = orig.modified().unwrap();
+        let mut corrupt = fs::read(&file).unwrap();
+        for byte in &mut corrupt {
+            *byte ^= 0xff;
+        }
+        let replacement = seed.join(layer_dir).join("replacement");
+        let mut out = File::create(&replacement).unwrap();
+        out.write_all(&corrupt).unwrap();
+        out.set_modified(orig_mtime).unwrap();
+        drop(out);
+        fs::rename(&replacement, &file).unwrap();
+        let replaced = fs::symlink_metadata(&file).unwrap();
+        assert_ne!(replaced.ino(), orig.ino(), "{layer_dir}: new inode");
+        assert_eq!(replaced.len(), orig.len(), "{layer_dir}: same size");
+        assert_eq!(
+            replaced.modified().unwrap(),
+            orig_mtime,
+            "{layer_dir}: same mtime"
+        );
+        let (_, kind, fetches) = seed_sample(&dir, &digest);
+        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: replaced");
+        assert_eq!(fetches, 1, "{layer_dir}: replaced");
+        assert_valid_sample_seed(&seed, &digest);
+        assert_stamped_without_lock(&dir, &digest);
+
+        // Modified in-place: same inode and size, shifted mtime, corrupt bytes.
+        let orig = fs::symlink_metadata(&file).unwrap();
+        let orig_mtime = orig.modified().unwrap();
+        let mut handle = OpenOptions::new().read(true).write(true).open(&file).unwrap();
+        let mut bytes = Vec::new();
+        handle.read_to_end(&mut bytes).unwrap();
+        bytes[0] ^= 0xff;
+        handle.seek(SeekFrom::Start(0)).unwrap();
+        handle.write_all(&bytes).unwrap();
+        handle
+            .set_modified(orig_mtime - Duration::from_secs(1))
+            .unwrap();
+        drop(handle);
+        let modified = fs::symlink_metadata(&file).unwrap();
+        assert_eq!(modified.ino(), orig.ino(), "{layer_dir}: same inode");
+        assert_eq!(modified.len(), orig.len(), "{layer_dir}: same size");
+        assert_ne!(
+            modified.modified().unwrap(),
+            orig_mtime,
+            "{layer_dir}: shifted mtime"
+        );
+        let (_, kind, fetches) = seed_sample(&dir, &digest);
+        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: modified");
+        assert_eq!(fetches, 1, "{layer_dir}: modified");
+        assert_valid_sample_seed(&seed, &digest);
+        assert_stamped_without_lock(&dir, &digest);
+
+        // Layer file replaced by a symlink to a valid copy outside the seed.
+        let external = dir.join(format!("external-{layer_dir}"));
+        fs::rename(&file, &external).unwrap();
+        symlink(&external, &file).unwrap();
+        let (_, kind, fetches) = seed_sample(&dir, &digest);
+        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: symlink");
+        assert_eq!(fetches, 1, "{layer_dir}: symlink");
+        assert!(fs::symlink_metadata(&file).unwrap().file_type().is_file());
+        assert_valid_sample_seed(&seed, &digest);
+        assert_stamped_without_lock(&dir, &digest);
+    }
+
+    // Wrong zstd compression level triggers re-seeding.
+    let other = dir.join("other-level");
+    let other_layers = Layers::new(&other);
+    assert_eq!(other_layers.put(SEED_DATA, 1).unwrap(), digest);
+    fs::rename(
+        other.join("zstd-layers").join(&digest),
+        seed.join("zstd-layers").join(&digest),
+    )
+    .unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Rebuilt, "wrong compression level");
+    assert_eq!(fetches, 1, "wrong compression level");
+    assert_valid_sample_seed(&seed, &digest);
+    assert_stamped_without_lock(&dir, &digest);
+
+    fs::remove_dir_all(&dir).unwrap();
 }

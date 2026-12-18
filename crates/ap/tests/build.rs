@@ -8876,7 +8876,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
                 (None, &[("Codex", "browser_subagent")]),
             ],
         ),
-        // Names that Antigravity has no tool for, so it never runs these.
+        // Parts that Antigravity has no tool for, or that `ap` can't read.
         ("Bash", [(None, &[(OWN, "Bash")]); 2]),
         (
             "run_command, view_file",

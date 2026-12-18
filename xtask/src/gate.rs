@@ -522,7 +522,8 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
                 let Some(path) = from_root(root, &directory.join(string)) else {
                     continue;
                 };
-                match owner_package(packages, root, &path) {
+                // A package's own directory is in it.
+                match owner_package(packages, root, &format!("{path}/")) {
                     Some((index, _)) => named.packages.insert(index),
                     None => named.paths.insert(path),
                 };
@@ -3445,7 +3446,8 @@ mod external;
             &root.join("crates/ap/tests/spec.rs"),
             "#[path = \"../../git/tests/plant.rs\"]\nmod plant;\n\
              const SPEC: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../SPEC.md\");\n\
-             const WORDS: &str = \"not a path\";\nconst ROOT: &str = \"../..\";\n",
+             const WORDS: &str = \"not a path\";\nconst ROOT: &str = \"../..\";\n\
+             const VMM: &str = \"../../vmm\";\n",
         );
         write(
             &root.join("xtask/src/gate.rs"),
@@ -3463,7 +3465,7 @@ mod external;
                 .collect()
         };
         let ap = reads("ap");
-        assert_eq!(names(&ap.all), ["git", "fake-harness"]);
+        assert_eq!(names(&ap.all), ["git", "vmm", "fake-harness"]);
         assert_eq!(names(&ap.built), ["fake-harness"]);
         assert!(
             ap.all.paths.contains("guest/kernel/pin.toml"),

@@ -16,6 +16,11 @@ static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// stack use fits, for that test's frames and motion hints.
 const ENCODER_STACK: usize = 256 * 1024;
 
+/// The stack that `nanocodec`'s decoder gets. On its AVX2 path, which it takes
+/// on a CPU without its whole AVX-512 set, its debug build takes more than the
+/// 2 MiB that a test's thread has by default.
+const NANOCODEC_STACK: usize = 16 * 1024 * 1024;
+
 /// Runs `f` on a thread of its own with `ENCODER_STACK`, and passes on its
 /// panic.
 #[allow(dead_code, reason = "used by inter and keyframe integration tests")]
@@ -251,37 +256,39 @@ pub fn assert_sequence_matches_decoders(
 ) {
     assert_eq!(bitstreams.len(), expected_recons.len());
 
-    // 1. Sequential decode in `nanocodec::av1::Decoder`.
-    let mut dec = NanocodecDecoder::new();
-    for (idx, (bs, recon)) in bitstreams.iter().zip(expected_recons).enumerate() {
-        let pic = dec
-            .decode(bs)
-            .unwrap_or_else(|e| panic!("{label} frame {idx}: nanocodec decode failed: {e:?}"));
-        let y_view = pic.plane(PlaneIndex::Y).view();
-        for r in 0..recon.height() {
-            assert_eq!(
-                &y_view.row(r)[..recon.width()],
-                recon.y_row(r),
-                "{label} frame {idx}: Y row {r} mismatch against nanocodec"
-            );
+    // 1. Sequential decode in `nanocodec::av1::Decoder`, on a stack of its own.
+    on_stack("nanocodec", NANOCODEC_STACK, || {
+        let mut dec = NanocodecDecoder::new();
+        for (idx, (bs, recon)) in bitstreams.iter().zip(expected_recons).enumerate() {
+            let pic = dec
+                .decode(bs)
+                .unwrap_or_else(|e| panic!("{label} frame {idx}: nanocodec decode failed: {e:?}"));
+            let y_view = pic.plane(PlaneIndex::Y).view();
+            for r in 0..recon.height() {
+                assert_eq!(
+                    &y_view.row(r)[..recon.width()],
+                    recon.y_row(r),
+                    "{label} frame {idx}: Y row {r} mismatch against nanocodec"
+                );
+            }
+            let u_view = pic.plane(PlaneIndex::U).view();
+            for r in 0..recon.height() / 2 {
+                assert_eq!(
+                    &u_view.row(r)[..recon.width() / 2],
+                    recon.u_row(r),
+                    "{label} frame {idx}: U row {r} mismatch against nanocodec"
+                );
+            }
+            let v_view = pic.plane(PlaneIndex::V).view();
+            for r in 0..recon.height() / 2 {
+                assert_eq!(
+                    &v_view.row(r)[..recon.width() / 2],
+                    recon.v_row(r),
+                    "{label} frame {idx}: V row {r} mismatch against nanocodec"
+                );
+            }
         }
-        let u_view = pic.plane(PlaneIndex::U).view();
-        for r in 0..recon.height() / 2 {
-            assert_eq!(
-                &u_view.row(r)[..recon.width() / 2],
-                recon.u_row(r),
-                "{label} frame {idx}: U row {r} mismatch against nanocodec"
-            );
-        }
-        let v_view = pic.plane(PlaneIndex::V).view();
-        for r in 0..recon.height() / 2 {
-            assert_eq!(
-                &v_view.row(r)[..recon.width() / 2],
-                recon.v_row(r),
-                "{label} frame {idx}: V row {r} mismatch against nanocodec"
-            );
-        }
-    }
+    });
 
     // 2. IVF decode in `dav1d` and `ffmpeg`.
     let dir = TempDir::new(label);

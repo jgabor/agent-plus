@@ -18,7 +18,8 @@ const ENCODER_STACK: usize = 256 * 1024;
 
 /// The stack that `nanocodec`'s decoder gets. On its AVX2 path, which it takes
 /// on a CPU without its whole AVX-512 set, its debug build takes more than the
-/// 2 MiB that a test's thread has by default.
+/// 2 MiB that a test's thread has by default. Its largest frame there, the
+/// 64x64 inverse transform's, is 7 MiB.
 const NANOCODEC_STACK: usize = 16 * 1024 * 1024;
 
 /// Runs `f` on a thread of its own with `ENCODER_STACK`, and passes on its

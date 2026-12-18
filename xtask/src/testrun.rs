@@ -806,7 +806,7 @@ fn program_of(line: &str) -> Option<&str> {
 mod tests {
     use super::{
         AT_ONCE_OVERRIDE, Clock, Outcome, Program, THREADS, TUNED_CPUS, Tests, UNDER_UMASK, assign,
-        concurrency, default_at_once, function_of, parse_result, program_of, show, threads,
+        concurrency, default_at_once, function_of, listed, parse_result, program_of, show, threads,
     };
     use std::env;
     use std::process::Command;
@@ -1213,5 +1213,11 @@ mod tests {
             ]),
             Err(format!("{AT_ONCE_OVERRIDE} must be a number above 0"))
         );
+    }
+
+    #[test]
+    fn a_listing_gives_the_function_of_each_test() {
+        let output = "one: test\nmodule::two: test\nbench: benchmark\n\n2 tests, 1 benchmark\n";
+        assert_eq!(listed(output), ["one", "two"]);
     }
 }

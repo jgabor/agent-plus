@@ -1005,6 +1005,26 @@ mod tests {
         assert_eq!(Record::parse(&text).unwrap(), carried);
     }
 
+    /// A record says which packages' tests ran only when some didn't.
+    #[test]
+    fn the_packages_whose_tests_ran_are_said_when_some_did_not_and_round_trip() {
+        let record = Record {
+            ran: Some(vec!["ap".to_string(), "t1".to_string()]),
+            ..sample("")
+        };
+        let text = record.render();
+        assert!(
+            text.contains("spec = { proven = 417, promises = 812, ran = [\"ap\", \"t1\"] }\n"),
+            "{text}"
+        );
+        assert_eq!(Record::parse(&text).unwrap(), record);
+        let none = Record {
+            ran: Some(Vec::new()),
+            ..sample("")
+        };
+        assert_eq!(Record::parse(&none.render()).unwrap(), none);
+    }
+
     #[test]
     fn a_missing_or_mistyped_field_is_an_error() {
         let good = sample("").render();

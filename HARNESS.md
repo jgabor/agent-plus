@@ -536,6 +536,36 @@ that links a `fake-*` crate earns no score, so it doesn't count. The nightly
 job tests `main` as it is, so its gate runs `t2`, and that run is its T2
 check.
 
+**Packages whose tests run.** The gate runs a package's tests only when it,
+or something that its tests read, differs from the base: in a merge, the
+commit that holds the base's record, and otherwise the merge base with
+`origin/main`. With no base, or no change from it but in `harness/ledger/`,
+the tree is `main` as it is, so the nightly job and the runner gate run every
+package's tests. A package's tests read:
+
+- what every build reads: `.cargo/`, `Cargo.lock`, the workspace's
+  `Cargo.toml`, and `rust-toolchain.toml`.
+- each package that a build of its tests compiles, as Cargo's dependencies,
+  dev-dependencies, and build-dependencies say.
+- each package and path that a string in its own Rust files names, and each
+  that a string names in the files that a package it reads is built from,
+  which are those outside the package's `tests/`, `benches/`, and
+  `examples/`. A string names a package by its name, as T1 names the fake
+  harness that it builds with `cargo build`. A string with a `/` or a `.`
+  names a path from the root, from its package, and from its file's
+  directory, as `include_str!`, `#[path]`, and
+  `concat!(env!("CARGO_MANIFEST_DIR"), ...)` do. A path names each path
+  under it.
+
+xtask's code names every package as what its checks read, so for xtask only
+Cargo's dependencies count, and a change under `crates/` alone runs none of
+its tests. For each package whose tests don't run, the gate prints `skip
+tests <package>`, and says why on stderr. When such a package has a check, the
+gate builds its tests, and counts each test that `cargo test -- --list` lists,
+and `--list --ignored` doesn't, as passed, as it passed in the base's proof.
+So the spec count is what a run of every package would earn. An adapter
+change runs `t2` only when this rule runs its tests too. The record of a proof that left a package's tests out names those that ran.
+
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps
 a copy at `xtask/kernel/vmlinux` in the shared git directory, and gives it to a
@@ -928,7 +958,7 @@ files = 2
 |---|---|
 | `commit` | The rebased head that was gated. In a batch, it is the PR's own rebased head. The merge is that tree plus this record |
 | `batch` | Only in a record whose proof covered other PRs too. `top` is the head that was gated, and `prs` are the PRs that its proof covered, in the order they merged. `base` is then the squash that merged the PR before it, or `main` for the first, so the record is [trusted](#merge-sequence). Its counts are those of its own level of the stack, which is `main` with the PRs before it and its own. `seconds` and `downloads` are those of the batch's proof |
-| `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's |
+| `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's. `spec` adds `ran`, the packages whose tests ran, as `ran = ["ap", "t1"]`, when the proof [left some out](#check-tiers) |
 | `reason` | Required when a budget is outside its band, otherwise empty |
 | `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes and the counts of the spec score are read for every record whose proof ran the tests |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |

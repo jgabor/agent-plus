@@ -1079,10 +1079,10 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
         }
         ToCompositor::Type(text) => {
-            // How many characters the window may not have read yet.
+            // How many events the window may not have read yet.
             let mut unread = 0;
             for part in typing::parts(&text) {
-                let length = part.codes.len();
+                let length = part.events.len();
                 if unread + length > typing::MOST {
                     handle.drawn.settled();
                     unread = 0;
@@ -1497,9 +1497,8 @@ impl State {
         // As evdev has it, whose clock is the system's.
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let time = now.unwrap_or_default().as_millis() as u32;
-        for code in &part.codes {
-            self.key(*code, KeyState::Pressed, time);
-            self.key(*code, KeyState::Released, time);
+        for (code, state) in &part.events {
+            self.key(*code, *state, time);
         }
         Ok((keyboard.current_focus()).is_some_and(|Focus(window)| window.is_x11()))
     }

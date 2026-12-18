@@ -1018,12 +1018,28 @@ fn run_bounded(arguments: &[&str], timeout: Duration) -> Result<Ran, String> {
 }
 
 fn signed_in(timeout: u64) -> Result<(), String> {
-    match run_bounded(&["status", "--check"], Duration::from_secs(timeout))? {
-        Ran::Exited(output) if output.status.success() => Ok(()),
-        Ran::Exited(output) => Err(format!(
-            "`boat status --check` ended with {}, so boat isn't signed in",
-            output.status
+    match signed_out_with(timeout)? {
+        None => Ok(()),
+        Some(status) => Err(format!(
+            "`boat status --check` ended with {status}, so boat isn't signed in"
         )),
+    }
+}
+
+/// Whether `boat status --check` says that boat is signed out, or why it
+/// couldn't tell.
+pub fn signed_out() -> Result<bool, Problem> {
+    signed_out_with(call_timeout())
+        .map(|status| status.is_some())
+        .map_err(Problem)
+}
+
+/// The status `boat status --check` ended with when it says boat is signed
+/// out, or none when boat is signed in.
+fn signed_out_with(timeout: u64) -> Result<Option<process::ExitStatus>, String> {
+    match run_bounded(&["status", "--check"], Duration::from_secs(timeout))? {
+        Ran::Exited(output) if output.status.success() => Ok(None),
+        Ran::Exited(output) => Ok(Some(output.status)),
         Ran::TimedOut => Err(format!(
             "`boat status --check` timed out after {timeout} seconds"
         )),

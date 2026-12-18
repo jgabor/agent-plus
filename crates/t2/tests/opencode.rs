@@ -1205,24 +1205,22 @@ fn headless_with(scratch: &Scratch, upstream: &Path, args: &[&str]) {
 const PROJECT: &str = "/home/agent/project";
 
 /// Gives `agent` the prompt `text` in a new session in [`PROJECT`], as `opencode
-/// run` does as a client of the server of the run `name`, and waits for its
-/// turn to end.
-fn prompt(scratch: &Scratch, name: &str, agent: &str, text: &str) {
+/// run` does as a client of the server of `run`, whose name is `name`, and
+/// waits for its turn to end.
+fn prompt(scratch: &Scratch, run: &mut Interactive, name: &str, agent: &str, text: &str) {
     let session = format!(r#"{{"agent":"{agent}","location":{{"directory":"{PROJECT}"}}}}"#);
     let session = ask(scratch, name, "POST", "/api/session", &session);
     let session = json::parse(&session).and_then(|session| session.get("data").cloned());
     let id = field(&session.unwrap(), "id");
     let text = json::text(&Value::String(text.to_owned()), Layout::Compact);
     let path = format!("/api/session/{id}/prompt");
-    ask(
-        scratch,
-        name,
-        "POST",
-        &path,
-        &format!(r#"{{"text":{text}}}"#),
-    );
-    let path = format!("/api/experimental/session/{id}/wait");
-    ask(scratch, name, "POST", &path, "");
+    let body = format!(r#"{{"text":{text}}}"#);
+    ask(scratch, name, "POST", &path, &body);
+    // The server queues the prompt, and ends the turn with an `idle` message.
+    let idle = format!("/api/session/{id}/message?type=idle");
+    run.wait_until("the turn to end", WITHIN, |_| {
+        first_of(scratch, name, &idle).is_some()
+    });
 }
 
 // spec(MODE across harnesses): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
@@ -1466,7 +1464,7 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         }
         forget_requests(&upstream);
         let calls = [write, plan, shell];
-        prompt(&scratch, &name, agent, &self::calls(&calls));
+        prompt(&scratch, &mut run, &name, agent, &self::calls(&calls));
         check(agent, &upstream, &calls, &expected);
         assert!(!written.exists(), "{agent}");
         fs::remove_file(project.join("ran.txt")).unwrap();

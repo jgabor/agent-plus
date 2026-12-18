@@ -38,7 +38,8 @@ boat() {
 # deletes the fork.
 outside() {
   mode=$1 first=$2 next=$3
-  warm=$(boat list --filter s --json | jq -r '
+  listing=$(boat list --filter s --json)
+  warm=$(printf '%s\n' "$listing" | jq -r '
     [.sandboxes[] | select(.name == "agent-plus-warm" and .state == "stopped")]
     | max_by(.createdAt) | .id // empty')
   [ -n "$warm" ] || { echo "no warm sandbox" >&2; exit 1; }
@@ -168,7 +169,7 @@ inside() {
   timed release-first "$a" cargo build --release --locked --package ap
   report release-first "$a"
   echo "digest release-first $(sha256sum <"$a/target/release/ap" | cut -d ' ' -f 1)"
-  # A gate's target directory holds about 23 GiB, and the fork's disk can't
+  # A gate's target directory holds 23 to 28 GiB, and the fork's disk can't
   # hold two, so the worktree goes, as a worker's does after its merge.
   git -C "$repo" worktree remove --force "$a"
 

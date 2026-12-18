@@ -661,117 +661,119 @@ fn window_drag_with_motion_hints_reduces_bits_and_decodes_bit_identically() {
 
 #[test]
 fn adversarial_untrusted_motion_hints_never_panic_or_corrupt_output() {
-    let w = 256u32;
-    let h = 192u32;
-    let wu = w as usize;
-    let hu = h as usize;
-    let mut enc = Encoder::new(Config {
-        width: w,
-        height: h,
-        base_q_idx: DEFAULT_BASE_Q_IDX,
-    })
-    .unwrap();
-
-    let f0 = render_desktop_xrgb(wu, hu, 0, false, Some((32, 32)));
-    let f1 = render_desktop_xrgb(wu, hu, 1, true, Some((64, 48)));
-    let mut mask = vec![u64::MAX; dirty_mask_words(w, h)];
-
-    let mut adversarial = vec![
-        MotionHint {
-            x: u32::MAX,
-            y: u32::MAX,
-            width: u32::MAX,
-            height: u32::MAX,
-            dx: i32::MAX,
-            dy: i32::MIN,
-        },
-        MotionHint {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 100,
-            dx: 10,
-            dy: 10,
-        },
-        MotionHint {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 0,
-            dx: 10,
-            dy: 10,
-        },
-        MotionHint {
-            x: 0,
-            y: 0,
+    common::on_encoder_stack(|| {
+        let w = 256u32;
+        let h = 192u32;
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut enc = Encoder::new(Config {
             width: w,
             height: h,
-            dx: 0,
-            dy: 0,
-        },
-        MotionHint {
-            x: 0,
-            y: 0,
-            width: w,
-            height: h,
-            dx: 5000,
-            dy: -5000,
-        },
-        MotionHint {
-            x: 10,
-            y: 10,
-            width: 200,
-            height: 150,
-            dx: -120,
-            dy: 110,
-        },
-        MotionHint {
-            x: 10,
-            y: 10,
-            width: 200,
-            height: 150,
-            dx: 120,
-            dy: -110,
-        },
-        MotionHint {
-            x: w - 4,
-            y: h - 4,
-            width: 100,
-            height: 100,
-            dx: 3,
-            dy: 3,
-        },
-    ];
-    // Flood past the internal MAX_HINTS cap with bogus overlapping hints.
-    for i in 0..40i32 {
-        adversarial.push(MotionHint {
-            x: (i as u32 * 7) % w,
-            y: (i as u32 * 5) % h,
-            width: 96,
-            height: 96,
-            dx: i * 3 - 50,
-            dy: 40 - i * 2,
-        });
-    }
-
-    let b0 = enc.encode_keyframe_xrgb(&f0).unwrap();
-    let r0 = enc.reconstructed().clone();
-    let b1 = enc
-        .encode_inter_xrgb_with_hints(&f1, &mask, &adversarial)
+            base_q_idx: DEFAULT_BASE_Q_IDX,
+        })
         .unwrap();
-    let r1 = enc.reconstructed().clone();
-    // Follow up with a clean frame to ensure CDFs and motion grid stay bit-exact.
-    mask.fill(0);
-    let b2 = enc.encode_inter_xrgb(&f1, &mask).unwrap();
-    let r2 = enc.reconstructed().clone();
 
-    check_sequence(
-        w,
-        h,
-        &[b0, b1, b2],
-        &[r0, r1, r2],
-        "adversarial-motion-hints",
-    );
+        let f0 = render_desktop_xrgb(wu, hu, 0, false, Some((32, 32)));
+        let f1 = render_desktop_xrgb(wu, hu, 1, true, Some((64, 48)));
+        let mut mask = vec![u64::MAX; dirty_mask_words(w, h)];
+
+        let mut adversarial = vec![
+            MotionHint {
+                x: u32::MAX,
+                y: u32::MAX,
+                width: u32::MAX,
+                height: u32::MAX,
+                dx: i32::MAX,
+                dy: i32::MIN,
+            },
+            MotionHint {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 100,
+                dx: 10,
+                dy: 10,
+            },
+            MotionHint {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 0,
+                dx: 10,
+                dy: 10,
+            },
+            MotionHint {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+                dx: 0,
+                dy: 0,
+            },
+            MotionHint {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+                dx: 5000,
+                dy: -5000,
+            },
+            MotionHint {
+                x: 10,
+                y: 10,
+                width: 200,
+                height: 150,
+                dx: -120,
+                dy: 110,
+            },
+            MotionHint {
+                x: 10,
+                y: 10,
+                width: 200,
+                height: 150,
+                dx: 120,
+                dy: -110,
+            },
+            MotionHint {
+                x: w - 4,
+                y: h - 4,
+                width: 100,
+                height: 100,
+                dx: 3,
+                dy: 3,
+            },
+        ];
+        // Flood past the internal MAX_HINTS cap with bogus overlapping hints.
+        for i in 0..40i32 {
+            adversarial.push(MotionHint {
+                x: (i as u32 * 7) % w,
+                y: (i as u32 * 5) % h,
+                width: 96,
+                height: 96,
+                dx: i * 3 - 50,
+                dy: 40 - i * 2,
+            });
+        }
+
+        let b0 = enc.encode_keyframe_xrgb(&f0).unwrap();
+        let r0 = enc.reconstructed().clone();
+        let b1 = enc
+            .encode_inter_xrgb_with_hints(&f1, &mask, &adversarial)
+            .unwrap();
+        let r1 = enc.reconstructed().clone();
+        // Follow up with a clean frame to ensure CDFs and motion grid stay bit-exact.
+        mask.fill(0);
+        let b2 = enc.encode_inter_xrgb(&f1, &mask).unwrap();
+        let r2 = enc.reconstructed().clone();
+
+        check_sequence(
+            w,
+            h,
+            &[b0, b1, b2],
+            &[r0, r1, r2],
+            "adversarial-motion-hints",
+        );
+    });
 }
 
 #[test]

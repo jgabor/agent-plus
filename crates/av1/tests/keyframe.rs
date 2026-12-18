@@ -40,45 +40,47 @@ fn noise_i420(width: u32, height: u32, mut seed: u64) -> Frame {
 
 #[test]
 fn desktop_1280x800_keyframes_match_nanocodec_dav1d_and_ffmpeg() {
-    let xrgb = desktop_xrgb_frame(DEFAULT_WIDTH as usize, DEFAULT_HEIGHT as usize);
-    let src = Frame::from_xrgb8888(DEFAULT_WIDTH, DEFAULT_HEIGHT, &xrgb).unwrap();
+    common::on_encoder_stack(|| {
+        let xrgb = desktop_xrgb_frame(DEFAULT_WIDTH as usize, DEFAULT_HEIGHT as usize);
+        let src = Frame::from_xrgb8888(DEFAULT_WIDTH, DEFAULT_HEIGHT, &xrgb).unwrap();
 
-    for q in [0u8, 24, 48, 96, 160] {
-        let mut enc = Encoder::new(Config {
-            width: DEFAULT_WIDTH,
-            height: DEFAULT_HEIGHT,
-            base_q_idx: q,
-        })
-        .unwrap();
-        let bytes = enc.encode_keyframe(&src).unwrap();
-        let label = format!("desktop-1280x800-q{q}");
-        assert_frame_matches_decoders(&bytes, enc.reconstructed(), &label);
+        for q in [0u8, 24, 48, 96, 160] {
+            let mut enc = Encoder::new(Config {
+                width: DEFAULT_WIDTH,
+                height: DEFAULT_HEIGHT,
+                base_q_idx: q,
+            })
+            .unwrap();
+            let bytes = enc.encode_keyframe(&src).unwrap();
+            let label = format!("desktop-1280x800-q{q}");
+            assert_frame_matches_decoders(&bytes, enc.reconstructed(), &label);
 
-        if q == 0 {
-            // Lossless mode must reproduce every source pixel bit-for-bit.
-            assert_eq!(
-                flatten_visible_i420(enc.reconstructed()),
-                flatten_visible_i420(&src),
-                "lossless keyframe must match source pixels identically"
-            );
-        } else {
-            // Lossy mode should maintain good fidelity on desktop UI content.
-            let mut sum_sq = 0u64;
-            for r in 0..src.height() {
-                for (&a, &b) in src.y_row(r).iter().zip(enc.reconstructed().y_row(r)) {
-                    let d = i64::from(a) - i64::from(b);
-                    sum_sq += (d * d) as u64;
+            if q == 0 {
+                // Lossless mode must reproduce every source pixel bit-for-bit.
+                assert_eq!(
+                    flatten_visible_i420(enc.reconstructed()),
+                    flatten_visible_i420(&src),
+                    "lossless keyframe must match source pixels identically"
+                );
+            } else {
+                // Lossy mode should maintain good fidelity on desktop UI content.
+                let mut sum_sq = 0u64;
+                for r in 0..src.height() {
+                    for (&a, &b) in src.y_row(r).iter().zip(enc.reconstructed().y_row(r)) {
+                        let d = i64::from(a) - i64::from(b);
+                        sum_sq += (d * d) as u64;
+                    }
                 }
+                let mse = sum_sq as f64 / (src.width() * src.height()) as f64;
+                let psnr = 10.0 * (255.0f64 * 255.0 / mse.max(1e-9)).log10();
+                assert!(
+                    psnr > 26.0,
+                    "{label}: PSNR too low ({psnr:.2} dB, bytes = {})",
+                    bytes.len()
+                );
             }
-            let mse = sum_sq as f64 / (src.width() * src.height()) as f64;
-            let psnr = 10.0 * (255.0f64 * 255.0 / mse.max(1e-9)).log10();
-            assert!(
-                psnr > 26.0,
-                "{label}: PSNR too low ({psnr:.2} dB, bytes = {})",
-                bytes.len()
-            );
         }
-    }
+    });
 }
 
 #[test]

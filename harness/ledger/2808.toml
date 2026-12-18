@@ -1,0 +1,38 @@
+issue = 2808
+pr = 2814
+commit = "5455fbd9171fd42fbe7f40c3255693d0b13ff681"
+base = "1080aca7cf120e30fe3ef0ef8e2e8c018b33bfbf"
+date = "2026-12-18"
+host = "linux-x86_64"
+spec = { proven = 1733, promises = 2075 }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12166096
+boot_ms = 118.19
+desktop_idle_mib = 0.2
+idle_mib = 55.71
+kernel_bytes = 15655304
+noop_build_ms = 1.46
+os_bytes = 183574528
+run_ms = 142.71
+spec_general = 1728
+spec_general_unproven = 308
+spec_promises = 2075
+spec_unproven = 342
+version_ms = 0.27
+
+[seconds]
+slot = 0.0
+place = 0.7
+activity_lock = 0.0
+start = 7.6
+lint = 22.2
+tests = 445.2
+steps = {  }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 164.2, tests = 86, longest = { name = "refresh::a_failed_refresh_turns_that_pr_red_and_goes_on_to_the_next", seconds = 88.7 }, sum = 2196.6 }, { package = "xtask", name = "tests/gate.rs", seconds = 161.5, tests = 50, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 119.9 }, sum = 1009.1 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 153.3, tests = 42, longest = { name = "slot::waiters_get_the_merge_slot_in_the_order_they_came", seconds = 106.5 }, sum = 1376.6 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 152.9, tests = 74, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 109.2 }, sum = 2125.7 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 131.6, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 114.2 }, sum = 1034.3 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 111.0, tests = 24, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 107.0 }, sum = 1053.4 }, { package = "xtask", name = "tests/nightly.rs", seconds = 94.4, tests = 119, longest = { name = "nightly_does_not_file_a_sandbox_action_on_one_failure_or_when_one_is_open", seconds = 36.7 }, sum = 1341.6 }, { package = "xtask", name = "tests/base.rs", seconds = 61.1, tests = 34, longest = { name = "a_tree_like_its_base_runs_t2", seconds = 40.5 }, sum = 704.4 }, { package = "xtask", name = "tests/bisect.rs", seconds = 60.6, tests = 20, longest = { name = "a_revert_that_conflicts_is_said_and_opens_nothing", seconds = 45.4 }, sum = 558.8 }, { package = "ap", name = "tests/apply.rs", seconds = 55.9, tests = 96, longest = { name = "nested_trees_that_name_one_missing_file_many_times_stay_pending", seconds = 51.9 }, sum = 220.8 }]
+
+[downloads]
+layers = 0
+files = 0

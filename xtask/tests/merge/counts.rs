@@ -519,6 +519,37 @@ fn a_change_no_test_reads_runs_no_test() {
     assert_eq!(last_post(&repo), "success spec 1 of 2, journey 0 of 1");
 }
 
+/// A package whose tests don't run counts each check that a run would run as
+/// passed, and none that a run ignores, so its spec count is a run's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_package_whose_tests_do_not_run_keeps_the_count_that_a_run_earns() {
+    let base = record(1, 1, "");
+    let checks = format!(
+        "{CHECK_ONE}\n// spec(A): Two.\n#[test]\n#[ignore = \"a run leaves it out\"]\nfn two() {{}}\n"
+    );
+    let repo = Repo::with(
+        "listed",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("crates/ap/tests/checks.rs", checks.as_str()),
+        ],
+        &[("crates/demo/tests/two.rs", "#[test]\nfn two() {}\n")],
+    );
+    let output = repo.merge();
+    assert_merged(&repo, &output);
+    assert!(
+        stdout(&output).contains("skip tests ap\n"),
+        "{}",
+        stdout(&output)
+    );
+    let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+    assert!(
+        record.contains("spec = { proven = 1, promises = 2, ran = [\"demo\"] }\n"),
+        "{record}"
+    );
+}
+
 /// A PR that changes a path just off the list, which a test reads, runs the
 /// tests, and so does one whose base has moved by a change that no record
 /// counted. `demo`'s tests read both, and `ap`'s neither.

@@ -151,8 +151,10 @@ fn missing_src_fails() { /* ... */ }
 - `spec(<heading>)` names the SPEC.md section that holds the sentence.
 - A quote is the unit's text on one line, however long.
 - A quote that no longer matches SPEC.md fails the gate.
-- A promise is proven when a check quoting it passes. A test in a package that
-  depends on a `fake-*` crate earns no score. The fake harness running inside
+- A promise is proven when a check quoting it passes. A check in a package
+  whose tests the gate leaves out counts as passing when a run would run it,
+  as [Check tiers](#check-tiers) says. A test in a package that depends on a
+  `fake-*` crate earns no score. The fake harness running inside
   a T1 guest is allowed, because it isn't linked into the test.
 - Check function names are unique within a package, which is how a test result
   maps back to its check.
@@ -389,8 +391,8 @@ journey step names the floor it needs with its `floor` field in
 
 | Tier | Runs | Trigger | Model spend |
 |---|---|---|---|
-| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, floors, the documents' rules, and shell scripts | Every gate | No |
-| T1 | The real `ap` and a real microVM, with the fake harness | Every gate | No |
+| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, floors, the documents' rules, and shell scripts | Every gate, with the tests of the packages that a change reaches | No |
+| T1 | The real `ap` and a real microVM, with the fake harness | Changes that reach `t1`, and nightly | No |
 | T2 | Real Claude Code and Codex in the guest, at their pins, with no credentials | Adapter changes, and nightly | No |
 | T3 | A real model turn, on the cheapest model | Nightly, and before a release | Yes |
 | Bench | Budgets, against the base build | Changes that can affect a budget, and nightly | No |
@@ -435,7 +437,7 @@ or time of a process tree, reads `/proc`, makes a Linux system call or
 passes Linux's number for an option or a signal, makes a file name that
 APFS refuses or folds, or reaches code that doesn't run on macOS yet, such
 as `ap run` and the share server. The Mac runs every other test, and the
-gate on Linux runs them all. Of
+gate on Linux runs them all for `main` as it is. Of
 `xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
 `quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,
 which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
@@ -544,7 +546,8 @@ the tree is `main` as it is, so the nightly job and the runner gate run every
 package's tests. A package's tests read:
 
 - what every build reads: `.cargo/`, `Cargo.lock`, the workspace's
-  `Cargo.toml`, and `rust-toolchain.toml`.
+  `Cargo.toml`, and `rust-toolchain.toml`, and what runs every test and
+  gives it its environment: `xtask/src/testrun.rs` and `xtask/src/limit.rs`.
 - each package that a build of its tests compiles, as Cargo's dependencies,
   dev-dependencies, and build-dependencies say.
 - each package and path that a string in its own Rust files names, and each
@@ -559,12 +562,16 @@ package's tests. A package's tests read:
 
 xtask's code names every package as what its checks read, so for xtask only
 Cargo's dependencies count, and a change under `crates/` alone runs none of
-its tests. For each package whose tests don't run, the gate prints `skip
-tests <package>`, and says why on stderr. When such a package has a check, the
-gate builds its tests, and counts each test that `cargo test -- --list` lists,
-and `--list --ignored` doesn't, as passed, as it passed in the base's proof.
-So the spec count is what a run of every package would earn. `t2` keeps its
-own rule, above. The record of a proof that left a package's tests out names
+its tests. So the xtask tests that check the packages' files, such as those
+that a pin's check names its sources, and that no test reads what `UNTESTED`
+lists, run for such a change only in the nightly job.
+
+For each package whose tests don't run, the gate prints `skip tests
+<package>`, and says why on stderr. When such a package has a check, the gate
+builds its tests, and counts each test that `cargo test -- --list` lists, and
+`--list --ignored` doesn't, as passed, as it passed in the base's proof. So
+the spec count is what a run of every package would earn. `t2` keeps its own
+rule, above. The record of a proof that left a package's tests out names
 those that ran.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
@@ -959,7 +966,7 @@ files = 2
 |---|---|
 | `commit` | The rebased head that was gated. In a batch, it is the PR's own rebased head. The merge is that tree plus this record |
 | `batch` | Only in a record whose proof covered other PRs too. `top` is the head that was gated, and `prs` are the PRs that its proof covered, in the order they merged. `base` is then the squash that merged the PR before it, or `main` for the first, so the record is [trusted](#merge-sequence). Its counts are those of its own level of the stack, which is `main` with the PRs before it and its own. `seconds` and `downloads` are those of the batch's proof |
-| `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's. `spec` adds `ran`, the packages whose tests ran, as `ran = ["ap", "t1"]`, when the proof [left some out](#check-tiers) |
+| `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's. `spec` adds `ran`, the packages whose tests ran, `t2` among them when it ran, as `ran = ["ap", "t1"]`, when the proof [left some out](#check-tiers) by the packages that a change reaches. A batch's records each name the top's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
 | `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes and the counts of the spec score are read for every record whose proof ran the tests |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |

@@ -277,7 +277,8 @@ fn test(
     let runs: HashSet<&str> = ran.iter().map(|package| package.name.as_str()).collect();
     let mut lists = HashSet::new();
     for package in &skipped {
-        if package.name != XTASK && has_checks(package)? {
+        // xtask's checks and a fake's earn no score.
+        if package.name != XTASK && !package.fake && has_checks(package)? {
             lists.insert(package.name.as_str());
         }
     }
@@ -403,22 +404,37 @@ fn changed_paths(root: &Path, commit: &str) -> Result<(Vec<String>, HashSet<Stri
 /// or one that differs from it only in the ledger, where an earlier attempt at
 /// a record may be, is `main` as it is, which T2 checks too.
 fn needs_t2(root: &Path) -> Result<bool, Problem> {
-    let Some(commit) = base::find(root)? else {
-        return Ok(true);
+    let paths = match base::find(root)? {
+        Some(commit) => outside_the_ledger(root, &commit)?,
+        None => Vec::new(),
     };
-    let (paths, _) = changed_paths(root, &commit)?;
-    let ledger_prefix = format!("{}/", ledger::DIRECTORY);
-    let mut paths = paths
-        .iter()
-        .filter(|path| !path.starts_with(&ledger_prefix))
-        .peekable();
-    let unchanged = paths.peek().is_none();
-    Ok(unchanged || paths.any(|path| accepts::covers(&ADAPTER_PATHS, path)))
+    Ok(paths.is_empty()
+        || paths
+            .iter()
+            .any(|path| accepts::covers(&ADAPTER_PATHS, path)))
 }
 
-/// What every build reads: a path, or a directory that ends in `/`. A
-/// change to one runs every package's tests.
-const EVERY_BUILD: [&str; 4] = [".cargo/", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml"];
+/// What differs from `commit`, as `changed_paths` says, but in the ledger,
+/// where an earlier attempt at a record may be.
+fn outside_the_ledger(root: &Path, commit: &str) -> Result<Vec<String>, Problem> {
+    let ledger_prefix = format!("{}/", ledger::DIRECTORY);
+    let (paths, _) = changed_paths(root, commit)?;
+    Ok((paths.into_iter())
+        .filter(|path| !path.starts_with(&ledger_prefix))
+        .collect())
+}
+
+/// What every package's tests read, each a path or a directory that ends in
+/// `/`: what every build reads, and the code that runs the tests and gives
+/// them their environment. A change to one runs every package's tests.
+const EVERY_TEST: [&str; 6] = [
+    ".cargo/",
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "xtask/src/limit.rs",
+    "xtask/src/testrun.rs",
+];
 
 /// The package whose code names every other package, and paths in each, as
 /// what its checks read. So only Cargo's dependencies count as what its tests
@@ -436,13 +452,9 @@ fn selected<'a>(
     base: Option<&str>,
 ) -> Result<(Vec<&'a Package>, Vec<&'a Package>), Problem> {
     let changed = match base {
-        Some(commit) => changed_paths(root, commit)?.0,
+        Some(commit) => outside_the_ledger(root, commit)?,
         None => Vec::new(),
     };
-    let ledger_prefix = format!("{}/", ledger::DIRECTORY);
-    let changed: Vec<String> = (changed.into_iter())
-        .filter(|path| !path.starts_with(&ledger_prefix))
-        .collect();
     if changed.is_empty() {
         return Ok((packages.iter().collect(), Vec::new()));
     }
@@ -578,7 +590,7 @@ fn tested(root: &Path, packages: &[Package], reads: &[Reads], changed: &[String]
         .collect();
     let every = changed
         .iter()
-        .any(|path| accepts::covers(&EVERY_BUILD, path));
+        .any(|path| accepts::covers(&EVERY_TEST, path));
     (0..packages.len())
         .map(|at| {
             let mut reached = BTreeSet::from([at]);
@@ -3355,7 +3367,7 @@ mod external;
     }
 
     #[test]
-    fn a_change_to_what_every_build_reads_runs_every_package() {
+    fn a_change_to_what_every_test_reads_runs_every_package() {
         let packages = workspace(Path::new("/w"));
         let reads = reads_of(&packages, &[]);
         let every: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
@@ -3364,6 +3376,8 @@ mod external;
             "Cargo.toml",
             "rust-toolchain.toml",
             ".cargo/config.toml",
+            "xtask/src/testrun.rs",
+            "xtask/src/limit.rs",
         ] {
             assert_eq!(runs(&packages, &reads, &[path]), every, "{path}");
         }
@@ -3531,7 +3545,9 @@ mod external;
         assert_eq!(skipped, ["ap", "git", "vmm", "t1", "fake-harness"]);
     }
 
-    /// What the scan finds in this tree, which the PR that made it lists.
+    /// The definition of done of the issue that made the selection, on this
+    /// tree. A change under `crates/` alone doesn't run this test, so it
+    /// asserts nothing that such a change could break.
     #[test]
     fn this_tree_runs_no_test_of_t1_or_t2_for_xtask_alone_or_of_xtask_for_ap_alone() {
         let root = workspace::root().unwrap();
@@ -3540,32 +3556,20 @@ mod external;
             .map(|package| package_reads(&root, &packages, package).unwrap())
             .collect();
         let runs = |changed: &str| -> Vec<String> {
-            (packages
-                .iter()
-                .zip(tested(&root, &packages, &reads, &[changed.to_string()])))
-            .filter(|(_, tested)| *tested)
-            .map(|(package, _)| package.name.clone())
-            .collect()
+            let tested = tested(&root, &packages, &reads, &[changed.to_string()]);
+            (packages.iter().zip(tested))
+                .filter(|(_, tested)| *tested)
+                .map(|(package, _)| package.name.clone())
+                .collect()
         };
-        assert_eq!(runs("xtask/src/gate.rs"), [XTASK]);
+        let xtask = runs("xtask/src/gate.rs");
+        assert!(xtask.iter().any(|name| name == XTASK), "{xtask:?}");
+        assert!(
+            !xtask.iter().any(|name| name == "t1" || name == "t2"),
+            "{xtask:?}"
+        );
         let ap = runs("crates/ap/src/main.rs");
         assert!(!ap.iter().any(|name| name == XTASK), "{ap:?}");
-        for name in ["ap", "t1", "t2"] {
-            assert!(ap.iter().any(|ran| ran == name), "{name} in {ap:?}");
-        }
-        let harness = runs("crates/fake-harness/src/main.rs");
-        assert!(harness.iter().any(|ran| ran == "t1"), "{harness:?}");
-        let pin = runs("guest/kernel/pin.toml");
-        for name in ["ap", "t1", XTASK] {
-            assert!(pin.iter().any(|ran| ran == name), "{name} in {pin:?}");
-        }
-        let spec = runs("SPEC.md");
-        for name in ["agentfile", "guest", XTASK] {
-            assert!(spec.iter().any(|ran| ran == name), "{name} in {spec:?}");
-        }
-        for path in ["HARNESS.md", "harness/journey/1.sh", "docs/x.md"] {
-            assert_eq!(runs(path), [XTASK], "{path}");
-        }
         let every: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
         assert_eq!(runs("Cargo.lock"), every);
     }

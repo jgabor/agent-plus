@@ -27,8 +27,9 @@ pub struct Record {
     /// Whether the proof ran the tests. When it didn't, the spec counts are
     /// its base record's.
     pub tested: bool,
-    /// The packages whose tests the proof ran, when it left some out. A
-    /// record without it ran every package's, or none.
+    /// The packages whose tests the proof ran, when it left some out of
+    /// those that a change reaches. A record without it ran every package's,
+    /// but `t2` when that has its own rule, or ran no test.
     pub ran: Option<Vec<String>>,
     pub passing: usize,
     pub steps: usize,

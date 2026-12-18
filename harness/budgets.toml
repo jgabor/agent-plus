@@ -67,3 +67,7 @@ target = 2000.0
 key = "spec_unproven"
 name = "Promises in SPEC.md that no passing check quotes"
 band_abs = 20.0
+
+[[budget]]
+key = "spec_general_unproven"
+name = "Promises in SPEC.md outside its `Harnesses` section that no passing check quotes"

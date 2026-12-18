@@ -951,6 +951,7 @@ impl<'s, 'a> Stack<'s, 'a> {
             promises: score.promises.len(),
             general: score.general,
             unproven: score.unproven.len(),
+            general_unproven: score.general_unproven,
             tested: !self.untested,
             passing,
             steps,

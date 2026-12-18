@@ -1916,18 +1916,21 @@ is a PR of its own.
 - The job that runs the gate has a token that can only read. It posts no
   `xtask/gate` status, and it merges and labels nothing.
 - A cache keeps the crates that cargo downloads, and the dependencies it
-  compiles, from one run to the next. Its key names `rust-toolchain.toml`,
-  `Cargo.lock`, and each `Cargo.toml`, and a run saves one only when it found
-  none for its key and its tests built. It keeps nothing a test writes, and
-  none of the workspace's own packages. A cache that is missing, or that
-  can't be restored or saved, costs a cold build and changes no result.
-  The cache service takes the runner's own token, not the job's, so the
-  job's token still can only read. Only this job, at `main`, saves a cache.
+  compiles, from one run to the next. Its key names the runner's image,
+  `rust-toolchain.toml`, `.cargo/config.toml`, `Cargo.lock`, and each
+  `Cargo.toml`. A run saves one only when it found none for its key and its
+  tests built. It keeps nothing but cargo's builds, and none of the
+  workspace's own packages, so no test sees an earlier run. A run that
+  restores no whole cache deletes any part of one first. So a cache that is
+  missing, or that can't be restored or saved, costs a cold build and changes
+  no result. The cache service takes the runner's own token, not the job's,
+  so the job's token still can only read. Only this job, at `main`, saves a
+  cache.
 - A newer push replaces a run that is queued, not one that runs.
 - The gate has a limit of 50 minutes, because a hang is one of the faults it
   is for. The limit is longer than the merge timeout, because a runner is
   slower than the owner's machines. A gate that runs out of time fails. The
-  job has a longer limit, for the steps before the gate, and a job that
+  job has a longer limit, for the steps around the gate, and a job that
   reaches it files no issue.
 - When the gate fails there, a second job files one open issue titled
   `` The gate fails on a GitHub runner at `main` ``, with the commit, a link to

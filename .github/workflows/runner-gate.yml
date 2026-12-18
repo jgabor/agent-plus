@@ -33,8 +33,8 @@ jobs:
     outputs:
       failures: ${{ steps.failures.outputs.lines }}
     # What a cache keeps from one run to the next: the crates that cargo
-    # downloads, and each build directory that compiles them. Nothing a test
-    # writes is kept, so no test sees an earlier run.
+    # downloads, and each build directory that compiles them. It keeps
+    # nothing but cargo's builds, so no test sees an earlier run.
     env:
       CACHED: |
         ~/.cargo/registry/index/
@@ -51,17 +51,25 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/runner-setup
       # The key names everything that decides how a dependency compiles, so a
-      # cache that matches it holds what this run would compile. There is no
-      # fallback to an older key, so a cache never gathers stale builds, and a
-      # new lock or toolchain costs one cold build. A cache that can't be
-      # restored costs a cold build too, and changes no result.
+      # cache that matches it holds what this run would compile. That includes
+      # the runner's image, whose compiler and headers build the C that the
+      # compositor's dependencies have. There is no fallback to an older key,
+      # so a cache never gathers stale builds, and a new lock, toolchain, or
+      # image costs one cold build.
+      - id: image
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 3
         with:
           path: ${{ env.CACHED }}
-          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml') }}
+          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml') }}
+      # A restore that fails partway leaves part of a cache, and cargo could
+      # take a cut-short file for a whole build. So a run that didn't restore
+      # a whole cache starts with none, and costs a cold build.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: rm -rf target ~/.cargo/registry
       # The compositor links libxkbcommon, which HARNESS.md's C floor allows
       # it and no other crate. The desktop's checks give their guests the
       # host's XWayland, which the compositor starts, and the libEGL that
@@ -92,8 +100,10 @@ jobs:
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         run: |
+          set -o pipefail
           if grep -qE '^(pass|fail) tests$' "$RUNNER_TEMP/gate.out"; then
-            for package in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name'); do
+            packages=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name')
+            for package in $packages; do
               for directory in $CACHED; do
                 case $directory in
                   target/*) rm -rf "$directory$package" ;;

@@ -1,10 +1,30 @@
-//! Landlock, which holds the share server to the shares' roots even if its
-//! own code were turned against it. A filter can't read the name an open
-//! takes, so this is what keeps a file outside every root closed.
+//! Landlock, which lets a process open files only beneath the roots it
+//! names. It holds the share server to the shares' roots even if its own
+//! code were turned against it, and `confine` holds a test program to what
+//! it declares it reads. A filter can't read the name an open takes, so
+//! this is what keeps a file outside every root closed.
+//!
+//! It has no dependencies, so a workspace that `xtask`'s tests make can
+//! copy it, and build `confine` without a registry. It declares the few
+//! calls it makes, which the C library that `std` links has.
+#![cfg(target_os = "linux")]
 
-use std::ffi::c_long;
+use std::ffi::{c_int, c_long};
+use std::fs::File;
 use std::io;
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+
+unsafe extern "C" {
+    fn syscall(number: c_long, ...) -> c_long;
+    fn prctl(option: c_int, ...) -> c_int;
+}
+
+// Landlock's calls have the same numbers on every architecture.
+const CREATE_RULESET: c_long = 444;
+const ADD_RULE: c_long = 445;
+const RESTRICT_SELF: c_long = 446;
+const NO_NEW_PRIVS: c_int = 38;
 
 const CREATE_RULESET_VERSION: u32 = 1;
 const RULE_PATH_BENEATH: u32 = 1;
@@ -40,8 +60,7 @@ struct PathBeneath {
     parent_fd: i32,
 }
 
-/// What the share server may do beneath a root, or to a root that is a
-/// file.
+/// What a process may do beneath a root, or to a root that is a file.
 pub enum Access {
     Read,
     /// Reading, and changing files, directories, and symlinks. Never
@@ -90,39 +109,53 @@ fn check(result: c_long) -> io::Result<c_long> {
 }
 
 /// Lets this process open files only beneath `roots`, or a root that is a
-/// file, each as its access says, for the rest of its life. Returns false, and changes nothing, on a
-/// kernel without Landlock.
+/// file, each as its access says, for the rest of its life. Returns false,
+/// and changes nothing, on a kernel without Landlock.
 pub fn restrict(roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
+    restrict_rights(None, roots)
+}
+
+/// Lets this process read files and list directories only beneath `roots`,
+/// or a root that is a file, for the rest of its life. It may still write,
+/// make, and remove anything its user may. Returns false, and changes
+/// nothing, on a kernel without Landlock.
+pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
+    let roots: Vec<(BorrowedFd, Access)> = roots.iter().map(|root| (*root, Access::Read)).collect();
+    restrict_rights(Some(READ_FILE | READ_DIR), &roots)
+}
+
+/// Restricts the rights in `only`, or every right this kernel knows of.
+fn restrict_rights(only: Option<u64>, roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
     // SAFETY: asking for the version takes no pointer.
     let version = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
+        syscall(
+            CREATE_RULESET,
             std::ptr::null::<Ruleset>(),
-            0,
+            0usize,
             CREATE_RULESET_VERSION,
         )
     };
     if version < 1 {
         return Ok(false);
     }
-    let handled = handled(version);
+    let handled = handled(version) & only.unwrap_or(u64::MAX);
     let ruleset = Ruleset {
         handled_access_fs: handled,
     };
     // SAFETY: `ruleset` outlives the call, which returns a new descriptor.
     let fd = check(unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
+        syscall(
+            CREATE_RULESET,
             &raw const ruleset,
             size_of::<Ruleset>(),
-            0,
+            0u32,
         )
     })?;
     // SAFETY: the descriptor is new, and nothing else owns it.
     let ruleset_fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
     for (root, access) in roots {
         let mut rights = allowed(access) & handled;
-        if crate::sys::fstat(*root)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        if !is_directory(*root)? {
             rights &= FILE_RIGHTS;
         }
         let rule = PathBeneath {
@@ -131,26 +164,30 @@ pub fn restrict(roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
         };
         // SAFETY: `rule` outlives the call.
         check(unsafe {
-            libc::syscall(
-                libc::SYS_landlock_add_rule,
+            syscall(
+                ADD_RULE,
                 ruleset_fd.as_raw_fd(),
                 RULE_PATH_BENEATH,
                 &raw const rule,
-                0,
+                0u32,
             )
         })?;
     }
     // SAFETY: both calls match the kernel's signatures. Landlock needs
-    // `no_new_privs`, which the filter sets again later.
+    // `no_new_privs`.
     unsafe {
-        check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as c_long)?;
-        check(libc::syscall(
-            libc::SYS_landlock_restrict_self,
-            ruleset_fd.as_raw_fd(),
-            0,
-        ))?;
+        check(c_long::from(prctl(NO_NEW_PRIVS, 1 as c_long, 0 as c_long, 0 as c_long, 0 as c_long)))?;
+        check(syscall(RESTRICT_SELF, ruleset_fd.as_raw_fd(), 0u32))?;
     }
     Ok(true)
+}
+
+/// Whether `fd` is a directory, which `fstat` says even of a descriptor
+/// opened with `O_PATH`.
+fn is_directory(fd: BorrowedFd) -> io::Result<bool> {
+    // SAFETY: the file only borrows the descriptor, and never closes it.
+    let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd.as_raw_fd()) });
+    Ok(file.metadata()?.is_dir())
 }
 
 #[cfg(test)]
@@ -161,7 +198,8 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    const ROOT_VARIABLE: &str = "AP_SHARE_LANDLOCK_ROOT";
+    const ROOT_VARIABLE: &str = "LANDLOCK_TEST_ROOT";
+    const READING_VARIABLE: &str = "LANDLOCK_TEST_READING_ROOT";
 
     /// Restricts itself to a root, then tries files inside and outside it.
     /// It does nothing in a normal test run.
@@ -197,30 +235,63 @@ mod tests {
         println!("inside {inside:?} listed {listed:?} outside {outside:?} written {written:?}");
     }
 
+    /// Restricts only its reading to a root, then reads and writes inside
+    /// and outside it. It does nothing in a normal test run.
     #[test]
-    fn a_restricted_process_reads_only_beneath_its_roots() {
+    fn reading_restricted_process() {
+        let Some(base) = std::env::var_os(READING_VARIABLE) else {
+            return;
+        };
+        let base = Path::new(&base);
+        let root = File::open(base.join("root")).unwrap();
+        assert!(restrict_reading(&[root.as_fd()]).unwrap());
+        let inside = fs::read(base.join("root/inside")).map(drop);
+        let outside = fs::read(base.join("outside")).map(drop);
+        let written = fs::write(base.join("outside"), "changed");
+        println!("inside {inside:?} outside {outside:?} written {written:?}");
+    }
+
+    /// Runs the test `name` of this program, with `variable` set to a new
+    /// directory that holds `root/inside`, `outside`, and `file`, and
+    /// returns what it printed.
+    fn restricted(name: &str, variable: &str) -> String {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/landlock-test")
-            .join(std::process::id().to_string());
+            .join(format!("{}-{name}", std::process::id()));
         fs::create_dir_all(base.join("root")).unwrap();
         fs::write(base.join("root/inside"), "in").unwrap();
         fs::write(base.join("outside"), "out").unwrap();
         fs::write(base.join("file"), "file").unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
-            .args(["landlock::tests::restricted_process", "--exact"])
-            .args(["--nocapture", "--test-threads=1"])
-            .env(ROOT_VARIABLE, &base)
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(variable, &base)
             .output()
             .unwrap();
         let _ = fs::remove_dir_all(&base);
-        let output = String::from_utf8_lossy(&output.stdout);
-        let denied = "Err(Os { code: 13, kind: PermissionDenied";
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    const DENIED: &str = "Err(Os { code: 13, kind: PermissionDenied";
+
+    #[test]
+    fn a_restricted_process_reads_only_beneath_its_roots() {
+        let output = restricted("tests::restricted_process", ROOT_VARIABLE);
         assert!(
-            output.contains(&format!("inside Ok(()) listed Ok(()) outside {denied}")),
+            output.contains(&format!("inside Ok(()) listed Ok(()) outside {DENIED}")),
             "{output}"
         );
-        assert!(output.contains(&format!("written {denied}")), "{output}");
+        assert!(output.contains(&format!("written {DENIED}")), "{output}");
         assert!(output.contains("file Ok(()) Ok(())"), "{output}");
+    }
+
+    #[test]
+    fn a_process_restricted_in_reading_reads_only_beneath_its_roots_and_writes_anywhere() {
+        let output = restricted("tests::reading_restricted_process", READING_VARIABLE);
+        assert!(
+            output.contains(&format!("inside Ok(()) outside {DENIED}")),
+            "{output}"
+        );
+        assert!(output.contains("written Ok(())"), "{output}");
     }
 
     #[test]

@@ -119,9 +119,6 @@ pub struct Results {
     pub binaries: Vec<Binary>,
     /// Those of `binaries` that kept their result from the base's proof.
     pub reused: Vec<Binary>,
-    /// Each file in the tree that a test program read and didn't declare, and
-    /// each declaration that couldn't be read, as a line to print.
-    pub undeclared: Vec<String>,
 }
 
 impl Results {
@@ -144,7 +141,6 @@ impl Results {
             all_passed: true,
             binaries: Vec::new(),
             reused: Vec::new(),
-            undeclared: Vec::new(),
         }
     }
 
@@ -192,9 +188,6 @@ struct Ended {
     tests: Vec<(String, bool)>,
     programs: Vec<(String, f64, Option<Tests>)>,
     passed: bool,
-    /// Each file in the tree that the job's test program read and didn't
-    /// declare, when it ran under strace.
-    undeclared: Vec<String>,
 }
 
 /// Times each test program from the lines in which cargo says it runs one.
@@ -420,15 +413,16 @@ pub struct Plan<'a> {
     /// Each test program that passed in the base's proof, with its digests.
     /// One whose digests are the same here keeps that result, and doesn't run.
     pub base: &'a [Binary],
-    /// Whether each test program but the doc tests runs under strace, which
-    /// checks that it reads no file in the tree that it doesn't declare.
-    pub trace: bool,
+    /// The `confine` that the run holds each test program to what it
+    /// declares with, as `confine` says. Without it, a program that declares
+    /// paths keeps the base's result, but records none of its own.
+    pub confine: Option<PathBuf>,
 }
 
 /// Runs the tests of each package that `runs` takes, and lists those of each
 /// other package that `lists` takes, as `list` says. With a plan, it hashes
 /// each test program and what it reads, keeps the base's result of each
-/// whose digests are the same, and traces the rest if the plan says so.
+/// whose digests are the same, and holds the rest to what they declare.
 pub fn run_selected(
     root: &Path,
     hold: &mut Hold,
@@ -463,20 +457,9 @@ struct Job<'a> {
     selects: &'a [String],
     /// Its test program's entry, when the run hashed it.
     binary: Option<Binary>,
-    /// Where strace writes what the job's test program reached, and what it
-    /// may read, when it runs under strace.
-    traced: Option<Traced>,
-}
-
-/// A job's test program under strace: where the trace goes, the directory
-/// that cargo runs it in, and what it may read of the tree.
-#[derive(Clone)]
-struct Traced {
-    trace: PathBuf,
-    directory: PathBuf,
-    declared: Vec<String>,
-    /// The package and the program, as a line about it names them.
-    name: String,
+    /// The `--config` that runs its test program under `confine`, when the
+    /// run holds it to what it declares.
+    runner: Option<String>,
 }
 
 /// Builds each package's tests, one package after another, and then runs the
@@ -544,7 +527,7 @@ fn run_packages(
                     package: &package.name,
                     selects: &part.selects,
                     binary: None,
-                    traced: None,
+                    runner: None,
                 })
             })
             .collect(),
@@ -581,7 +564,6 @@ fn run_packages(
                 {
                     results.binaries.push(binary.clone());
                 }
-                results.undeclared.extend(ended.undeclared.iter().cloned());
                 ran.extend(results.record(job.package, ended));
             }
             Err(e) => {
@@ -621,21 +603,10 @@ fn start(
             return Ok(());
         }
         let (at, job) = waiting.next().expect("a job waits");
-        if let Some(traced) = &job.traced {
-            let _ = fs::remove_file(&traced.trace);
-        }
         let child = spawn(root, job, hold, threads)?;
         let sender = sender.clone();
-        let traced = job.traced.clone();
-        let root = root.to_path_buf();
         thread::spawn(move || {
-            let ended = watch(child, threads).and_then(|mut ended| {
-                if let Some(traced) = traced {
-                    ended.undeclared = undeclared(&root, &traced)?;
-                }
-                Ok(ended)
-            });
-            let _ = sender.send((at, ended));
+            let _ = sender.send((at, watch(child, threads)));
         });
         *running += 1;
     }
@@ -649,9 +620,8 @@ fn start(
 /// to the supervisor, which the tests mustn't reach. Each test program runs
 /// `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
-    let runner = job.traced.as_ref().map(|traced| runner(&traced.trace));
     let mut arguments = vec!["-c", UNDER_UMASK, "sh", "cargo"];
-    if let Some(runner) = &runner {
+    if let Some(runner) = &job.runner {
         arguments.extend(["--config", runner]);
     }
     arguments.extend([
@@ -694,7 +664,7 @@ fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, 
             package,
             selects: &selects,
             binary: None,
-            traced: None,
+            runner: None,
         };
         let output = spawn(root, &job, hold, None)?
             .wait_with_output()
@@ -768,7 +738,7 @@ fn build(
         package,
         selects: &selects,
         binary: None,
-        traced: None,
+        runner: None,
     };
     let mut child = spawn(root, &job, hold, threads)?;
     let stderr = child.stderr.take().expect("stderr was piped");
@@ -796,8 +766,8 @@ fn build(
 const DECLARES: &str = "//! Reads ";
 
 /// What follows `DECLARES` in a program that reads the whole tree. Nothing it
-/// reads can be undeclared, so it doesn't run under strace, and a test that
-/// traces a program itself can run.
+/// reads can be undeclared, so it doesn't run under `confine`, and its digest
+/// changes with any file in the tree.
 const WHOLE_TREE: &str = "the whole tree.";
 
 /// What a test program declares that it reads of the tree.
@@ -867,222 +837,69 @@ fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
     Ok(Declared::Paths(paths))
 }
 
-/// What strace runs each test program under, as cargo's runner: it follows
-/// each process the program starts, and writes to `trace` each call that
-/// reached a file and succeeded, with the path of each directory that the
-/// call names by a descriptor, and each process that a call started.
-fn runner(trace: &Path) -> String {
-    let trace = trace.to_string_lossy();
-    let words = [
-        "strace",
-        "-f",
-        "--seccomp-bpf",
-        "-qq",
-        "-z",
-        "-y",
-        "-e",
-        "trace=%file,fchdir,clone,clone3,fork,vfork",
-        "-o",
-        &trace,
-        "--",
-    ];
-    let words: Vec<String> = words.iter().map(|word| toml::quoted(word)).collect();
+/// The package, and its binary, that holds a test program to what it
+/// declares: it lets the program read anything outside the tree, and in it
+/// only the paths it is given.
+const CONFINE: [&str; 2] = ["landlock", "confine"];
+
+/// Builds the workspace's `confine`, as `CONFINE` names it, and gives where
+/// it is. Gives nothing if the workspace has no such package, or if it can't
+/// hold a program on this machine, which it then says on stderr.
+pub fn confine(root: &Path, packages: &[Package]) -> Result<Option<PathBuf>, Problem> {
+    let [package, binary] = CONFINE;
+    if !packages.iter().any(|each| each.name == package) {
+        return Ok(None);
+    }
+    let output = Command::new("cargo")
+        .args(["build", "--locked", "--package", package, "--bin", binary])
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(root)
+        .env("CC", "false")
+        .env("CXX", "false")
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| Problem(format!("couldn't run cargo: {e}")))?;
+    let built = |message: Json| {
+        let target = message.get("target")?.get("name")?.as_str()?;
+        let executable = message.get("executable")?.as_str()?;
+        (target == binary).then(|| PathBuf::from(executable))
+    };
+    let executable = (String::from_utf8_lossy(&output.stdout).lines())
+        .filter_map(|line| json::parse(line).ok())
+        .find_map(built);
+    let Some(executable) = executable.filter(|_| output.status.success()) else {
+        return Err(Problem(format!(
+            "couldn't build `{binary}`, which holds each test program to what it declares"
+        )));
+    };
+    let held = Command::new(&executable)
+        .arg(root)
+        .args(["--", "true"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Problem(format!("couldn't run {}: {e}", executable.display())))?;
+    if !held.status.success() {
+        eprintln!(
+            "tests: `{binary}` can't hold a program here, so a test program that declares what it reads keeps no result of its own: {}",
+            String::from_utf8_lossy(&held.stderr).trim()
+        );
+        return Ok(None);
+    }
+    Ok(Some(executable))
+}
+
+/// The `--config` that runs each test program under `confine`, which lets it
+/// read, in the tree at `root`, only `paths`.
+fn runner(confine: &Path, root: &Path, paths: &[PathBuf]) -> String {
+    let words: Vec<String> = ([confine, root].into_iter())
+        .chain(paths.iter().map(PathBuf::as_path))
+        .map(|word| toml::quoted(&word.to_string_lossy()))
+        .chain([toml::quoted("--")])
+        .collect();
     format!("target.'cfg(all())'.runner = [{}]", words.join(", "))
 }
 
-/// Each line to print for a file in the tree that a traced test program
-/// reached and didn't declare. The trace goes once it is read.
-fn undeclared(root: &Path, traced: &Traced) -> Result<Vec<String>, Problem> {
-    let file = match fs::File::open(&traced.trace) {
-        Ok(file) => file,
-        Err(e) => {
-            return Ok(vec![format!(
-                "{}: strace left no trace of it at {}: {e}",
-                traced.name,
-                traced.trace.display()
-            )]);
-        }
-    };
-    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let reached = reached(
-        &canonical(root),
-        &canonical(&lock::target(root)),
-        &canonical(&traced.directory),
-        BufReader::new(file),
-    )
-    .map_err(|e| Problem(format!("couldn't read {}: {e}", traced.trace.display())))?;
-    let _ = fs::remove_file(&traced.trace);
-    let declared: Vec<&str> = traced.declared.iter().map(String::as_str).collect();
-    Ok((reached.into_iter())
-        .filter(|path| !accepts::covers(&declared, path))
-        .map(|path| format!("{} read `{path}`, which it doesn't declare", traced.name))
-        .collect())
-}
-
-/// The calls of a trace that start a process, whose result is the new one.
-const STARTS: [&str; 4] = ["clone", "clone3", "fork", "vfork"];
-
-/// The files in the tree, each from the root, that a trace says a call
-/// reached: those outside the target directory and `.git`, which aren't
-/// directories. A call names a file by its path, from the directory of a
-/// descriptor or of the process, which strace writes after it as
-/// `AT_FDCWD</path>`. The first process starts in `directory`, and each other
-/// in the directory of the one that started it.
-fn reached(
-    root: &Path,
-    target: &Path,
-    directory: &Path,
-    trace: impl BufRead,
-) -> io::Result<BTreeSet<String>> {
-    let mut cwds: HashMap<String, PathBuf> = HashMap::new();
-    let mut found = BTreeSet::new();
-    for line in trace.lines() {
-        let line = line?;
-        let Some((pid, call)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some((name, rest)) = call.trim_start().split_once('(') else {
-            continue;
-        };
-        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            continue;
-        }
-        let Some((arguments, result)) = rest.rsplit_once(") = ") else {
-            continue;
-        };
-        let cwd = cwds
-            .get(pid)
-            .cloned()
-            .unwrap_or_else(|| directory.to_path_buf());
-        if STARTS.contains(&name) {
-            if let Some(child) = result.split_whitespace().next() {
-                cwds.insert(child.to_string(), cwd);
-            }
-            continue;
-        }
-        let (at, path) = match descriptor(arguments) {
-            Some((at, rest)) => {
-                if arguments.starts_with("AT_FDCWD<") {
-                    cwds.insert(pid.to_string(), at.clone());
-                }
-                (at, rest.strip_prefix(", ").and_then(string))
-            }
-            None => (cwd.clone(), string(arguments)),
-        };
-        if name == "fchdir" {
-            cwds.insert(pid.to_string(), at);
-            continue;
-        }
-        let Some((mut path, after)) = path else {
-            continue;
-        };
-        // `symlink` names what the link holds first, which it doesn't reach.
-        if name == "symlink" {
-            let Some((link, _)) = after.strip_prefix(", ").and_then(string) else {
-                continue;
-            };
-            path = link;
-        } else if name == "symlinkat" {
-            continue;
-        }
-        let path = normal(&at.join(path));
-        if name == "chdir" {
-            cwds.insert(pid.to_string(), path.clone());
-        }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        let relative = relative.to_string_lossy();
-        if relative.is_empty()
-            || path.starts_with(target)
-            || relative == ".git"
-            || relative.starts_with(".git/")
-            || path.is_dir()
-        {
-            continue;
-        }
-        found.insert(relative.into_owned());
-    }
-    Ok(found)
-}
-
-/// The directory that a call's first argument names by a descriptor, as
-/// `AT_FDCWD</path>` or `3</path>`, and the arguments after it.
-fn descriptor(arguments: &str) -> Option<(PathBuf, &str)> {
-    let number = arguments.trim_start_matches(|c: char| c.is_ascii_digit());
-    let rest = (arguments.strip_prefix("AT_FDCWD"))
-        .or((number.len() < arguments.len()).then_some(number))?
-        .strip_prefix('<')?;
-    let (path, rest) = rest.split_once('>')?;
-    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
-    Some((PathBuf::from(path), rest))
-}
-
-/// The string that `text` starts with, as strace writes it in quotes with C's
-/// escapes, and what follows it.
-fn string(text: &str) -> Option<(PathBuf, &str)> {
-    let rest = text.strip_prefix('"')?;
-    let mut bytes = Vec::new();
-    let mut chars = rest.char_indices();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '"' => {
-                let value = String::from_utf8_lossy(&bytes).into_owned();
-                return Some((PathBuf::from(value), &rest[at + 1..]));
-            }
-            '\\' => {
-                let (_, escaped) = chars.next()?;
-                match escaped {
-                    'n' => bytes.push(b'\n'),
-                    't' => bytes.push(b'\t'),
-                    'r' => bytes.push(b'\r'),
-                    'v' => bytes.push(0x0b),
-                    'f' => bytes.push(0x0c),
-                    'x' => {
-                        let high = chars.next()?.1.to_digit(16)?;
-                        let low = chars.next()?.1.to_digit(16)?;
-                        bytes.push((high * 16 + low) as u8);
-                    }
-                    digit @ '0'..='7' => {
-                        let mut value = digit.to_digit(8)?;
-                        for _ in 0..2 {
-                            let next = chars.clone().next().and_then(|(_, c)| c.to_digit(8));
-                            if let Some(next) = next {
-                                value = value * 8 + next;
-                                chars.next();
-                            }
-                        }
-                        bytes.push(value as u8);
-                    }
-                    other => {
-                        let mut buffer = [0; 4];
-                        bytes.extend_from_slice(other.encode_utf8(&mut buffer).as_bytes());
-                    }
-                }
-            }
-            c => {
-                let mut buffer = [0; 4];
-                bytes.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
-            }
-        }
-    }
-    None
-}
-
-/// `path` with each `.` and `..` taken.
-fn normal(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                normal.pop();
-            }
-            Component::CurDir => {}
-            other => normal.push(other),
-        }
-    }
-    normal
-}
 
 /// A test program that a plan hashes: its package and part, the name that
 /// cargo gives it, where its build put it, what it declares, and the files of
@@ -1101,8 +918,10 @@ struct Candidate<'a> {
 /// declares that it reads, with what every test reads, as `gate::EVERY_TEST`
 /// says. One whose digests are those of a test program in the base's proof
 /// keeps that proof's result: each test that it lists, and doesn't list as
-/// ignored, counts as passed, and it runs no job. Each other runs, under
-/// strace if the plan traces and it doesn't read the whole tree.
+/// ignored, counts as passed, and it runs no job. Each other runs. One that
+/// declares paths runs under the plan's `confine`, which lets it read, in the
+/// tree, only those, what every test reads, the target, and git's files. It
+/// keeps no result without one, because nothing held it to them.
 fn plan<'a>(
     root: &Path,
     built: &'a [(&'a Package, Artifacts)],
@@ -1129,9 +948,8 @@ fn plan<'a>(
             let declared = match declaration(root, source) {
                 Ok(declared) => Some(declared),
                 Err(e) => {
-                    results
-                        .undeclared
-                        .push(format!("{} {name}: {e}", package.name));
+                    eprintln!("tests: {} {name}: {e}", package.name);
+                    results.all_passed = false;
                     None
                 }
             };
@@ -1148,7 +966,6 @@ fn plan<'a>(
         Some(tree) => hash(root, built, &candidates, &tree)?,
         None => (candidates.iter()).map(|_| None).collect(),
     };
-    let target = lock::target(root);
     let mut jobs = Vec::new();
     for (candidate, binary) in candidates.into_iter().zip(binaries) {
         if let Some(binary) = &binary
@@ -1164,31 +981,24 @@ fn plan<'a>(
             results.binaries.push(binary.clone());
             continue;
         }
-        let traced = match &candidate.declared {
-            Some(Declared::Paths(paths)) if plan.trace => {
-                let file = candidate.name.replace('/', "-");
-                let trace = target
-                    .join("traces")
-                    .join(&candidate.package.name)
-                    .join(format!("{file}.trace"));
-                fs::create_dir_all(trace.parent().expect("a trace is in a directory"))
-                    .map_err(|e| Problem(format!("couldn't create {}: {e}", target.display())))?;
-                let mut declared = paths.clone();
-                declared.extend(gate::EVERY_TEST.iter().map(|path| path.to_string()));
-                Some(Traced {
-                    trace,
-                    directory: candidate.package.directory.clone(),
-                    declared,
-                    name: format!("{} {}", candidate.package.name, candidate.name),
-                })
+        let (binary, runner) = match (&candidate.declared, &plan.confine) {
+            (Some(Declared::Paths(paths)), Some(confine)) => {
+                let mut readable: Vec<PathBuf> = (paths.iter())
+                    .map(String::as_str)
+                    .chain(gate::EVERY_TEST)
+                    .map(|path| root.join(path))
+                    .collect();
+                readable.extend([lock::target(root), root.join(".git")]);
+                (binary, Some(runner(confine, root, &readable)))
             }
-            _ => None,
+            (Some(Declared::Paths(_)), None) => (None, None),
+            _ => (binary, None),
         };
         jobs.push(Job {
             package: &candidate.package.name,
             selects: &candidate.part.selects,
             binary,
-            traced,
+            runner,
         });
     }
     Ok(jobs)
@@ -1437,7 +1247,6 @@ fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
             .map(|((name, seconds), tests)| (name, seconds, tests))
             .collect(),
         passed: status.success(),
-        undeclared: Vec::new(),
     })
 }
 
@@ -1519,11 +1328,11 @@ mod tests {
     use super::{
         AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, THREADS, TUNED_CPUS, Tests,
         UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
-        parse_result, program_of, reached, show, string, threads,
+        parse_result, program_of, show, threads,
     };
     use std::env;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -1947,53 +1756,6 @@ mod tests {
             fs::write(path, "").unwrap();
         }
         root
-    }
-
-    #[test]
-    fn a_trace_reaches_the_files_in_the_tree_by_any_path_but_the_target_and_git() {
-        let root = tree(
-            "trace",
-            &[
-                "a.txt",
-                "crate/b.txt",
-                "crate/e\u{e9}.txt",
-                "target/debug/x",
-                ".git/HEAD",
-            ],
-        );
-        let r = root.display();
-        let trace = format!(
-            "100 openat(AT_FDCWD<{r}/crate>, \"b.txt\", O_RDONLY|O_CLOEXEC) = 3<{r}/crate/b.txt>
-100 newfstatat(AT_FDCWD<{r}>, \"crate\", {{st_mode=S_IFDIR|0755, ...}}, 0) = 0
-100 openat(AT_FDCWD<{r}/crate>, \"../target/debug/x\", O_RDONLY) = 3<{r}/target/debug/x>
-100 openat(3<{r}>, \".git/HEAD\", O_RDONLY) = 4<{r}/.git/HEAD>
-100 execve(\"/usr/bin/git\", [\"git\", \"status\"], 0x7ffc /* 9 vars */) = 0
-100 symlink(\"{r}/a.txt\", \"/tmp/elsewhere\") = 0
-100 --- SIGCHLD {{si_signo=SIGCHLD, si_code=CLD_EXITED}} ---
-100 clone3({{flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD}}, 88) = 101
-101 access(\"b.txt\", R_OK) = 0
-101 chdir(\"{r}\") = 0
-101 access(\"a.txt\", R_OK) = 0
-102 newfstatat(AT_FDCWD<{r}/crate>, \"e\\303\\251.txt\", {{st_mode=S_IFREG|0644, ...}}, 0) = 0
-"
-        );
-        let reached = reached(
-            &root,
-            &root.join("target"),
-            &root.join("crate"),
-            trace.as_bytes(),
-        )
-        .unwrap();
-        let reached: Vec<&str> = reached.iter().map(String::as_str).collect();
-        assert_eq!(reached, ["a.txt", "crate/b.txt", "crate/e\u{e9}.txt"]);
-    }
-
-    #[test]
-    fn a_string_takes_the_escapes_that_strace_writes() {
-        let (path, rest) = string("\"a\\\"b\\\\c\\x41\\101\\0\\n\", O_RDONLY").unwrap();
-        assert_eq!(path, Path::new("a\"b\\cAA\0\n"));
-        assert_eq!(rest, ", O_RDONLY");
-        assert_eq!(string("\"never closed"), None);
     }
 
     #[test]

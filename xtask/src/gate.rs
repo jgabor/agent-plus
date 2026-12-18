@@ -296,9 +296,10 @@ fn test(
         }
         _ => None,
     };
+    hold.between()?;
     let plan = testrun::Plan {
         base: proof.as_ref().map_or(&[], |record| &record.binaries),
-        trace: true,
+        confine: testrun::confine(root, &packages)?,
     };
     let kept = Kept::guest(root)?;
     for kept in &kept {
@@ -1655,11 +1656,14 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
         "shellcheck",
     )?;
     let sources = sources(root)?;
-    require_program(
-        Command::new("strace").arg("-V"),
-        "the `reads` check",
-        "strace",
-    )?;
+    let runs = format!("Command::new(\"{STRACE}\")");
+    if let Some((file, _)) = sources.iter().find(|(_, text)| text.contains(&runs)) {
+        require_program(
+            Command::new(STRACE).arg("-V"),
+            &format!("a test in {}", file.display()),
+            STRACE,
+        )?;
+    }
     for (name, flag, package) in VIDEO_TOOLS {
         require_program(Command::new(name).arg(flag), "a test", package)?;
     }
@@ -1699,6 +1703,10 @@ fn sources(root: &Path) -> Result<Vec<(PathBuf, String)>, Problem> {
     }
     Ok(sources)
 }
+
+/// A program that the gate needs only when a test runs it. It is a constant so
+/// that this file doesn't look like one that does.
+const STRACE: &str = "strace";
 
 /// A line of a Rust file in the workspace that starts with this says which
 /// git its tests need, as in `//! Needs git 2.52.0 or later.` Such tests

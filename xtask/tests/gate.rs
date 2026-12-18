@@ -783,9 +783,8 @@ fn gate_without(tool: &str, broken: Option<&str>) -> Output {
 
 /// The programs beside the toolchain and git that the gate's checks run, each
 /// with the package it comes in.
-const TOOLS: [(&str, &str); 6] = [
+const TOOLS: [(&str, &str); 5] = [
     ("shellcheck", "shellcheck"),
-    ("strace", "strace"),
     ("dav1d", "dav1d"),
     ("ffmpeg", "ffmpeg"),
     ("ffprobe", "ffmpeg"),
@@ -819,6 +818,43 @@ fn a_tool_that_cant_run_is_an_environment_error_that_names_it() {
             "{stderr}"
         );
     });
+}
+
+#[test]
+fn a_missing_strace_that_a_test_runs_fails_before_any_check() {
+    let root = workspace("nostrace", GOOD);
+    let tests = root.join("demo/tests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(
+        tests.join("traced.rs"),
+        "#[test]\nfn traces() {\n    let status = std::process::Command::new(\"strace\").status();\n    assert!(status.unwrap().success());\n}\n",
+    )
+    .unwrap();
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nostrace-bin");
+    if bin.exists() {
+        fs::remove_dir_all(&bin).unwrap();
+    }
+    fs::create_dir_all(&bin).unwrap();
+    common::write_tool(&bin.join("shellcheck"), "#!/bin/sh\n");
+    let path = env::join_paths([&bin, &common::toolchain()]).unwrap();
+    let output = xtask_with(&root, &["gate"], &[("PATH", path.to_str().unwrap())]);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let missing = stderr(&output);
+    assert!(
+        missing.contains("demo/tests/traced.rs") && missing.contains("Install `strace`"),
+        "{missing}"
+    );
+
+    common::write_tool(&bin.join("strace"), "#!/bin/sh\n");
+    let path = common::path(&[&bin]);
+    let output = xtask_with(&root, &["gate"], &[("PATH", path.to_str().unwrap())]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).ends_with("gate: pass\n"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 /// Allocates and touches 2 GiB, then stops, so that without a limit the test

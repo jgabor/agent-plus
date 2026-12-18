@@ -14,7 +14,7 @@ use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-use crate::landlock::{self, Access};
+use landlock::{self, Access};
 use crate::sys;
 
 /// A request is the access and modification times, as two `struct

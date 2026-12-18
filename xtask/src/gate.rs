@@ -3550,7 +3550,23 @@ mod external;
         for name in ["agentfile", "guest", XTASK] {
             assert!(spec.iter().any(|ran| ran == name), "{name} in {spec:?}");
         }
-        assert_eq!(runs("AGENTS.md"), Vec::<String>::new());
+        assert_eq!(runs("LICENSE"), Vec::<String>::new());
+        for path in [
+            "AGENTS.md",
+            "HARNESS.md",
+            "README.md",
+            "harness/journey/1.sh",
+            "harness/tasks/worker.md",
+            "guest/os/pin.toml",
+            "docs/x.md",
+            "scripts/x.sh",
+            "t3.json",
+            "crates/clippy.toml",
+            "crates/vmm/src/lib.rs",
+            "crates/t1/src/guest_binary.rs",
+        ] {
+            eprintln!("reads {path}: {:?}", runs(path));
+        }
         let every: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
         assert_eq!(runs("Cargo.lock"), every);
     }

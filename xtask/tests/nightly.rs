@@ -32,7 +32,8 @@ const CHECKS_PASSED: &str = "\nChecks: 3 passed, 8 skipped (`t2`, `release`, `ha
 /// The fake `boat`, first on `PATH` in every test, so that no test reaches
 /// boat.dev. It records each call in `boat-calls`, with its `BOAT_NO_UPDATE`,
 /// and keeps the account's sandboxes in `sandboxes`, a line for each with its
-/// id, name, state, and when it was made. `boat new` makes `bx_new`, and
+/// id, name, state, and when it was made. A sandbox's `setup` label, if it
+/// has one, is in `setup-<id>`. `boat new` makes `bx_new`, and
 /// waits at the FIFO `hold-new`, if there is one, before it is ready, with
 /// its stderr closed, so that it doesn't hold the night's. Call `n` of `exec`
 /// prints `exec-<n>`, or `exec` when there is none, and then waits at the
@@ -53,8 +54,13 @@ case "$1" in
     if [ -p "$d/hold-status" ]; then read _ < "$d/hold-status"; fi
     exit "$(cat "$d/boat-status")" ;;
   new)
-    while [ $# -gt 1 ] && [ "$1" != --name ]; do shift; done
-    echo "bx_new $2 running 2026-12-09T03:00:00.000Z" >> "$d/sandboxes"
+    name= label=
+    while [ $# -gt 0 ]; do
+      case "$1" in --name) name=$2 ;; --label) label=$2 ;; esac
+      shift
+    done
+    echo "bx_new $name running 2026-12-09T03:00:00.000Z" >> "$d/sandboxes"
+    [ -z "$label" ] || echo "${label#setup=}" > "$d/setup-bx_new"
     echo '{"event":"created","id":"bx_new"}'
     if [ -p "$d/hold-new" ]; then exec 2>&-; read _ < "$d/hold-new"; fi
     echo '{"event":"ready","id":"bx_new","state":"ready"}' ;;
@@ -85,7 +91,9 @@ case "$1" in
     sep=
     while read -r id name state made; do
       [ "$2" = --all ] || [ "$state" = stopped ] || continue
-      printf '%s{"id":"%s","name":"%s","state":"%s","createdAt":"%s"}' "$sep" "$id" "$name" "$state" "$made"
+      labels={}
+      if [ -f "$d/setup-$id" ]; then labels="{\"setup\":\"$(cat "$d/setup-$id")\"}"; fi
+      printf '%s{"id":"%s","name":"%s","state":"%s","createdAt":"%s","labels":%s}' "$sep" "$id" "$name" "$state" "$made" "$labels"
       sep=,
     done < "$d/sandboxes"
     echo ']}' ;;
@@ -1987,13 +1995,16 @@ fn gate_there(code: u8) -> String {
 }
 
 /// A repository with the script that sets up a sandbox, and the fake `boat`
-/// signed in to an account with [`SANDBOXES`]. The setup and the gate in a new
-/// sandbox pass, and its stop is pending at the first look, then completed.
+/// signed in to an account with [`SANDBOXES`], whose warm sandbox the same
+/// setup script set up. The setup and the gate in a new sandbox pass, and its
+/// stop is pending at the first look, then completed.
 fn sandbox_repo(name: &str) -> Repo {
     let setup = ("harness/sandbox/setup.sh", "#!/bin/sh\n");
     let repo = Repo::with(name, "fn main() {}\n", &[setup]);
     repo.set_boat("boat-status", "0\n");
     repo.set_boat("sandboxes", SANDBOXES);
+    let blob = repo.git(&["hash-object", "--", setup.0]);
+    repo.set_boat("setup-bx_warm", &blob);
     let set_up = printed("stdout", "set up\n") + &common::exited(0);
     repo.set_boat("exec-1", &set_up);
     repo.set_boat("exec-3", &gate_there(0));

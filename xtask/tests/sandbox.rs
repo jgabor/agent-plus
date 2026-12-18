@@ -1402,13 +1402,19 @@ fn warm_repo(name: &str) -> (Repo, String, String) {
     repo.git(&["-C", other, "push", "-q", "origin", "main"]);
     let main = repo.git(&["-C", other, "rev-parse", "HEAD"]);
     repo.answer("exec", &common::exited(0));
-    // What `boat list --all` says once the build's sandbox is warm. One made
-    // later, and the running one, are other builds, and stay.
-    let made = r#"{"id":"bx_new","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-09T03:00:00.000Z"},
-{"id":"bx_later","name":"agent-plus-build","state":"stopped","createdAt":"2026-12-09T04:00:00.000Z"},"#;
+    // What `boat list --filter se` says once the build's sandbox is warm: the
+    // stopped and failed sandboxes, and no running one. The one made later is
+    // another build's, and stays.
     repo.answer(
         "list",
-        &repo.list().replacen("\n{", &format!("\n{made}\n{{"), 1),
+        r#"{"sandboxes":[
+{"id":"bx_other","name":"something-else","state":"stopped","createdAt":"2026-12-08T10:00:00.000Z"},
+{"id":"bx_old","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-07T03:00:00.000Z"},
+{"id":"bx_failed","name":"agent-plus-build","state":"error","createdAt":"2026-12-06T03:00:00.000Z"},
+{"id":"bx_warm","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-08T03:00:00.000Z"},
+{"id":"bx_new","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-09T03:00:00.000Z"},
+{"id":"bx_later","name":"agent-plus-build","state":"stopped","createdAt":"2026-12-09T04:00:00.000Z"}]}
+"#,
     );
     (repo, main, script.to_string())
 }
@@ -1466,8 +1472,9 @@ fn warm_builds_the_warm_sandbox_again_at_main_and_replaces_the_old_one() {
             "1 stop bx_new --json",
             "1 stop bx_new --status stop_1 --json",
             "1 rename bx_new agent-plus-warm --json",
-            "1 list --all --json",
+            "1 list --filter se --json",
             "1 delete bx_old --yes --json",
+            "1 delete bx_failed --yes --json",
             "1 delete bx_warm --yes --json",
         ]
     );
@@ -1491,7 +1498,7 @@ fn warm_whose_gate_fails_deletes_its_sandbox_and_keeps_the_old_one() {
     assert!(
         !calls.iter().any(|call| call.contains(" stop ")
             || call.contains(" rename ")
-            || call.contains(" list --all")),
+            || call.contains(" list --filter se")),
         "{calls:#?}"
     );
     assert_eq!(

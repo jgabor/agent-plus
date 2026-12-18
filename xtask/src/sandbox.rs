@@ -25,7 +25,7 @@ const WARM: &str = "agent-plus-warm";
 /// The name of the sandbox that the nightly job builds, until it becomes the
 /// warm one. No fork looks for it, so a build that is killed leaves the warm
 /// sandbox as it was, and a later build that passes deletes what it left,
-/// once it has stopped.
+/// once it has stopped or failed.
 const BUILD: &str = "agent-plus-build";
 /// The script that readies a fresh sandbox, and where `boat new` writes it in
 /// the sandbox, which a stop doesn't keep.
@@ -333,23 +333,27 @@ fn stop(sandbox: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
 }
 
 /// Deletes each sandbox that `warm` replaces: the warm sandboxes before it,
-/// and what an earlier build left. Only a stopped sandbox made before `warm`
-/// goes, so that a build that runs at the same time keeps its sandbox, and
-/// of two builds that pass together, the later one stays warm.
+/// and what an earlier build left. Only a sandbox made before `warm` that
+/// has stopped, or failed, goes, so that a build still running at the same
+/// time keeps its sandbox, and of two builds that pass together, the later
+/// one stays warm.
 fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), String> {
     let wind_down = call_limit.min(limit::STOP_SECONDS);
     let timeout = || deadline.limit(call_limit).unwrap_or(wind_down);
-    let sandboxes = listed(&["--all"], timeout()).map_err(|fail| fail.into_reason())?;
-    // Without when `warm` was made, nothing is known to be older, and the
-    // next build that passes deletes what it leaves.
+    let sandboxes = listed(&["--filter", "se"], timeout()).map_err(|fail| fail.into_reason())?;
     let Some(made) = sandboxes.iter().find(|new| new.id == warm) else {
+        say(&format!(
+            "the next build that passes deletes what {warm} replaces, because `boat list` didn't list {warm}"
+        ));
         return Ok(());
     };
     let made = made.created.clone();
     let failed: Vec<String> = sandboxes
         .into_iter()
         .filter(|old| [WARM, BUILD].contains(&old.name.as_str()))
-        .filter(|old| old.state == "stopped" && old.created < made)
+        // `boat` gives each time in UTC to the millisecond, so the text
+        // sorts as the time does, as for the warm sandbox's.
+        .filter(|old| old.created < made)
         .filter_map(|old| {
             call(&["delete", &old.id, "--yes", "--json"], timeout())
                 .err()

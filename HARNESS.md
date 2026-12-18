@@ -1371,11 +1371,10 @@ and non-cache leftovers from `target/` while keeping compiled Cargo build
 directories, `target/guest/`, and `target/tmp/t2-cache/`, then stops the
 sandbox. Once the stop has finished its snapshot, it makes it the warm
 sandbox, and deletes the one before, and what an earlier run left. It
-deletes only stopped sandboxes made before its own, so a build that runs at
-the same time keeps its sandbox, and of two that pass together, the later one
-stays warm. When the
-gate fails, the warm sandbox from before stays, and the report names the
-failure.
+deletes only sandboxes made before its own that have stopped or failed, so a
+build still running at the same time keeps its sandbox, and of two that pass
+together, the later one stays warm. When the gate fails, the warm sandbox
+from before stays, and the report names the failure.
 A stopped sandbox keeps its disk for at least 14 days, so a missed night
 costs only a colder target, unless the setup script changed. The warm
 sandbox is a cache, as a target directory is, so losing it costs time and
@@ -1933,8 +1932,8 @@ does the following on `main`:
    killed, before its sandbox becomes the warm one, the warm sandbox from
    before stays. A build that fails then deletes the sandbox it made. One
    that is killed leaves it, named `agent-plus-build`, and a later build
-   that passes deletes it once it has stopped. A tree without the setup
-   script skips the check.
+   that passes deletes it once it has stopped or failed. A tree without the
+   setup script skips the check.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the check of each harness's channel, T3, the journey, fuzzing,
    and mutation testing. T2 and journey step 8 test the harnesses at their

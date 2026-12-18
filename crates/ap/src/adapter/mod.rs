@@ -1418,4 +1418,143 @@ mod tests {
 
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn a_harness_adapter_file_affects_no_other_harness() {
+        const HARNESSES: [(&str, &str); 4] = [
+            ("claude", "Harness::Claude"),
+            ("codex", "Harness::Codex"),
+            ("antigravity", "Harness::Antigravity"),
+            ("opencode", "Harness::OpenCode"),
+        ];
+        let code = |source: &str| -> Vec<String> {
+            let body = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+            body.lines()
+                .map(|line| {
+                    let trimmed = line.trim_start();
+                    if trimmed.starts_with("//") {
+                        String::new()
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect()
+        };
+
+        let mut violations = Vec::new();
+
+        // No harness's own adapter file reaches into another harness's module.
+        let own_files = [
+            ("claude", include_str!("claude.rs")),
+            ("codex", include_str!("codex.rs")),
+            ("antigravity", include_str!("antigravity.rs")),
+            ("opencode", include_str!("opencode.rs")),
+        ];
+        for (own, source) in own_files {
+            let lines = code(source);
+            for (other, _) in HARNESSES.into_iter().filter(|(name, _)| *name != own) {
+                let qualified = format!("{other}::");
+                let imported = format!("super::{other}");
+                for (index, line) in lines.iter().enumerate() {
+                    if line.contains(&qualified) || line.contains(&imported) {
+                        violations.push(format!(
+                            "{own}.rs:{} references `{other}`: {}",
+                            index + 1,
+                            line.trim()
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Top-level constants in mod.rs (such as LOGIN_FILES) are shared
+        // across harnesses, so they must not depend on any harness's own file.
+        let mod_lines = code(include_str!("mod.rs"));
+        let mut in_const = false;
+        for (index, line) in mod_lines.iter().enumerate() {
+            if line.starts_with("const ")
+                || line.starts_with("pub const ")
+                || line.starts_with("pub(super) const ")
+                || line.starts_with("static ")
+                || line.starts_with("pub static ")
+            {
+                in_const = true;
+            }
+            if in_const {
+                for (harness, _) in HARNESSES {
+                    let qualified = format!("{harness}::");
+                    if line.contains(&qualified) {
+                        violations.push(format!(
+                            "mod.rs:{} shared constant references `{harness}::`: {}",
+                            index + 1,
+                            line.trim()
+                        ));
+                    }
+                }
+                if line.trim_end().ends_with(';') {
+                    in_const = false;
+                }
+            }
+        }
+
+        // In plugin.rs, a reference to a harness's own module may appear only
+        // in a function named for that harness or inside that harness's match
+        // arm, never in shared helpers such as JSON escaping.
+        let plugin_lines = code(include_str!("plugin.rs"));
+        let mut current_fn = String::new();
+        let mut active_arm: Option<(&str, usize)> = None;
+        for (index, line) in plugin_lines.iter().enumerate() {
+            if let Some(rest) = line
+                .strip_prefix("pub fn ")
+                .or_else(|| line.strip_prefix("fn "))
+            {
+                current_fn = rest
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                active_arm = None;
+            } else if line.starts_with('}') {
+                current_fn.clear();
+                active_arm = None;
+            }
+            let trimmed = line.trim_start();
+            let indent = line.len() - trimmed.len();
+            if !trimmed.is_empty()
+                && let Some((_, arm_indent)) = active_arm
+                && indent < arm_indent
+            {
+                active_arm = None;
+            }
+            if trimmed.starts_with("Harness::") && trimmed.contains("=>") {
+                active_arm = HARNESSES
+                    .iter()
+                    .find(|(_, variant)| {
+                        trimmed.starts_with(&format!("{variant} =>"))
+                            || trimmed.starts_with(&format!("{variant} if "))
+                    })
+                    .map(|(name, _)| (*name, indent));
+            }
+            for (harness, _) in HARNESSES {
+                let qualified = format!("{harness}::");
+                if line.contains(&qualified)
+                    && !current_fn.contains(harness)
+                    && !active_arm.is_some_and(|(arm, _)| arm == harness)
+                {
+                    violations.push(format!(
+                        "plugin.rs:{} in `{current_fn}` references `{harness}::` outside a \
+                         `{harness}`-only path: {}",
+                        index + 1,
+                        trimmed
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "shared adapter code reaches into a harness's own file:\n{}",
+            violations.join("\n")
+        );
+    }
 }

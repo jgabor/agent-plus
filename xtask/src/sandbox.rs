@@ -119,7 +119,7 @@ const CLEAN: &str = "set -e; t=\"$HOME/agent-plus/target\"; [ -d \"$t\" ] || exi
 /// its stdout, so a `boat` that outlives its limit can't hold `xtask`.
 const GUARD: &str = "echo started; read -r fork || exit 0; cat > /dev/null; timeout -s KILL \"$2\" boat delete \"$fork\" --yes --json >/dev/null 2>&1; status=$?; [ -n \"$1\" ] && rm -f -- \"$1\"; echo $status";
 /// The statuses that `timeout -s KILL` gives a command that ran out of time:
-/// 137 from GNU's, and 124 from uutils', which Ubuntu 26.04 has.
+/// 137 from GNU's, and 124 from uutils' 0.10, which Ubuntu 26.04 has.
 const KILLED: [&str; 2] = ["137", "124"];
 
 pub fn gate() -> Result<Verdict, Problem> {
@@ -1711,7 +1711,7 @@ impl Guard {
         let _ = said.read_to_string(&mut status);
         let how = match status.trim() {
             "0" => return,
-            status if KILLED.contains(&status) => format!("timed out after {timeout} seconds"),
+            code if KILLED.contains(&code) => format!("timed out after {timeout} seconds"),
             _ => "failed".to_string(),
         };
         if let Some(fork) = fork {

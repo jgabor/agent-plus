@@ -900,8 +900,9 @@ fn after_a_fallback_later_commands_run_here_at_once_for_thirty_minutes() {
     );
 }
 
-/// The system's `timeout`, saying what uutils' `timeout`, as Ubuntu 26.04 has
-/// it, says of a command that `-s KILL` stopped: 124, where GNU's says 137.
+/// The system's `timeout`, saying what uutils' `timeout` 0.10, which Ubuntu
+/// 26.04 has, says of a command that `-s KILL` stopped: 124, where GNU's says
+/// 137.
 const UUTILS_TIMEOUT: &str = r#"#!/bin/sh
 "$(PATH="${PATH#*:}" command -v timeout)" "$@"
 status=$?

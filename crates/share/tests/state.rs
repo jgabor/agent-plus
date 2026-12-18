@@ -974,6 +974,7 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
 // A run can be killed while it removes a file that another run of the agent
 // shares. The other run then sees the file or finds it gone, and can make
 // another in its place, or remove the directory it was in.
+// spec(PERSIST): If a run is killed while the agent deletes a file or an empty directory, another run finds the deletion either made or not made.
 #[test]
 fn a_removal_one_server_stopped_inside_leaves_its_name_free_for_the_other() {
     let ended = (1..=64).any(|step| {
@@ -988,7 +989,13 @@ fn a_removal_one_server_stopped_inside_leaves_its_name_free_for_the_other() {
         let held = one.walk("d").unwrap();
         stop.at(step);
         let file = one.remove_or_stop(UNLINK, held, b"a");
+        if let Some(error) = file {
+            assert_eq!(error, 0, "step {step}");
+        }
         let removed = file.and_then(|_| one.remove_or_stop(RMDIR, held, b"sub"));
+        if let Some(error) = removed {
+            assert_eq!(error, 0, "step {step}");
+        }
         drop(one);
 
         let held = two.walk("d").unwrap();

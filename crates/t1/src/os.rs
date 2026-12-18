@@ -74,9 +74,10 @@ fn put_layer(root: &Path, name: &str) {
 }
 
 /// A store that holds only the pinned layer `name`, checked against
-/// `pin.toml` once in each process. Test binaries make and check it under a
-/// lock, and its directory moves into place only when it's complete, so none
-/// can use part of one, even after a killed one.
+/// `pin.toml` once in each process. Test binaries reuse an unchanged seed via
+/// its verified stamp without locking, and fall back to validating or
+/// rebuilding it under a lock whose directory moves into place only when
+/// complete, so none can use part of one, even after a killed one.
 fn seed(name: &str) -> PathBuf {
     static SEEDS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
     let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);

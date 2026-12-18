@@ -392,6 +392,25 @@ fn assert_valid_sample_seed(seed: &Path, digest: &str) {
     );
 }
 
+/// Checks that [`os::seed_in`] falls back to full validation without fetching,
+/// refreshes the stamp, and restores the lockless fast path.
+fn assert_revalidated(dir: &Path, digest: &str, case: &str) {
+    let (_, kind, fetches) = seed_sample(dir, digest);
+    assert_eq!(kind, os::Seed::Validated, "{case}");
+    assert_eq!(fetches, 0, "{case}");
+    assert_stamped_without_lock(dir, digest);
+}
+
+/// Checks that [`os::seed_in`] re-fetches and rebuilds `seed`, restores valid
+/// layer files, and restores the lockless fast path.
+fn assert_rebuilt(dir: &Path, seed: &Path, digest: &str, case: &str) {
+    let (_, kind, fetches) = seed_sample(dir, digest);
+    assert_eq!(kind, os::Seed::Rebuilt, "{case}");
+    assert_eq!(fetches, 1, "{case}");
+    assert_valid_sample_seed(seed, digest);
+    assert_stamped_without_lock(dir, digest);
+}
+
 #[test]
 fn an_unchanged_seed_hits_the_stamped_fast_path_without_locking() {
     let dir = seed_scratch("fast-path");
@@ -436,43 +455,28 @@ fn a_missing_or_altered_seed_stamp_revalidates_without_refetching() {
 
     // Missing stamp.
     fs::remove_file(&stamp).unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Validated);
-    assert_eq!(fetches, 0);
-    assert_stamped_without_lock(&dir, &digest);
+    assert_revalidated(&dir, &digest, "missing stamp");
 
     // Truncated stamp.
     fs::write(&stamp, "").unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Validated);
-    assert_eq!(fetches, 0);
-    assert_stamped_without_lock(&dir, &digest);
+    assert_revalidated(&dir, &digest, "truncated stamp");
 
     // Altered stamp contents.
     fs::write(&stamp, "v1\ndigest wrong\n").unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Validated);
-    assert_eq!(fetches, 0);
-    assert_stamped_without_lock(&dir, &digest);
+    assert_revalidated(&dir, &digest, "altered stamp");
 
     // Stamp replaced with a directory.
     fs::remove_file(&stamp).unwrap();
     fs::create_dir(&stamp).unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Validated);
-    assert_eq!(fetches, 0);
+    assert_revalidated(&dir, &digest, "directory stamp");
     assert!(stamp.is_file());
-    assert_stamped_without_lock(&dir, &digest);
 
     // Stamp replaced with a symlink to a copy of the valid stamp.
     let stamp_copy = dir.join("stamp-copy");
     fs::rename(&stamp, &stamp_copy).unwrap();
     symlink(&stamp_copy, &stamp).unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Validated);
-    assert_eq!(fetches, 0);
+    assert_revalidated(&dir, &digest, "symlink stamp");
     assert!(fs::symlink_metadata(&stamp).unwrap().file_type().is_file());
-    assert_stamped_without_lock(&dir, &digest);
 
     // Replacing a layer file with a new inode holding the same valid bytes
     // invalidates the stamp, re-validates without fetching, and refreshes it.
@@ -480,10 +484,7 @@ fn a_missing_or_altered_seed_stamp_revalidates_without_refetching() {
     let copy = seed.join("plain-layers").join("copy");
     fs::copy(&plain, &copy).unwrap();
     fs::rename(&copy, &plain).unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Validated);
-    assert_eq!(fetches, 0);
-    assert_stamped_without_lock(&dir, &digest);
+    assert_revalidated(&dir, &digest, "replaced valid plain layer");
 
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -502,11 +503,7 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
 
         // Missing layer file.
         fs::remove_file(&file).unwrap();
-        let (_, kind, fetches) = seed_sample(&dir, &digest);
-        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: missing");
-        assert_eq!(fetches, 1, "{layer_dir}: missing");
-        assert_valid_sample_seed(&seed, &digest);
-        assert_stamped_without_lock(&dir, &digest);
+        assert_rebuilt(&dir, &seed, &digest, &format!("{layer_dir}: missing"));
 
         // Truncated layer file.
         OpenOptions::new()
@@ -515,11 +512,7 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
             .unwrap()
             .set_len(1)
             .unwrap();
-        let (_, kind, fetches) = seed_sample(&dir, &digest);
-        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: truncated");
-        assert_eq!(fetches, 1, "{layer_dir}: truncated");
-        assert_valid_sample_seed(&seed, &digest);
-        assert_stamped_without_lock(&dir, &digest);
+        assert_rebuilt(&dir, &seed, &digest, &format!("{layer_dir}: truncated"));
 
         // Replaced layer file with a different inode, same size, and same mtime.
         let orig = fs::symlink_metadata(&file).unwrap();
@@ -542,11 +535,7 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
             orig_mtime,
             "{layer_dir}: same mtime"
         );
-        let (_, kind, fetches) = seed_sample(&dir, &digest);
-        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: replaced");
-        assert_eq!(fetches, 1, "{layer_dir}: replaced");
-        assert_valid_sample_seed(&seed, &digest);
-        assert_stamped_without_lock(&dir, &digest);
+        assert_rebuilt(&dir, &seed, &digest, &format!("{layer_dir}: replaced"));
 
         // Modified in-place: same inode and size, shifted mtime, corrupt bytes.
         let orig = fs::symlink_metadata(&file).unwrap();
@@ -573,22 +562,14 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
             orig_mtime,
             "{layer_dir}: shifted mtime"
         );
-        let (_, kind, fetches) = seed_sample(&dir, &digest);
-        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: modified");
-        assert_eq!(fetches, 1, "{layer_dir}: modified");
-        assert_valid_sample_seed(&seed, &digest);
-        assert_stamped_without_lock(&dir, &digest);
+        assert_rebuilt(&dir, &seed, &digest, &format!("{layer_dir}: modified"));
 
         // Layer file replaced by a symlink to a valid copy outside the seed.
         let external = dir.join(format!("external-{layer_dir}"));
         fs::rename(&file, &external).unwrap();
         symlink(&external, &file).unwrap();
-        let (_, kind, fetches) = seed_sample(&dir, &digest);
-        assert_eq!(kind, os::Seed::Rebuilt, "{layer_dir}: symlink");
-        assert_eq!(fetches, 1, "{layer_dir}: symlink");
+        assert_rebuilt(&dir, &seed, &digest, &format!("{layer_dir}: symlink"));
         assert!(fs::symlink_metadata(&file).unwrap().file_type().is_file());
-        assert_valid_sample_seed(&seed, &digest);
-        assert_stamped_without_lock(&dir, &digest);
     }
 
     // Wrong zstd compression level triggers re-seeding.
@@ -600,11 +581,7 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
         seed.join("zstd-layers").join(&digest),
     )
     .unwrap();
-    let (_, kind, fetches) = seed_sample(&dir, &digest);
-    assert_eq!(kind, os::Seed::Rebuilt, "wrong compression level");
-    assert_eq!(fetches, 1, "wrong compression level");
-    assert_valid_sample_seed(&seed, &digest);
-    assert_stamped_without_lock(&dir, &digest);
+    assert_rebuilt(&dir, &seed, &digest, "wrong compression level");
 
     fs::remove_dir_all(&dir).unwrap();
 }

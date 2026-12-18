@@ -14,7 +14,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -329,8 +329,6 @@ fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
 /// Sample uncompressed layer bytes for testing [`os::seed_in`] without network
 /// downloads.
 const SEED_DATA: &[u8] = b"os layer seed test bytes\n";
-/// The two layer directories inside an OS layer seed.
-const LAYER_DIRS: [&str; 2] = ["zstd-layers", "plain-layers"];
 
 /// A clean temporary directory for one seed test.
 fn seed_scratch(test: &str) -> PathBuf {
@@ -375,10 +373,15 @@ fn assert_stamped_without_lock(dir: &Path, digest: &str) -> PathBuf {
             assert_eq!(kind, os::Seed::Stamped);
             seed
         }
-        Err(error) => {
+        Err(RecvTimeoutError::Disconnected) => {
+            drop(lock);
+            worker.join().unwrap();
+            panic!("worker exited without sending a seed result");
+        }
+        Err(RecvTimeoutError::Timeout) => {
             drop(lock);
             let _ = worker.join();
-            panic!("seed_in blocked on os-{digest}.lock instead of taking the fast path: {error}");
+            panic!("seed_in blocked on os-{digest}.lock instead of taking the fast path");
         }
     }
 }
@@ -430,7 +433,7 @@ fn an_unchanged_seed_hits_the_stamped_fast_path_without_locking() {
     // Hard-linking layers out and removing the links updates ctime, which must
     // not invalidate the stamp.
     let linked = dir.join("store");
-    for layer_dir in LAYER_DIRS {
+    for layer_dir in os::DIRECTORIES {
         fs::create_dir_all(linked.join(layer_dir)).unwrap();
         fs::hard_link(
             seed.join(layer_dir).join(&digest),
@@ -503,7 +506,7 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
     assert_eq!(kind, os::Seed::Rebuilt);
     assert_eq!(fetches, 1);
 
-    for layer_dir in LAYER_DIRS {
+    for layer_dir in os::DIRECTORIES {
         let file = seed.join(layer_dir).join(&digest);
 
         // Missing layer file.

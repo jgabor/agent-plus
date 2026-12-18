@@ -15,7 +15,7 @@ const PIN: &str = include_str!("../../../guest/os/pin.toml");
 /// The level `ap build` keeps the OS layer at.
 const LEVEL: i8 = 3;
 /// Where a store keeps each layer, compressed and uncompressed.
-const DIRECTORIES: [&str; 2] = ["zstd-layers", "plain-layers"];
+pub const DIRECTORIES: [&str; 2] = ["zstd-layers", "plain-layers"];
 /// The verified stamp inside a seed directory.
 pub const STAMP: &str = "verified";
 
@@ -27,7 +27,7 @@ pub const DESKTOP: [&str; 4] = ["minimal", "standard", "desktop", "compositor"];
 pub enum Seed {
     /// The verified stamp matched both layer files, without full validation.
     Stamped,
-    /// Full validation passed under the lock, and the stamp was written.
+    /// Full validation passed under the lock, and it tried to write the stamp.
     Validated,
     /// The seed was missing or invalid, so it was fetched and rebuilt.
     Rebuilt,
@@ -74,9 +74,9 @@ fn put_layer(root: &Path, name: &str) {
 
 /// A store that holds only the pinned layer `name`, cached once in each
 /// process. Test binaries reuse an unchanged seed via its verified stamp
-/// without locking, and fall back to checking or rebuilding it under a lock
-/// whose directory moves into place only when complete, so none can use part
-/// of one, even after a killed one.
+/// without locking, and fall back to checking or rebuilding it under a lock;
+/// its directory moves into place only when it's complete, so none can use
+/// part of one, even after a killed one.
 fn seed(name: &str) -> PathBuf {
     static SEEDS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
     let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -144,6 +144,8 @@ pub fn seed_in(directory: &Path, digest: &str, fetch: impl FnOnce(&Path)) -> (Pa
     assert_eq!(layers.put(&data, LEVEL).unwrap(), digest);
     drop(layers.open(digest).unwrap());
     let stamp = expected_stamp(&partial, digest).expect("fresh seed should hold both layer files");
+    // Unlike the validated path above, `partial` is newly created and owned by
+    // this process, so a write failure here is an environment error.
     write_stamp(&partial, &stamp).unwrap();
     fs::rename(&partial, &seed).unwrap();
     (seed, Seed::Rebuilt)

@@ -8,7 +8,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -1020,32 +1020,84 @@ fn a_service_that_stops_answering_during_a_fork_falls_back_before_the_sandbox_ti
     });
 }
 
+/// How many liveness probes ran after the fork's command `exec` started.
+fn probes_during_command(repo: &Repo) -> usize {
+    let calls = repo.calls();
+    let Some(command) = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| call.contains(" --stream "))
+        .nth(2)
+        .map(|(i, _)| i)
+    else {
+        return 0;
+    };
+    calls[command + 1..]
+        .iter()
+        .filter(|call| call.starts_with("1 exec bx_fork --timeout ") && call.ends_with(" -- true"))
+        .count()
+}
+
 #[test]
 fn a_command_that_the_gate_keeps_busy_still_gets_the_sandbox_timeout() {
-    let repo = Repo::new("busy-gate");
-    repo.answer("exec", PRINTED);
-    common::fifo(&repo.bin.join("hold-3"));
-    // The probe succeeds, showing the service and fork are alive while the
-    // command is busy without printing.
-    repo.answer("probe.status", "0\n");
-    let output = repo
-        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
-        .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "3")
-        .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
-        .output()
-        .unwrap();
-    let said = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    assert!(said.contains("3 second timeout"), "{said}");
-    assert!(!stdout(&output).contains("here"), "{said}");
-    assert!(
-        repo.calls()
-            .iter()
-            .any(|call| call.starts_with("1 exec bx_fork --timeout ")
-                && call.ends_with(" -- true")),
-        "{:?}",
-        repo.calls()
-    );
+    common::each(&["probe", "timeout"], |&mode| {
+        let repo = Repo::new(&format!("busy-gate-{mode}"));
+        common::fifo(&repo.bin.join("hold-3"));
+        // The probe succeeds, showing the service and fork are alive while the
+        // command is busy without printing.
+        repo.answer("probe.status", "0\n");
+        if mode == "probe" {
+            let mut child = repo
+                .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+                .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "60")
+                .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut out = child.stdout.take().unwrap();
+            let mut err = child.stderr.take().unwrap();
+            let mut xtask = common::Ends(child);
+            // Wait for two probes after the command starts: the second proves
+            // the first succeeded without falling back or stopping the command.
+            common::wait_until(
+                "expected two probes while the command stayed silent",
+                || {
+                    if probes_during_command(&repo) >= 2 {
+                        return true;
+                    }
+                    if let Some(status) = xtask.0.try_wait().unwrap() {
+                        let mut said = String::new();
+                        let _ = err.read_to_string(&mut said);
+                        panic!(
+                            "xtask ended with {status} before two probes ran: {said}\ncalls: {:?}",
+                            repo.calls()
+                        );
+                    }
+                    false
+                },
+            );
+            common::meet(&repo.bin.join("hold-3"), true);
+            let status = xtask.0.wait().unwrap();
+            let (mut printed, mut said) = (String::new(), String::new());
+            out.read_to_string(&mut printed).unwrap();
+            err.read_to_string(&mut said).unwrap();
+            assert_eq!(status.code(), Some(0), "{said}");
+            assert_eq!(printed, "pass floors\nfail lint\n", "{said}");
+        } else {
+            repo.answer("exec", PRINTED);
+            let output = repo
+                .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+                .env("XTASK_SANDBOX_TIMEOUT_SECONDS", "3")
+                .env("XTASK_SANDBOX_SILENCE_SECONDS", "1")
+                .output()
+                .unwrap();
+            let said = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{said}");
+            assert!(said.contains("3 second timeout"), "{said}");
+            assert!(!stdout(&output).contains("here"), "{said}");
+        }
+    });
 }
 
 fn fork_metadata_path(repo: &Repo, pid: u32) -> PathBuf {

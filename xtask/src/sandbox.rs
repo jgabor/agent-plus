@@ -1,15 +1,15 @@
 //! `gate --sandbox` and `run --sandbox`, which run the gate, or `cargo xtask
-//! run <command>`, in a fork of the warm boat.dev sandbox, and the nightly
-//! job's build of the warm sandbox, as Worker in HARNESS.md says. Nothing
-//! here takes a place, a lock, or a target directory. When no fork gives the
-//! command's exit status, the command runs here, as it would without
-//! `--sandbox`, and later `--sandbox` commands in the repository skip
+//! run <command>`, in a fork of the warm boat.dev sandbox, and the build of
+//! the warm sandbox, by the nightly job or `warm`, as Worker in HARNESS.md
+//! says. Nothing here takes a place, a lock, or a target directory. When no
+//! fork gives the command's exit status, the command runs here, as it would
+//! without `--sandbox`, and later `--sandbox` commands in the repository skip
 //! boat.dev for 30 minutes.
 
 use crate::group;
 use crate::json::{self, Json, quoted};
 use crate::limit::{self, Deadline};
-use crate::{Problem, Verdict, base, gate, lock, merge, work, workspace};
+use crate::{Problem, Verdict, base, gate, lock, merge, nightly, work, workspace};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 const WARM: &str = "agent-plus-warm";
 /// The name of the sandbox that the nightly job builds, until it becomes the
 /// warm one. No fork looks for it, so a build that is killed leaves the warm
-/// sandbox as it was, and the next build that passes deletes what it left.
+/// sandbox as it was, and a later build that passes deletes what it left,
+/// once it has stopped or failed.
 const BUILD: &str = "agent-plus-build";
 /// The script that readies a fresh sandbox, and where `boat new` writes it in
 /// the sandbox, which a stop doesn't keep.
@@ -133,30 +134,59 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     sandboxed(&arguments, || lock::run(command))
 }
 
+/// `warm`, which builds the warm sandbox again at `origin/main`, once it is
+/// fetched, as the nightly job's `sandbox` step does, with the nightly
+/// limit, and without the rest of the job.
+pub fn make_warm() -> Result<Verdict, Problem> {
+    let root = workspace::root()?;
+    let commit = merge::fetch_main(&root)?;
+    let seconds = limit::seconds(nightly::SECONDS_OVERRIDE, nightly::SECONDS)?;
+    let deadline = Deadline::after(seconds, 0);
+    build(&root, &commit, seconds, deadline)?.ok_or_else(|| {
+        Problem(format!(
+            "{commit} has no {SETUP}, so there is nothing to build"
+        ))
+    })
+}
+
 /// Makes the warm sandbox again, as the nightly job does, from a fresh
-/// sandbox with none of the account's stored secrets, and runs the gate
-/// there at `commit`, which is `main`. The sandbox lives for `lifetime`, and
-/// the build stops at `deadline`. Only once the gate passed, and the
-/// sandbox's stop has finished its snapshot, does it become the warm sandbox,
-/// and only then do the sandboxes it replaces go. Otherwise it is deleted,
-/// and the warm sandbox stays as it was. A repository without the setup
-/// script has nothing to build.
+/// sandbox with none of the account's stored secrets, and sets it up with
+/// the setup script at `commit`, which is `main`, and runs the gate there.
+/// The sandbox lives for `lifetime`, and the build stops at `deadline`. Only
+/// once the gate passed, and the sandbox's stop has finished its snapshot,
+/// does it become the warm sandbox, and only then do the sandboxes it
+/// replaces go. Otherwise it is deleted, and the warm sandbox stays as it
+/// was. A commit without the setup script has nothing to build.
 pub fn build(
     root: &Path,
     commit: &str,
     lifetime: u64,
     deadline: Deadline,
 ) -> Result<Option<Verdict>, Problem> {
-    // The nightly job runs at a clean `HEAD`, so the script there is the
-    // file that the build sends.
-    let Some(blob) = setup_at_head(root)? else {
+    let Some(blob) = setup_at(root, commit)? else {
         return Ok(None);
     };
-    let script = root.join(SETUP);
+    // The build sends the script at `commit`. When the worktree holds
+    // another, or none, as a worktree for other work can, it sends a copy of
+    // its own, in the shared `xtask` directory.
+    let here = base::git(root, &["hash-object", "--", SETUP])?;
+    let same = here.status.success() && String::from_utf8_lossy(&here.stdout).trim() == blob;
+    let mut copy = None;
+    if !same {
+        let path = lock::directory(root)?.join(format!("setup-{}.sh", process::id()));
+        let content = base::git_text(root, &["cat-file", "blob", &blob])?;
+        fs::write(&path, content)
+            .map_err(|e| Problem(format!("couldn't write {}: {e}", path.display())))?;
+        copy = Some(path);
+    }
+    let script = copy.clone().unwrap_or_else(|| root.join(SETUP));
     let label = format!("{SETUP_LABEL}={blob}");
     let call_limit = call_timeout();
     let mut made = None;
     let warmed = warm_up(&script, &label, commit, lifetime, &deadline, &mut made);
+    if let Some(copy) = &copy {
+        let _ = fs::remove_file(copy);
+    }
     let stays = "the warm sandbox stays as it was, because";
     let built = match (warmed, &made) {
         (Ok(true), Some(sandbox)) => {
@@ -303,14 +333,27 @@ fn stop(sandbox: &str, deadline: &Deadline, call_limit: u64) -> Result<(), Strin
 }
 
 /// Deletes each sandbox that `warm` replaces: the warm sandboxes before it,
-/// and what an earlier build left.
+/// and what an earlier build left. Only a sandbox made before `warm` that
+/// has stopped, or failed, goes, so that a build still running at the same
+/// time keeps its sandbox, and of two builds that pass together, the later
+/// one stays warm.
 fn replace(warm: &str, deadline: &Deadline, call_limit: u64) -> Result<(), String> {
     let wind_down = call_limit.min(limit::STOP_SECONDS);
     let timeout = || deadline.limit(call_limit).unwrap_or(wind_down);
-    let failed: Vec<String> = listed(&["--all"], timeout())
-        .map_err(|fail| fail.into_reason())?
+    let sandboxes = listed(&["--filter", "se"], timeout()).map_err(|fail| fail.into_reason())?;
+    let Some(made) = sandboxes.iter().find(|new| new.id == warm) else {
+        say(&format!(
+            "the next build that passes deletes what {warm} replaces, because `boat list` didn't list {warm}"
+        ));
+        return Ok(());
+    };
+    let made = made.created.clone();
+    let failed: Vec<String> = sandboxes
         .into_iter()
-        .filter(|old| old.id != warm && [WARM, BUILD].contains(&old.name.as_str()))
+        .filter(|old| [WARM, BUILD].contains(&old.name.as_str()))
+        // `boat` gives each time in UTC to the millisecond, so the text
+        // sorts as the time does, as `warm` assumes when it picks the newest.
+        .filter(|old| old.created < made)
         .filter_map(|old| {
             call(&["delete", &old.id, "--yes", "--json"], timeout())
                 .err()
@@ -335,7 +378,7 @@ fn sandboxed(
 ) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let commits = commits(&root)?;
-    let setup = setup_at_head(&root)?;
+    let setup = setup_at(&root, "HEAD")?;
     let started = now_stamp();
     let started_at = Instant::now();
     let log = |fork: Option<&str>, exit: i32, reason: Option<&str>| {
@@ -570,9 +613,9 @@ struct Commits {
     base: String,
 }
 
-/// The blob id of the setup script at `HEAD`, or `None` if there is none.
-fn setup_at_head(root: &Path) -> Result<Option<String>, Problem> {
-    let entry = base::git_text(root, &["ls-tree", "HEAD", "--", SETUP])?;
+/// The blob id of the setup script at `commit`, or `None` if there is none.
+fn setup_at(root: &Path, commit: &str) -> Result<Option<String>, Problem> {
+    let entry = base::git_text(root, &["ls-tree", commit, "--", SETUP])?;
     Ok(entry.split_whitespace().nth(2).map(str::to_string))
 }
 

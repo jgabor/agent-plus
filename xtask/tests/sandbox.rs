@@ -25,7 +25,8 @@ mod json;
 /// a script `there`, the `exec` first runs it with its arguments. The first
 /// `exec` in a fork waits for the home directory, the second checks out
 /// `HEAD`, and the third runs the command. A non-streaming `exec` is a
-/// liveness probe, answered by `probe.*` and `hold-probe`.
+/// liveness probe, answered by `probe.*` and `hold-probe`. A `new` keeps a
+/// copy of the file that it sends as `sent-setup`.
 const BOAT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/calls"
@@ -73,6 +74,7 @@ case "$1" in
         exit "$(maybe probe.status || echo 0)" ;;
     esac ;;
   new)
+    for a; do if [ "$prev" = --file ]; then cp "${a#*=}" "$d/sent-setup"; fi; prev=$a; done
     echo '{"event":"created","id":"bx_new"}'
     echo '{"event":"ready","id":"bx_new","state":"ready"}' ;;
   stop)
@@ -1378,6 +1380,139 @@ fn warm_up_runs_cleanup_before_stopping_the_sandbox() {
         Some("1 delete bx_new --yes --json"),
         "{calls:#?}"
     );
+}
+
+/// A repository whose branch `1-work` changes the setup script, and whose
+/// `main` on GitHub is a commit ahead of its `origin/main`, with the fake
+/// `boat` set to pass each step of the build. Returns it with `main`'s commit
+/// and setup script there.
+fn warm_repo(name: &str) -> (Repo, String, String) {
+    let repo = Repo::new(name);
+    common::write(&repo.root, SETUP, "#!/bin/sh\necho work\n");
+    repo.commit("Change the setup script");
+    repo.git(&["push", "-q", "origin", "1-work"]);
+    let script = "#!/bin/sh\necho main\n";
+    let origin = repo.root.parent().unwrap().join("origin.git");
+    let other = repo.root.parent().unwrap().join("other");
+    let origin = origin.to_str().unwrap();
+    let other = other.to_str().unwrap();
+    repo.git(&["clone", "-q", origin, other]);
+    common::write(Path::new(other), SETUP, script);
+    repo.git(&["-C", other, "commit", "-q", "-am", "Change it on main"]);
+    repo.git(&["-C", other, "push", "-q", "origin", "main"]);
+    let main = repo.git(&["-C", other, "rev-parse", "HEAD"]);
+    repo.answer("exec", &common::exited(0));
+    // What `boat list --filter se` says once the build's sandbox is warm: the
+    // stopped and failed sandboxes, and no running one. The one made later is
+    // another build's, and stays.
+    repo.answer(
+        "list",
+        r#"{"sandboxes":[
+{"id":"bx_other","name":"something-else","state":"stopped","createdAt":"2026-12-08T10:00:00.000Z"},
+{"id":"bx_old","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-07T03:00:00.000Z"},
+{"id":"bx_failed","name":"agent-plus-build","state":"error","createdAt":"2026-12-06T03:00:00.000Z"},
+{"id":"bx_warm","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-08T03:00:00.000Z"},
+{"id":"bx_new","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-09T03:00:00.000Z"},
+{"id":"bx_later","name":"agent-plus-build","state":"stopped","createdAt":"2026-12-09T04:00:00.000Z"}]}
+"#,
+    );
+    (repo, main, script.to_string())
+}
+
+#[test]
+fn warm_builds_the_warm_sandbox_again_at_main_and_replaces_the_old_one() {
+    let (repo, main, script) = warm_repo("warm-passes");
+    let output = repo.xtask(&["warm"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("bx_new is the warm sandbox now"), "{said}");
+    let blob = repo.git(&["rev-parse", &format!("{main}:{SETUP}")]);
+    let sent = fs::read_to_string(repo.bin.join("sent-setup")).unwrap();
+    assert_eq!(sent, script, "the build sent another setup script");
+    let calls: Vec<String> = repo
+        .calls()
+        .into_iter()
+        .filter(|call| !call.starts_with("1 status"))
+        .map(|call| {
+            // The file's path here and the lifetime vary from run to run.
+            let words: Vec<&str> = call.split(' ').collect();
+            let shown: Vec<&str> = words
+                .iter()
+                .enumerate()
+                .map(|(i, word)| match words.get(i.wrapping_sub(1)) {
+                    Some(&"--ttl") => "<ttl>",
+                    Some(&"--file") => "<file>",
+                    _ => word,
+                })
+                .collect();
+            shown.join(" ")
+        })
+        .collect();
+    let exec = "1 exec bx_new --timeout 0 --stream --json -- ";
+    let checkout = format!("{exec}sh -c {} sh {main} {main}", checkout_script());
+    assert_eq!(
+        calls[0],
+        format!(
+            "1 new --no-env --name agent-plus-build --ttl <ttl> --file <file> --label setup={blob} --json"
+        )
+    );
+    assert_eq!(calls[1], format!("{exec}sh /tmp/setup.sh"));
+    assert_eq!(calls[2], checkout);
+    assert!(
+        calls[3].starts_with(exec) && calls[3].ends_with(" sh gate"),
+        "{calls:#?}"
+    );
+    assert!(
+        calls[4].starts_with(&format!("{exec}sh -c set -e;")),
+        "{calls:#?}"
+    );
+    assert_eq!(
+        calls[5..],
+        [
+            "1 stop bx_new --json",
+            "1 stop bx_new --status stop_1 --json",
+            "1 rename bx_new agent-plus-warm --json",
+            "1 list --filter se --json",
+            "1 delete bx_old --yes --json",
+            "1 delete bx_failed --yes --json",
+            "1 delete bx_warm --yes --json",
+        ]
+    );
+    assert!(!repo.took_anything_here(), "the build took something here");
+}
+
+#[test]
+fn warm_whose_gate_fails_deletes_its_sandbox_and_keeps_the_old_one() {
+    let (repo, _, _) = warm_repo("warm-gate-fails");
+    repo.answer("exec-3", &common::exited(1));
+    let output = repo.xtask(&["warm"]).output().unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(
+            "the warm sandbox stays as it was, because the gate on main failed in bx_new"
+        ),
+        "{said}"
+    );
+    let calls = repo.calls();
+    assert!(
+        !calls.iter().any(|call| call.contains(" stop ")
+            || call.contains(" rename ")
+            || call.contains(" list --filter se")),
+        "{calls:#?}"
+    );
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("1 delete bx_new --yes --json"),
+        "{calls:#?}"
+    );
+    assert!(!repo.took_anything_here(), "the build took something here");
+}
+
+/// The script that checks out a commit in a sandbox's clone, as `xtask`
+/// sends it.
+fn checkout_script() -> &'static str {
+    "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\""
 }
 
 fn sandbox_log_path(repo: &Repo) -> PathBuf {

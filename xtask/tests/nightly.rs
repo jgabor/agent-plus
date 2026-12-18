@@ -90,7 +90,7 @@ case "$1" in
     printf '{"sandboxes":['
     sep=
     while read -r id name state made; do
-      [ "$2" = --all ] || [ "$state" = stopped ] || continue
+      [ "$state" = stopped ] || continue
       labels={}
       if [ -f "$d/setup-$id" ]; then labels="{\"setup\":\"$(cat "$d/setup-$id")\"}"; fi
       printf '%s{"id":"%s","name":"%s","state":"%s","createdAt":"%s","labels":%s}' "$sep" "$id" "$name" "$state" "$made" "$labels"
@@ -2098,7 +2098,7 @@ fn the_nightly_makes_the_warm_sandbox_again_once_its_gate_passes_on_main() {
             "stop bx_new --status stop_1 --json",
             "stop bx_new --status stop_1 --json",
             "rename bx_new agent-plus-warm --json",
-            "list --all --json",
+            "list --filter se --json",
             "delete bx_old --yes --json",
             "delete bx_warm --yes --json",
             "delete bx_left --yes --json",

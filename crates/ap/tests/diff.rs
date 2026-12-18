@@ -1048,8 +1048,8 @@ fn a_long_chain_of_large_deltas_is_said_first() {
     }
 }
 
-/// From #1844: the agent's pack is a few KiB, and holds 20 trees of 40 MiB
-/// that each name your `README` 1.7 million times, and then the next tree.
+/// From #1844: the agent's pack is a few KiB, and holds 40 trees of 2.5 MiB
+/// that each name your `README` 109,200 times, and then the next tree.
 /// `ap diff` counts the commits within a fixed memory, which holds the
 /// largest of the trees, and not every entry of them all.
 #[cfg(target_os = "linux")]
@@ -1064,12 +1064,12 @@ fn commits_whose_nested_trees_name_one_file_many_times_are_counted() {
     let guest = scratch.root.join("guest");
     repo::guest(share, &guest);
     let readme = repo::run(&guest, &["rev-parse", "HEAD:README"]);
-    repo::commit_nested(&guest, "nested", 20, &readme);
+    repo::commit_nested(&guest, "nested", 40, 40, &readme);
     repo::land(&guest, share, &pending);
 
     let mut command = scratch.command(&["diff", &run]);
     repo::limit_cpu(&mut command, 600);
-    repo::limit_memory(&mut command, 1 << 30);
+    repo::limit_memory(&mut command, 128 << 20);
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

@@ -224,14 +224,13 @@ pub fn commit_deltas(dir: &Path, chains: &[&[&str]], size: u64) {
 }
 
 /// Commits `path` in the repository `dir` after its `HEAD`, as the first of
-/// `levels` trees, without writing it. Each is 40 MiB, and names the blob
-/// `blob`, which `dir` may not have, 1.7 million times, and then the next
-/// tree. A pack of their own holds each as a delta that copies one small
-/// tree, so that the pack is a few KiB.
-pub fn commit_nested(dir: &Path, path: &str, levels: u32, blob: &str) {
+/// `levels` trees, without writing it. Each is about `copies` times 64 KiB.
+/// It names the blob `blob`, which `dir` may not have, 2730 times for each
+/// copy, and then the next tree. A pack of their own holds each as a delta
+/// that copies one small tree, so that the pack is a few KiB.
+pub fn commit_nested(dir: &Path, path: &str, levels: u32, copies: usize, blob: &str) {
     // Less than 64 KiB of the shortest entries with a name.
     const ENTRIES: usize = 2730;
-    const COPIES: usize = 640;
     let mut named = b"1 a\0".to_vec();
     named.extend(git::Id::from_hex(blob).unwrap().0);
     let base = git::Object {
@@ -239,13 +238,13 @@ pub fn commit_nested(dir: &Path, path: &str, levels: u32, blob: &str) {
         data: named.repeat(ENTRIES),
     };
     let [low, high] = (base.data.len() as u16).to_le_bytes();
-    let copies = [0xb0, low, high].repeat(COPIES);
+    let ops = [0xb0, low, high].repeat(copies);
     let last = |id| git::Object::tree(vec![entry(0o40000, b"b", id)]).data;
-    let size = COPIES * base.data.len() + last(base.id()).len();
+    let size = copies * base.data.len() + last(base.id()).len();
     // Each tree starts with the same entries, which are hashed once.
     let mut same = sha1_smol::Sha1::new();
     same.update(format!("tree {size}\0").as_bytes());
-    (0..COPIES).for_each(|_| same.update(&base.data));
+    (0..copies).for_each(|_| same.update(&base.data));
 
     let mut pack = b"PACK\0\0\0\x02".to_vec();
     pack.extend((levels + 1).to_be_bytes());
@@ -254,7 +253,7 @@ pub fn commit_nested(dir: &Path, path: &str, levels: u32, blob: &str) {
     for _ in 0..levels {
         let last = last(tree);
         let mut delta = delta_sizes(base.data.len() as u64, size as u64);
-        delta.extend(&copies);
+        delta.extend(&ops);
         delta.push(last.len() as u8);
         delta.extend(&last);
         pack_entry(&mut pack, 7, &base.id().0, &delta);

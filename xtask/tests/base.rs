@@ -610,6 +610,7 @@ fn a_change_to_a_file_the_harnesses_share_runs_every_t2_program() {
         "crates/ap/src/adapter/plugin.rs",
         "crates/ap/src/lock.rs",
         "crates/t2/tests/common/mod.rs",
+        "crates/t2/harnesses.lock",
         "guest/os/pin.toml",
     ]
     .into_iter()
@@ -649,15 +650,26 @@ fn a_change_to_two_harnesses_runs_both_t2_programs() {
     );
 }
 
-/// The guest's code for every harness is tested by T1, with the fake harness.
+/// T1 tests the guest's code for every harness with the fake harness, and
+/// the guest's own tests are T0.
 #[test]
-fn a_change_to_the_guest_s_shared_code_leaves_t2_out() {
-    let repo = with_two_harnesses("t2-guest-shared");
-    repo.write("crates/guest/src/agent.rs", "// changed\n");
-    repo.commit();
-    let output = repo.gate();
-    assert_passes(&output);
-    assert!(stdout(&output).contains("skip t2\n"), "{}", stdout(&output));
+fn a_change_to_the_guest_s_shared_code_or_tests_leaves_t2_out() {
+    let paths: Vec<(usize, &str)> = ["crates/guest/src/agent.rs", "crates/guest/tests/alpha.rs"]
+        .into_iter()
+        .enumerate()
+        .collect();
+    common::each(&paths, |&(index, path)| {
+        let repo = with_two_harnesses(&format!("t2-guest-shared-{index}"));
+        repo.write(path, "// changed\n");
+        repo.commit();
+        let output = repo.gate();
+        assert_passes(&output);
+        assert!(
+            stdout(&output).contains("skip t2\n"),
+            "{path}: {}",
+            stdout(&output)
+        );
+    });
 }
 
 /// A tree with no change from its base is `main` as it is, as the nightly job,

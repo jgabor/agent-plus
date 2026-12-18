@@ -1,10 +1,13 @@
 //! Fetches each pinned OS layer for tests once, so that a test's store can
 //! start with it, and only the tests about fetching it download it.
 
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use store::Layers;
@@ -102,17 +105,32 @@ fn make_seed(name: &str) -> PathBuf {
 /// Makes the store that [`seed`] gives for `digest` in `directory`, calling
 /// `fetch` to write the layer's uncompressed bytes to the given path only when
 /// no valid seed is already there.
+///
+/// Checks the seed's verified stamp before taking `os-<digest>.lock`, so
+/// separate test binaries don't serialize to decompress and hash an unchanged
+/// seed. Falls back to full validation in [`complete`], and re-seeds through
+/// `fetch` when either layer file is missing, partial, stale, or corrupt.
 pub fn seed_in(directory: &Path, digest: &str, fetch: impl FnOnce(&Path)) -> (PathBuf, Seed) {
     let seed = directory.join(format!("os-{digest}"));
+    if stamped(&seed, digest) {
+        return (seed, Seed::Stamped);
+    }
     fs::create_dir_all(directory).expect("target/guest should be writable");
     let lock = File::create(directory.join(format!("os-{digest}.lock"))).unwrap();
     lock.lock().unwrap();
-    if complete(&seed, digest) {
+    if stamped(&seed, digest) {
+        return (seed, Seed::Stamped);
+    }
+    if let Some(before) = expected_stamp(&seed, digest)
+        && complete(&seed, digest)
+        && expected_stamp(&seed, digest).as_deref() == Some(before.as_str())
+        && write_stamp(&seed, &before).is_ok()
+    {
         return (seed, Seed::Validated);
     }
-    let _ = fs::remove_dir_all(&seed);
+    remove_any(&seed);
     let partial = directory.join(format!(".os-{digest}.{}", process::id()));
-    let _ = fs::remove_dir_all(&partial);
+    remove_any(&partial);
     fs::create_dir_all(&partial).unwrap();
     let download = partial.join("download");
     fetch(&download);
@@ -125,8 +143,73 @@ pub fn seed_in(directory: &Path, digest: &str, fetch: impl FnOnce(&Path)) -> (Pa
     fs::remove_file(&download).unwrap();
     assert_eq!(layers.put(&data, LEVEL).unwrap(), digest);
     drop(layers.open(digest).unwrap());
+    let stamp = expected_stamp(&partial, digest).expect("fresh seed should hold both layer files");
+    write_stamp(&partial, &stamp).unwrap();
     fs::rename(&partial, &seed).unwrap();
     (seed, Seed::Rebuilt)
+}
+
+/// Removes `path` whether it is a directory, file, or symlink, ignoring
+/// errors.
+fn remove_any(path: &Path) {
+    let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
+}
+
+/// The stamp text that `seed` must hold for `digest` to skip [`complete`],
+/// recording device, inode, size, and mtime for both regular layer files.
+fn expected_stamp(seed: &Path, digest: &str) -> Option<String> {
+    let mut stamp = format!("v1\ndigest {digest}\nlevel {LEVEL}\n");
+    for directory in DIRECTORIES {
+        let meta = fs::symlink_metadata(seed.join(directory).join(digest)).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        writeln!(
+            stamp,
+            "{directory} {} {} {} {} {}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+        )
+        .unwrap();
+    }
+    Some(stamp)
+}
+
+/// Whether `seed`'s verified stamp exists as a regular file and matches both
+/// layer files' current metadata.
+fn stamped(seed: &Path, digest: &str) -> bool {
+    let Some(expected) = expected_stamp(seed, digest) else {
+        return false;
+    };
+    let path = seed.join(STAMP);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return false;
+    };
+    meta.file_type().is_file()
+        && meta.len() == expected.len() as u64
+        && fs::read_to_string(&path).ok().as_deref() == Some(expected.as_str())
+}
+
+/// Atomically writes `content` to `seed`'s verified stamp via a sibling
+/// temporary file and rename.
+fn write_stamp(seed: &Path, content: &str) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = seed.join(format!(".{STAMP}.{}.{seq}", process::id()));
+    let target = seed.join(STAMP);
+    let result = fs::write(&tmp, content).and_then(|()| {
+        if fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_dir()) {
+            fs::remove_dir_all(&target)?;
+        }
+        fs::rename(&tmp, &target)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// The `curl` command the OS layer downloads with, which `t1::download`

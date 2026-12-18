@@ -464,6 +464,16 @@ fn a_missing_or_altered_seed_stamp_revalidates_without_refetching() {
     assert!(stamp.is_file());
     assert_stamped_without_lock(&dir, &digest);
 
+    // Stamp replaced with a symlink to a copy of the valid stamp.
+    let stamp_copy = dir.join("stamp-copy");
+    fs::rename(&stamp, &stamp_copy).unwrap();
+    symlink(&stamp_copy, &stamp).unwrap();
+    let (_, kind, fetches) = seed_sample(&dir, &digest);
+    assert_eq!(kind, os::Seed::Validated);
+    assert_eq!(fetches, 0);
+    assert!(fs::symlink_metadata(&stamp).unwrap().file_type().is_file());
+    assert_stamped_without_lock(&dir, &digest);
+
     // Replacing a layer file with a new inode holding the same valid bytes
     // invalidates the stamp, re-validates without fetching, and refreshes it.
     let plain = seed.join("plain-layers").join(&digest);
@@ -541,7 +551,11 @@ fn a_missing_truncated_replaced_or_modified_seed_file_reseeds() {
         // Modified in-place: same inode and size, shifted mtime, corrupt bytes.
         let orig = fs::symlink_metadata(&file).unwrap();
         let orig_mtime = orig.modified().unwrap();
-        let mut handle = OpenOptions::new().read(true).write(true).open(&file).unwrap();
+        let mut handle = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&file)
+            .unwrap();
         let mut bytes = Vec::new();
         handle.read_to_end(&mut bytes).unwrap();
         bytes[0] ^= 0xff;

@@ -900,6 +900,15 @@ fn after_a_fallback_later_commands_run_here_at_once_for_thirty_minutes() {
     );
 }
 
+/// The system's `timeout`, saying what uutils' `timeout`, as Ubuntu 26.04 has
+/// it, says of a command that `-s KILL` stopped: 124, where GNU's says 137.
+const UUTILS_TIMEOUT: &str = r#"#!/bin/sh
+"$(PATH="${PATH#*:}" command -v timeout)" "$@"
+status=$?
+if [ "$status" = 137 ]; then exit 124; fi
+exit "$status"
+"#;
+
 #[test]
 fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
     let cases = [
@@ -927,6 +936,12 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
             "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
             false,
         ),
+        (
+            "delete-124",
+            "hold-delete",
+            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
+            false,
+        ),
     ];
     common::each(&cases, |&(name, hold, limit_env, created)| {
         let repo = Repo::new(&format!("hung-{name}"));
@@ -934,7 +949,10 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
         if name == "fork" {
             repo.answer("fork", "{\"event\":\"created\",\"id\":\"bx_fork\"}\n");
         }
-        if name == "delete" {
+        if name == "delete-124" {
+            common::write_tool(&repo.bin.join("timeout"), UUTILS_TIMEOUT);
+        }
+        if name.starts_with("delete") {
             repo.answer("exec", &format!("{PRINTED}{LOST}"));
             repo.answer("exec.status", "1\n");
         }
@@ -956,7 +974,7 @@ fn a_hung_boat_call_before_or_after_the_command_times_out_and_falls_back() {
                 repo.calls()
             );
         }
-        if name == "delete" {
+        if name.starts_with("delete") {
             // The limit is also that of the calls before the fork, so on a
             // slow machine one of them can run out first, and nothing forks.
             let forked = repo.calls().iter().any(|call| call.starts_with("1 fork "));

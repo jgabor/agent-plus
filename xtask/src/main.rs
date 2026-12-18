@@ -58,6 +58,8 @@ commands:
   bench            compare the budgets with the base build
   report [--json]  print the nightly report
   nightly          run the slow checks on main, and post the report
+  warm             build the warm sandbox again at origin/main, as the
+                   nightly job does
   roadmap [--details]
                    print the roadmap, or the owner's view of it
   next             print the issues that can be claimed, as JSON
@@ -119,6 +121,7 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["report", "--json"] => report::run(true),
         ["report", ..] => Err(Problem(format!("`report` takes only `--json`\n\n{USAGE}"))),
         ["nightly"] => nightly::run(),
+        ["warm"] => sandbox::warm(),
         ["roadmap"] => roadmap::run(false),
         ["roadmap", "--details"] => roadmap::run(true),
         ["roadmap", ..] => Err(Problem(format!(
@@ -172,8 +175,8 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         }
         [] => Err(Problem(format!("no command given\n\n{USAGE}"))),
         [
-            command @ ("gate" | "spec" | "score" | "bench" | "next" | "nightly" | "refresh"
-            | "remove"),
+            command @ ("gate" | "spec" | "score" | "bench" | "next" | "nightly" | "warm"
+            | "refresh" | "remove"),
             extra,
             ..,
         ] => Err(Problem(format!(

@@ -27,8 +27,8 @@ const PAID_KEYS: &str = ".config/agent-plus/paid-checks";
 /// The limit for the whole run, inside the scheduled task's timeout of 2 hours,
 /// which also covers building `xtask`. A step with a limit of its own stops
 /// there, or once only the report's share of this is left.
-const SECONDS: u64 = 6600;
-const SECONDS_OVERRIDE: &str = "XTASK_NIGHTLY_SECONDS";
+pub const SECONDS: u64 = 6600;
+pub const SECONDS_OVERRIDE: &str = "XTASK_NIGHTLY_SECONDS";
 /// The report's share: building and posting it, the status, and the roadmap.
 const REPORT_SECONDS: u64 = 600;
 /// Journey steps that build each harness at its pin. Given `channel`, each

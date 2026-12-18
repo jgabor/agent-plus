@@ -1436,13 +1436,22 @@ fn warm_builds_the_warm_sandbox_again_at_main_and_replaces_the_old_one() {
         .collect();
     let exec = "1 exec bx_new --timeout 0 --stream --json -- ";
     let checkout = format!("{exec}sh -c {} sh {main} {main}", checkout_script());
-    assert_eq!(calls[0], format!(
-        "1 new --no-env --name agent-plus-build --ttl <ttl> --file <file> --label setup={blob} --json"
-    ));
+    assert_eq!(
+        calls[0],
+        format!(
+            "1 new --no-env --name agent-plus-build --ttl <ttl> --file <file> --label setup={blob} --json"
+        )
+    );
     assert_eq!(calls[1], format!("{exec}sh /tmp/setup.sh"));
     assert_eq!(calls[2], checkout);
-    assert!(calls[3].starts_with(exec) && calls[3].ends_with(" sh gate"), "{calls:#?}");
-    assert!(calls[4].starts_with(&format!("{exec}sh -c set -e;")), "{calls:#?}");
+    assert!(
+        calls[3].starts_with(exec) && calls[3].ends_with(" sh gate"),
+        "{calls:#?}"
+    );
+    assert!(
+        calls[4].starts_with(&format!("{exec}sh -c set -e;")),
+        "{calls:#?}"
+    );
     assert_eq!(
         calls[5..],
         [
@@ -1466,7 +1475,9 @@ fn warm_whose_gate_fails_deletes_its_sandbox_and_keeps_the_old_one() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(
-        said.contains("the warm sandbox stays as it was, because the gate on main failed in bx_new"),
+        said.contains(
+            "the warm sandbox stays as it was, because the gate on main failed in bx_new"
+        ),
         "{said}"
     );
     let calls = repo.calls();

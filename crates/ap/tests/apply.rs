@@ -3859,7 +3859,7 @@ fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
 fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
     let repository = Repository::new("nested", true, &[]);
     let missing = "1".repeat(40);
-    repo::commit_nested(&repository.guest, "nested", 20, &missing);
+    repo::commit_nested(&repository.guest, "nested", 20, 640, &missing);
     repository.land();
     let before = repository.objects_and_refs();
 

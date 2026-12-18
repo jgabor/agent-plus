@@ -588,3 +588,75 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
         );
     }
 }
+
+/// Reads `data.txt` at the root while it runs, from the package's directory,
+/// which it reads at run time, so that its bytes are the same in every tree.
+const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let data = std::path::Path::new(&manifest).join(\"../../data.txt\");\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
+
+/// A proof records each test program with its digests. A gate whose base
+/// holds that record runs only the programs whose bytes, or the files that
+/// they declare, changed, and names the others with the proof's commit. A
+/// program that reads a file it doesn't declare fails the `reads` check.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
+    let base = record(0, 0, "");
+    let reads = format!("//! Reads `data.txt`.\n\n{READS_DATA}");
+    let repo = Repo::with(
+        "kept-result",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("data.txt", "one\n"),
+            ("crates/demo/tests/reads.rs", reads.as_str()),
+        ],
+        &[("crates/demo/tests/plain.rs", "#[test]\nfn plain() {}\n")],
+    );
+    let output = repo.merge();
+    assert_merged(&repo, &output);
+    assert!(
+        stdout(&output).contains("pass reads\n"),
+        "{}",
+        stdout(&output)
+    );
+    let proven = repo.head();
+    let record = repo.origin(&["show", &format!("{proven}:harness/ledger/7.toml")]);
+    for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
+        let entry = format!("{{ package = \"demo\", name = \"{name}\", bytes = \"");
+        assert!(record.contains(&entry), "{name}: {record}");
+    }
+
+    // A worker's branch from the proven head, in a tree at another path.
+    repo.origin(&["update-ref", "refs/heads/main", &proven]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["checkout", "-q", "-B", "8-y", "origin/main"]);
+    let gate = |change: &str, content: &str| {
+        repo.write(change, content);
+        repo.commit();
+        let output = repo.xtask(&["gate"]);
+        (output.status.code(), stdout(&output), stderr(&output))
+    };
+    let (code, out, err) = gate("crates/demo/notes.txt", "notes\n");
+    assert_eq!(code, Some(0), "{out}{err}");
+    for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
+        assert!(out.contains(&format!("reuse tests demo {name}\n")), "{out}");
+    }
+    let from = format!(
+        "tests: demo tests/reads.rs and what it reads are as they were in the proof of {proven}"
+    );
+    assert!(err.contains(&from), "{err}");
+    assert!(out.contains("pass reads\n"), "{out}");
+
+    let (code, out, err) = gate("data.txt", "two\n");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("reuse tests demo tests/plain.rs\n"), "{out}");
+    assert!(!out.contains("reuse tests demo tests/reads.rs"), "{out}");
+    assert!(err.contains("Running tests/reads.rs"), "{err}");
+
+    let (code, out, err) = gate("crates/demo/tests/sneaky.rs", READS_DATA);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.contains("fail reads\n"), "{out}");
+    assert!(
+        err.contains("reads: demo tests/sneaky.rs read `data.txt`, which it doesn't declare"),
+        "{err}"
+    );
+}

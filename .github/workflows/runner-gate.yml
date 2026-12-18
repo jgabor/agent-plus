@@ -23,20 +23,45 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-26.04
-    # A backstop for the steps before the gate, which take under a minute, so
-    # it is the gate's limit and 10 minutes. A job that runs out of time ends
-    # as cancelled, which files no issue.
+    # A backstop for the steps around the gate. The setup takes under a
+    # minute, and each cache step has 3, so it is the gate's limit and 10
+    # minutes. A job that runs out of time ends as cancelled, which files no
+    # issue.
     timeout-minutes: 60
     permissions:
       contents: read
     outputs:
       failures: ${{ steps.failures.outputs.lines }}
+    # What a cache keeps from one run to the next: the crates that cargo
+    # downloads, and each build directory that compiles them. Nothing a test
+    # writes is kept, so no test sees an earlier run.
+    env:
+      CACHED: |
+        ~/.cargo/registry/index/
+        ~/.cargo/registry/cache/
+        target/debug/build/
+        target/aarch64-apple-darwin/debug/build/
+        target/t1-guest/debug/build/
+        target/t1-guest/x86_64-unknown-linux-gnu/debug/build/
+        target/t1-guest/x86_64-unknown-linux-musl/debug/build/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/runner-setup
+      # The key names everything that decides how a dependency compiles, so a
+      # cache that matches it holds what this run would compile. There is no
+      # fallback to an older key, so a cache never gathers stale builds, and a
+      # new lock or toolchain costs one cold build. A cache that can't be
+      # restored costs a cold build too, and changes no result.
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.CACHED }}
+          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml') }}
       # The compositor links libxkbcommon, which HARNESS.md's C floor allows
       # it and no other crate. The desktop's checks give their guests the
       # host's XWayland, which the compositor starts, and the libEGL that
@@ -53,10 +78,37 @@ jobs:
       # whole gate takes up to about 37 minutes on a slow runner, and a hang
       # still fails at 50. A step that runs out of time fails, so the report
       # below runs.
-      - run: |
+      - id: gate
+        run: |
           set -o pipefail
           cargo xtask gate | tee "$RUNNER_TEMP/gate.out"
         timeout-minutes: 50
+      # A run saves a cache only when it found none, and only once the tests
+      # built, so the cache holds the tests' dependencies as well as the
+      # lints'. A checkout makes each source file newer than its build, so
+      # cargo compiles the workspace's own packages again in any case, and the
+      # cache leaves them out.
+      - id: built
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        run: |
+          if grep -qE '^(pass|fail) tests$' "$RUNNER_TEMP/gate.out"; then
+            for package in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name'); do
+              for directory in $CACHED; do
+                case $directory in
+                  target/*) rm -rf "$directory$package" ;;
+                esac
+              done
+            done
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ !cancelled() && steps.built.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.CACHED }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - id: failures
         if: failure()
         run: |

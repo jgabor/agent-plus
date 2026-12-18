@@ -1915,6 +1915,14 @@ is a PR of its own.
 
 - The job that runs the gate has a token that can only read. It posts no
   `xtask/gate` status, and it merges and labels nothing.
+- A cache keeps the crates that cargo downloads, and the dependencies it
+  compiles, from one run to the next. Its key names `rust-toolchain.toml`,
+  `Cargo.lock`, and each `Cargo.toml`, and a run saves one only when it found
+  none for its key and its tests built. It keeps nothing a test writes, and
+  none of the workspace's own packages. A cache that is missing, or that
+  can't be restored or saved, costs a cold build and changes no result.
+  The cache service takes the runner's own token, not the job's, so the
+  job's token still can only read. Only this job, at `main`, saves a cache.
 - A newer push replaces a run that is queued, not one that runs.
 - The gate has a limit of 50 minutes, because a hang is one of the faults it
   is for. The limit is longer than the merge timeout, because a runner is

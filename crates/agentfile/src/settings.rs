@@ -358,3 +358,35 @@ fn compression(value: &str) -> Result<Compression, String> {
             )
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_enum_names_round_trip() {
+        for &harness in Harness::ALL {
+            assert_eq!(Harness::from_name(harness.name()), Some(harness));
+        }
+        assert_eq!(Harness::from_name("Claude"), None);
+        assert_eq!(Harness::from_name("unknown"), None);
+
+        for &os in Os::ALL {
+            assert_eq!(Os::from_name(os.name()), Some(os));
+        }
+        assert_eq!(Os::from_name("Desktop"), None);
+        assert_eq!(Os::from_name("unknown"), None);
+
+        for &effort in Effort::ALL {
+            assert_eq!(Effort::from_name(effort.name()), Some(effort));
+        }
+        assert_eq!(Effort::from_name("High"), None);
+        assert_eq!(Effort::from_name("unknown"), None);
+
+        for &mode in Mode::ALL {
+            assert_eq!(Mode::from_name(mode.name()), Some(mode));
+        }
+        assert_eq!(Mode::from_name("Auto"), None);
+        assert_eq!(Mode::from_name("unknown"), None);
+    }
+}

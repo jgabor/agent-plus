@@ -1569,4 +1569,40 @@ pub(crate) mod tests {
             io::ErrorKind::InvalidData
         );
     }
+
+    #[test]
+    fn harness_lock_round_trips_for_every_harness() {
+        let sha = "a".repeat(64);
+        let host_sha = "b".repeat(64);
+        let bwrap_sha = "c".repeat(64);
+        for &harness in Harness::ALL {
+            let lock = Lock {
+                harness: Some(Locked {
+                    harness,
+                    version: "1.2.3".to_string(),
+                    sha256: sha.clone(),
+                    code_mode_host: Companion::Unpublished,
+                    bwrap: Companion::Unpublished,
+                }),
+                ..Lock::default()
+            };
+            let printed = lock.text();
+            assert_eq!(Lock::read(&printed).unwrap(), lock, "{harness:?}");
+        }
+        let codex = Lock {
+            harness: Some(Locked {
+                harness: Harness::Codex,
+                version: "0.172.0".to_string(),
+                sha256: sha.clone(),
+                code_mode_host: Companion::Digest(host_sha),
+                bwrap: Companion::Digest(bwrap_sha),
+            }),
+            ..Lock::default()
+        };
+        assert_eq!(Lock::read(&codex.text()).unwrap(), codex);
+
+        let error = Lock::read(&format!("HARNESS bogus 1.2.3 {sha}\n")).unwrap_err();
+        assert_eq!(error.line, 1);
+        assert_eq!(error.message, "`bogus` isn't a harness");
+    }
 }

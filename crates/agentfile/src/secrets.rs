@@ -599,3 +599,17 @@ pub(crate) fn auth(arguments: &[String]) -> Result<Auth, String> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_names_round_trip() {
+        for &auth in Auth::ALL {
+            assert_eq!(Auth::from_name(auth.name()), Some(auth));
+        }
+        assert_eq!(Auth::from_name("Key"), None);
+        assert_eq!(Auth::from_name("unknown"), None);
+    }
+}

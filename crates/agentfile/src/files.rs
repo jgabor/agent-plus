@@ -1,6 +1,7 @@
 //! Checks the arguments of `SHARE`, `WORKDIR`, `PERSIST`, `PERMISSIONS`, and
 //! `PORT`, and reads them into typed [`Files`]. Nothing on the host is read.
 
+use crate::settings::{names, word};
 use crate::{Error, Instruction};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,11 +40,12 @@ pub struct Persist {
     pub state: State,
 }
 
-/// The state that `PERSIST` keeps between runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Sessions,
-    Home,
+names! {
+    /// The state that `PERSIST` keeps between runs.
+    State {
+        Sessions = "sessions",
+        Home = "home",
+    }
 }
 
 /// One `PERMISSIONS` rule.
@@ -144,11 +146,7 @@ fn read(instruction: &Instruction) -> Option<Result<Read, String>> {
             )),
         },
         "PERSIST" => one("PERSIST", &arguments).and_then(|value| {
-            let state = crate::settings::word(
-                "PERSIST",
-                value,
-                &[("sessions", State::Sessions), ("home", State::Home)],
-            )?;
+            let state = word("PERSIST", value, State::ALL, State::name)?;
             Ok(Read::Persist(Persist { line, state }))
         }),
         "PERMISSIONS" => {
@@ -268,4 +266,18 @@ fn number(value: &str) -> Result<u16, String> {
         .and_then(|value| value.parse::<u16>().ok())
         .filter(|port| *port != 0)
         .ok_or_else(|| format!("`PORT` takes a port from `1` to `65535`, but found `{value}`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persist_state_names_round_trip() {
+        for &state in State::ALL {
+            assert_eq!(State::from_name(state.name()), Some(state));
+        }
+        assert_eq!(State::from_name("Sessions"), None);
+        assert_eq!(State::from_name("unknown"), None);
+    }
 }

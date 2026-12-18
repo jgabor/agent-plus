@@ -213,15 +213,18 @@ fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
         .any(|it| it.name == "AUTH" && it.arguments == [crate::Auth::Login.name()]);
     (instructions.iter())
         .filter(|it| it.name == "PERSIST" && !login)
-        .filter_map(|it| match it.arguments.first()?.as_str() {
-            state @ ("sessions" | "home") => Some(Error {
+        .filter_map(|it| match crate::State::from_name(it.arguments.first()?) {
+            Some(state @ (crate::State::Sessions | crate::State::Home)) => Some(Error {
                 line: it.line,
                 message: format!(
-                    "`PERSIST {state}` needs `AUTH login` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH login`"
+                    "`PERSIST {}` needs `AUTH {}` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH {}`",
+                    state.name(),
+                    crate::Auth::Login.name(),
+                    crate::Auth::Login.name(),
                 ),
             }),
             // An error of its own.
-            _ => None,
+            None => None,
         })
         .collect()
 }

@@ -480,9 +480,9 @@ struct Reads {
 /// workspace package's name, as a test passes to `cargo build`, or a path. A
 /// string is a path from the root, from the package, and from its file's
 /// directory, after any leading `/`, as `concat!` puts one after a directory,
-/// and after each `..`. A path in the package itself names nothing, and nor
-/// does the root, where every test starts. xtask names no package, as `XTASK`
-/// says.
+/// and after each `..`, if it has a `/` or a `.`. A path in the package
+/// itself names nothing, and nor does the root, where every test starts.
+/// xtask names no package, as `XTASK` says.
 fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result<Reads, Problem> {
     let mut reads = Reads::default();
     let own = packages.iter().position(|each| each.name == package.name);
@@ -511,6 +511,13 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
                 named.packages.insert(index);
             }
             let string = string.trim_start_matches('/');
+            // Code names many things with a word, so one with no `/` or `.`
+            // names no path.
+            let directories = if string.contains(['/', '.']) {
+                &directories[..]
+            } else {
+                &[]
+            };
             for directory in directories {
                 let Some(path) = from_root(root, &directory.join(string)) else {
                     continue;

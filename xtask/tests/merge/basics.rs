@@ -58,9 +58,11 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
         &[
             ("harness/ledger/3.toml", base.as_str()),
             ("guest/os/pin.toml", OS_PIN),
+        ],
+        &[
+            ("harness/journey/one.sh", FETCHES),
             ("crates/demo/src/lib.rs", ONE_TEST),
         ],
-        &[("harness/journey/one.sh", FETCHES)],
     );
     let output = repo.merge();
     assert_merged(&repo, &output);

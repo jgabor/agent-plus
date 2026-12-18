@@ -178,7 +178,7 @@ fn a_change_that_raises_a_count_needs_no_hill_none_line() {
     assert_merged(&repo, &repo.merge());
     let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
     assert!(
-        record.contains("spec = { proven = 1, promises = 2 }"),
+        record.contains("spec = { proven = 1, promises = 2, ran = [\"demo\"] }"),
         "{record}"
     );
 }
@@ -521,18 +521,23 @@ fn a_change_no_test_reads_runs_no_test() {
 
 /// A PR that changes a path just off the list, which a test reads, runs the
 /// tests, and so does one whose base has moved by a change that no record
-/// counted.
+/// counted. `demo`'s tests read both, and `ap`'s neither.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
     let base = record(0, 0, "");
+    let reads =
+        "#[test]\nfn reads() {\n    assert_eq!([\"HARNESS.md\", \"docs.txt\"].len(), 2);\n}\n";
     for (name, path) in [
         ("tests-read", "HARNESS.md"),
         ("tests-unrecorded", "AGENTS.md"),
     ] {
         let repo = Repo::with(
             name,
-            &[("harness/ledger/3.toml", base.as_str())],
+            &[
+                ("harness/ledger/3.toml", base.as_str()),
+                ("crates/demo/tests/reads.rs", reads),
+            ],
             &[(path, "# Text\n")],
         );
         if name == "tests-unrecorded" {
@@ -547,7 +552,7 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
         );
         let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
         assert!(
-            record.contains("spec = { proven = 0, promises = 2 }\n"),
+            record.contains("spec = { proven = 0, promises = 2, ran = [\"demo\"] }\n"),
             "{name}: {record}"
         );
     }

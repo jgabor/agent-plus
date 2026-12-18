@@ -259,7 +259,14 @@ fn test(
         Some(merging) => merging.since.map(str::to_string),
         None => base::find(root)?,
     };
+    // T2 runs by a rule of its own, for an adapter change.
     let (ran, skipped) = selected(root, &packages, base.as_deref())?;
+    let ran: Vec<&Package> = (ran.into_iter())
+        .filter(|package| package.name != T2_PACKAGE)
+        .collect();
+    let skipped: Vec<&Package> = (skipped.into_iter())
+        .filter(|package| package.name != T2_PACKAGE)
+        .collect();
     for package in &skipped {
         println!("skip tests {}", package.name);
         eprintln!(
@@ -270,7 +277,7 @@ fn test(
     let runs: HashSet<&str> = ran.iter().map(|package| package.name.as_str()).collect();
     let mut lists = HashSet::new();
     for package in &skipped {
-        if package.name != XTASK && package.name != T2_PACKAGE && has_checks(package)? {
+        if package.name != XTASK && has_checks(package)? {
             lists.insert(package.name.as_str());
         }
     }
@@ -278,18 +285,15 @@ fn test(
     for kept in &kept {
         kept.copy(Side::Tree);
     }
-    let mut results = testrun::run_selected(
-        root,
-        hold,
-        &|name| name != T2_PACKAGE && runs.contains(name),
-        &|name| lists.contains(name),
-    )?;
+    let mut results = testrun::run_selected(root, hold, &|name| runs.contains(name), &|name| {
+        lists.contains(name)
+    })?;
     for kept in &kept {
         kept.copy(Side::Store);
     }
     record("tests", results.all_passed(), failed);
     let has_t2 = packages.iter().any(|package| package.name == T2_PACKAGE);
-    let t2_ran = has_t2 && runs.contains(T2_PACKAGE) && needs_t2(root)?;
+    let t2_ran = has_t2 && needs_t2(root)?;
     if t2_ran {
         if let Some(merging) = merging {
             (merging.starting)(T2_PACKAGE);
@@ -303,16 +307,16 @@ fn test(
             kept.copy(Side::Store);
         }
         record("t2", passed, failed);
-    } else if has_t2 && runs.contains(T2_PACKAGE) {
-        println!("skip t2");
-        eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
     } else if has_t2 {
         println!("skip t2");
+        eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
     }
     let score = score::compute(root, &results)?;
     let ran = (!skipped.is_empty()).then(|| {
-        (ran.iter())
-            .filter(|package| package.name != T2_PACKAGE || t2_ran)
+        let t2 = packages
+            .iter()
+            .filter(|package| package.name == T2_PACKAGE && t2_ran);
+        (ran.into_iter().chain(t2))
             .map(|package| package.name.clone())
             .collect()
     });

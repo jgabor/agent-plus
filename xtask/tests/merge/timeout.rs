@@ -133,7 +133,10 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     let repo = changing(
         "timeout-twice",
         &[],
-        &[("xtask/src/report.rs", "// a clearer report\n")],
+        &[
+            ("xtask/src/report.rs", "// a clearer report\n"),
+            ("crates/demo/tests/one.rs", "#[test]\nfn one() {}\n"),
+        ],
     );
     let hang = "--no-fail-fast --doc";
     let output = repo.output(

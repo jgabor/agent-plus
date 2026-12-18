@@ -563,8 +563,9 @@ its tests. For each package whose tests don't run, the gate prints `skip
 tests <package>`, and says why on stderr. When such a package has a check, the
 gate builds its tests, and counts each test that `cargo test -- --list` lists,
 and `--list --ignored` doesn't, as passed, as it passed in the base's proof.
-So the spec count is what a run of every package would earn. An adapter
-change runs `t2` only when this rule runs its tests too. The record of a proof that left a package's tests out names those that ran.
+So the spec count is what a run of every package would earn. `t2` keeps its
+own rule, above. The record of a proof that left a package's tests out names
+those that ran.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

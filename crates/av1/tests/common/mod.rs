@@ -115,14 +115,6 @@ pub fn render_desktop_xrgb(
     buf
 }
 
-/// Whether `name` runs and exits 0 with `flag`, such as `-version`.
-pub fn tool_available(name: &str, flag: &str) -> bool {
-    Command::new(name)
-        .arg(flag)
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 /// The visible I420 samples of `frames`, one after another, as a decoder
 /// writes raw YUV.
 pub fn flatten_all_visible_i420<'a>(frames: impl IntoIterator<Item = &'a Frame>) -> Vec<u8> {
@@ -264,7 +256,7 @@ pub fn assert_sequence_matches_decoders(
         }
     }
 
-    // 2. IVF decode in `dav1d` and `ffmpeg` when available on PATH.
+    // 2. IVF decode in `dav1d` and `ffmpeg`.
     let dir = TempDir::new(label);
     let ivf = wrap_ivf_sequence(width, height, bitstreams);
     let ivf_path = dir.path("seq.ivf");
@@ -272,70 +264,66 @@ pub fn assert_sequence_matches_decoders(
 
     let expected_all = flatten_all_visible_i420(expected_recons.iter().copied());
 
-    if tool_available("dav1d", "--version") {
-        let yuv_path = dir.path("dav1d.yuv");
-        let output = Command::new("dav1d")
-            .args([
-                "-i",
-                ivf_path.to_str().unwrap(),
-                "-o",
-                yuv_path.to_str().unwrap(),
-                "--muxer",
-                "yuv",
-                "-q",
-            ])
-            .output()
-            .expect("spawn dav1d");
-        assert!(
-            output.status.success(),
-            "{label}: dav1d failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let decoded = fs::read(&yuv_path).unwrap();
-        assert_eq!(
-            decoded.len(),
-            expected_all.len(),
-            "{label}: dav1d output length mismatch"
-        );
-        assert_eq!(
-            decoded, expected_all,
-            "{label}: dav1d decoded frames differ from encoder reconstruction"
-        );
-    }
+    let yuv_path = dir.path("dav1d.yuv");
+    let output = Command::new("dav1d")
+        .args([
+            "-i",
+            ivf_path.to_str().unwrap(),
+            "-o",
+            yuv_path.to_str().unwrap(),
+            "--muxer",
+            "yuv",
+            "-q",
+        ])
+        .output()
+        .expect("dav1d, which decodes the stream");
+    assert!(
+        output.status.success(),
+        "{label}: dav1d failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoded = fs::read(&yuv_path).unwrap();
+    assert_eq!(
+        decoded.len(),
+        expected_all.len(),
+        "{label}: dav1d output length mismatch"
+    );
+    assert_eq!(
+        decoded, expected_all,
+        "{label}: dav1d decoded frames differ from encoder reconstruction"
+    );
 
-    if tool_available("ffmpeg", "-version") {
-        let yuv_path = dir.path("ffmpeg.yuv");
-        let output = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                ivf_path.to_str().unwrap(),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "yuv420p",
-                yuv_path.to_str().unwrap(),
-            ])
-            .output()
-            .expect("spawn ffmpeg");
-        assert!(
-            output.status.success(),
-            "{label}: ffmpeg failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let decoded = fs::read(&yuv_path).unwrap();
-        assert_eq!(
-            decoded.len(),
-            expected_all.len(),
-            "{label}: ffmpeg output length mismatch"
-        );
-        assert_eq!(
-            decoded, expected_all,
-            "{label}: ffmpeg decoded frames differ from encoder reconstruction"
-        );
-    }
+    let yuv_path = dir.path("ffmpeg.yuv");
+    let output = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            ivf_path.to_str().unwrap(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            yuv_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("ffmpeg, which decodes the stream");
+    assert!(
+        output.status.success(),
+        "{label}: ffmpeg failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoded = fs::read(&yuv_path).unwrap();
+    assert_eq!(
+        decoded.len(),
+        expected_all.len(),
+        "{label}: ffmpeg output length mismatch"
+    );
+    assert_eq!(
+        decoded, expected_all,
+        "{label}: ffmpeg decoded frames differ from encoder reconstruction"
+    );
 }
 
 /// Convenience wrapper for single-frame verification.

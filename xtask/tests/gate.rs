@@ -753,25 +753,71 @@ fn missing_cargo_is_an_environment_error() {
     assert!(stderr(&output).contains("cargo"), "{}", stderr(&output));
 }
 
-#[test]
-fn missing_shellcheck_is_an_environment_error() {
-    let root = workspace("noshellcheck", GOOD);
-    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+/// Runs the gate on a workspace of its own, with only the toolchain and the
+/// tools the checks need on `PATH`, where `tool` is missing, or is the script
+/// `broken` if there is one.
+fn gate_without(tool: &str, broken: Option<&str>) -> Output {
+    let name = format!("no{tool}-{}", broken.is_some());
+    let root = workspace(&name, GOOD);
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-bin"));
+    if bin.exists() {
+        fs::remove_dir_all(&bin).unwrap();
+    }
+    fs::create_dir_all(&bin).unwrap();
+    for (other, _) in TOOLS.iter().filter(|(other, _)| *other != tool) {
+        common::write_tool(&bin.join(other), "#!/bin/sh\n");
+    }
+    if let Some(script) = broken {
+        common::write_tool(&bin.join(tool), script);
+    }
+    Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("gate")
         .current_dir(&root)
         .env("CARGO_HOME", common::cargo_home())
-        .env("PATH", common::toolchain())
+        .env("PATH", env::join_paths([bin, common::toolchain()]).unwrap())
         .env_remove("RUSTC")
         .env_remove("CARGO_TARGET_DIR")
         .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
-    assert!(
-        stderr(&output).contains("shellcheck"),
-        "{}",
-        stderr(&output)
-    );
+        .unwrap()
+}
+
+/// The programs beside the toolchain and git that the gate's checks run, each
+/// with the package it comes in.
+const TOOLS: [(&str, &str); 5] = [
+    ("shellcheck", "shellcheck"),
+    ("dav1d", "dav1d"),
+    ("ffmpeg", "ffmpeg"),
+    ("ffprobe", "ffmpeg"),
+    ("mkvinfo", "mkvtoolnix"),
+];
+
+#[test]
+fn a_missing_tool_is_an_environment_error_that_names_it() {
+    common::each(&TOOLS, |(tool, package)| {
+        let output = gate_without(tool, None);
+        assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+        assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+        let stderr = stderr(&output);
+        assert!(
+            stderr.contains(&format!("couldn't run `{tool}`"))
+                && stderr.contains(&format!("Install `{package}`")),
+            "{stderr}"
+        );
+    });
+}
+
+#[test]
+fn a_tool_that_cant_run_is_an_environment_error_that_names_it() {
+    common::each(&TOOLS, |(tool, _)| {
+        let output = gate_without(tool, Some("#!/bin/sh\necho planted >&2\nexit 1\n"));
+        assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+        assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+        let stderr = stderr(&output);
+        assert!(
+            stderr.contains(&format!("`{tool}` can't run: planted")),
+            "{stderr}"
+        );
+    });
 }
 
 #[test]

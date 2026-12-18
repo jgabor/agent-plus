@@ -424,10 +424,11 @@ neither is built from a package's `tests/` directory, or from the packages
 `t1`, `t2`, `fuzz`, `fake-upstream`, and `fake-vm`. Every other path there
 counts, and a test fails when a package is on neither side of that rule.
 
-**Tests on macOS.** `cargo test --workspace` passes on a Mac, and fails
-there only for a fault on macOS. A test, or the part of one, that needs
-Linux is compiled for Linux only, with `#[cfg(target_os = "linux")]`. It
-boots a VM, builds for musl, needs a systemd scope or a limit on the memory
+**Tests on macOS.** `cargo test --workspace` passes on a Mac that has the
+video tools below, and fails there only for a fault on macOS. A test, or
+the part of one, that needs Linux is compiled for Linux only, with
+`#[cfg(target_os = "linux")]`. It boots a VM, builds for musl, needs a
+systemd scope or a limit on the memory
 or time of a process tree, reads `/proc`, makes a Linux system call or
 passes Linux's number for an option or a signal, makes a file name that
 APFS refuses or folds, or reaches code that doesn't run on macOS yet, such
@@ -467,6 +468,13 @@ linting any file. It prints each finding on stderr, then `pass shell` or
 `fail shell`. Releases of ShellCheck differ in their rules, so
 `harness/sandbox/setup.sh` pins the release that the Linux machine has, by
 its checksum. When the Linux machine gets a newer one, raise the pin.
+
+**Video tools.** The tests of our AV1 encoder and WebM writer compare them
+with `dav1d`, `ffmpeg` with `ffprobe`, and `mkvinfo` from MKVToolNix, and the
+tests of a desktop's recording read it with `ffmpeg` and `ffprobe`. The gate
+requires all four on `PATH`, and stops before any check when one is missing
+or can't run. A test never skips one that is missing. It fails, and names the
+tool, so a Mac needs all four for the tests of `crates/av1`.
 
 **Rust test fixtures.** Standalone `.rs` fixtures under
 `xtask/tests/fixtures/`, loaded by `xtask`'s tests with `include_str!`, aren't

@@ -59,7 +59,7 @@ const MCP_SPECIFICATION: &str = "https://modelcontextprotocol.io/specification";
 /// The source of the guest's MCP server, whose `VERSIONS` lists what it speaks.
 const MCP_SERVER: &str = "crates/guest/src/mcp.rs";
 /// The `action-needed` issue filed when the nightly `sandbox` check fails on
-/// two nights in a row.
+/// two nights in a row while boat is signed out.
 const SANDBOX_ACTION_TITLE: &str =
     "Sign boat in again or turn sandbox checks off, on the Linux machine";
 const SANDBOX_ACTION_BODY: &str = "\
@@ -569,8 +569,20 @@ fn sandbox_failed_last_night(root: &Path) -> Result<bool, Problem> {
 }
 
 /// Files an `action-needed` issue when the nightly `sandbox` check has failed
-/// on two nights in a row, unless one is already open.
+/// on two nights in a row and `boat status --check` says boat is signed out,
+/// unless one is already open. Signing in fixes nothing for any other failure.
 fn file_sandbox_action(root: &Path) -> Result<(), Problem> {
+    match sandbox::signed_out() {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("nightly: boat is signed in, so the failing sandbox files no issue");
+            return Ok(());
+        }
+        Err(Problem(why)) => {
+            println!("nightly: the failing sandbox files no issue, because {why}");
+            return Ok(());
+        }
+    }
     let gh = Gh::new(root);
     if let Some(open) = gh
         .open_issues()?

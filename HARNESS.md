@@ -1979,9 +1979,12 @@ does the following on `main`:
    leaves it green, because no commit caused a new MCP version, and the next
    bisect starts from the newest green commit.
 7. If the `sandbox` check has failed on two nights in a row (other than when
-   `gate` on `main` also failed for the same reason), file an `action-needed`
-   issue asking the owner to sign `boat` in again or run `boat logout`, unless
-   one is already open.
+   `gate` on `main` also failed for the same reason), ask
+   `boat status --check` whether `boat` is signed out. If it is, file an
+   `action-needed` issue asking the owner to sign `boat` in again or run
+   `boat logout`, unless one is already open. When `boat` is signed in, or
+   the check can't tell, the job files no issue, and the report names the
+   failed check like any other.
 8. Write the [roadmap](#roadmap) and its details, with this run of the
    journey, to the open issues titled `Roadmap` and `Roadmap details`.
 

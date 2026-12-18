@@ -1,8 +1,8 @@
-Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "/usr/local/bin/opencode", "--standalone"]
-Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
+Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "--standalone"]
+Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
 /bin/sh -c
-ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_opencode=$5
-shift 5
+ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
+shift 6
 ap_listed=$("$ap_opencode" api --standalone session.list \
   --param directory="$(pwd -P)" --param parentID=null \
   --param archived=false --param order=desc --param limit=1) || exit
@@ -27,4 +27,5 @@ case $1 in
   run) shift; set -- run --session "$ap_id" "$@" ;;
   *) set -- --session "$ap_id" "$@" ;;
 esac
+[ -z "$ap_session_file" ] || printf '%s\n' "$ap_id" > "$ap_session_file" || exit
 exec "$ap_opencode" "$@"

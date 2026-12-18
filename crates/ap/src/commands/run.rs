@@ -2759,8 +2759,32 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(Option::flatten)
             .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))
     };
+    // A resumed session gets no `PROMPT`, as `interactive` says. A session's
+    // prompts are ACP's.
+    let mut prompt = match args.resume {
+        true => Some(args.prompt.clone().unwrap_or_default()),
+        false => args.prompt.clone(),
+    };
+    // OpenCode takes an interactive run's prompt as an option, or through a
+    // plugin when resuming, and the guest would add it as the last argument.
+    let mut option = None;
+    if harness == Harness::OpenCode && taking == Taking::Interactive {
+        option = match prompt {
+            Some(prompt) => Some(prompt),
+            None => configured(super::build::PROMPT)?,
+        };
+        option = option.filter(|prompt| !prompt.is_empty());
+        prompt = Some(Vec::new());
+    }
+    let (resumed_prompt, passed_prompt) = match args.resume {
+        true => (option, None),
+        false => (None, option),
+    };
     if harness == Harness::OpenCode {
         let image = configured(ap::adapter::opencode::CONFIG)?;
+        let plugin = resumed_prompt
+            .as_deref()
+            .map(ap::adapter::opencode::resume_prompt);
         written.push((
             ap::adapter::opencode::CONFIG,
             ap::adapter::opencode::config(
@@ -2768,9 +2792,11 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 settings.effort,
                 settings.mode,
                 &directories,
+                plugin.is_some(),
                 image.as_deref(),
             ),
         ));
+        written.extend(plugin.map(|plugin| (ap::adapter::opencode::PLUGIN, plugin)));
     }
     // Antigravity expands almost no `${VAR}` in its MCP files, so expand each
     // here against the guest's environment and place it at every run's start
@@ -2893,28 +2919,15 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             settings.model.as_deref(),
             settings.effort,
             settings.mode,
+            resumed_prompt
+                .as_ref()
+                .map(|_| ap::adapter::opencode::RESUME_SESSION),
         ),
         false => argv,
     };
-    let mut argv: Vec<Vec<u8>> = argv.into_iter().map(String::into_bytes).collect();
-    // A resumed session gets no `PROMPT`, as `interactive` says. A session's
-    // prompts are ACP's.
-    let mut prompt = match args.resume {
-        true => Some(args.prompt.clone().unwrap_or_default()),
-        false => args.prompt.clone(),
-    };
-    // OpenCode takes an interactive run's prompt as an option, and the guest
-    // would add it as the last argument.
-    if harness == Harness::OpenCode && taking == Taking::Interactive {
-        let given = match prompt {
-            Some(prompt) => prompt,
-            None => configured(super::build::PROMPT)?.unwrap_or_default(),
-        };
-        if !given.is_empty() {
-            argv.push(ap::adapter::opencode::prompt(&given));
-        }
-        prompt = Some(Vec::new());
-    }
+    let argv = (argv.into_iter().map(String::into_bytes))
+        .chain(passed_prompt.map(|prompt| ap::adapter::opencode::prompt(&prompt)))
+        .collect();
 
     let start = Start {
         argv,

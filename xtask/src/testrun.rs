@@ -6,7 +6,7 @@ use crate::json::{self, Json};
 use crate::ledger::{Binary, Program, Tests};
 use crate::lock::{self, Hold};
 use crate::workspace::{self, Package, Part};
-use crate::{Problem, accepts, base, gate, limit, toml};
+use crate::{Problem, base, gate, limit, toml};
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::ffi::OsStr;
@@ -15,7 +15,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::Enumerate;
 use std::iter::Peekable;
 use std::num::NonZero;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::slice::Iter;
 use std::sync::mpsc::{Sender, channel};
@@ -416,7 +416,7 @@ pub struct Plan<'a> {
     /// The `confine` that the run holds each test program to what it
     /// declares with, as `confine` says. Without it, a program that declares
     /// paths keeps the base's result, but records none of its own.
-    pub confine: Option<PathBuf>,
+    pub confine: Option<Confine>,
 }
 
 /// Runs the tests of each package that `runs` takes, and lists those of each
@@ -657,9 +657,10 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
 /// run counts each of these as passed, and its spec count is a run's. Says
 /// nothing if a listing failed.
 fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, Problem> {
-    let mut listings = Vec::new();
-    for selects in [&["--", "--list"][..], &["--", "--list", "--ignored"]] {
-        let selects: Vec<String> = selects.iter().map(|word| word.to_string()).collect();
+    not_ignored(|words| {
+        let selects: Vec<String> = (["--"].iter().chain(words))
+            .map(|word| word.to_string())
+            .collect();
         let job = Job {
             package,
             selects: &selects,
@@ -670,13 +671,24 @@ fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, 
             .wait_with_output()
             .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
         let _ = io::stderr().lock().write_all(&output.stderr);
-        if !output.status.success() {
-            return Ok(None);
-        }
-        listings.push(listed(&String::from_utf8_lossy(&output.stdout)));
-    }
-    let ignored = listings.pop().expect("two listings");
-    let mut tests = listings.pop().expect("two listings");
+        Ok((output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+    })
+}
+
+/// The function of each test that `listing` lists with `--list`, but not
+/// with `--list --ignored`, or nothing if a listing failed. `listing` runs
+/// libtest with the words it takes, and gives what it printed if it passed.
+fn not_ignored(
+    mut listing: impl FnMut(&[&str]) -> Result<Option<String>, Problem>,
+) -> Result<Option<Vec<String>>, Problem> {
+    let Some(all) = listing(&["--list"])? else {
+        return Ok(None);
+    };
+    let Some(ignored) = listing(&["--list", "--ignored"])? else {
+        return Ok(None);
+    };
+    let ignored = listed(&ignored);
+    let mut tests = listed(&all);
     tests.retain(|test| !ignored.contains(test));
     Ok(Some(tests))
 }
@@ -773,7 +785,7 @@ const WHOLE_TREE: &str = "the whole tree";
 
 /// What a test program declares that it reads of the tree.
 #[derive(Debug, PartialEq)]
-enum Declared {
+pub enum Declared {
     Tree,
     Paths(Vec<String>),
 }
@@ -781,7 +793,7 @@ enum Declared {
 /// What the program whose root file is `source` declares that it reads, as
 /// `DECLARES` says. A program that says nothing reads nothing. Each path must
 /// be in the tree: a directory ends in `/`, and a file doesn't.
-fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
+pub fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
     let text = fs::read_to_string(source).map_err(|e| format!("couldn't read it: {e}"))?;
     let mut lines = text.lines().map(str::trim);
     let mut sentence = String::new();
@@ -821,9 +833,9 @@ fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
         ));
     }
     for path in &paths {
-        let named = path.trim_end_matches('/');
-        let plain = !named.is_empty()
-            && (Path::new(named).components()).all(|part| matches!(part, Component::Normal(_)));
+        let named = path.strip_suffix('/').unwrap_or(path);
+        // Spelled as git spells it, so the digest takes each file it names.
+        let plain = (named.split('/')).all(|part| !matches!(part, "" | "." | ".."));
         let whole = root.join(named);
         let found = if path.ends_with('/') {
             whole.is_dir()
@@ -839,17 +851,29 @@ fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
     Ok(Declared::Paths(paths))
 }
 
+/// The workspace's `confine`, and the target it runs the tests of.
+pub struct Confine {
+    program: PathBuf,
+    host: String,
+}
+
 /// The package, and its binary, that holds a test program to what it
 /// declares: it lets the program read anything outside the tree, and in it
 /// only the paths it is given.
 const CONFINE: [&str; 2] = ["landlock", "confine"];
 
+/// The exit status of `confine` on a machine with no Landlock that it can
+/// use.
+const NO_LANDLOCK: i32 = 2;
+
 /// Builds the workspace's `confine`, as `CONFINE` names it, and gives where
-/// it is. Gives nothing if the workspace has no such package, or if it can't
-/// hold a program on this machine, which it then says on stderr.
-pub fn confine(root: &Path, packages: &[Package]) -> Result<Option<PathBuf>, Problem> {
+/// it is. Gives nothing if the workspace has no such package, or if this
+/// machine has no Landlock that it can use, and then says so on stderr.
+pub fn confine(root: &Path, packages: &[Package]) -> Result<Option<Confine>, Problem> {
     let [package, binary] = CONFINE;
+    let unheld = "so a test program that declares what it reads keeps no result of its own";
     if !packages.iter().any(|each| each.name == package) {
+        eprintln!("tests: the workspace has no `{package}` package, {unheld}");
         return Ok(None);
     }
     let output = Command::new("cargo")
@@ -881,25 +905,47 @@ pub fn confine(root: &Path, packages: &[Package]) -> Result<Option<PathBuf>, Pro
         .stdin(Stdio::null())
         .output()
         .map_err(|e| Problem(format!("couldn't run {}: {e}", executable.display())))?;
-    if !held.status.success() {
-        eprintln!(
-            "tests: `{binary}` can't hold a program here, so a test program that declares what it reads keeps no result of its own: {}",
-            String::from_utf8_lossy(&held.stderr).trim()
-        );
-        return Ok(None);
+    let said = String::from_utf8_lossy(&held.stderr);
+    match held.status.code() {
+        Some(0) => {}
+        Some(NO_LANDLOCK) => {
+            eprintln!(
+                "tests: `{binary}` can't hold a program here, {unheld}: {}",
+                said.trim()
+            );
+            return Ok(None);
+        }
+        _ => return Err(Problem(format!("`{binary}` failed: {}", said.trim()))),
     }
-    Ok(Some(executable))
+    let version = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .map_err(|e| Problem(format!("couldn't run rustc: {e}")))?;
+    let host = (String::from_utf8_lossy(&version.stdout).lines())
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_string)
+        .ok_or_else(|| Problem("`rustc -vV` names no host".to_string()))?;
+    Ok(Some(Confine {
+        program: executable,
+        host,
+    }))
 }
 
 /// The `--config` that runs each test program under `confine`, which lets it
-/// read, in the tree at `root`, only `paths`.
-fn runner(confine: &Path, root: &Path, paths: &[PathBuf]) -> String {
-    let words: Vec<String> = ([confine, root].into_iter())
+/// read, in the tree at `root`, only `paths`. It names the host's target, as
+/// a runner that the user's own configuration may name does, because cargo
+/// takes that one over one for `cfg(all())`, and this one over that.
+fn runner(confine: &Confine, root: &Path, paths: &[PathBuf]) -> String {
+    let words: Vec<String> = ([confine.program.as_path(), root].into_iter())
         .chain(paths.iter().map(PathBuf::as_path))
         .map(|word| toml::quoted(&word.to_string_lossy()))
         .chain([toml::quoted("--")])
         .collect();
-    format!("target.'cfg(all())'.runner = [{}]", words.join(", "))
+    format!(
+        "target.{}.runner = [{}]",
+        toml::quoted(&confine.host),
+        words.join(", ")
+    )
 }
 
 /// A test program that a plan hashes: its package and part, the name that
@@ -1013,23 +1059,23 @@ fn hash(
     candidates: &[Candidate],
     tree: &[String],
 ) -> Result<Vec<Option<Binary>>, Problem> {
-    let inputs = |declared: &Declared| -> Vec<&String> {
-        match declared {
-            Declared::Tree => tree.iter().collect(),
-            Declared::Paths(paths) => {
+    let mut inputs: Vec<Vec<String>> = Vec::new();
+    for candidate in candidates {
+        inputs.push(match &candidate.declared {
+            Some(Declared::Tree) => tree.to_vec(),
+            Some(Declared::Paths(paths)) => {
                 let mut covered: Vec<&str> = paths.iter().map(String::as_str).collect();
                 covered.extend(gate::EVERY_TEST);
-                (tree.iter())
-                    .filter(|path| accepts::covers(&covered, path))
-                    .collect()
+                files_under(root, &covered)?
             }
-        }
-    };
+            None => Vec::new(),
+        });
+    }
     let mut files: BTreeSet<PathBuf> = BTreeSet::new();
-    for candidate in candidates {
-        if let (Some(executable), Some(declared)) = (candidate.executable, &candidate.declared) {
+    for (candidate, inputs) in candidates.iter().zip(&inputs) {
+        if let (Some(executable), Some(_)) = (candidate.executable, &candidate.declared) {
             files.insert(executable.clone());
-            files.extend(inputs(declared).into_iter().map(|path| root.join(path)));
+            files.extend(inputs.iter().map(|path| root.join(path)));
         }
     }
     for (_, artifacts) in built {
@@ -1041,7 +1087,7 @@ fn hash(
     fs::create_dir_all(&lists)
         .map_err(|e| Problem(format!("couldn't create {}: {e}", lists.display())))?;
     let mut texts = Vec::new();
-    for candidate in candidates {
+    for (candidate, inputs) in candidates.iter().zip(&inputs) {
         let (Some(executable), Some(declared)) = (candidate.executable, &candidate.declared) else {
             continue;
         };
@@ -1065,7 +1111,7 @@ fn hash(
                     .collect()
             }
         };
-        for path in inputs(declared) {
+        for path in inputs {
             read.push_str(&format!("{path} {}\n", digested[&root.join(path)]));
         }
         texts.push(bytes);
@@ -1102,6 +1148,37 @@ const DIGEST: usize = 16;
 
 /// The files of the tree, each from the root: those that git tracks and still
 /// has, and those that it doesn't ignore. Nothing outside git.
+/// Each file at or under each of `paths`, each from the root, that is on the
+/// disk, whether git ignores it or not, because `confine` lets a test read
+/// it. A directory ends in `/`. A symlink to a directory isn't followed,
+/// because a read through it meets the rules of what it names.
+fn files_under(root: &Path, paths: &[&str]) -> Result<Vec<String>, Problem> {
+    let mut files = Vec::new();
+    let mut pending: Vec<String> = (paths.iter())
+        .map(|path| path.trim_end_matches('/').to_string())
+        .collect();
+    while let Some(path) = pending.pop() {
+        let full = root.join(&path);
+        let Ok(kind) = fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if kind.is_dir() {
+            let entries = fs::read_dir(&full)
+                .map_err(|e| Problem(format!("couldn't list {}: {e}", full.display())))?;
+            for entry in entries {
+                let entry =
+                    entry.map_err(|e| Problem(format!("couldn't list {}: {e}", full.display())))?;
+                pending.push(format!("{path}/{}", entry.file_name().to_string_lossy()));
+            }
+        } else if full.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
 fn tree_files(root: &Path) -> Result<Option<Vec<String>>, Problem> {
     if !root.join(".git").exists() {
         return Ok(None);
@@ -1160,23 +1237,15 @@ fn digests(files: &[PathBuf]) -> Result<Vec<String>, Problem> {
 /// The function of each test that a test program would run, by its own
 /// `--list`, as `list` says. Says nothing if a listing failed.
 fn listed_by(executable: &Path, directory: &Path) -> Result<Option<Vec<String>>, Problem> {
-    let mut listings = Vec::new();
-    for arguments in [&["--list"][..], &["--list", "--ignored"]] {
+    not_ignored(|words| {
         let output = Command::new(executable)
-            .args(arguments)
+            .args(words)
             .current_dir(directory)
             .stdin(Stdio::null())
             .output()
             .map_err(|e| Problem(format!("couldn't run {}: {e}", executable.display())))?;
-        if !output.status.success() {
-            return Ok(None);
-        }
-        listings.push(listed(&String::from_utf8_lossy(&output.stdout)));
-    }
-    let ignored = listings.pop().expect("two listings");
-    let mut tests = listings.pop().expect("two listings");
-    tests.retain(|test| !ignored.contains(test));
-    Ok(Some(tests))
+        Ok((output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+    })
 }
 
 /// Gives `command` a home of its own in the target directory of `root`, so

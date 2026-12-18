@@ -679,6 +679,23 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
             }
         }
     }
+    // What its test programs declare that they read, which no string names.
+    // A declaration that can't be read fails the run of the tests.
+    for part in &package.programs {
+        let Some(Ok(testrun::Declared::Paths(paths))) =
+            (part.source.as_ref()).map(|source| testrun::declaration(root, source))
+        else {
+            continue;
+        };
+        for path in paths {
+            let path = path.trim_end_matches('/');
+            match owner_package(packages, root, &format!("{path}/")) {
+                Some((index, _)) if Some(index) != own => reads.all.packages.insert(index),
+                Some(_) => false,
+                None => reads.all.paths.insert(path.to_string()),
+            };
+        }
+    }
     Ok(reads)
 }
 

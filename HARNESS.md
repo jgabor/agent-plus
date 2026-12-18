@@ -582,14 +582,16 @@ rule, above. The record of a proof that left a package's tests out names
 those that ran.
 
 **Test programs whose result is kept.** Each test program but the doc tests
-says in its root file what it reads of the tree while it runs, each path from
-the root in backticks, as in
+and `t2`'s says in its root file what it reads of the tree while it runs,
+each path from the root in backticks, as in
 ``//! Its tests read `SPEC.md` and `harness/journey/`.`` The sentence can go
 on over the `//!` lines after it. A path that ends in `/` names each path
 under it, and ``//! Its tests read the whole tree.`` names every path. A `,`
 can take the place of its `.`, with the reason after it.
 A program that says nothing reads nothing but what every test reads, above. A
-declaration that names a path the tree doesn't have fails the `tests` check.
+declaration that names a path the tree doesn't have, or names one with `.`,
+`..`, or an empty part, fails the `tests` check. A path that a program
+declares is one its package's tests read, as a path its code names is.
 
 The gate hashes each test program of each package whose tests run: its bytes,
 with those of the package's binaries, which its integration tests can run,
@@ -611,20 +613,22 @@ sets both while a test runs.
 
 **What a test program reads.** The gate runs each test program that declares
 paths under `confine`, as cargo's runner. `confine` is the binary of the
-`landlock` package, and it uses Landlock to let the program, and each process
-it starts, read any file outside the tree, and in the tree only what the
-program declares, what every test reads, the target directory, and `.git`. A
-read of any other file in the tree is refused, so the program fails, and so
-does the `tests` check. Landlock checks neither `stat` nor a listing, so a
-program can see that a file it doesn't declare is there. What a test runs
-from the target directory is one of its package's binaries, or what it
-builds there from files that it declares. A program that runs cargo on the
-workspace reads the whole tree, and so does one that mounts a file system,
-which Landlock refuses. The doc tests, and a program that reads the whole
-tree, don't run under `confine`. A workspace without the `landlock` package,
-or a machine whose kernel has no Landlock, runs each program as it is. The
-gate says so on stderr, and a program that declares paths then keeps no
-result of its own.
+`landlock` package, and it uses Landlock to let the program, and each process it
+starts, read any file outside the tree, and in the tree only what the program
+declares, what every test reads, the target directory, and `.git`. A read of any
+other file in the tree is refused with a permission error. A program that stops
+at the error fails, and so does the `tests` check, but one that handles the
+error passes without the file. Landlock checks neither `stat` nor a listing, so
+a program can see that a file it doesn't declare is there. What a test runs from
+the target directory is one of its package's binaries, or what it builds there
+from files that it declares. A program that runs cargo on the workspace reads
+the whole tree, and so does one that mounts a file system, which Landlock
+refuses. The doc tests, `t2`, and a program that reads the whole tree, don't run
+under `confine`, and `t2` keeps no result. A workspace without the `landlock`
+package, or a machine whose kernel has no Landlock or only its first version,
+which refuses every move between directories, runs each program as it is. The
+gate says so on stderr, and a program that declares paths then keeps no result
+of its own.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

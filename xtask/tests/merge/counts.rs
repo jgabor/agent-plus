@@ -591,7 +591,8 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
 
 /// Reads `data.txt` at the root while it runs, from the package's directory,
 /// which it reads at run time, so that its bytes are the same in every tree.
-const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let data = std::path::Path::new(&manifest).join(\"../../data.txt\");\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
+/// No string in it names the file, so only a declaration can.
+const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let data = std::path::Path::new(&manifest).join(\"../..\").join([\"data\", \"txt\"].join(\".\"));\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
 
 /// A proof records each test program with its digests. A gate whose base
 /// holds that record runs only the programs whose bytes, or the files that

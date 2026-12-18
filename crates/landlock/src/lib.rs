@@ -115,13 +115,14 @@ pub fn restrict(roots: &[(BorrowedFd, Access)]) -> io::Result<bool> {
     let rules: Vec<(BorrowedFd, u64)> = (roots.iter())
         .map(|(root, access)| (*root, allowed(access)))
         .collect();
-    restrict_rights(u64::MAX, &rules)
+    restrict_rights(1, u64::MAX, &rules)
 }
 
 /// Lets this process read what a file holds only beneath `roots`, or a root
 /// that is a file, for the rest of its life. It may still list any
 /// directory, and write, make, move, and remove anything its user may.
-/// Returns false, and changes nothing, on a kernel without Landlock.
+/// Returns false, and changes nothing, on a kernel without Landlock, or with
+/// only its first version, which refuses every move to another directory.
 pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
     // Landlock refuses to move or link a file to another directory unless a
     // rule allows it, even when the ruleset handles nothing else.
@@ -129,12 +130,14 @@ pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
     let rules: Vec<(BorrowedFd, u64)> = (roots.iter().map(|root| (*root, READ_FILE)))
         .chain([(everything.as_fd(), REFER)])
         .collect();
-    restrict_rights(READ_FILE | REFER, &rules)
+    restrict_rights(2, READ_FILE | REFER, &rules)
 }
 
 /// Restricts the rights in `only` that this kernel knows of, but where a
-/// rule allows them: each a root, and the rights it allows beneath it.
-fn restrict_rights(only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
+/// rule allows them: each a root, and the rights it allows beneath it. Returns
+/// false, and changes nothing, on a kernel whose Landlock is older than
+/// `least`.
+fn restrict_rights(least: c_long, only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
     // SAFETY: asking for the version takes no pointer.
     let version = unsafe {
         syscall(
@@ -144,7 +147,7 @@ fn restrict_rights(only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
             CREATE_RULESET_VERSION,
         )
     };
-    if version < 1 {
+    if version < least {
         return Ok(false);
     }
     let handled = handled(version) & only;
@@ -277,8 +280,10 @@ mod tests {
     /// directory that holds `root/inside`, `outside`, and `file`, and
     /// returns what it printed.
     fn restricted(name: &str, variable: &str) -> String {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/landlock-test")
+        // Outside the tree, where `confine` lets the gate's run of this test
+        // read anything.
+        let base = std::env::temp_dir()
+            .join("landlock-test")
             .join(format!("{}-{name}", std::process::id()));
         fs::create_dir_all(base.join("root")).unwrap();
         fs::write(base.join("root/inside"), "in").unwrap();

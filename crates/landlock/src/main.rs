@@ -5,18 +5,22 @@
 //! declares what it reads this way, so a test that reads a file it didn't
 //! declare fails.
 
+/// The exit status when this machine has no Landlock that `confine` can use,
+/// which the gate takes as a machine where it runs each program as it is.
+const NO_LANDLOCK: i32 = 2;
+
 #[cfg(target_os = "linux")]
 fn main() {
-    if let Err(message) = linux::confine(std::env::args_os().skip(1).collect()) {
+    if let Err((message, status)) = linux::confine(std::env::args_os().skip(1).collect()) {
         eprintln!("confine: {message}");
-        std::process::exit(1);
+        std::process::exit(status);
     }
 }
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("confine: only Linux has Landlock");
-    std::process::exit(1);
+    std::process::exit(NO_LANDLOCK);
 }
 
 #[cfg(target_os = "linux")]
@@ -35,15 +39,42 @@ mod linux {
     /// every architecture Agent+ runs on.
     const PATH_ONLY: i32 = 0o10000000;
 
-    pub fn confine(arguments: Vec<OsString>) -> Result<(), String> {
+    /// Confines the program, and runs it in this process's place. Otherwise
+    /// gives why, and the exit status for it.
+    pub fn confine(arguments: Vec<OsString>) -> Result<(), (String, i32)> {
+        run(arguments).map_err(|failure| match failure {
+            Failure::NoLandlock(message) => (message, super::NO_LANDLOCK),
+            Failure::Other(message) => (message, 1),
+        })
+    }
+
+    enum Failure {
+        /// This kernel's Landlock can't hold a program to its reading.
+        NoLandlock(String),
+        Other(String),
+    }
+
+    impl From<String> for Failure {
+        fn from(message: String) -> Failure {
+            Failure::Other(message)
+        }
+    }
+
+    impl From<&str> for Failure {
+        fn from(message: &str) -> Failure {
+            Failure::Other(message.to_string())
+        }
+    }
+
+    fn run(arguments: Vec<OsString>) -> Result<(), Failure> {
         let usage = "usage: confine <tree> [<path>...] -- <program> [<argument>...]";
         let split = (arguments.iter().position(|each| each == "--")).ok_or(usage)?;
         let (paths, command) = (&arguments[..split], &arguments[split + 1..]);
         let [tree, paths @ ..] = paths else {
-            return Err(usage.to_string());
+            return Err(usage.into());
         };
         let [program, command_arguments @ ..] = command else {
-            return Err(usage.to_string());
+            return Err(usage.into());
         };
         let tree = fs::canonicalize(tree)
             .map_err(|e| format!("couldn't find {}: {e}", Path::new(tree).display()))?;
@@ -56,15 +87,15 @@ mod linux {
         let fds: Vec<BorrowedFd> = roots.iter().map(AsFd::as_fd).collect();
         match landlock::restrict_reading(&fds) {
             Ok(true) => {}
-            Ok(false) => return Err("this kernel has no Landlock".to_string()),
-            Err(e) => return Err(format!("Landlock refused the rules: {e}")),
+            Ok(false) => {
+                let message = "this kernel has no Landlock, or only its first version";
+                return Err(Failure::NoLandlock(message.to_string()));
+            }
+            Err(e) => return Err(format!("Landlock refused the rules: {e}").into()),
         }
         drop(roots);
         let error = Command::new(program).args(command_arguments).exec();
-        Err(format!(
-            "couldn't run {}: {error}",
-            Path::new(program).display()
-        ))
+        Err(format!("couldn't run {}: {error}", Path::new(program).display()).into())
     }
 
     /// Every entry beside `tree` and beside each directory above it, which

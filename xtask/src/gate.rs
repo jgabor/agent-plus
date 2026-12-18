@@ -144,6 +144,9 @@ pub struct Tested {
     /// The packages whose tests ran, in the workspace's order and `t2` last,
     /// when some didn't.
     pub ran: Option<Vec<String>>,
+    /// Each test program that passed, or kept its result from the base's
+    /// proof, with its digests, for the record.
+    pub binaries: Vec<ledger::Binary>,
 }
 
 /// The checks that failed, in the order they ran.
@@ -226,6 +229,7 @@ pub fn check(
             score,
             results: None,
             ran: None,
+            binaries: base.binaries.clone(),
         })
     } else {
         test(root, hold, merging, &mut failed)?
@@ -286,17 +290,50 @@ fn test(
             lists.insert(package.name.as_str());
         }
     }
+    let proof = match &base {
+        Some(commit) if !outside_the_ledger(root, commit)?.is_empty() => {
+            ledger::newest(root, commit)?
+        }
+        _ => None,
+    };
+    let plan = testrun::Plan {
+        base: proof.as_ref().map_or(&[], |record| &record.binaries),
+        trace: true,
+    };
     let kept = Kept::guest(root)?;
     for kept in &kept {
         kept.copy(Side::Tree);
     }
-    let mut results = testrun::run_selected(root, hold, &|name| runs.contains(name), &|name| {
-        lists.contains(name)
-    })?;
+    let mut results = testrun::run_selected(
+        root,
+        hold,
+        &|name| runs.contains(name),
+        &|name| lists.contains(name),
+        Some(&plan),
+    )?;
     for kept in &kept {
         kept.copy(Side::Store);
     }
+    if let Some(record) = &proof {
+        for binary in &results.reused {
+            println!("reuse tests {} {}", binary.package, binary.name);
+            eprintln!(
+                "tests: {} {} and what it reads are as they were in the proof of {}, so it didn't run, and keeps the result it had there",
+                binary.package, binary.name, record.commit
+            );
+        }
+    }
     record("tests", results.all_passed(), failed);
+    // A package whose tests didn't run keeps its entries from the base's
+    // record, because nothing that its tests read changed.
+    let mut binaries = std::mem::take(&mut results.binaries);
+    if let Some(record) = &proof {
+        binaries.extend(
+            (record.binaries.iter())
+                .filter(|binary| !runs.contains(binary.package.as_str()))
+                .cloned(),
+        );
+    }
     let left_some_out = !skipped.is_empty();
     let mut ran: Vec<String> = (ran.into_iter())
         .map(|package| package.name.clone())
@@ -311,6 +348,7 @@ fn test(
         score,
         results: Some(results),
         ran: left_some_out.then_some(ran),
+        binaries,
     }))
 }
 
@@ -325,7 +363,7 @@ fn test_t2(
     results: &mut testrun::Results,
     failed: &mut Failed,
 ) -> Result<bool, Problem> {
-    let harnesses: Vec<&str> = t2.programs.iter().filter_map(|p| harness_of(p)).collect();
+    let harnesses: Vec<&str> = t2.programs.iter().filter_map(|p| harness_of(&p.selects)).collect();
     let Some(affected) = affected_harnesses(root, &harnesses)? else {
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
@@ -343,7 +381,7 @@ fn test_t2(
             if left_out.len() == 1 { "its" } else { "their" },
         );
         t2.programs.retain(|program| {
-            harness_of(program).is_none_or(|harness| !left_out.iter().any(|each| each == harness))
+            harness_of(&program.selects).is_none_or(|harness| !left_out.iter().any(|each| each == harness))
         });
     }
     if let Some(merging) = merging {
@@ -504,7 +542,7 @@ fn outside_the_ledger(root: &Path, commit: &str) -> Result<Vec<String>, Problem>
 /// What every package's tests read, each a path or a directory that ends in
 /// `/`: what every build reads, and the code that runs the tests and gives
 /// them their environment. A change to one runs every package's tests.
-const EVERY_TEST: [&str; 7] = [
+pub const EVERY_TEST: [&str; 7] = [
     ".cargo/",
     "Cargo.lock",
     "Cargo.toml",

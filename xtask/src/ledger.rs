@@ -14,7 +14,7 @@ const MEASURED: &str = "target/bench/result.toml";
 pub struct Record {
     pub issue: usize,
     pub pr: usize,
-    commit: String,
+    pub commit: String,
     /// The `main` commit this was measured on. Older records have none.
     base: Option<String>,
     /// The batch whose one proof covered this record. A record proven alone
@@ -42,6 +42,54 @@ pub struct Record {
     pub seconds: Option<Seconds>,
     /// What the proof fetched. Older records have none.
     pub downloads: Option<Downloads>,
+    /// Each test program that passed in the proof, or kept the result of the
+    /// proof before it, with the digests that its result rests on. A record
+    /// whose proof hashed none has none.
+    pub binaries: Vec<Binary>,
+}
+
+/// A test program that passed, by its package and the file that cargo names
+/// it by, with the digest of its bytes, and of what it reads of the tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Binary {
+    pub package: String,
+    pub name: String,
+    pub bytes: String,
+    pub inputs: String,
+}
+
+impl Binary {
+    fn render(&self) -> String {
+        format!(
+            "{{ package = {}, name = {}, bytes = {}, inputs = {} }}",
+            toml::quoted(&self.package),
+            toml::quoted(&self.name),
+            toml::quoted(&self.bytes),
+            toml::quoted(&self.inputs)
+        )
+    }
+
+    fn parse(table: &Table) -> Result<Vec<Binary>, String> {
+        let Some(binaries) = table.get("binaries") else {
+            return Ok(Vec::new());
+        };
+        let Value::Arr(binaries) = binaries else {
+            return Err("`binaries` isn't an array".to_string());
+        };
+        (binaries.iter())
+            .map(|binary| {
+                let Value::Table(binary) = binary else {
+                    return Err("a binary isn't a table".to_string());
+                };
+                Ok(Binary {
+                    package: string(binary, "package")?,
+                    name: string(binary, "name")?,
+                    bytes: string(binary, "bytes")?,
+                    inputs: string(binary, "inputs")?,
+                })
+            })
+            .collect()
+    }
 }
 
 /// A proof that covered several PRs: the head that was gated, and the PRs it
@@ -307,6 +355,13 @@ impl Record {
                 "\n[downloads]\nlayers = {layers}\nfiles = {files}\n"
             ));
         }
+        if !self.binaries.is_empty() {
+            let binaries: Vec<String> = self.binaries.iter().map(Binary::render).collect();
+            text.push_str(&format!(
+                "\n[tests]\nbinaries = [{}]\n",
+                binaries.join(", ")
+            ));
+        }
         text
     }
 
@@ -360,6 +415,7 @@ impl Record {
                     files: count(downloads, "files")?,
                 })
             })?,
+            binaries: optional(&table, "tests", Binary::parse)?.unwrap_or_default(),
         })
     }
 }
@@ -537,6 +593,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
         passing,
         steps,
         walked: true,
+        binaries: Vec::new(),
     };
     let measured_on = base::find(&root)?;
     let record = compose(
@@ -568,6 +625,9 @@ pub struct Scores {
     pub passing: usize,
     pub steps: usize,
     pub walked: bool,
+    /// Each test program that passed, or kept the result of the proof
+    /// before, with its digests.
+    pub binaries: Vec<Binary>,
 }
 
 /// The record for `commit`. Budgets that weren't measured keep their last
@@ -623,6 +683,7 @@ pub fn compose(
         budgets,
         seconds: None,
         downloads: None,
+        binaries: scores.binaries,
     })
 }
 
@@ -773,7 +834,7 @@ fn read_at(root: &Path, commit: &str, path: &str) -> Result<Record, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Batch, Downloads, Measured, Program, Record, Seconds, Tests, read, store};
+    use super::{Batch, Binary, Downloads, Measured, Program, Record, Seconds, Tests, read, store};
     use std::collections::BTreeMap;
     use std::fs;
 
@@ -801,6 +862,7 @@ mod tests {
             ]),
             seconds: None,
             downloads: None,
+            binaries: Vec::new(),
         }
     }
 
@@ -1004,6 +1066,33 @@ mod tests {
             "{text}"
         );
         assert_eq!(Record::parse(&text).unwrap(), carried);
+    }
+
+    /// A record lists each test program with its digests, last, and one whose
+    /// proof hashed none lists none.
+    #[test]
+    fn the_test_programs_and_their_digests_round_trip() {
+        let binary = |package: &str, name: &str| Binary {
+            package: package.to_string(),
+            name: name.to_string(),
+            bytes: "0123456789abcdef".to_string(),
+            inputs: "fedcba9876543210".to_string(),
+        };
+        let record = Record {
+            binaries: vec![binary("ap", "src/lib.rs"), binary("xtask", "tests/gate.rs")],
+            ..sample("")
+        };
+        let text = record.render();
+        assert!(
+            text.ends_with(
+                "\n[tests]\nbinaries = [{ package = \"ap\", name = \"src/lib.rs\", bytes = \"0123456789abcdef\", inputs = \"fedcba9876543210\" }, { package = \"xtask\", name = \"tests/gate.rs\", bytes = \"0123456789abcdef\", inputs = \"fedcba9876543210\" }]\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(Record::parse(&text).unwrap(), record);
+        let none = sample("").render();
+        assert!(!none.contains("[tests]"), "{none}");
+        assert_eq!(Record::parse(&none).unwrap(), sample(""));
     }
 
     /// A record says which packages' tests ran only when some didn't.

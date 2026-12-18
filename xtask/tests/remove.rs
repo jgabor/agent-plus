@@ -160,6 +160,38 @@ fn remove_deletes_a_clean_worktree_and_its_branch() {
     assert!(!repo.has_branch());
 }
 
+/// Gives back what `remove_deletes_directories_their_owner_can_t_list` took,
+/// so a run of it that failed leaves nothing a later run can't delete.
+fn restore(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            restore(&entry.path());
+        }
+    }
+}
+
+/// Tests can leave a directory its owner can't list, write in, or search.
+#[test]
+fn remove_deletes_directories_their_owner_can_t_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("modes");
+    let target = repo.worktree.join("target");
+    for (name, mode) in [("listless", 0o311), ("sealed", 0o555), ("closed", 0o500)] {
+        let dir = target.join(name).join("inner");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file"), "").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let output = repo.remove();
+    restore(&repo.worktree);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(!repo.worktree.exists());
+    assert!(!repo.is_listed());
+    assert!(!repo.has_branch());
+}
+
 #[test]
 fn remove_keeps_a_worktree_with_modified_files_and_its_branch() {
     let repo = Repo::new("modified");

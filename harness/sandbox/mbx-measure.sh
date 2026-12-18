@@ -43,12 +43,15 @@ outside() {
     [.sandboxes[] | select(.name == "agent-plus-warm" and .state == "stopped")]
     | max_by(.createdAt) | .id // empty')
   [ -n "$warm" ] || { echo "no warm sandbox" >&2; exit 1; }
+  # A fork that is made but never ready is deleted too.
   events=$(boat fork "$warm" --no-env --no-snapshots --ttl "$lifetime" \
-    --wait --json --label "purpose=mbx-measure")
-  fork=$(printf '%s\n' "$events" | jq -r 'select(.event == "ready") | .id')
-  [ -n "$fork" ] || { echo "the fork wasn't ready: $events" >&2; exit 1; }
-  trap 'boat delete "$fork" --yes --json >/dev/null' EXIT
+    --wait --json --label "purpose=mbx-measure") || true
+  fork=$(printf '%s\n' "$events" | jq -r 'select(.event == "created") | .id')
+  [ -n "$fork" ] || { echo "no fork was made: $events" >&2; exit 1; }
+  trap 'timeout 60 boat delete "$fork" --yes --json >/dev/null' EXIT
   trap 'exit 1' HUP INT TERM
+  printf '%s\n' "$events" | jq -e 'select(.event == "ready")' >/dev/null ||
+    { echo "the fork wasn't ready: $events" >&2; exit 1; }
   echo "fork $fork of $warm"
   boat files put "$fork" "$0" /home/user/mbx-measure.sh >/dev/null
   boat exec "$fork" --timeout 0 --stream -- \
@@ -83,7 +86,7 @@ timed() {
       passed += $4; failed += $6; ignored += $8; programs++
     }
     / \.\.\. ok$/ { ok++ }
-    END { printf "count %s programs=%d passed=%d failed=%d ignored=%d ok=%d\n",
+    END { if (programs) printf "count %s programs=%d passed=%d failed=%d ignored=%d ok=%d\n",
       name, programs, passed, failed, ignored, ok }' "$logs/$name.err"
   grep '^hills:' "$logs/$name.err" | sed "s/^/count $name | /" || true
   grep '^mbx\[cache\]' "$logs/$name.err" | sed "s/^/mbx $name | /" || true
@@ -104,19 +107,27 @@ size() {
 }
 
 # Prints what case `$1` left in worktree `$2`: the size of its target
-# directory, where that is, and the size of mbx's store.
+# directory, where that is, the size of mbx's store, and the size of both,
+# which counts once each file that the target and the store share.
 report() {
   echo "target $1 kib=$(size "$2/target") link=$(readlink "$2/target" || echo none)"
   if [ "$mode" = mbx ]; then
-    echo "store $1 kib=$(size "$MBX_CACHE_DIR")"
+    both=$(du -skc "$2/target/" "$MBX_CACHE_DIR/" 2>/dev/null | tail -n 1 | cut -f 1)
+    echo "store $1 kib=$(size "$MBX_CACHE_DIR") both_kib=$both"
   fi
+}
+
+# Prints the digest of the release `ap` in worktree `$2`, as case `$1`.
+digest() {
+  sum=$(sha256sum <"$2/target/release/ap") || sum=none
+  echo "digest $1 ${sum%% *}"
 }
 
 # In the fork: times each case, and checks what the issue asks.
 inside() {
   mode=$1 first=$2 next=$3
   # Waits until the home directory is on the fork's disk, as `xtask` does.
-  while on=$(df --output=source "$HOME"); do
+  while on=$(df --output=source "$HOME") || exit; do
     case $on in
     *ascii-lazyfs*) sleep 1 ;;
     *) break ;;
@@ -168,7 +179,7 @@ inside() {
   report gate-new "$a"
   timed release-first "$a" cargo build --release --locked --package ap
   report release-first "$a"
-  echo "digest release-first $(sha256sum <"$a/target/release/ap" | cut -d ' ' -f 1)"
+  digest release-first "$a"
   # A gate's target directory holds 23 to 28 GiB, and the fork's disk can't
   # hold two, so the worktree goes, as a worker's does after its merge.
   git -C "$repo" worktree remove --force "$a"
@@ -197,7 +208,7 @@ inside() {
   report clippy "$c"
   timed release-last "$c" cargo build --release --locked --package ap
   report release-last "$c"
-  echo "digest release-last $(sha256sum <"$c/target/release/ap" | cut -d ' ' -f 1)"
+  digest release-last "$c"
 
   echo "disk $(used) KiB used at the end"
   if [ "$mode" = mbx ]; then

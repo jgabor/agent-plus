@@ -28,6 +28,8 @@ pub enum Count {
     General,
     /// The promises that no passing check proves.
     Unproven,
+    /// The general promises that no passing check proves.
+    GeneralUnproven,
 }
 
 /// What the budget `key` counts, if it counts the spec score.
@@ -36,6 +38,7 @@ pub fn count_of(key: &str) -> Option<Count> {
         "spec_promises" => Some(Count::Promises),
         "spec_general" => Some(Count::General),
         "spec_unproven" => Some(Count::Unproven),
+        "spec_general_unproven" => Some(Count::GeneralUnproven),
         _ => None,
     }
 }
@@ -46,6 +49,7 @@ impl Count {
             Count::Promises => scores.promises,
             Count::General => scores.general,
             Count::Unproven => scores.unproven,
+            Count::GeneralUnproven => scores.general_unproven,
         }
     }
 }
@@ -60,6 +64,8 @@ pub struct Score {
     pub findings: Vec<String>,
     /// The promises no passing check proves, in SPEC order.
     pub unproven: Vec<Sentence>,
+    /// How many of the unproven promises are general.
+    pub general_unproven: usize,
 }
 
 impl Score {
@@ -242,14 +248,14 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
         }
     }
     findings.extend(command_findings(root, &text)?);
-    let unproven = ordered
+    let unproven: Vec<Sentence> = ordered
         .into_iter()
         .filter(|sentence| promises.contains(sentence) && !proven.contains(sentence))
         .collect();
     let harnesses = spec::nested_in(&text, HARNESSES);
-    let general = (promises.iter())
-        .filter(|(heading, _)| !harnesses.contains(heading))
-        .count();
+    let is_general = |(heading, _): &&Sentence| !harnesses.contains(heading);
+    let general = promises.iter().filter(is_general).count();
+    let general_unproven = unproven.iter().filter(is_general).count();
     Ok(Score {
         proven: proven.len(),
         promises,
@@ -257,6 +263,7 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
         quoted,
         findings,
         unproven,
+        general_unproven,
     })
 }
 

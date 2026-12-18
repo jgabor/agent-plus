@@ -513,6 +513,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
         promises: score.promises.len(),
         general: score.general,
         unproven: score.unproven.len(),
+        general_unproven: score.general_unproven,
         tested: true,
         passing,
         steps,
@@ -540,6 +541,8 @@ pub struct Scores {
     pub general: usize,
     /// How many promises no passing check proves.
     pub unproven: usize,
+    /// How many of those aren't under the `Harnesses` heading.
+    pub general_unproven: usize,
     pub tested: bool,
     pub passing: usize,
     pub steps: usize,

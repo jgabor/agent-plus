@@ -23,6 +23,7 @@ impl Repo {
     /// a tracked `Cargo.toml` and an ignored `target/`.
     fn new(name: &str) -> Self {
         let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("remove-{name}"));
+        restore(&top);
         let _ = fs::remove_dir_all(&top);
         let main = top.join("main");
         fs::create_dir_all(&main).unwrap();
@@ -161,7 +162,7 @@ fn remove_deletes_a_clean_worktree_and_its_branch() {
 }
 
 /// Gives back what `remove_deletes_directories_their_owner_can_t_list` took,
-/// so a run of it that failed leaves nothing a later run can't delete.
+/// so neither a run of it nor one that panicked leaves what nothing deletes.
 fn restore(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {

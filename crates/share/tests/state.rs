@@ -971,6 +971,49 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
     }
 }
 
+// A run can be killed while it removes a file that another run of the agent
+// shares. The other run then sees the file or finds it gone, and can make
+// another in its place, or remove the directory it was in.
+// spec(PERSIST): If a run is killed while the agent deletes a file or an empty directory, another run finds the deletion either made or not made.
+#[test]
+fn a_removal_one_server_stopped_inside_leaves_its_name_free_for_the_other() {
+    let ended = (1..=64).any(|step| {
+        let dir = state(&format!("stop-removal-{step}"));
+        let stop = Stop::default();
+        let mut one = serve_stopping(&dir, stop.clone());
+        make(
+            &mut one,
+            &[("d", None), ("d/a", Some("A")), ("d/sub", None)],
+        );
+        let mut two = serve(&dir);
+        let held = one.walk("d").unwrap();
+        stop.at(step);
+        let file = one.remove_or_stop(UNLINK, held, b"a");
+        if let Some(error) = file {
+            assert_eq!(error, 0, "step {step}");
+        }
+        let removed = file.and_then(|_| one.remove_or_stop(RMDIR, held, b"sub"));
+        if let Some(error) = removed {
+            assert_eq!(error, 0, "step {step}");
+        }
+        drop(one);
+
+        let held = two.walk("d").unwrap();
+        for (opcode, name) in [(UNLINK, &b"a"[..]), (RMDIR, b"sub")] {
+            let error = two.remove(opcode, held, name);
+            assert!([0, ENOENT].contains(&error), "step {step}: {error}");
+        }
+        write_new(&mut two, held, b"a", b"again");
+        write_new(&mut two, held, b"sub", b"a file now");
+        for name in [&b"a"[..], b"sub"] {
+            assert_eq!(two.remove(UNLINK, held, name), 0, "step {step}");
+        }
+        assert_eq!(two.remove(RMDIR, 1, b"d"), 0, "step {step}");
+        removed.is_some()
+    });
+    assert!(ended, "the removals never ended");
+}
+
 // A rename the server finished counts for every server after it, though
 // the copy it moved is replaced on your host, as a restore from a backup
 // replaces it.

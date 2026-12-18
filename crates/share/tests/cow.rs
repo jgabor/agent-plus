@@ -1051,6 +1051,69 @@ fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
     }
 }
 
+// A server that stops part way through a removal, as a kill stops `ap
+// run`'s, leaves either a `DELETE` record or the copy that the last record
+// names, so `ap diff` and `ap apply` never look for a copy that is gone.
+// spec(SHARE): If a run is killed while the agent deletes a file or an empty directory in a copy-on-write share, its pending changes have the deletion either made or not made.
+#[test]
+fn a_server_stopped_inside_a_removal_leaves_the_copy_or_the_deletion() {
+    let removals = [
+        (UNLINK, "hello.txt", "FILE \"hello.txt\" 644"),
+        (RMDIR, "made", "DIR \"made\" 755"),
+    ];
+    for (opcode, name, made) in removals {
+        let deleted = format!("DELETE \"{name}\"");
+        let ended = (1..=64).any(|step| {
+            let tree = Tree::new(&format!("cow-stop-{name}-{step}"));
+            let pending = pending(&tree);
+            let stop = Stop::default();
+            let mut guest = Guest::stopping(cow_root(&tree.root, &pending), stop.clone());
+            guest.overwrite("hello.txt", b"the agent's").unwrap();
+            guest.mkdir(1, b"made").unwrap();
+            stop.at(step);
+            let answer = guest.remove_or_stop(opcode, 1, name.as_bytes());
+            drop(guest);
+            let records = records(&pending);
+            let last = (records.iter())
+                .rfind(|line| **line == made || **line == deleted)
+                .unwrap();
+            let copy = fs::symlink_metadata(pending.join("tree").join(name));
+            assert!(
+                *last == deleted || copy.is_ok(),
+                "stopped at step {step}: {last}, and {copy:?}"
+            );
+            if answer.is_some() {
+                assert_eq!(answer, Some(0), "{name}");
+                assert_eq!(*last, deleted);
+                assert!(copy.is_err(), "{name} is still in the tree");
+            }
+            answer.is_some()
+        });
+        assert!(ended, "{name} never ended");
+    }
+}
+
+// Something on your host put a file in the agent's directory, which the
+// guest doesn't see, so the directory can't go.
+#[test]
+fn a_removal_that_fails_leaves_the_records_as_they_were() {
+    let tree = Tree::new("cow-failed-removal");
+    let pending = pending(&tree);
+    let mut guest = Guest::cow(&tree.root, &pending);
+    let made = guest.mkdir(1, b"made").unwrap();
+    guest.create(made, b"gone.txt", 0).unwrap();
+    assert_eq!(guest.remove(UNLINK, made, b"gone.txt"), 0);
+    fs::write(pending.join("tree/made/gone.txt"), b"yours").unwrap();
+    let before = records(&pending);
+    assert_eq!(guest.remove(RMDIR, 1, b"made"), ENOTEMPTY);
+    assert_eq!(records(&pending), before);
+    // The next record starts where the last one left off.
+    guest.create(made, b"new.txt", 0).unwrap();
+    let after = records(&pending);
+    assert_eq!(after[..before.len()], before);
+    assert!(after.contains(&r#"FILE "made/new.txt" 644"#.to_owned()));
+}
+
 #[test]
 fn open_directories_stop_at_the_listing_bound() {
     const RELEASEDIR: u32 = 29;

@@ -2953,7 +2953,9 @@ and they survive the end of the run until you apply or discard them. The
 next run starts from your current files, not from earlier unapplied
 changes. If a run is killed while the agent renames a file or directory in a
 copy-on-write share, `ap diff` and `ap apply` still read the run, and find the
-rename either made or not made.
+rename either made or not made. If a run is killed while the agent deletes a
+file or an empty directory in a copy-on-write share, its pending changes have
+the deletion either made or not made.
 
 When `ap` reads git state that an agent wrote, here or in a persisted
 repository, it reads refs, objects, the index, and ignore files with its
@@ -3225,6 +3227,8 @@ PERSIST sessions
 - Persisted state is readable by everything in the guest.
 - If a run is killed while the agent renames a file or directory, the next
   run finds the rename either made or not made.
+- If a run is killed while the agent deletes a file or an empty directory,
+  another run finds the deletion either made or not made.
 - Concurrent runs of the same agent share the sign-in and its
   sessions. <!-- waived: pointer -->Under OpenCode, this differs, as
   [PERSIST under OpenCode](#persist-under-opencode)

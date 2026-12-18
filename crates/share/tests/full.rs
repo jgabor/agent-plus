@@ -70,6 +70,22 @@ fn a_record_is_a_whole_line_or_none() {
 }
 
 #[test]
+fn a_removal_whose_record_fails_leaves_the_copy_it_names() {
+    let _alone = alone();
+    let tree = Tree::new("cow-full-removal");
+    let pending = tree.base.join("pending");
+    let mut guest = Guest::cow(&tree.root, &pending);
+    guest.overwrite("hello.txt", b"the agent's").unwrap();
+    let before = records(&pending);
+    limit(fs::metadata(pending.join("records")).unwrap().len());
+    let refused = guest.remove(UNLINK, 1, b"hello.txt");
+    limit(libc::RLIM_INFINITY);
+    assert_ne!(refused, 0);
+    assert_eq!(records(&pending), before);
+    assert_eq!(guest.read_file("hello.txt").unwrap(), b"the agent's");
+}
+
+#[test]
 fn a_record_that_fails_leaves_another_server_s_records() {
     let _alone = alone();
     let dir = state("full");

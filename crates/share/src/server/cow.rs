@@ -47,6 +47,9 @@
 //!   server syncs what the copy holds and the group before the move, and
 //!   the directory that names the copy before `MOVED`.
 //!
+//!   A removal is recorded before the copy goes from the tree, so a record
+//!   never names a copy that a server removed before it stopped.
+//!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
 //! run starts, and `head`, the commit `HEAD` named then, in hex, or `none`.
@@ -72,7 +75,8 @@
 //! that stopped. A last line with no newline is one a server stopped
 //! writing, so it goes, and so does whatever the tree holds with no record,
 //! when the next server starts. A whiteout whose empty file isn't in the
-//! tree gets one then.
+//! tree gets one then. The other server removes a copy that a server left
+//! in the tree after its `DELETE`.
 //!
 //! A share of kept state can keep only the names it lists at its root,
 //! each with everything beneath it. Its directory then holds those alone,
@@ -831,7 +835,8 @@ thread_local! {
     /// What runs on this thread with each descriptor a sync syncs.
     static SYNCING: std::cell::RefCell<Option<Syncing>> =
         const { std::cell::RefCell::new(None) };
-    /// What runs on this thread at each step of a rename or an exchange.
+    /// What runs on this thread at each step of a rename, an exchange, or a
+    /// removal.
     static STEPPING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -867,15 +872,16 @@ pub fn when_a_descriptor_syncs(hook: Option<Syncing>) {
     SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
 }
 
-/// Runs `hook` at each step of a rename or an exchange on this thread: once
-/// it has changed the tree, and once it has made each record, until it is
-/// set again. A test stops the server there with it.
+/// Runs `hook` at each step of a rename, an exchange, or a removal on this
+/// thread: once it has changed the tree, and once it has made each record,
+/// until it is set again. A test stops the server there with it.
 #[doc(hidden)]
 pub fn when_a_move_steps(hook: Option<Box<dyn FnMut()>>) {
     STEPPING.with(|stepping| *stepping.borrow_mut() = hook);
 }
 
-/// A step of a rename or an exchange, where a test can stop the server.
+/// A step of a rename, an exchange, or a removal, where a test can stop the
+/// server.
 fn step() {
     STEPPING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
 }
@@ -1021,8 +1027,9 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
 }
 
 /// Removes what the tree of a share of kept state holds beneath `path` with
-/// no record: what a server that stopped between changing the tree and
-/// recording it left there. It leaves what `ours` refuses alone.
+/// no record, or after its `DELETE`: what a server that stopped between
+/// changing the tree and recording it left there. It leaves what `ours`
+/// refuses alone.
 fn prune(
     tree: BorrowedFd,
     path: &[u8],
@@ -1342,6 +1349,14 @@ impl Cow {
         match read {
             Ok(deleted) => {
                 for path in deleted {
+                    if self.entries.get(&path) == Some(&Entry::Deleted) {
+                        // A server that stopped inside the removal left the
+                        // copy, which would keep its name taken.
+                        let _ = match self.unlink_upper(&path, 0) {
+                            Err(libc::EISDIR) => self.unlink_upper(&path, libc::AT_REMOVEDIR),
+                            removed => removed,
+                        };
+                    }
                     self.move_nodes(&path, None);
                 }
                 Ok(())
@@ -1553,7 +1568,7 @@ impl Cow {
     }
 
     /// Takes back what the store that holds `path` recorded since it was
-    /// `len` long, for a move that failed.
+    /// `len` long, for a move or a removal that failed.
     fn take_back(&self, path: &[u8], len: u64) {
         let store = self.store(path);
         if sys::ftruncate(store.records.as_fd(), len).is_ok() {
@@ -1563,22 +1578,11 @@ impl Cow {
         }
     }
 
-    /// Records that `path` is now `entry`. A deleted path's extended
-    /// attributes go with it, and those of everything beneath it.
+    /// Records that `path` is now `entry`, which isn't a deletion.
     fn set(&mut self, path: &[u8], entry: Entry) -> Result<(), i32> {
         self.record(path, line(path, &entry))?;
-        if entry == Entry::Deleted {
-            self.take_xattrs(path);
-        }
         self.entries.insert(path.to_vec(), entry);
         Ok(())
-    }
-
-    /// Takes the extended attributes of `path` and of everything beneath
-    /// it away.
-    fn take_xattrs(&mut self, path: &[u8]) {
-        self.xattrs
-            .retain(|key, _| *key != path && !beneath(key, path));
     }
 
     /// Records that `path`, just made in the tree, is `entry`, or removes it
@@ -2200,11 +2204,6 @@ impl Cow {
         self.make(parent, &name, entry)
     }
 
-    /// Takes every entry beneath `path` away.
-    fn take_beneath(&mut self, path: &[u8]) {
-        self.entries.retain(|key, _| !beneath(key, path));
-    }
-
     /// What the records hold at `path` and beneath it, as a move to `to`
     /// puts it there.
     fn moved_to(&self, path: &[u8], to: &[u8]) -> Moved {
@@ -2225,9 +2224,9 @@ impl Cow {
     /// Takes away what the records hold at `path` and beneath it, as a
     /// `DELETE` record does.
     fn clear(&mut self, path: &[u8]) {
-        self.entries.remove(path);
-        self.take_beneath(path);
-        self.take_xattrs(path);
+        let stays = |key: &[u8]| key != path && !beneath(key, path);
+        self.entries.retain(|key, _| stays(key));
+        self.xattrs.retain(|key, _| stays(key));
     }
 
     /// Puts what a move moved where it moved it.
@@ -2286,11 +2285,20 @@ impl Cow {
             _ => {}
         }
         self.base(&path, None)?;
-        if view.upper.is_some() {
-            self.unlink_upper(&path, if dir { libc::AT_REMOVEDIR } else { 0 })?;
+        // Recorded first, so that each record names a copy that is there.
+        let recorded = self.store(&path).recorded.get();
+        self.record(&path, line(&path, &Entry::Deleted))?;
+        step();
+        let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
+        if view.upper.is_some()
+            && let Err(error) = self.unlink_upper(&path, flags)
+        {
+            self.take_back(&path, recorded);
+            return Err(error);
         }
-        self.take_beneath(&path);
-        self.set(&path, Entry::Deleted)?;
+        step();
+        self.clear(&path);
+        self.entries.insert(path.clone(), Entry::Deleted);
         self.move_nodes(&path, None);
         Ok(Vec::new())
     }

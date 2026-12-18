@@ -247,7 +247,7 @@ pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
 fn reference(model: Option<&str>, effort: Option<Effort>) -> Option<String> {
     let model = model?;
     Some(match effort {
-        Some(effort) => format!("{model}#{}", super::effort_name(effort)),
+        Some(effort) => format!("{model}#{}", effort.name()),
         None => model.to_owned(),
     })
 }

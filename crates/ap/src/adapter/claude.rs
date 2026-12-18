@@ -31,7 +31,10 @@ pub(super) use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
-use super::{effort_name as name, json_member as member, version};
+use super::{json_member as member, version};
+
+/// The command name in `/usr/local/bin` that the adapter starts.
+pub const BINARY: &str = "claude";
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.claude/CLAUDE.md";
@@ -526,7 +529,7 @@ fn trusted(directory: &str) -> Vec<String> {
 /// becomes the nearest lower one it does. A version with no effort setting
 /// gets none.
 pub fn effort(version_text: &str, effort: Effort) -> (Option<&'static str>, Option<String>) {
-    let asked = name(effort);
+    let asked = effort.name();
     let version = version(version_text);
     let at_least = |from: &[u64]| version.as_slice() >= from;
     if !at_least(&VARIABLE_FROM) {
@@ -540,7 +543,7 @@ pub fn effort(version_text: &str, effort: Effort) -> (Option<&'static str>, Opti
         Effort::Xhigh if !at_least(&XHIGH_FROM) => Effort::High,
         effort => effort,
     };
-    let given = name(level);
+    let given = level.name();
     let warning = (level != effort).then(|| {
         format!("Claude Code {version_text} doesn't accept `EFFORT {asked}`, so it uses `{given}`")
     });

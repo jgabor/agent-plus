@@ -1217,8 +1217,9 @@ fn share_with_attach(agent: &str, os: Os, screens: Option<Screens>) -> runs::Sha
             // No window opens on macOS yet.
             Os::Desktop => "`ap attach --gui` is not built yet".to_owned(),
             Os::Minimal | Os::Standard => format!(
-                "`ap attach --gui` needs `OS desktop`, and agent {agent} has `OS {}`",
-                tier(os)
+                "`ap attach --gui` needs `OS {}`, and agent {agent} has `OS {}`",
+                Os::Desktop.name(),
+                os.name()
             ),
         };
         return Box::new(move || Err(refused.clone()));
@@ -2315,7 +2316,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     match secrets.auth {
         None | Some(Auth::Login) => {}
         Some(auth) => {
-            let method = if auth == Auth::Key { "key" } else { "token" };
+            let method = auth.name();
             let sign_in = ap::adapter::sign_in(harness, settings.provider(), auth)
                 .ok_or_else(|| fail(format!("agent {name} can't run: `AUTH {method}`")))?;
             let variable = sign_in.variable;
@@ -2474,16 +2475,18 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let calls = policy.allows_any();
     if args.gui && settings.os != Os::Desktop {
         return Err(fail(format!(
-            "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {}`",
-            tier(settings.os)
+            "`ap run --gui` needs `OS {}`, and agent {name} has `OS {}`",
+            Os::Desktop.name(),
+            settings.os.name()
         )));
     }
     // SPEC.md's Run, under **Recording**.
     if let Some(path) = &args.record {
         if settings.os != Os::Desktop {
             return Err(fail(format!(
-                "`ap run --record` needs `OS desktop`, and agent {name} has `OS {}`",
-                tier(settings.os)
+                "`ap run --record` needs `OS {}`, and agent {name} has `OS {}`",
+                Os::Desktop.name(),
+                settings.os.name()
             )));
         }
         recordable(path).map_err(fail)?;
@@ -2688,7 +2691,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let mut history = None;
     let mut kept_home = None;
     for kept in persisted {
-        let named = ap::lock::name(harness);
+        let named = harness.name();
         let overlay = matches!(kept.keeps, Keeps::Home(_));
         let (what, host, mode) = match kept.keeps {
             Keeps::SignIn(names) => {
@@ -2980,15 +2983,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         model_lock,
         pending,
     ))
-}
-
-/// The name of the tier `os`, as an `OS` line gives it.
-fn tier(os: Os) -> &'static str {
-    match os {
-        Os::Minimal => "minimal",
-        Os::Standard => "standard",
-        Os::Desktop => "desktop",
-    }
 }
 
 /// Binds the host side of each `PORT` on `127.0.0.1`, by SPEC.md's PORT

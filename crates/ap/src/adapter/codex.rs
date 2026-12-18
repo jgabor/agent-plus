@@ -86,7 +86,10 @@ use std::collections::BTreeMap;
 use agentfile::{Effort, Mode};
 use extensions::mcp::{Server, Transport};
 
-use super::{Taking, effort_name, version};
+use super::{Taking, version};
+
+/// The command name in `/usr/local/bin` that the adapter starts.
+pub const BINARY: &str = "codex";
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
@@ -480,7 +483,7 @@ pub fn effort(version_text: &str, effort: Effort) -> (&'static str, Option<Strin
         Effort::Max if !at_least(&MAX_FROM) => Effort::Xhigh,
         effort => effort,
     };
-    let (asked, given) = (effort_name(effort), effort_name(level));
+    let (asked, given) = (effort.name(), level.name());
     let warning = (level != effort).then(|| {
         format!("Codex {version_text} doesn't accept `EFFORT {asked}`, so it uses `{given}`")
     });

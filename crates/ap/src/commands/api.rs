@@ -256,7 +256,7 @@ impl Host for Api {
                 let settings = Settings::read(&ap::store::declared(agent)).ok()?;
                 Some(AgentInfo {
                     name: agent.name.clone(),
-                    harness: ap::lock::name(settings.agent.harness).to_owned(),
+                    harness: settings.agent.harness.name().to_owned(),
                 })
             })
             .collect()

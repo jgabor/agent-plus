@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::settings::{named, word};
+use crate::settings::{named, names, word};
 use crate::text::one_quoted_string;
 use crate::{Error, Harness, Instruction, Network, read_argument};
 
@@ -39,12 +39,13 @@ pub struct Secret {
     pub visible: bool,
 }
 
-/// How the harness signs in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Auth {
-    Login,
-    Key,
-    Token,
+names! {
+    /// How the harness signs in.
+    Auth {
+        Login = "login",
+        Key = "key",
+        Token = "token",
+    }
 }
 
 /// The environment, secrets, seals, and sign-in of an Agentfile.
@@ -583,15 +584,7 @@ fn default_hosts(name: &str) -> &'static [&'static str] {
 
 pub(crate) fn auth(arguments: &[String]) -> Result<Auth, String> {
     match arguments {
-        [value] => word(
-            "AUTH",
-            value,
-            &[
-                ("login", Auth::Login),
-                ("key", Auth::Key),
-                ("token", Auth::Token),
-            ],
-        ),
+        [value] => word("AUTH", value, Auth::ALL, Auth::name),
         [] => Err("`AUTH` needs `login`, `key`, or `token`".to_string()),
         more => Err(format!(
             "`AUTH` takes one argument, but found {}",

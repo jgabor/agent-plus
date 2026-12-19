@@ -7,6 +7,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use ap::adapter::opencode::{self, PROVIDERS};
@@ -14,8 +17,8 @@ use extensions::json::{self, Layout, Value};
 
 mod common;
 use common::{
-    Interactive, Scratch, UPSTREAM_LINES, extensions, forget_requests, listed, pin, plain_text,
-    reaching, requests, start_upstream,
+    Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, extensions, forget_requests, listed, pin,
+    plain_text, proc_stat_in_group, reaching, requests, start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -1594,4 +1597,55 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
         assert!(taken.iter().all(|one| *one == turn), "{prompt}: {taken:?}");
         stop(&scratch, &name);
     }
+}
+
+#[test]
+fn slots_cap_concurrent_runs_and_release_on_unwind() {
+    let slots = Arc::new(Slots::new(MAX_VMS));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let met = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let mut handles = Vec::new();
+    for _ in 0..MAX_VMS * 2 {
+        let slots = Arc::clone(&slots);
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        let met = Arc::clone(&met);
+        handles.push(thread::spawn(move || {
+            let _slot = slots.acquire();
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            let (count, changed) = &*met;
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            if *count >= MAX_VMS {
+                changed.notify_all();
+            } else {
+                while *count < MAX_VMS {
+                    count = changed.wait(count).unwrap();
+                }
+            }
+            drop(count);
+            active.fetch_sub(1, Ordering::SeqCst);
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(peak.load(Ordering::SeqCst), MAX_VMS);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+
+    // Dropping a slot while unwinding still releases it for later callers.
+    let single = Arc::new(Slots::new(1));
+    let unwinding = Arc::clone(&single);
+    let _ = thread::spawn(move || {
+        let _slot = unwinding.acquire();
+        panic!("drop the slot while unwinding");
+    })
+    .join();
+    drop(single.acquire());
+
+    assert!(proc_stat_in_group("42 (ap-run-process) S 40 40 40 0", 40));
+    assert!(proc_stat_in_group("42 (weird ) name) R 40 40 40 0", 40));
+    assert!(!proc_stat_in_group("42 (ap-run-process) S 40 99 99 0", 40));
 }

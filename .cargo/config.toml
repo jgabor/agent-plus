@@ -1,3 +1,7 @@
+# Only a worktree that a worker set up on Linux has this file, in which Cargo
+# refuses a build that `cargo xtask` didn't start.
+include = [{ path = "worktree.toml", optional = true }]
+
 [alias]
 xtask = "run --quiet --package xtask --"
 

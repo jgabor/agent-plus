@@ -6,6 +6,7 @@ use crate::limit::{self, Deadline};
 use crate::lock::Hold;
 use crate::workspace::{self, Package};
 use crate::{Problem, Verdict, base, report};
+use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -130,13 +131,17 @@ fn write_script(path: &Path, script: &str) -> Result<(), Problem> {
 }
 
 /// `runner` is given to `cargo` as a TOML string, which is quoted the way Rust
-/// quotes one for debugging, as long as it holds no control characters.
+/// quotes one for debugging, as long as it holds no control characters. It is
+/// set for the triple of a Rust that links glibc, as the nightly job's does,
+/// because Cargo takes that before a runner for a `cfg`, such as the one that
+/// `scripts/setup-worktree.sh` sets, and refuses two of those.
 fn arguments(changed: &[(Package, String)], runner: &Path) -> Vec<String> {
     let mut arguments: Vec<String> = ["mutants", "--colors", "never", "--no-shuffle"]
         .map(String::from)
         .to_vec();
     arguments.push(format!(
-        "--cargo-arg=--config=target.'cfg(all())'.runner=[{:?}]",
+        "--cargo-arg=--config=target.{}-unknown-linux-gnu.runner=[{:?}]",
+        env::consts::ARCH,
         runner.to_string_lossy()
     ));
     arguments.extend(["-o", OUTPUT].map(String::from));

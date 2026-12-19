@@ -2728,7 +2728,8 @@ fn a_surviving_mutant_opens_an_issue() {
     assert_eq!(
         mutants,
         format!(
-            "mutants --colors never --no-shuffle --cargo-arg=--config=target.'cfg(all())'.runner=[{:?}] -o target/mutants -p ap",
+            "mutants --colors never --no-shuffle --cargo-arg=--config=target.{}-unknown-linux-gnu.runner=[{:?}] -o target/mutants -p ap",
+            env::consts::ARCH,
             runner.display().to_string()
         )
     );
@@ -2824,7 +2825,8 @@ echo $? > "$d/tested"
 /// `RUNAWAY` names a directory to say so in.
 const RUNAWAY_TEST: &str = include_str!("fixtures/nightly/runaway.rs");
 
-/// `cargo mutants` gives `cargo` the runner for each test binary.
+/// `cargo mutants` gives `cargo` the runner for each test binary, which comes
+/// before the runner that a worker's worktree has.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_test_of_mutants_is_a_job_of_its_own() {
@@ -2832,6 +2834,10 @@ fn each_test_of_mutants_is_a_job_of_its_own() {
         "test-job",
         "fn main() {}\n",
         &[("crates/ap/tests/runaway.rs", RUNAWAY_TEST)],
+    );
+    repo.write(
+        ".cargo/config.toml",
+        "[target.'cfg(target_os = \"linux\")']\nrunner = [\"env\"]\n",
     );
     repo.set_mutants(TEST_WITH_RUNNER);
     repo.touch(&["ap"]);

@@ -452,11 +452,12 @@ Run focused checks while you iterate the same way: commit and push, then run
 `cargo xtask run --sandbox <command>`, so you wait for a place on the Linux
 machine only when no sandbox can run the check. Use `cargo xtask run` without
 `--sandbox` on macOS, or for checks a sandbox can't run, so a bench can get a
-quiet machine. Run `cargo mutants` only through `cargo xtask run` on Linux,
-because only there does it limit the memory a runaway mutant can take. A real
-model turn costs money, so use the fake harness, or a real harness with no
-credentials, unless the change depends on the model. If you must use a real
-model, pick the cheapest one.
+quiet machine. In your worktree on Linux, Cargo refuses a build, a lint, or a
+test that `cargo xtask` didn't start. Run `cargo mutants` only through `cargo
+xtask run` on Linux, because only there does it limit the memory a runaway
+mutant can take. A real model turn costs money, so use the fake harness, or a
+real harness with no credentials, unless the change depends on the model. If you
+must use a real model, pick the cheapest one.
 
 ## Ways to hurt yourself
 

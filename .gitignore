@@ -1,5 +1,6 @@
 /notes
 /target
+/.cargo/worktree.toml
 /.home
 /.claude/worktrees
 /mutants.out*

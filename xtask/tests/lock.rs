@@ -561,16 +561,21 @@ fn gate_waits_for_a_running_bench() {
     assert_blocked_until_released(child, || bench.unlock().unwrap());
 }
 
-/// Makes `root` a repository on `branch`, with no commit.
-fn git_init(root: &Path, branch: &str) {
+fn git(root: &Path, args: &[&str]) {
     let status = Command::new("git")
-        .args(["init", "-q", "-b", branch])
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
         .current_dir(root)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .status()
         .unwrap();
-    assert!(status.success());
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Makes `root` a repository on `branch`, with no commit.
+fn git_init(root: &Path, branch: &str) {
+    git(root, &["init", "-q", "-b", branch]);
 }
 
 #[test]
@@ -1344,4 +1349,121 @@ fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     assert_eq!(line(), "went on\n");
     assert!(run.0.wait().unwrap().success());
     assert_ne!(common::state(&apart.0), "T", "its session stayed still");
+}
+
+/// Runs `cargo` in `worktree` as a worker does, outside any `xtask`, with what
+/// runs these tests left out. `cargo xtask` there is the `xtask` under test.
+#[cfg(target_os = "linux")]
+fn plain_cargo(worktree: &Path, args: &[&str]) -> Output {
+    Command::new("cargo")
+        .args(args)
+        .current_dir(worktree)
+        .env("PATH", common::path(&[]))
+        .env("CARGO_HOME", common::cargo_home())
+        .env("REAL_XTASK", env!("CARGO_BIN_EXE_xtask"))
+        .env_remove("XTASK_STARTED")
+        .env_remove(HOLD_ENV)
+        .env_remove(PLACE_ENV)
+        .env_remove(PLACES_ENV)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap()
+}
+
+/// In a worker's worktree, a `cargo` that `xtask` didn't start is refused
+/// before it compiles, lints, or runs a test, even one that is already built,
+/// and takes no place. One under `cargo xtask run` takes that run's place and
+/// no other. The same holds in a copy of the worktree whose files lost their
+/// permission to run, as `cargo mutants` makes on btrfs. Setting up the main
+/// checkout changes nothing there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plain_cargo_in_a_worktree_is_refused_and_one_under_run_takes_one_place() {
+    let main = workspace("plain-cargo");
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for path in [".cargo/config.toml", ".gitignore"] {
+        common::write(&main, path, &fs::read_to_string(ours.join(path)).unwrap());
+    }
+    fs::create_dir(main.join("scripts")).unwrap();
+    for path in ["scripts/setup-worktree.sh", "scripts/worktree-cargo.sh"] {
+        common::write_tool(
+            &main.join(path),
+            &fs::read_to_string(ours.join(path)).unwrap(),
+        );
+    }
+    common::write(&main, "xtask/Cargo.toml", &common::manifest("xtask"));
+    common::write(
+        &main,
+        "xtask/src/main.rs",
+        "use std::os::unix::process::CommandExt;\nfn main() {\n    let real = std::env::var_os(\"REAL_XTASK\").unwrap();\n    panic!(\"{}\", std::process::Command::new(real).args(std::env::args_os().skip(1)).exec());\n}\n",
+    );
+    common::crates(&main, &[("xtask", ""), ("demo", "#[test]\nfn one() {}\n")]);
+    fs::remove_file(main.join("xtask/src/lib.rs")).unwrap();
+    git_init(&main, "main");
+    git(&main, &["add", "--all"]);
+    git(&main, &["commit", "-q", "-m", "x"]);
+    let worktree = main.join("target/7 x");
+    git(&main, &["worktree", "add", "-q", "-b", "7-x", "target/7 x"]);
+    for checkout in [&main, &worktree] {
+        let status = Command::new("sh")
+            .arg("scripts/setup-worktree.sh")
+            .current_dir(checkout)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    assert!(!main.join(".cargo/worktree.toml").exists());
+    // The fixture's own, because it can be inside a worktree that has one too.
+    assert!(worktree.join(".cargo/worktree.toml").exists());
+    let copy = main.join("target/copy");
+    let status = Command::new("cp")
+        .args(["-r", "--no-preserve=mode"])
+        .args([&worktree, &copy])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let takes = || {
+        let lines = record(&main.join(".git/xtask"));
+        lines
+            .iter()
+            .filter(|line| line.contains("\"take\":"))
+            .count()
+    };
+    let refused = |checkout: &Path, args: &[&str]| {
+        let output = plain_cargo(checkout, args);
+        let err = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "cargo {args:?} ran: {err}");
+        assert!(err.contains("`cargo xtask run`"), "{args:?}: {err}");
+        err
+    };
+    for args in [
+        &["build"][..],
+        &["test"],
+        &["clippy"],
+        &["test", "--package", "xtask"],
+        &["clippy", "--package", "xtask"],
+    ] {
+        refused(&worktree, args);
+        refused(&copy, args);
+    }
+    assert_eq!(takes(), 0);
+
+    let output = plain_cargo(
+        &worktree,
+        &["xtask", "run", "cargo", "test", "--package", "demo"],
+    );
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(said.contains("test one ... ok"), "{said}");
+    assert_eq!(takes(), 1);
+
+    let in_copy = format!("cd {} && cargo test --package demo", copy.display());
+    let output = plain_cargo(&worktree, &["xtask", "run", "sh", "-c", &in_copy]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(takes(), 2);
+
+    let err = refused(&worktree, &["test", "--package", "demo"]);
+    assert!(!err.contains("Compiling"), "it was built already: {err}");
+    assert_eq!(takes(), 2);
 }

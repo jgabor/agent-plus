@@ -1197,7 +1197,12 @@ fn details_skips_xtask_fakes_zero_spec_crates_and_t2_on_healthy_trees() {
     assert!(text.contains("- [ ] `ap boot`: proven 0 of 2\n"), "{text}");
     for skipped in ["xtask", "fake-demo", "plain", "t2"] {
         assert!(
-            !repo.root.join("crates").join(skipped).join("marker").exists(),
+            !repo
+                .root
+                .join("crates")
+                .join(skipped)
+                .join("marker")
+                .exists(),
             "{skipped} should not have run"
         );
     }
@@ -1246,7 +1251,12 @@ fn details_runs_t2_fallback_when_outside_check_fails() {
     );
     for skipped in ["xtask", "fake-demo", "plain"] {
         assert!(
-            !repo.root.join("crates").join(skipped).join("marker").exists(),
+            !repo
+                .root
+                .join("crates")
+                .join(skipped)
+                .join("marker")
+                .exists(),
             "{skipped} should not have run"
         );
     }

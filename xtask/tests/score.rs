@@ -213,7 +213,8 @@ fn spec_leaves_what_needs_a_test_result_to_the_tests() {
 }
 
 const MARK_PLAIN: &str = "#[test]\nfn plain() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}\n";
-const FAILING_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {\n    panic!(\"outside check failed\");\n}\n";
+const FAILING_ONE: &str =
+    "// spec(A): One.\n#[test]\nfn one() {\n    panic!(\"outside check failed\");\n}\n";
 
 #[test]
 fn score_skips_xtask_fakes_zero_spec_crates_and_t2_on_healthy_trees() {

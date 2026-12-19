@@ -134,26 +134,26 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     let mut hold = lock::testing(&root)?;
 
     let before_tests = snapshot_waits(&waits);
-    let tests_start = Instant::now();
-    let results = testrun::run(&root, &mut hold)?;
-    let tests_wall = tests_start.elapsed();
+    let measured = score::measure(&root, &mut hold)?;
     let after_tests = snapshot_waits(&waits);
-    let tests = tests_wall.saturating_sub(wait_delta(before_tests, after_tests));
+    let tests = measured
+        .tests
+        .saturating_sub(wait_delta(before_tests, after_tests));
     let programs = if timing {
         testrun::slowest(SLOWEST_PROGRAMS)
     } else {
         Vec::new()
     };
 
-    let scoring_start = Instant::now();
-    let score = score::compute(&root, &results)?;
+    let report_start = Instant::now();
+    let score = measured.score;
     score::report_findings(&score);
     let verdict = if score.findings.is_empty() {
         Verdict::Pass
     } else {
         Verdict::Fail
     };
-    let scoring = scoring_start.elapsed();
+    let scoring = measured.scoring + report_start.elapsed();
 
     let before_journey = snapshot_waits(&waits);
     let journey_start = Instant::now();

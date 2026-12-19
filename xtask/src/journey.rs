@@ -81,6 +81,10 @@ const FAKES: [&str; 3] = [FAKE_HARNESS, FAKE_UPSTREAM, FAKE_CLIENT];
 /// The step that proves `ap build` fetches the OS layer, so its store starts
 /// empty.
 const FETCHES_OS: i64 = 5;
+/// Steps whose agents use an OS tier above `OS minimal`, so a walk that
+/// includes one also checks and hard-links the tree's copies of the upper OS
+/// layers.
+const UPPER_OS: [i64; 2] = [16, 28];
 /// How long a step may run before it is stopped, and fails. The slowest step
 /// takes about a minute, and the longest `timeout` that a step gives one
 /// command is 15 minutes, which this leaves to report its own failure.
@@ -215,8 +219,11 @@ fn walk(
     let limit = limit::seconds(STEP_SECONDS_OVERRIDE, STEP_SECONDS)?;
     let journey = root.join("target/journey");
     let bin = install(root, &journey)?;
-    // Checked once, because each step's store shares the tree's copies.
-    let copies = Copies::find(root)?;
+    // Checked once, because each step's store shares the tree's copies. Upper
+    // OS layers hold gigabytes, so only a walk with a step that uses them
+    // hashes and seeds them.
+    let upper = steps.iter().any(|step| UPPER_OS.contains(&step.id));
+    let copies = Copies::find_layers(root, upper)?;
 
     let cache = journey.join("cache");
     let mut cached = files_under(&cache)?;
@@ -713,7 +720,7 @@ fn floor_check_exists(root: &Path, floor: &str) -> Result<bool, Problem> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{FAKES, FLOORS, READS, read_steps, reads, step_processes};
+    use super::{FAKES, FLOORS, READS, UPPER_OS, read_steps, reads, step_processes};
     use crate::{base, score, workspace};
     use std::collections::HashSet;
     use std::fs;
@@ -945,5 +952,35 @@ pub(crate) mod tests {
         ids.sort_unstable();
         assert_eq!(ids, ["10", "11", "12", "13", "14", "15"]);
         assert!(listed.contains(&("15", "15", "00:09 timeout 900 y")));
+    }
+
+    #[test]
+    fn upper_os_steps_match_the_journey_scripts() {
+        let root = workspace::root().unwrap();
+        let steps = read_steps(&root).unwrap();
+        for id in UPPER_OS {
+            assert!(
+                steps.iter().any(|step| step.id == id),
+                "`UPPER_OS` names step {id}, which isn't in {}",
+                super::JOURNEY_FILE
+            );
+        }
+        for step in &steps {
+            let Ok(text) = fs::read_to_string(root.join(&step.script)) else {
+                continue;
+            };
+            let builds = text.contains("ap build");
+            let uses_upper = text
+                .lines()
+                .any(|line| matches!(line.trim(), "OS standard" | "OS desktop" | "OS compositor"));
+            if builds && uses_upper {
+                assert!(
+                    UPPER_OS.contains(&step.id),
+                    "step {} ({}) builds an upper OS tier and must be listed in `UPPER_OS`",
+                    step.id,
+                    step.script
+                );
+            }
+        }
     }
 }

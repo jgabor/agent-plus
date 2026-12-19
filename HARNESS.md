@@ -213,10 +213,14 @@ that isn't in the journey, before anything builds.
 
 Step 5 proves that `ap build` fetches the pinned `OS minimal` layer, so its
 store starts empty. Every other step's store starts with the tree's copies of
-the layer and the kernel in `target/guest`, as the bench's stores do, so that
-a proof downloads each once at most. A copy whose digest isn't its pin's is
-left out. The gate keeps the layer in the shared git directory, as it keeps
-the kernel, and gives it to a fresh tree before the tests run.
+the `OS minimal` layer and the kernel in `target/guest`, as the bench's stores
+do, so that a proof downloads each once at most. When the walk includes a step
+that uses upper OS layers (`standard`, `desktop`, and `compositor`, such as
+step 16), the runner also verifies and hard-links the tree's copies of those
+layers into each store but step 5's. A walk with no such step skips hashing
+them. A copy whose files are incomplete or whose digest isn't its pin's is left
+out. The gate keeps each pinned OS layer in the shared git directory, as it
+keeps the kernel, and gives it to a fresh tree before the tests run.
 
 The steps, with their `needs` and milestones, are listed only in
 `harness/journey.toml`, in the format under

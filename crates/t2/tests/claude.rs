@@ -29,8 +29,9 @@ use t1::guest_binary;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, Scratch, UPSTREAM_LINES, extensions, listed,
-    native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
+    UPSTREAM_LINES, extensions, listed, native_hook, pin, plugin, requests, run_with_upstream,
+    start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -424,6 +425,8 @@ fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
 // The fake upstream answers as a fake model on Anthropic's Messages API:
 // a call of Claude Code's `Bash` tool, and then the message `done`. The real
 // Claude Code reads what the fake writes, so this is the fake's oracle.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
+// spec(PLUGIN across harnesses): A hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_runs_a_tool_in_the_guest() {
@@ -431,10 +434,11 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
+    let line = native_hook(&scratch, "claude");
     scratch.build(
         "claude",
         &format!(
-            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}",
+            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}{line}",
             pin.version
         ),
         &pin.lock,
@@ -442,19 +446,40 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
     let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
     let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
-    let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
-    args.extend(["-p", "Run the tool.", "--output-format", "stream-json"]);
-    args.push("--verbose");
-    let arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
-    args.extend(arguments.iter().map(String::as_str));
-    let ran = scratch.ap(&args);
-    let output = String::from_utf8_lossy(&ran.stdout);
-    let shown = format!("{output}{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(ran.status.code(), Some(0), "{shown}");
-    // The run's output ends with the model's message.
-    let result = output.lines().last().unwrap_or_default();
-    assert!(result.contains(r#""type":"result""#), "{shown}");
-    assert!(result.contains(r#""result":"done""#), "{shown}");
+    let mut arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
+    arguments.extend(ap::adapter::claude::plugin_arguments(1));
+    // What a run with `prompt` and `more` arguments showed, and the event it
+    // starts with, which lists its tools.
+    let run = |prompt: &str, more: &[&str]| {
+        let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
+        args.extend(["-p", prompt, "--output-format", "stream-json"]);
+        args.push("--verbose");
+        args.extend(
+            arguments
+                .iter()
+                .map(String::as_str)
+                .chain(more.iter().copied()),
+        );
+        let ran = scratch.ap(&args);
+        let output = String::from_utf8_lossy(&ran.stdout);
+        let shown = format!("{output}{}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(0), "{shown}");
+        // The run's output ends with the model's message.
+        let result = output.lines().last().unwrap_or_default();
+        assert!(result.contains(r#""type":"result""#), "{shown}");
+        assert!(result.contains(r#""result":"done""#), "{shown}");
+        let init = (output.lines())
+            .find(|line| line.contains(r#""subtype":"init""#))
+            .unwrap_or_default();
+        (init.to_owned(), shown)
+    };
+    let hooked = |file| {
+        scratch
+            .ap(&["exec", &name, "test", "-e", file])
+            .status
+            .code()
+    };
+    let (init, shown) = run("Run the tool.", &[]);
     // The tool ran in the guest, in Claude Code's working directory.
     let wrote = scratch.ap(&["exec", &name, "cat", "tool-ran"]);
     assert_eq!(
@@ -462,6 +487,12 @@ fn claude_code_runs_a_tool_in_the_guest() {
         "the tool ran\n",
         "{shown}"
     );
+    // Claude Code has no tool of its own for a search beside `Bash`.
+    assert!(init.contains(r#""Bash""#), "{shown}");
+    assert!(!init.contains(r#""Grep""#), "{shown}");
+    assert!(!init.contains(r#""Glob""#), "{shown}");
+    // The Antigravity plugin's hook on `run_command` ran.
+    assert_eq!(hooked(NATIVE_TOOL_HOOKED), Some(0), "{shown}");
     // The fake upstream kept the request that gave the model the tool's
     // result.
     let kept = requests(&upstream);
@@ -470,6 +501,15 @@ fn claude_code_runs_a_tool_in_the_guest() {
         .filter(|request| request.contains(r#""type":"tool_result""#))
         .collect();
     assert_eq!(results.len(), 1, "{shown}{kept:?}");
+
+    // Without `Bash`, it has both, and the plugin's hook on `grep_search` runs.
+    assert_eq!(hooked(NATIVE_SEARCH_HOOKED), Some(1), "{shown}");
+    let search = r#"calls: [{"name": "Grep", "input": {"pattern": "ran"}}]"#;
+    let (init, shown) = run(search, &["--disallowedTools", "Bash"]);
+    assert!(!init.contains(r#""Bash""#), "{shown}");
+    assert!(init.contains(r#""Grep""#), "{shown}");
+    assert!(init.contains(r#""Glob""#), "{shown}");
+    assert_eq!(hooked(NATIVE_SEARCH_HOOKED), Some(0), "{shown}");
 }
 
 // The fake model calls `Bash` until it has a tool's result, so the first

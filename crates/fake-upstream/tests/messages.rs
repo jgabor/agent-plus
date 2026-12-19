@@ -317,12 +317,13 @@ fn the_fake_model_makes_the_calls_that_its_prompt_names() {
         json!({"name": "shell", "input": {"command": "true"}}),
     ];
     let prompt = format!("Make these.\ncalls: {}\nThanks.", json!(calls));
-    let ask = |stream, tools: Value| {
+    let block = json!([{"type": "text", "text": prompt}]);
+    let ask = |stream, content: &Value, tools: &Value| {
         let body = json!({
             "model": "claude-haiku-5-5",
             "max_tokens": 32000,
             "stream": stream,
-            "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+            "messages": [{"role": "user", "content": content}],
             "tools": tools,
         });
         post(&upstream, &directory, "/v1/messages", &body.to_string())
@@ -333,11 +334,14 @@ fn the_fake_model_makes_the_calls_that_its_prompt_names() {
         })
         .collect();
     let tools = json!([{"name": "read", "input_schema": {"type": "object"}}]);
-    let (kind, answer) = ask(false, tools.clone());
-    check(&whole(&kind, &answer), &blocks, "tool_use");
-    let (kind, answer) = ask(true, tools);
-    check(&streamed(&kind, &answer), &blocks, "tool_use");
-    let (kind, answer) = ask(false, json!([]));
+    // Claude Code sends its prompt as text with no blocks.
+    for content in [&block, &json!(prompt)] {
+        let (kind, answer) = ask(false, content, &tools);
+        check(&whole(&kind, &answer), &blocks, "tool_use");
+        let (kind, answer) = ask(true, content, &tools);
+        check(&streamed(&kind, &answer), &blocks, "tool_use");
+    }
+    let (kind, answer) = ask(false, &block, &json!([]));
     let text = [json!({"type": "text", "text": "done"})];
     check(&whole(&kind, &answer), &text, "end_turn");
     drop(upstream);

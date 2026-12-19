@@ -516,6 +516,17 @@ impl Layer {
                             let rest = text.len().min(*rest);
                             text.splice(..rest, front.bytes());
                         }
+                        let text = match &mut entry {
+                            Entry::File(_, text) => Some(text),
+                            Entry::Dir(_, skill) => match skill.get_mut(&b"SKILL.md"[..]) {
+                                Some(Entry::File(_, text)) => Some(text),
+                                _ => None,
+                            },
+                            Entry::Symlink(_) => None,
+                        };
+                        if let (Some(text), Some(root)) = (text, &rendering.root) {
+                            crate::adapter::plugin::name_root(text, root);
+                        }
                         put(&mut tree, &path, entry);
                     }
                     for (path, content) in rendering.written {

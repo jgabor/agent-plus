@@ -1317,6 +1317,7 @@ fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<Stri
 // spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` gets Antigravity's names for the tools that its matcher names in Claude Code: `run_command` for `Bash`, `view_file|read_file` for `Read`, `write_to_file|write_file` for `Write`, `replace_file_content|edit_file` for `Edit`, `multi_replace_file_content|edit_file` for `MultiEdit`, `notebook_edit` for `NotebookEdit`, `find_by_name` for `Glob`, `grep_search` for `Grep`, `list_dir` for `LS`, `read_url_content` for `WebFetch`, `search_web` for `WebSearch`, and `invoke_subagent` for `Agent` and `Task`.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a hook on `PreToolUse` or `PostToolUse` gets a build warning that names the event, because a script written only for Claude Code can't read the call, which Antigravity gives it in `toolCall` and not in `tool_name` and `tool_input`, and can't deny it with a `permissionDecision` or with exit code 2.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's path in the guest, `/home/agent/.gemini/config/plugins/<plugin>`, because Antigravity gives the model each of them as written, and sets no such variable for the model's commands.
 #[test]
 fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let scratch = Scratch::new("antigravity-plugins");
@@ -1341,7 +1342,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     );
     write(
         &tools.join("skills/tidy-plugin/SKILL.md"),
-        "---\nname: tidy-plugin\ndescription: Tidies the plugin.\n---\nTidy.\n",
+        "---\nname: tidy-plugin\ndescription: Tidies the plugin.\n---\n\
+         Tidy with ${CLAUDE_PLUGIN_ROOT}/stop.sh now.\n",
     );
     write(
         &tools.join("commands/hello.md"),
@@ -1354,7 +1356,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     write(
         &tools.join("agents/reviewer.md"),
         "---\nname: reviewer\ndescription: Reviews.\ntools: Read, Bash, TodoWrite\n\
-         model: sonnet\n---\nReview it.\n",
+         model: sonnet\n---\nReview it with ${CLAUDE_PLUGIN_ROOT}/stop.sh now.\n",
     );
     write(
         &tools.join("agents/unnamed.md"),
@@ -1477,11 +1479,14 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let ran = headless(&scratch, &upstream, "plugged");
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let seen = ran.requests;
-    let asked = (seen.iter().find(|request| request.contains("Review it.")))
+    let asked = (seen.iter().find(|request| request.contains("Review it")))
         .unwrap_or_else(|| panic!("the subagent never asked the model: {seen:?}"));
     let offers = |tool: &str| asked.contains(&format!("\"name\":\"{tool}\""));
     assert!(offers("read_file") && offers("run_command"), "{asked}");
     assert!(!offers("write_file") && !offers("search_web"), "{asked}");
+    // Its prompt names the plugin's own file by its path in the guest.
+    let own = format!("with {plugins}/tools/stop.sh now.");
+    assert!(asked.contains(&format!("Review it {own}")), "{asked}");
 
     // That call fired the hooks on Claude Code's `Task`, and no other.
     let mut names: Vec<_> = (fs::read_dir(&fired).unwrap())
@@ -1500,6 +1505,18 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     for key in ["tool_name", "tool_input"] {
         assert!(given.get(key).is_none(), "{given:?}");
     }
+
+    // A skill that the model reads names it by that path too.
+    let skill = format!("{plugins}/tools/skills/tidy-plugin/SKILL.md");
+    let call = format!(
+        r#"{{"name":"read_file","args":{{"Path":{}}}}}"#,
+        json::string(&skill)
+    );
+    set_tool(&upstream, Some(&call));
+    let ran = headless(&scratch, &upstream, "plugged");
+    ran.assert_answered("read a skill");
+    let told = json::text(&Value::Array(ran.told()), Layout::Compact);
+    assert!(told.contains(&format!("Tidy {own}")), "{told}");
 
     // Antigravity's own import of the Claude Code plugin, with its subagents
     // as `ap` wrote them, lists the same components, and its command as a

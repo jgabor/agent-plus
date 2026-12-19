@@ -4791,6 +4791,13 @@ The only channel for `antigravity` is `latest`.
   1.0 stdio server with no `cwd` starts in the plugin on Antigravity too,
   and the `cwd` of an Agent Plugins 1.0 or Codex stdio server that starts
   with `./` becomes a path below `${PLUGIN_ROOT}`.
+- In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` in a
+  subagent's file or a skill's `SKILL.md` becomes the plugin's path in the
+  guest, `/home/agent/.gemini/config/plugins/<plugin>`, because Antigravity
+  gives the model each of them as written, and sets no such variable for the
+  model's commands. `$CLAUDE_PLUGIN_ROOT`, with no braces, stays as written
+  there, as under Claude Code, and so does every variable in a skill's other
+  files.
 - In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands
   only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two
   as written, and expands any other `${VAR}` and `${VAR:-default}` at every

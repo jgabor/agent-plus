@@ -79,9 +79,12 @@ if ! grep '"id":1' opencode.acp | grep -q '"protocolVersion":1[,}]'; then
 fi
 timeout -k 5 30 ap stop "$run"
 
-# The step also says that a session reaches OpenCode, which the nightly job
-# doesn't check. Nothing checks it yet, so the step can't pass.
+# Open a session through `ap acp` with no credentials and send a prompt.
+# With free models disabled and no credentials for any provider, `opencode acp`
+# refuses `session/new` with `CatalogNotReady`, which the adapter treats as
+# `auth_required`, so `session/prompt` answers with the not-signed-in error
+# naming `ap run opencode -p ""`. Nightly `channel` runs without `fake-client`
+# on PATH, so this check runs in the journey step.
 if [ "${1-}" != channel ]; then
-  echo "no check opens a session of opencode through ap acp yet" >&2
-  exit 1
+  acp_signed_out opencode
 fi

@@ -1,0 +1,15 @@
+None read: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+None ask: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+None edit: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+None auto: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+None full: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+Some("opencode/big-pickle") read: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+Some("opencode/big-pickle") ask: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+Some("opencode/big-pickle") edit: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+Some("opencode/big-pickle") auto: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+Some("opencode/big-pickle") full: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: None }
+Some("anthropic/claude-haiku-5-5") read: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: Some("CatalogNotReady") }
+Some("anthropic/claude-haiku-5-5") ask: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: Some("CatalogNotReady") }
+Some("anthropic/claude-haiku-5-5") edit: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: Some("CatalogNotReady") }
+Some("anthropic/claude-haiku-5-5") auto: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: Some("CatalogNotReady") }
+Some("anthropic/claude-haiku-5-5") full: argv=["acp"] driver=PassThroughConfig { auth_method: None, mode: None, config_options: [], reject_permissions: false, servers: None, signed_out_error: Some("CatalogNotReady") }

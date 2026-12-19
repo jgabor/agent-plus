@@ -7,11 +7,8 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use extensions::json::{self, Layout, Value};
@@ -19,8 +16,9 @@ use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, forget_requests, listed, pin, plain_text,
-    requests, start_upstream,
+    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, event_kinds, forget_requests, listed,
+    peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn, requests, start_recording_session,
+    start_upstream,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -227,8 +225,9 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 
     // 1. MODE full: run_command in workspace and write_file outside workspace
     // both succeed. The command also reads the peak memory of `agy`.
+    let peak_script = peak_kib_script("agy");
     let command =
-        format!("cd /home/agent/work\necho the tool ran > tool-ran\n{AGY_PEAK_KIB} > peak");
+        format!("cd /home/agent/work\necho the tool ran > tool-ran\n{peak_script} > peak");
     let ran = run_mode("full", None, &command);
     ran.assert_answered("full run_command");
     assert_eq!(
@@ -615,111 +614,6 @@ fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> Command {
     wired(scratch.ap_command(&["acp", name]), upstream)
 }
 
-/// Starts an `ap acp` session for `name` in `project`, waits for `ap` to log
-/// the model it recorded on stderr, and returns the live client, session ID,
-/// recorded model name, and stderr reader handle.
-fn start_recording_session(
-    scratch: &Scratch,
-    upstream: &Path,
-    name: &str,
-    project: &Path,
-) -> (
-    Client,
-    String,
-    String,
-    mpsc::Receiver<String>,
-    thread::JoinHandle<()>,
-) {
-    let (errors, write_errors) = io::pipe().unwrap();
-    let mut acp = acp_command(scratch, upstream, name);
-    acp.stderr(write_errors);
-    let mut client = Client::start(&mut acp);
-    drop(acp);
-    let (lines, received) = mpsc::channel();
-    let reader = thread::spawn(move || {
-        for line in BufReader::new(errors).lines().map_while(Result::ok) {
-            if lines.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    let session = client.new_session(name, project);
-    let prefix = format!("ap: run {session} recorded model ");
-    let mut seen = Vec::new();
-    let recorded = loop {
-        let line = received
-            .recv_timeout(WITHIN)
-            .unwrap_or_else(|error| panic!("no model recorded for {name} ({error}): {seen:?}"));
-        if let Some(rest) = line.strip_prefix(&prefix) {
-            break rest.to_owned();
-        }
-        seen.push(line);
-    };
-    let (model, _) = recorded
-        .split_once(" in ")
-        .unwrap_or_else(|| panic!("{recorded}"));
-    (client, session, model.to_owned(), received, reader)
-}
-
-/// Sends `text` to `session` via `session/prompt`, asserts `stopReason` is
-/// `end_turn`, and returns the events emitted before the answer.
-fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Value> {
-    let prompt = format!(
-        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
-        json::string(session),
-        json::string(text),
-    );
-    let (events, answer) = client.request("session/prompt", &prompt);
-    assert_eq!(
-        at(&answer, &["result", "stopReason"]).as_deref(),
-        Some("end_turn"),
-        "{events:?}\nanswer={answer:?}"
-    );
-    events
-}
-
-/// The update kind or JSON-RPC method of each message emitted during a turn,
-/// keeping 1-to-1 indices with `messages`.
-fn event_kinds(messages: &[Value]) -> Vec<String> {
-    messages
-        .iter()
-        .map(|message| {
-            at(message, &["params", "update", "sessionUpdate"])
-                .or_else(|| at(message, &["method"]))
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-/// A shell command that prints the highest `VmHWM` in KiB across all `agy`
-/// processes in a guest.
-const AGY_PEAK_KIB: &str = r#"
-peak=0
-for st in /proc/[0-9]*/status; do
-  dir=${st%/status}
-  [ "$dir" = "/proc/$$" ] && continue
-  arg0=$(tr '\0' '\n' < "$dir/cmdline" 2>/dev/null | head -n 1 || true)
-  case "$arg0" in
-    agy|*/agy)
-      hwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p' "$st" 2>/dev/null || true)
-      if [ -n "$hwm" ] && [ "$hwm" -gt "$peak" ]; then
-        peak=$hwm
-      fi
-      ;;
-  esac
-done
-printf '%s\n' "$peak""#;
-
-/// Reads what [`AGY_PEAK_KIB`] prints inside `run`.
-fn agy_peak_kib(scratch: &Scratch, run: &str) -> u64 {
-    let output = scratch.ap(&["exec", run, "sh", "-c", AGY_PEAK_KIB]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<u64>()
-        .unwrap_or(0)
-}
-
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
 // spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
@@ -805,7 +699,7 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     );
 
     // Measure peak memory of `agy acp` inside the 512 MiB VM.
-    let peak_kib = agy_peak_kib(&scratch, &session);
+    let peak_kib = peak_kib(&scratch, &session, "agy");
     eprintln!(
         "antigravity session peak VmHWM: {} KiB ({:.1} MiB)",
         peak_kib,
@@ -858,8 +752,11 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     let before_aliased = fs::read_to_string(&aliased_lock).unwrap();
     assert!(!before_aliased.contains("MODEL "), "{before_aliased}");
 
-    let (mut client, session, model, received, reader) =
-        start_recording_session(&scratch, &upstream, "agy-aliased", &project);
+    let (mut client, session, model, received, reader) = start_recording_session(
+        acp_command(&scratch, &upstream, "agy-aliased"),
+        "agy-aliased",
+        &project,
+    );
     assert_eq!(
         model, "gemini-3.8-flash",
         "expected resolved model, got {model}"
@@ -907,7 +804,7 @@ fn antigravity_session_records_reported_model_in_lockfile() {
         assert!(!before.contains("MODEL "), "{before}");
 
         let (mut client, session, model, received, reader) =
-            start_recording_session(&scratch, &upstream, name, &project);
+            start_recording_session(acp_command(&scratch, &upstream, name), name, &project);
         assert_eq!(model, "gemini-3.8-flash", "{name}: got {model}");
 
         forget_requests(&upstream);
@@ -937,8 +834,11 @@ fn antigravity_session_records_reported_model_in_lockfile() {
     let before_default = fs::read_to_string(&default_lock).unwrap();
     assert!(!before_default.contains("MODEL "), "{before_default}");
 
-    let (client, _session, default_model, received, reader) =
-        start_recording_session(&scratch, &upstream, "agy-default", &project);
+    let (client, _session, default_model, received, reader) = start_recording_session(
+        acp_command(&scratch, &upstream, "agy-default"),
+        "agy-default",
+        &project,
+    );
     assert!(
         default_model.starts_with("gemini-"),
         "expected resolved default gemini model: {default_model}"

@@ -4258,6 +4258,23 @@ fn antigravity_session_start_and_driver_match_golden() {
     golden_in("antigravity", "session.txt", lines.as_bytes());
 }
 
+/// Formats driver outputs as one line per event for session golden transcripts.
+fn format_driver_outs(outs: &[guest::session::Out]) -> Vec<String> {
+    use guest::session::Out;
+    outs.iter()
+        .map(|out| match out {
+            Out::Harness(line) => {
+                format!("harness: {}", String::from_utf8_lossy(line).trim_end())
+            }
+            Out::Host(line) => format!("host: {}", String::from_utf8_lossy(line)),
+            Out::Model(model) => format!("model: {model}"),
+            Out::Failed(why) => format!("failed: {why}"),
+            Out::End => "end".to_owned(),
+            Out::Await(servers) => format!("await: {} {}", servers.config, servers.started),
+        })
+        .collect()
+}
+
 // spec(AGENT across harnesses): | `antigravity` | As a harness that speaks ACP itself, through `agy acp` |
 // spec(Questions under Antigravity): In a session of an `antigravity` agent under `MODE read`, `ap` answers each request by the harness with `reject_once` itself, and none reaches the client (see [MODE](#mode)).
 // spec(EFFORT under Antigravity): When the two levels are the same, every run and session uses that level, if the model has it.
@@ -4266,20 +4283,6 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
     use agentfile::{Agent, Harness, Os, Settings};
     use guest::session::{self, Out};
 
-    let format_out = |outs: &[Out]| -> Vec<String> {
-        outs.iter()
-            .map(|out| match out {
-                Out::Harness(line) => {
-                    format!("harness: {}", String::from_utf8_lossy(line).trim_end())
-                }
-                Out::Host(line) => format!("host: {}", String::from_utf8_lossy(line)),
-                Out::Model(model) => format!("model: {model}"),
-                Out::Failed(why) => format!("failed: {why}"),
-                Out::End => "end".to_owned(),
-                Out::Await(servers) => format!("await: {} {}", servers.config, servers.started),
-            })
-            .collect()
-    };
     // What `outs` sends, with what the end of the wait for servers sends
     // after it, when `outs` asks for one.
     let started = |session: &mut Box<dyn session::Drive>, mut outs: Vec<Out>| {
@@ -4307,7 +4310,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
     let driver = ap::adapter::driver(&settings, "1.5.30", Some(Auth::Key));
     let (mut session, first) = session::start(driver, "/home/agent/work");
     transcript.push_str("=== configured model and effort ===\n");
-    for line in format_out(&first) {
+    for line in format_driver_outs(&first) {
         transcript.push_str(&format!("{line}\n"));
     }
     let steps: &[&[u8]] = &[
@@ -4329,7 +4332,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
                 reported = Some(model.clone());
             }
         }
-        for line in format_out(&outs) {
+        for line in format_driver_outs(&outs) {
             transcript.push_str(&format!("{line}\n"));
         }
     }
@@ -4361,7 +4364,7 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         let mut line = reply.to_vec();
         line.push(b'\n');
         let outs = read_session.harness_output(&line);
-        for line in format_out(&started(&mut read_session, outs)) {
+        for line in format_driver_outs(&started(&mut read_session, outs)) {
             if line.starts_with("model:") {
                 transcript.push_str(&format!("{line}\n"));
             }
@@ -4375,11 +4378,115 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
         outs.iter().all(|out| !matches!(out, Out::Host(_))),
         "MODE read must not forward permission requests to host: {outs:?}"
     );
-    for line in format_out(&outs) {
+    for line in format_driver_outs(&outs) {
         transcript.push_str(&format!("{line}\n"));
     }
 
     golden_in("antigravity", "model-report.txt", transcript.as_bytes());
+}
+
+// spec(ap acp under OpenCode): For OpenCode, `ap acp` runs `opencode acp`, which speaks ACP itself, and starts a private OpenCode server for the session.
+// spec(Run under OpenCode): A session starts `opencode acp` (see [ap acp under OpenCode](#ap-acp-under-opencode)).
+// spec(MODE under OpenCode): In a session, OpenCode takes its mode from the adapter's file, and never from its own session modes.
+#[test]
+fn opencode_session_start_and_driver_match_golden() {
+    let mut lines = String::new();
+    for model in [
+        None,
+        Some("opencode/big-pickle"),
+        Some("anthropic/claude-haiku-5-5"),
+    ] {
+        let provider = model.and_then(|model| model.split_once('/').map(|(p, _)| p));
+        for mode in MODES {
+            let args = opencode::arguments(Taking::Session, model, Some(Effort::Low), mode);
+            let config = opencode::session_driver(provider);
+            assert_eq!(args, ["acp"]);
+            assert_eq!(config.mode, None);
+            assert!(config.config_options.is_empty());
+            lines.push_str(&format!(
+                "{model:?} {}: argv={args:?} driver={config:?}\n",
+                mode.name(),
+            ));
+        }
+    }
+    golden_in("opencode", "session.txt", lines.as_bytes());
+}
+
+// spec(AGENT across harnesses): | `opencode` | As a harness that speaks ACP itself, through `opencode acp` |
+// spec(Sessions under OpenCode): OpenCode answers a prompt whose provider refuses the credentials with ACP's `auth_required` error, and goes on, so the OpenCode adapter ends the run then.
+// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`), and the OpenCode adapter treats that error as `auth_required` so the session still reports that the agent isn't signed in.
+#[test]
+fn opencode_session_model_report_and_signed_out_match_golden() {
+    use agentfile::{Agent, Harness, Os, Settings};
+    use guest::session::{self, Out};
+
+    let mut transcript = String::new();
+    let settings = Settings {
+        agent: Agent {
+            harness: Harness::OpenCode,
+            version: "2.5.1".to_owned(),
+        },
+        os: Os::Minimal,
+        model: Some("anthropic/claude-haiku-5-5".to_owned()),
+        effort: Some(Effort::Low),
+        mode: Mode::Read,
+        compression: agentfile::Compression::default(),
+    };
+
+    // 1. Session start: model, effort, and mode come from `/etc/opencode/opencode.json`,
+    // so the driver sends no `session/set_mode` or `session/set_config_option` and
+    // reports the `model` option's current value before any prompt.
+    let driver = ap::adapter::driver(&settings, "2.5.1", None);
+    let (mut session, first) = session::start(driver, "/home/agent/work");
+    transcript.push_str("=== session start and model report ===\n");
+    for line in format_driver_outs(&first) {
+        transcript.push_str(&format!("{line}\n"));
+    }
+    let init = br#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"authMethods":[{"id":"opencode-login","name":"Login with opencode","description":"Run `opencode auth login` in the terminal"}]}}"#;
+    let new_session = br#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"ses_1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"anthropic/claude-haiku-5-5","options":[{"value":"anthropic/claude-haiku-5-5","name":"Anthropic / Claude Haiku 5.5"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"default","options":[{"value":"low","name":"Low"},{"value":"default","name":"Default"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"plan","options":[{"value":"plan","name":"Plan"},{"value":"build","name":"Build"}]}]}}"#;
+    let mut reported = None;
+    for reply in [&init[..], &new_session[..]] {
+        let mut line = reply.to_vec();
+        line.push(b'\n');
+        let outs = session.harness_output(&line);
+        for out in &outs {
+            if let Out::Model(model) = out {
+                reported = Some(model.clone());
+            }
+        }
+        for line in format_driver_outs(&outs) {
+            transcript.push_str(&format!("{line}\n"));
+        }
+    }
+    assert_eq!(reported.as_deref(), Some("anthropic/claude-haiku-5-5"));
+
+    // 2. Prompt in open session refused with `auth_required` passes straight
+    // through to the host.
+    transcript.push_str("=== prompt auth_required ===\n");
+    let prompt = br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"Say hi."}]}}"#;
+    for line in format_driver_outs(&session.host_message(prompt)) {
+        transcript.push_str(&format!("{line}\n"));
+    }
+    let refused = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"Authentication required: provider authentication required\",\"data\":{}}}\n";
+    for line in format_driver_outs(&session.harness_output(refused)) {
+        transcript.push_str(&format!("{line}\n"));
+    }
+
+    // 3. `session/new` refused with `CatalogNotReady` when free models are off
+    // and no provider has credentials reports `AUTH_REQUIRED` to the prompt.
+    transcript.push_str("=== catalog not ready ===\n");
+    let driver = ap::adapter::driver(&settings, "2.5.1", None);
+    let (mut session, _) = session::start(driver, "/home/agent/work");
+    let mut init_line = init.to_vec();
+    init_line.push(b'\n');
+    let _ = session.harness_output(&init_line);
+    let catalog_err = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"Internal error: No models are available\",\"data\":{\"errorName\":\"CatalogNotReady\"}}}\n";
+    assert_eq!(session.harness_output(catalog_err), []);
+    for line in format_driver_outs(&session.host_message(prompt)) {
+        transcript.push_str(&format!("{line}\n"));
+    }
+
+    golden_in("opencode", "model-report.txt", transcript.as_bytes());
 }
 
 // spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.

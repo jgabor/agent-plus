@@ -635,6 +635,11 @@ impl PassThrough {
                             self.setup_error(error, "the harness couldn't start a session")
                         }
                     }
+                    Err(error) if self.matches_signed_out_error(&error) => {
+                        let why =
+                            format!("the harness couldn't start a session: {}", error.message);
+                        self.signed_out(error.message, why)
+                    }
                     Err(error) => self.setup_error(error, "the harness couldn't start a session"),
                 }
             }
@@ -821,6 +826,20 @@ impl PassThrough {
         sent.extend(held.iter().flat_map(|message| self.host_message(message)));
         sent.extend(self.ended.then_some(Out::End));
         sent
+    }
+
+    /// Whether `error`'s `data.errorName` matches the adapter-configured
+    /// [`PassThroughConfig::signed_out_error`].
+    fn matches_signed_out_error(&self, error: &Error) -> bool {
+        let Some(expected) = self.config.signed_out_error.as_deref() else {
+            return false;
+        };
+        error
+            .data
+            .as_ref()
+            .and_then(|data| data.get("errorName"))
+            .and_then(Value::as_str)
+            == Some(expected)
     }
 
     /// Handles a JSON-RPC error during setup: an `AUTH_REQUIRED` error reports

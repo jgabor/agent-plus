@@ -5,8 +5,9 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -14,11 +15,13 @@ use std::time::Duration;
 
 use ap::adapter::opencode::{self, PROVIDERS};
 use extensions::json::{self, Layout, Value};
+use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, extensions, forget_requests, listed, pin,
-    plain_text, plugin, proc_stat_in_group, reaching, requests, start_upstream,
+    Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, event_kinds, extensions, forget_requests,
+    listed, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, reaching,
+    requests, start_recording_session, start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2124,4 +2127,581 @@ fn slots_cap_concurrent_runs_and_release_on_unwind() {
     assert!(proc_stat_in_group("42 (ap-run-process) S 40 40 40 0", 40));
     assert!(proc_stat_in_group("42 (weird ) name) R 40 40 40 0", 40));
     assert!(!proc_stat_in_group("42 (ap-run-process) S 40 99 99 0", 40));
+}
+
+/// An `ap acp opencode` command wired to `upstream`.
+fn acp_command(scratch: &Scratch, upstream: &Path) -> Command {
+    reaching(scratch.ap_command(&["acp", "opencode"]), upstream)
+}
+
+/// Finds the `optionId` in `permission` whose `kind` matches `wanted`.
+fn option_id(permission: &Value, wanted: &str) -> Option<String> {
+    permission
+        .get("params")?
+        .get("options")?
+        .as_array()?
+        .iter()
+        .find(|opt| at(opt, &["kind"]).as_deref() == Some(wanted))
+        .and_then(|opt| at(opt, &["optionId"]))
+}
+
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
+// spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+// spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
+// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity, whose turn ends there.
+// spec(ap acp under OpenCode): For OpenCode, `ap acp` runs `opencode acp`, which speaks ACP itself, and starts a private OpenCode server for the session.
+// spec(Run under OpenCode): A session starts `opencode acp` (see [ap acp under OpenCode](#ap-acp-under-opencode)).
+// spec(ap acp across harnesses): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
+// spec(ap acp across harnesses): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
+// spec(ap acp across harnesses): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
+// spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit`, `write`, and `patch` |
+// spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
+// spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+#[test]
+fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
+    let scratch = Scratch::new("opencode-session");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        "MODEL anthropic/claude-haiku-5-5\nMODE ask\n",
+    );
+
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("note.txt"), "old line\n").unwrap();
+
+    let mut acp = acp_command(&scratch, &upstream);
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("opencode", &project);
+
+    // Turn 1: `shell` asks for permission (with allow_once, allow_always,
+    // reject_once), runs once allowed, reports output only once completed (no
+    // diff for shell), then reports thinking (`agent_thought_chunk`) and text.
+    let shell_prompt = format!(
+        "{}\nthinking: checking the result",
+        calls(&[("shell", &[("command", "echo the tool ran > tool-ran")])])
+    );
+    let (first, answer) = client.prompt_answering(&session, &shell_prompt, "once");
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{first:?}\nanswer={answer:?}"
+    );
+    let kinds = event_kinds(&first);
+    assert!(
+        !kinds.iter().any(|k| k == "plan"),
+        "unexpected plan update: {first:?}"
+    );
+    let call_idx = kinds
+        .iter()
+        .position(|k| k == "tool_call")
+        .unwrap_or_else(|| panic!("missing tool_call: {first:?}"));
+    let ask_idx = kinds
+        .iter()
+        .position(|k| k == "session/request_permission")
+        .unwrap_or_else(|| panic!("missing permission request: {first:?}"));
+    let completed_idx = first
+        .iter()
+        .position(|msg| {
+            at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("tool_call_update")
+                && at(msg, &["params", "update", "status"]).as_deref() == Some("completed")
+        })
+        .unwrap_or_else(|| panic!("missing completed tool_call_update: {first:?}"));
+    let thought_idx = kinds
+        .iter()
+        .position(|k| k == "agent_thought_chunk")
+        .unwrap_or_else(|| panic!("missing agent_thought_chunk: {first:?}"));
+    let text_idx = kinds
+        .iter()
+        .position(|k| k == "agent_message_chunk")
+        .unwrap_or_else(|| panic!("missing agent_message_chunk: {first:?}"));
+    assert!(
+        call_idx < ask_idx
+            && ask_idx < completed_idx
+            && completed_idx < thought_idx
+            && thought_idx < text_idx,
+        "unexpected event order {kinds:?}"
+    );
+    // No tool output while running (only on completion), and no diff from shell.
+    for msg in &first[..completed_idx] {
+        if at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("tool_call_update") {
+            let content = msg
+                .get("params")
+                .and_then(|p| p.get("update"))
+                .and_then(|u| u.get("content"))
+                .and_then(Value::as_array);
+            assert!(
+                content.is_none_or(Vec::is_empty),
+                "unexpected streaming tool output: {msg:?}"
+            );
+        }
+    }
+    let completed_content = first[completed_idx]
+        .get("params")
+        .and_then(|p| p.get("update"))
+        .and_then(|u| u.get("content"))
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    assert!(
+        !completed_content
+            .iter()
+            .any(|item| at(item, &["type"]).as_deref() == Some("diff")),
+        "shell command must not emit a diff: {completed_content:?}"
+    );
+    assert_eq!(
+        option_id(&first[ask_idx], "allow_once").as_deref(),
+        Some("once")
+    );
+    assert_eq!(
+        option_id(&first[ask_idx], "allow_always").as_deref(),
+        Some("always")
+    );
+    assert_eq!(
+        option_id(&first[ask_idx], "reject_once").as_deref(),
+        Some("reject")
+    );
+    assert_eq!(
+        at(
+            &first[thought_idx],
+            &["params", "update", "content", "text"]
+        )
+        .as_deref(),
+        Some("checking the result")
+    );
+    assert_eq!(
+        at(&first[text_idx], &["params", "update", "content", "text"]).as_deref(),
+        Some(ANSWER)
+    );
+    let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
+    assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
+
+    // Confirm `opencode acp` started a private `opencode serve` and measure
+    // peak memory inside the 512 MiB VM.
+    let script = r#"for process in /proc/[0-9]*; do
+  case $(readlink "$process/exe" 2>/dev/null) in
+    /usr/local/bin/opencode) tr '\0' ' ' < "$process/cmdline"; echo ;;
+  esac
+done"#;
+    let started = scratch.ap(&["exec", &session, "sh", "-c", script]);
+    let output = String::from_utf8_lossy(&started.stdout);
+    let mut lines: Vec<&str> = output.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "/usr/local/bin/opencode acp ",
+            "/usr/local/bin/opencode serve --stdio --port 0 ",
+        ],
+        "{started:?}"
+    );
+    let peak = peak_kib(&scratch, &session, "opencode");
+    eprintln!(
+        "opencode session peak VmHWM: {peak} KiB ({:.1} MiB)",
+        peak as f64 / 1024.0
+    );
+    assert!(peak > 0, "expected non-zero VmHWM sample");
+    assert!(
+        peak < 512 * 1024,
+        "opencode acp exceeded 512 MiB VM: {peak} KiB"
+    );
+
+    // Turn 2: rejecting a permission request with `reject_once` refuses that
+    // one tool call and lets the turn finish with `end_turn`.
+    let reject_prompt = calls(&[("shell", &[("command", "echo no > rejected.txt")])]);
+    let (rejected, answer) = client.prompt_answering(&session, &reject_prompt, "reject");
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{rejected:?}\nanswer={answer:?}"
+    );
+    assert!(
+        rejected.iter().any(|msg| {
+            at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("tool_call_update")
+                && at(msg, &["params", "update", "status"]).as_deref() == Some("failed")
+        }),
+        "expected failed tool_call_update after reject_once: {rejected:?}"
+    );
+    let missing = scratch.ap(&[
+        "exec",
+        &session,
+        "test",
+        "-e",
+        "/home/agent/project/rejected.txt",
+    ]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+
+    // Turn 3: `edit` emits a `diff` with the host path, oldText, and newText.
+    let edit_prompt = calls(&[(
+        "edit",
+        &[
+            ("path", "note.txt"),
+            ("oldString", "old line"),
+            ("newString", "new line"),
+        ],
+    )]);
+    let (edited, answer) = client.prompt_answering(&session, &edit_prompt, "once");
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{edited:?}\nanswer={answer:?}"
+    );
+    let diff = edited
+        .iter()
+        .filter_map(|msg| msg.get("params")?.get("update")?.get("content")?.as_array())
+        .flatten()
+        .find(|item| at(item, &["type"]).as_deref() == Some("diff"))
+        .unwrap_or_else(|| panic!("missing diff from edit: {edited:?}"));
+    assert_eq!(
+        at(diff, &["path"]).as_deref(),
+        Some(project.join("note.txt").to_str().unwrap())
+    );
+    assert_eq!(at(diff, &["oldText"]).as_deref(), Some("old line\n"));
+    assert_eq!(at(diff, &["newText"]).as_deref(), Some("new line\n"));
+
+    // Turn 4 & 5: `max_tokens` and `refusal` stop reasons.
+    for reason in ["max_tokens", "refusal"] {
+        let prompt = format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: {reason}"}}]}}"#,
+            json::string(&session)
+        );
+        let (events, answer) = client.request("session/prompt", &prompt);
+        assert_eq!(
+            at(&answer, &["result", "stopReason"]).as_deref(),
+            Some(reason),
+            "{reason}: {events:?}\nanswer={answer:?}"
+        );
+    }
+
+    client.hang_up();
+
+    // Turn 6 (cancelled): send `session/cancel` deterministically once a
+    // permission request arrives, and verify `stopReason` is `cancelled`.
+    let mut child = acp_command(&scratch, &upstream)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut read_msg = || -> Value {
+        let mut line = String::new();
+        let n = stdout.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from ap acp");
+        json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"))
+    };
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":1}}}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let _ = read_msg();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{},"mcpServers":[]}}}}"#,
+        json::string(project.to_str().unwrap())
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let new_resp = read_msg();
+    let sid = at(&new_resp, &["result", "sessionId"]).unwrap();
+    let cancel_prompt = calls(&[("shell", &[("command", "echo never > cancelled.txt")])]);
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}}}"#,
+        json::string(&sid),
+        json::string(&cancel_prompt)
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut cancelled = false;
+    loop {
+        let msg = read_msg();
+        if !cancelled && at(&msg, &["method"]).as_deref() == Some("session/request_permission") {
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
+                json::string(&sid)
+            )
+            .unwrap();
+            stdin.flush().unwrap();
+            cancelled = true;
+        }
+        if msg.get("id") == Some(&Value::Number("3".to_owned())) && msg.get("method").is_none() {
+            assert!(
+                cancelled,
+                "prompt answered before permission request: {msg:?}"
+            );
+            assert_eq!(
+                at(&msg, &["result", "stopReason"]).as_deref(),
+                Some("cancelled"),
+                "{msg:?}"
+            );
+            break;
+        }
+    }
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{status:?}");
+}
+
+// spec(AGENT across harnesses): | `opencode` | As a harness that speaks ACP itself, through `opencode acp` |
+#[test]
+fn opencode_session_records_reported_model_in_lockfile() {
+    let scratch = Scratch::new("opencode-model-lock");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        "MODEL anthropic/claude-haiku-5-5\nEFFORT low\nMODE full\n",
+    );
+    let lock = scratch.root.join("opencode/Agentfile.lock");
+    let before = fs::read_to_string(&lock).unwrap();
+    assert!(!before.contains("MODEL "), "{before}");
+
+    let (mut client, session, model, received, reader) =
+        start_recording_session(acp_command(&scratch, &upstream), "opencode", &project);
+    assert_eq!(model, "anthropic/claude-haiku-5-5");
+
+    forget_requests(&upstream);
+    let _ = prompt_end_turn(&mut client, &session, "stop: end_turn");
+    let taken = turns(&upstream, "stop: end_turn", "");
+    assert_eq!(
+        taken,
+        [("claude-haiku-5-5".to_owned(), Some("low".to_owned()))],
+        "{taken:?}"
+    );
+
+    client.hang_up();
+    drop(received);
+    let _ = reader.join();
+
+    let after = fs::read_to_string(&lock).unwrap();
+    assert_eq!(
+        after,
+        format!("{before}MODEL anthropic/claude-haiku-5-5 anthropic/claude-haiku-5-5\n")
+    );
+}
+
+// spec(MODE under OpenCode): In a session, OpenCode takes its mode from the adapter's file, and never from its own session modes.
+// spec(EFFORT under OpenCode): Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL` names, as `<provider>/<model>#<level>`.
+// spec(ap acp): A harness's question that wants an answer other than yes or no is declined, because `ap` asks a client for a yes or a no and nothing else, unless the harness writes it as text in the turn.
+#[test]
+fn opencode_session_holds_read_mode_effort_and_declines_question_tool() {
+    let scratch = Scratch::new("opencode-session-read");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    // Project attempts to switch back to `build` and allow everything.
+    let loose = r#"{"default_agent":"build","model":"anthropic/other","permissions":[{"action":"*","resource":"*","effect":"allow"}]}"#;
+    fs::write(project.join("opencode.json"), loose).unwrap();
+
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        "MODEL anthropic/claude-haiku-5-5\nEFFORT high\nMODE read\n",
+    );
+    let mut acp = acp_command(&scratch, &upstream);
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("opencode", &project);
+
+    // 1. In `MODE read`, `write` is denied without asking and `question` is
+    // declined without reaching the client, while `EFFORT high` reaches the
+    // model.
+    forget_requests(&upstream);
+    let prompt_text = r#"calls: [{"name":"write","input":{"path":"denied.txt","content":"no"}},{"name":"question","input":{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"Red color"},{"label":"Blue","description":"Blue color"}]}]}}]"#;
+    let events = prompt_end_turn(&mut client, &session, prompt_text);
+    assert!(
+        !event_kinds(&events)
+            .iter()
+            .any(|k| k == "session/request_permission"),
+        "MODE read write and question must not ask client: {events:?}"
+    );
+    let missing = scratch.ap(&[
+        "exec",
+        &session,
+        "test",
+        "-e",
+        "/home/agent/project/denied.txt",
+    ]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+
+    let reqs = requests(&upstream);
+    let turn_req = reqs
+        .iter()
+        .filter_map(|req| json::parse(req.split_once("\r\n\r\n")?.1))
+        .find(|body| {
+            body.get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|tools| !tools.is_empty())
+        })
+        .unwrap_or_else(|| panic!("no turn request: {reqs:?}"));
+    assert_eq!(field(&turn_req, "model"), "claude-haiku-5-5");
+    assert_eq!(
+        turn_req
+            .get("output_config")
+            .and_then(|c| c.get("effort"))
+            .and_then(Value::as_str),
+        Some("high")
+    );
+    let all_reqs = reqs.concat();
+    assert!(
+        all_reqs.contains("couldn't be shown to the user"),
+        "expected declined question tool_result in model requests: {all_reqs}"
+    );
+
+    // 2. A `shell` call in `MODE read` still asks permission and is blocked
+    // when rejected.
+    let shell_prompt = calls(&[("shell", &[("command", "echo no > read-shell.txt")])]);
+    let (shell_events, answer) = client.prompt_answering(&session, &shell_prompt, "reject");
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{shell_events:?}\nanswer={answer:?}"
+    );
+    assert!(
+        event_kinds(&shell_events)
+            .iter()
+            .any(|k| k == "session/request_permission"),
+        "MODE read must still ask before shell: {shell_events:?}"
+    );
+    let missing = scratch.ap(&[
+        "exec",
+        &session,
+        "test",
+        "-e",
+        "/home/agent/project/read-shell.txt",
+    ]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+
+    client.hang_up();
+}
+
+// spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
+#[test]
+fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
+    let scratch = Scratch::new("opencode-session-mcp");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    let mcp_lines = extensions(&scratch, "opencode");
+    let plug_lines = plugin(&scratch, "opencode", "claude");
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        &format!(
+            "MODEL anthropic/claude-haiku-5-5\nMODE full\nPOLICY +helper\n{mcp_lines}{plug_lines}"
+        ),
+    );
+    let mut acp = acp_command(&scratch, &upstream);
+    let mut client = Client::start(&mut acp);
+    let session = client.new_session("opencode", &project);
+
+    forget_requests(&upstream);
+    let _ = prompt_end_turn(&mut client, &session, "stop: end_turn");
+    let reqs = requests(&upstream);
+    let first_tools: Vec<String> = reqs
+        .iter()
+        .filter_map(|req| json::parse(req.split_once("\r\n\r\n")?.1))
+        .find_map(|body| {
+            let tools = body.get("tools")?.as_array()?;
+            (!tools.is_empty()).then(|| tools.iter().map(|t| field(t, "name")).collect())
+        })
+        .unwrap_or_else(|| panic!("no first prompt request with tools: {reqs:?}"));
+    for expected in [
+        "notes_note",
+        "jot_note",
+        "ap_list_agents",
+        "ap_message_agent",
+        "ap_start_agent",
+        "ap_stop_agent",
+        "ap_wait_agent",
+    ] {
+        assert!(
+            first_tools.iter().any(|name| name == expected),
+            "missing {expected} in first prompt tools: {first_tools:?}"
+        );
+    }
+
+    client.hang_up();
+}
+
+// spec(Sessions under OpenCode): OpenCode answers a prompt whose provider refuses the credentials with ACP's `auth_required` error, and goes on, so the OpenCode adapter ends the run then.
+// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`), and the OpenCode adapter treats that error as `auth_required` so the session still reports that the agent isn't signed in.
+#[test]
+fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
+    let scratch = Scratch::new("opencode-session-auth");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    // 1. No key at all with free models disabled: `session/new` returns
+    // `CatalogNotReady`, mapped to `auth_required`, ending the run with the
+    // signed-out message.
+    build(&scratch, "NETWORK -\nMODEL anthropic/claude-haiku-5-5\n");
+    {
+        let mut acp = scratch.ap_command(&["acp", "opencode"]);
+        let mut client = Client::start(&mut acp);
+        let session = client.new_session("opencode", &project);
+        let prompt = format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
+            json::string(&session)
+        );
+        let (_, answer) = client.request("session/prompt", &prompt);
+        let err = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+        assert!(err.contains("opencode isn't signed in."), "{err}");
+        assert!(
+            err.contains(r#"Sign in with `ap run opencode -p ""`."#),
+            "{err}"
+        );
+        assert!(err.contains("No models are available"), "{err}");
+        let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+        assert!(!ps.contains(&session), "run should have ended: {ps}");
+        client.hang_up();
+    }
+
+    // 2. Provider refuses credentials (HTTP 401): `opencode acp` answers
+    // `session/prompt` with `auth_required`, and `ap` ends the run with the
+    // signed-out message.
+    fs::write(upstream.join("unauthorized"), "").unwrap();
+    build_with_provider(
+        &scratch,
+        port,
+        "anthropic",
+        "MODEL anthropic/claude-haiku-5-5\n",
+    );
+    {
+        let mut acp = acp_command(&scratch, &upstream);
+        let mut client = Client::start(&mut acp);
+        let session = client.new_session("opencode", &project);
+        let prompt = format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
+            json::string(&session)
+        );
+        let (_, answer) = client.request("session/prompt", &prompt);
+        let err = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+        assert!(err.contains("opencode isn't signed in."), "{err}");
+        assert!(
+            err.contains(r#"Sign in with `ap run opencode -p ""`."#),
+            "{err}"
+        );
+        let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+        assert!(!ps.contains(&session), "run should have ended: {ps}");
+        client.hang_up();
+    }
 }

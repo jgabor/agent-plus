@@ -339,6 +339,7 @@ fn pass_through_authenticates_only_when_offered_or_requested_and_skips_unoffered
         ],
         reject_permissions: false,
         servers: None,
+        signed_out_error: None,
     };
     let (mut driver, _) = PassThrough::new("/work", config);
     let sent = driver.harness_output(&result(
@@ -518,6 +519,103 @@ fn pass_through_reports_auth_required_to_held_or_later_prompt_and_ends_session()
     assert_eq!(error.code, Error::AUTH_REQUIRED);
     assert_eq!(error.message, "authentication required");
     assert!(matches!(&sent[1], Out::Failed(_)));
+}
+
+// spec(Sessions under OpenCode): OpenCode answers a prompt whose provider refuses the credentials with ACP's `auth_required` error, and goes on, so the OpenCode adapter ends the run then.
+#[test]
+fn pass_through_passes_auth_required_on_prompt_in_open_session() {
+    let mut driver = opened();
+    let sent = driver.host_message(&prompt(7, "run", "hi"));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let auth_err = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"Authentication required: provider authentication required","data":{}}}"#;
+    let sent = driver.harness_output(format!("{auth_err}\n").as_bytes());
+    let [Out::Host(response)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(7),
+        result: Err(error),
+    } = acp::read(response).unwrap()
+    else {
+        panic!("{response:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(
+        error.message,
+        "Authentication required: provider authentication required"
+    );
+}
+
+// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`), and the OpenCode adapter treats that error as `auth_required` so the session still reports that the agent isn't signed in.
+#[test]
+fn pass_through_treats_configured_signed_out_error_on_new_session_as_auth_required() {
+    let config = || PassThroughConfig {
+        signed_out_error: Some("CatalogNotReady".to_owned()),
+        ..PassThroughConfig::default()
+    };
+    let catalog_err = br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error: No models are available","data":{"errorName":"CatalogNotReady"}}}"#;
+    let catalog_line = [&catalog_err[..], b"\n"].concat();
+
+    // Held prompt receives AUTH_REQUIRED and fails the session.
+    let (mut driver, _) = PassThrough::new("/work", config());
+    assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    let sent = driver.harness_output(&catalog_line);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(response) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(7),
+        result: Err(error),
+    } = acp::read(response).unwrap()
+    else {
+        panic!("{response:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "Internal error: No models are available");
+    assert!(matches!(&sent[1], Out::Failed(why) if why.contains("No models are available")));
+
+    // Later prompt receives AUTH_REQUIRED and fails the session.
+    let (mut driver, _) = PassThrough::new("/work", config());
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.harness_output(&catalog_line), []);
+    let sent = driver.host_message(&prompt(9, "run", "hi"));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let Out::Host(response) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(9),
+        result: Err(error),
+    } = acp::read(response).unwrap()
+    else {
+        panic!("{response:?}");
+    };
+    assert_eq!(error.code, Error::AUTH_REQUIRED);
+    assert_eq!(error.message, "Internal error: No models are available");
+    assert!(matches!(&sent[1], Out::Failed(why) if why.contains("No models are available")));
+
+    // A different errorName, missing data, or an unconfigured driver fails
+    // directly without AUTH_REQUIRED.
+    let other_err =
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"boom\",\"data\":{\"errorName\":\"Other\"}}}\n";
+    let plain_err =
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"boom\"}}\n";
+    for (cfg, line) in [
+        (config(), &other_err[..]),
+        (config(), &plain_err[..]),
+        (PassThroughConfig::default(), &catalog_line[..]),
+    ] {
+        let (mut driver, _) = PassThrough::new("/work", cfg);
+        assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+        driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+        let sent = driver.harness_output(line);
+        assert!(
+            matches!(&sent[..], [Out::Failed(_)]),
+            "expected direct Out::Failed without AUTH_REQUIRED, got {sent:?}"
+        );
+    }
 }
 
 #[test]
@@ -1203,6 +1301,7 @@ mod harness {
             ],
             reject_permissions: false,
             servers: None,
+            signed_out_error: None,
         };
         let mut host = Host::start_with_env(
             &harness,

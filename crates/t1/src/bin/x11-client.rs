@@ -6,19 +6,20 @@
 //! Like many, it doesn't name its process in `_NET_WM_PID`. For each `<x>
 //! <y> <width> <height>` in its arguments, it then opens an
 //! override-redirect window there, as an app opens a menu, the first filled
-//! with `0xcc6633`, and the second with `0x66cc33`. Once it has asked X to
-//! map its windows, it prints `window <id>`, with the window's ID in
-//! decimal, and `menu <id>` for each menu. When a client message for a menu
-//! reaches it, it moves that menu to the x and y that the message's data
-//! starts with, and raises it over the others if the number after them isn't
-//! 0. It prints `key <code> <state> <character>` for each key that reaches
-//! the window, with the evdev code, which is X's keycode less 8, 1 for a
-//! press or 0 for a release, and the Latin-1 character that the key types
-//! with no modifier by the core protocol's rules, or `?`. It asks X for that
-//! once it has the key, as X11 apps do. Once a button is released over the
-//! window, it exits. When it can't connect, it says why, and exits with 2.
-//! It speaks X11 through `x11rb`'s own connection, which is Rust all the way
-//! down.
+//! with `0xcc6633`, and the second with `0x66cc33`. With `<width> <height>`
+//! after those, it opens a second window of that size before the menus, like
+//! the first but filled with `0x9933cc`. Once it has asked X to map its
+//! windows, it prints `window <id>` for each window, with its ID in decimal,
+//! and `menu <id>` for each menu. When a client message for a menu reaches
+//! it, it moves that menu to the x and y that the message's data starts with,
+//! and raises it over the others if the number after them isn't 0. It prints
+//! `key <code> <state> <character>` for each key that reaches a window, with
+//! the evdev code, which is X's keycode less 8, 1 for a press or 0 for a
+//! release, and the Latin-1 character that the key types with no modifier by
+//! the core protocol's rules, or `?`. It asks X for that once it has the
+//! key, as X11 apps do. Once a button is released over a window, it exits.
+//! When it can't connect, it says why, and exits with 2. It speaks X11
+//! through `x11rb`'s own connection, which is Rust all the way down.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -39,9 +40,10 @@ fn main() {
         .map(|number| number.parse().expect("a number"))
         .collect();
     let (menus, rest) = numbers.as_chunks::<4>();
+    let second: Option<[u16; 2]> = rest.try_into().ok();
     assert!(
-        menus.len() <= 2 && rest.is_empty(),
-        "usage: x11-client [x y width height [x y width height]]"
+        menus.len() <= 2 && (second.is_some() || rest.is_empty()),
+        "usage: x11-client [x y width height [x y width height]] [width height]"
     );
     let (connection, screen) = x11rb::connect(None).unwrap_or_else(|error| {
         eprintln!("x11-client: can't connect to the display: {error}");
@@ -72,12 +74,6 @@ fn main() {
         | EventMask::KEY_RELEASE
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE;
-    let window = open(
-        [0, 0, 300, 200],
-        &CreateWindowAux::new()
-            .background_pixel(0x0033_66cc)
-            .event_mask(events),
-    );
     let atom = |name: &[u8]| {
         connection
             .intern_atom(false, name)
@@ -87,19 +83,30 @@ fn main() {
             .atom
     };
     let (net_wm_name, utf8) = (atom(b"_NET_WM_NAME"), atom(b"UTF8_STRING"));
-    let set = |property, kind, value: &[u8]| {
-        (connection.change_property8(PropMode::REPLACE, window, property, kind, value)).unwrap();
-    };
-    set(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), NAME);
-    set(net_wm_name, utf8, NAME);
-    // The instance, the class, then one more, each ending in a NUL.
-    set(
-        AtomEnum::WM_CLASS.into(),
-        AtomEnum::STRING.into(),
-        b"instance\0x11-client\0more\0",
-    );
-    connection.map_window(window).unwrap();
-    // Each menu opens after the window and the menu before it, so X stacks
+    let sizes = [[300, 200]].into_iter().chain(second);
+    let windows: Vec<u32> = (sizes.zip([0x0033_66cc, 0x0099_33cc]))
+        .map(|([width, height], color)| {
+            let aux = CreateWindowAux::new()
+                .background_pixel(color)
+                .event_mask(events);
+            let window = open([0, 0, width, height], &aux);
+            let set = |property, kind, value: &[u8]| {
+                (connection.change_property8(PropMode::REPLACE, window, property, kind, value))
+                    .unwrap();
+            };
+            set(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), NAME);
+            set(net_wm_name, utf8, NAME);
+            // The instance, the class, then one more, each ending in a NUL.
+            set(
+                AtomEnum::WM_CLASS.into(),
+                AtomEnum::STRING.into(),
+                b"instance\0x11-client\0more\0",
+            );
+            connection.map_window(window).unwrap();
+            window
+        })
+        .collect();
+    // Each menu opens after the windows and the menu before it, so X stacks
     // it over them.
     let menus: Vec<u32> = (menus.iter().zip([0x00cc_6633, 0x0066_cc33]))
         .map(|(place, color)| {
@@ -112,7 +119,9 @@ fn main() {
         })
         .collect();
     connection.flush().unwrap();
-    println!("window {window}");
+    for window in &windows {
+        println!("window {window}");
+    }
     for menu in &menus {
         println!("menu {menu}");
     }

@@ -79,17 +79,25 @@
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
-//! `/x11-client` with two menus of 200 by 100, the first at 250 and 150, and
-//! the second over it at 420 and 120, and lists the windows until its
-//! window, window 1, shows. It calls `pointer_move` until X has the pointer
-//! in the second menu, at a point that only that one covers, and then in the
-//! first. Then it calls `focus` for window 1, `screenshot`, `click` at 400
-//! and 220, on the first menu, and `windows`. It has the client move the
-//! first menu to 500 and 180, under the second, and once X has the pointer
-//! in it there, calls `screenshot`. Then it has the client move the first
-//! menu to 510 and 190 and raise it, at once, and once X has the pointer in
-//! it there, calls `screenshot` again. It prints each answer but
-//! `pointer_move`'s as above. The client keeps its windows until the
+//! `/x11-client`, whose window, window 1, shows first, and then another, the
+//! app that the rest is about, with two windows, the second of 280 by 180,
+//! and two menus of 200 by 100, the first at 250 and 150, and the second
+//! over it at 420 and 120, and lists the windows until windows 2 and 3 show.
+//! It calls `pointer_move` until X has the pointer in the second menu, at a
+//! point that only that one covers, and then in the first. Then it calls
+//! `focus` for window 2, `screenshot`, `capture` for each window in turn,
+//! `click` at 400 and 220, on the first menu, and `windows`. It has the
+//! client move the first menu to 500 and 180, under the second, and once X
+//! has the pointer in it there, calls `screenshot`. Then it has the client
+//! move the first menu to 510 and 190 and raise it, at once, and once X has
+//! the pointer in it there, calls `screenshot` again. Last, it makes the
+//! first menu transient for window 3, and the second for the first menu, has
+//! the client move the first to 200 and 120, and then the second to 230 and
+//! 140, over the first, and once X has the pointer in each there, calls
+//! `capture` for windows 2 and 3. Then it makes the second menu transient for
+//! the root window, has the client move it to 220 and 160, and once X has the
+//! pointer in it there, calls `capture` for window 2. It prints each answer
+//! but `pointer_move`'s as above. The clients keep their windows until the
 //! machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
@@ -422,27 +430,40 @@ fn x11_keys() -> Vec<u8> {
     stdout
 }
 
-/// Opens an X11 window with two menus over it, clicks one, and has it moved
-/// and raised, as the module says, and returns what it prints.
+/// Opens X11 windows with two menus over them, captures each, clicks a menu,
+/// and has the menus moved and raised, as the module says, and returns what
+/// it prints.
 #[cfg(target_os = "linux")]
 fn x11_menu() -> Vec<u8> {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
+    use x11rb::protocol::xproto::{
+        AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, PropMode,
+    };
+    use x11rb::wrapper::ConnectionExt as _;
 
     ask(&call("windows", "{}"));
     // XWayland answers a connection once it is ready.
     let (display, screen) = x11rb::connect(None).unwrap();
     let root = display.setup().roots[screen].root;
+    let shown = |count: usize| {
+        windows_until(|said| said.matches(r#""title":"x11-client""#).count() == count);
+    };
+    let other = Command::new("/x11-client")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    shown(1);
     let mut x11 = (Command::new("/x11-client"))
         .args(["250", "150", "200", "100"])
         .args(["420", "120", "200", "100"])
+        .args(["280", "180"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut said = BufReader::new(x11.stdout.take().unwrap());
-    x11_id(&mut said, "window");
+    let [_, window] = [(); 2].map(|()| x11_id(&mut said, "window"));
     let [first, second] = [(); 2].map(|()| x11_id(&mut said, "menu"));
-    windows_until(|said| said.contains(r#""title":"x11-client""#));
+    shown(3);
     // X has the pointer in a menu only once the compositor gives the menu's
     // surface the pointer, which takes a buffer the compositor has, and
     // XWayland hears of it only after the compositor draws what it has.
@@ -467,12 +488,20 @@ fn x11_menu() -> Vec<u8> {
         (display.send_event(false, menu, EventMask::NO_EVENT, message)).unwrap();
         display.flush().unwrap();
     };
+    let transient = |menu: u32, window: u32| {
+        let (name, kind) = (AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW);
+        (display.change_property32(PropMode::REPLACE, menu, name, kind, &[window])).unwrap();
+    };
+    let capture = |window: u32| ask(&call("capture", &format!(r#"{{"window":{window}}}"#)));
     pointed(second, 500, 130);
     pointed(first, 400, 220);
     let mut stdout = Vec::new();
     for answer in [
-        ask(&call("focus", r#"{"window":1}"#)),
+        ask(&call("focus", r#"{"window":2}"#)),
         ask(&call("screenshot", "{}")),
+        capture(1),
+        capture(2),
+        capture(3),
         ask(&call("click", r#"{"x":400,"y":220}"#)),
         ask(&call("windows", "{}")),
         {
@@ -487,12 +516,30 @@ fn x11_menu() -> Vec<u8> {
             pointed(first, 650, 285);
             ask(&call("screenshot", "{}"))
         },
+        {
+            // X tells of what each menu is for before it tells of the
+            // moves, so the compositor that has moved them has heard both.
+            transient(first, window);
+            transient(second, first);
+            moved(first, 200, 120, false);
+            pointed(first, 390, 130);
+            moved(second, 230, 140, true);
+            pointed(second, 420, 230);
+            capture(2)
+        },
+        capture(3),
+        {
+            transient(second, root);
+            moved(second, 220, 160, false);
+            pointed(second, 410, 250);
+            capture(2)
+        },
     ] {
         stdout.extend(framed("answer", &answer));
     }
-    // The client keeps its windows until the machine powers off, so
-    // nothing waits for it.
-    drop(x11);
+    // The clients keep their windows until the machine powers off, so
+    // nothing waits for them.
+    drop((other, x11));
     stdout
 }
 

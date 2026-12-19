@@ -1911,7 +1911,10 @@ end before their first NUL. The compositor numbers windows from 1 as they
 open, and never reuses a number while it runs. `capture` draws the window
 from its own pixels, so a window under another comes back whole. A window's
 size in both is no larger than the screen's. A capture holds the window's
-popups too, as far as they lie over the window.
+popups too, as far as they lie over the window. An X11 app's menu or tooltip
+is a popup of the window that the app makes it transient for, directly or
+through other open menus. When the app names no window that is open, it is a
+popup of each window that the app opened on the same connection to X.
 
 `ui_tree` returns a JSON object for the window's element, whose fields are
 `id`, `role`, `name`, `actions`, and `children`, which holds an object of

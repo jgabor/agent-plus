@@ -1169,7 +1169,8 @@ const PAGE: &str = "data:text/html,<title>Ready</title>\
 /// which calls a tool, `said`, which gives a result's text, `sleep`, and
 /// `title`, which gives a window's title once it is `want`, or what it is
 /// after 20 seconds, a guard far past the time Chromium takes, and short
-/// enough that each wait can fail within the time limit of `ap exec`.
+/// enough that each wait can fail within the time limit of `ap exec`. A
+/// window that isn't there yet has none.
 const CALLS: &str = r#"
 const call = async (name, args) => {
   const answer = await fetch("http://127.0.0.1:999/mcp", {
@@ -1184,7 +1185,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const title = async (window, want) => {
   for (let tries = 0; ; tries++) {
     const windows = JSON.parse((await call("windows", {})).content[0].text);
-    const now = windows.find((listed) => listed.id === window).title;
+    const now = windows.find((listed) => listed.id === window)?.title;
     if (now === want || tries === 80) return now;
     await sleep(250);
   }
@@ -1239,6 +1240,35 @@ const stranger = { window, element: "/org/a11y/atspi/accessible/nothing", action
 console.log(`no element ${said(await call("ui_act", stranger))}`);
 "#;
 
+/// Runs `script` with Node.js after [`CALLS`] and [`LAUNCH`] on `page`, in a
+/// desktop run of an agent named `name`, and returns what it wrote on
+/// stdout and stderr, once it succeeded.
+fn browse(name: &str, script: &str, page: &str) -> (String, String) {
+    let scratch = scratch(name);
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build(name, agentfile);
+    let Run {
+        process: mut run,
+        name,
+        ..
+    } = Run::start(
+        &scratch,
+        &mut scratch.command(&["run", name, "-p", "Browse."]),
+    );
+
+    let script = format!("{CALLS}{LAUNCH}{script}");
+    let node = ["exec", &name, "node", "--input-type=module", "-e"];
+    let browsed = scratch.ap(&[&node[..], &[script.as_str(), page]].concat());
+    let stdout = String::from_utf8_lossy(&browsed.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&browsed.stderr).into_owned();
+    println!("{stdout}{stderr}");
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+    assert_eq!(browsed.status.code(), Some(0), "{stdout}{stderr}");
+    (stdout, stderr)
+}
+
 // spec(OS): | `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
 // spec(OS): | `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
 // spec(OS): The tree is built from each app's AT-SPI data.
@@ -1249,36 +1279,7 @@ console.log(`no element ${said(await call("ui_act", stranger))}`);
 // spec(OS): Chromium that `launch` starts puts its pages' elements in its tree.
 #[test]
 fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree() {
-    let scratch = scratch("browser");
-    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
-    scratch.build("browser", agentfile);
-    let Run {
-        process: mut run,
-        name,
-        ..
-    } = Run::start(
-        &scratch,
-        &mut scratch.command(&["run", "browser", "-p", "Browse."]),
-    );
-
-    let script = format!("{CALLS}{LAUNCH}{BROWSE}");
-    let args = [
-        "exec",
-        &name,
-        "node",
-        "--input-type=module",
-        "-e",
-        &script,
-        PAGE,
-    ];
-    let browsed = scratch.ap(&args);
-    let stdout = String::from_utf8_lossy(&browsed.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&browsed.stderr);
-    println!("{stdout}{stderr}");
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let _ = run.0.wait();
-    assert_eq!(browsed.status.code(), Some(0), "{stdout}{stderr}");
+    let (stdout, stderr) = browse("browser", BROWSE, PAGE);
 
     // Each action either settled or says that it didn't.
     let settled = |line: &str, tool: &str| {
@@ -1369,4 +1370,51 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
     let stdout = String::from_utf8_lossy(&titled.stdout);
     let stderr = String::from_utf8_lossy(&titled.stderr);
     assert_eq!(stdout, "title Pressed 1 - Chromium\n", "{stderr}");
+}
+
+/// A page that is one text field, which puts what it holds in the page's
+/// title. Once the field has the keyboard, the title is `Focused`, two
+/// frames later, so Chromium has told the compositor of the field first.
+const FIELD: &str = "data:text/html,<title>Ready</title>\
+    <textarea style=\"position:fixed;inset:0\" oninput=\"document.title=value\" \
+    onfocus=\"requestAnimationFrame(()=>requestAnimationFrame(()=>document.title='Focused'))\">\
+    </textarea>";
+
+/// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`FIELD`]: it
+/// clicks the field, types into it, selects all of that with a shortcut,
+/// and types over it. It prints the page's title after each. On a busy
+/// machine `launch` may stop waiting before the window opens, so the first
+/// wait goes on for a minute.
+const WRITE: &str = r#"
+const ready = "Ready - Chromium";
+let first;
+for (let waits = 0; waits < 3 && first !== ready; waits++) first = await title(1, ready);
+console.log(`title ${first}`);
+const { x, y, width, height } = JSON.parse((await call("windows", {})).content[0].text)[0];
+await call("click", { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) });
+console.log(`title ${await title(1, "Focused - Chromium")}`);
+await call("type", { text: "漢字 😀 ok" });
+console.log(`title ${await title(1, "漢字 😀 ok - Chromium")}`);
+await call("key", { keys: "ctrl+a" });
+await call("type", { text: "a👩‍💻" });
+console.log(`title ${await title(1, "a👩‍💻 - Chromium")}`);
+"#;
+
+// spec(OS): While a text field in an app such as Chromium has the keyboard, the app gets each character past U+FFFF, such as an emoji, as text, with no key of its own.
+#[test]
+fn a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field() {
+    let (stdout, stderr) = browse("writer", WRITE, FIELD);
+    let titles: Vec<&str> = (stdout.lines())
+        .filter_map(|line| line.strip_prefix("title "))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Ready - Chromium",
+            "Focused - Chromium",
+            "漢字 😀 ok - Chromium",
+            "a👩‍💻 - Chromium",
+        ],
+        "{stdout}{stderr}"
+    );
 }

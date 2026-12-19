@@ -9,8 +9,8 @@ use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB, ROWS};
 /// The key beside the left Shift that most keyboards have, but not a US one.
 const KEY_102ND: u16 = 86;
 /// The most characters to type before the window must catch up. Each takes
-/// two events of 24 bytes, and a client's socket has room for that many. A
-/// client that the compositor can't write to is dropped.
+/// 48 bytes at most, as two events, and a client's socket has room for that
+/// many. A client that the compositor can't write to is dropped.
 pub const MOST: usize = 1024;
 
 /// The keys that a keymap can give characters, by their evdev codes: those
@@ -26,8 +26,8 @@ fn keys() -> impl Iterator<Item = u16> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Part {
     pub keymap: String,
-    /// The evdev code of the key that types each character, in order.
-    pub codes: Vec<u16>,
+    /// Each character, in order, and the evdev code of the key that types it.
+    pub keys: Vec<(char, u16)>,
 }
 
 /// The parts of `text`, in order. Each is as long as the keys it can give
@@ -38,7 +38,7 @@ pub fn parts(text: &str) -> Vec<Part> {
     while !rest.is_empty() {
         let mut free = keys();
         let mut given: Vec<(char, u16)> = Vec::new();
-        let mut codes = Vec::new();
+        let mut keyed = Vec::new();
         let mut taken = 0;
         for character in rest.chars().take(MOST) {
             let known = given.iter().find(|(known, _)| *known == character);
@@ -54,12 +54,12 @@ pub fn parts(text: &str) -> Vec<Part> {
                     code
                 }
             };
-            codes.push(code);
+            keyed.push((character, code));
             taken += character.len_utf8();
         }
         parts.push(Part {
             keymap: keymap(&given),
-            codes,
+            keys: keyed,
         });
         rest = &rest[taken..];
     }

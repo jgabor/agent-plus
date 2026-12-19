@@ -379,9 +379,9 @@ fn each_name_that_vmm_lists_is_libxkbcommon_s() {
 fn typed(text: &str) -> String {
     let mut typed = String::new();
     for part in typing::parts(text) {
-        assert!((1..=typing::MOST).contains(&part.codes.len()));
+        assert!((1..=typing::MOST).contains(&part.keys.len()));
         let state = xkb::State::new(&common::compiled(&part.keymap));
-        for code in part.codes {
+        for (_, code) in part.keys {
             assert!(KEYS.contains(&code), "{code}");
             typed += &state.key_get_utf8(keycode(code));
         }
@@ -405,7 +405,7 @@ fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
     let text = "Grüße 😀\t\n".repeat(200);
     assert_eq!(typed(&text), text.replace('\n', "\r"));
     let parts: Vec<usize> = (typing::parts(&text).iter())
-        .map(|part| part.codes.len())
+        .map(|part| part.keys.len())
         .collect();
     assert_eq!(parts, [typing::MOST, text.chars().count() - typing::MOST]);
     assert_eq!(typing::parts(""), []);

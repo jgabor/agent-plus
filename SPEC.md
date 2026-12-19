@@ -1865,10 +1865,12 @@ or `Super_L` alone in that layout, or else `Control_R`, `Alt_R`, `Shift_R`, or
 `type` is the exception, because it types any text. When a character of the
 text isn't printable ASCII, a newline, or a tab, or the desktop's layout has
 no such keys for it, the compositor, and not the virtual keyboard, types the
-whole text in a layout of its own, which gives each character a key. The next
-key that isn't the text's is pressed in the desktop's layout again. `type`
-types a line feed, a carriage return, and the two together as one newline
-each, and refuses a text with any other control character but a tab.
+whole text in a layout of its own, which gives each character a key. While a
+text field in an app such as Chromium has the keyboard, the app gets each
+character past U+FFFF, such as an emoji, as text, with no key of its own. The
+next key that isn't the text's is pressed in the desktop's layout again.
+`type` types a line feed, a carriage return, and the two together as one
+newline each, and refuses a text with any other control character but a tab.
 
 The compositor knows more than pixels, so it adds tools that replace the
 usual loop of screenshot, guess, click, and sleep.

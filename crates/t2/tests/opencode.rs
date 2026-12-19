@@ -1810,9 +1810,17 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         "{:?}",
         requests(&upstream)
     );
-    let logs = scratch.ap(&["logs", &name]);
-    let logs = String::from_utf8_lossy(&logs.stderr);
-    assert!(!logs.contains("opencode.ai"), "{logs}");
+    let reached_opencode_ai = |name: &str| {
+        let logs = scratch.ap(&["logs", name]);
+        let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
+        let hit = logs.lines().any(|line| {
+            line.split_whitespace()
+                .nth(2)
+                .is_some_and(|dest| dest == "opencode.ai" || dest.starts_with("opencode.ai:"))
+        });
+        assert!(!hit, "OpenCode reached opencode.ai: {logs}");
+    };
+    reached_opencode_ai(&name);
 
     let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
     assert_eq!(released.status.code(), Some(0), "{released:?}");
@@ -1829,9 +1837,7 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         taken.iter().all(|one| *one == ("other".to_owned(), None)),
         "{taken:?}"
     );
-    let logs = scratch.ap(&["logs", &name]);
-    let logs = String::from_utf8_lossy(&logs.stderr);
-    assert!(!logs.contains("opencode.ai"), "{logs}");
+    reached_opencode_ai(&name);
     stop(&scratch, &name);
     drop(run);
 
@@ -1877,6 +1883,7 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
             .any(|one| field(one, "providerID") == "fake"),
         "{listed_models:?}"
     );
+    reached_opencode_ai(&name);
     let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
     assert_eq!(released.status.code(), Some(0), "{released:?}");
     run.wait_until("the prompt to reach `fake/fake`", WITHIN, |shown| {
@@ -1892,9 +1899,7 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         taken.iter().all(|one| *one == ("fake".to_owned(), None)),
         "{taken:?}"
     );
-    let logs = scratch.ap(&["logs", &name]);
-    let logs = String::from_utf8_lossy(&logs.stderr);
-    assert!(!logs.contains("opencode.ai"), "{logs}");
+    reached_opencode_ai(&name);
     stop(&scratch, &name);
 }
 

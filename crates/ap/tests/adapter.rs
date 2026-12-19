@@ -16,7 +16,7 @@ use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
 use ap::adapter::{self, Taking, antigravity, claude, codex, opencode};
-use extensions::json;
+use extensions::json::{self, Value};
 
 const EFFORTS: [Effort; 5] = [
     Effort::Low,
@@ -1961,12 +1961,14 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
 
 /// What a `PLUGIN ./tools` layer holds for `harness`, as [`skill_layer`]
 /// shows a `SKILL` layer, then what points the harness at it: Claude Code's
-/// arguments, or Codex's configuration, then the layer's warnings. The
+/// arguments, or the configuration of Codex or OpenCode, then the layer's
+/// warnings. The
 /// plugin is written for `written_for`, in its own format, with the skill
 /// `lint` and the MCP server `notes`, and for Claude Code the command
 /// `hello`, and for Antigravity the subagent `reviewer`. With `hooked`, a
 /// Claude Code plugin has a hook on `Stop`, which each harness fires, and
-/// one on `Notification`, which Codex and Antigravity never fire.
+/// one on `Notification`, which Codex and Antigravity never fire. OpenCode
+/// fires neither.
 fn plugin_layer(
     written_for: agentfile::Harness,
     harness: agentfile::Harness,
@@ -2071,23 +2073,25 @@ fn plugin_layer(
     }
     let host = ap::paths::HostPath::resolve("./tools", &root, &root).unwrap();
     let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness, 1).unwrap();
-    let names: Vec<String> = found.into_iter().map(|plugin| plugin.name).collect();
     let warnings = layer.warnings.clone();
     let mut listing = listed(&layer.image().unwrap());
     match harness {
         agentfile::Harness::Claude => {
-            let arguments = claude::plugin_arguments(names.len()).join(" ");
+            let arguments = claude::plugin_arguments(found.len()).join(" ");
             listing.push_str(&format!("=== arguments\n{arguments}\n"));
         }
-        agentfile::Harness::Codex => {
-            for (path, content) in
-                ap::adapter::extension_files(harness, (agentfile::Os::Minimal, false), None, &names)
-            {
+        agentfile::Harness::Codex | agentfile::Harness::OpenCode => {
+            let tier = (agentfile::Os::Minimal, false);
+            let servers = ap::adapter::registers_plugins(harness)
+                .then(|| found.iter().flat_map(|plugin| plugin.servers.clone()))
+                .map(Vec::from_iter);
+            let files = ap::adapter::extension_files(harness, tier, servers.as_deref(), &found);
+            for (path, content) in files {
                 let content = String::from_utf8(content).unwrap();
                 listing.push_str(&format!("=== {path}\n{content}"));
             }
         }
-        agentfile::Harness::Antigravity | agentfile::Harness::OpenCode => {}
+        agentfile::Harness::Antigravity => {}
     }
     for warning in &warnings {
         listing.push_str(&format!("=== warning\n{warning}\n"));
@@ -2133,6 +2137,244 @@ fn each_adapter_translates_a_plugin_written_for_the_other_harness() {
         "translated.txt",
         &plugin_layer(Claude, Codex, false),
     );
+}
+
+// spec(PLUGIN across harnesses): | Skills | `skills/` | `skills/` | `skills/` | `~/.config/opencode/skills/<plugin>/` |
+// spec(PLUGIN across harnesses): | Commands | `commands/` | none | none | `~/.config/opencode/commands/<plugin>/` |
+// spec(PLUGIN across harnesses): | Subagents | `agents/` | none | `agents/` | `~/.config/opencode/agents/<plugin>/`, as subagents |
+// spec(PLUGIN across harnesses): | Hooks | `hooks/hooks.json` | `hooks/hooks.json` | `hooks.json` | none |
+// spec(PLUGIN across harnesses): | MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` | `mcp_config.json` | The adapter's file (see [MCP under OpenCode](#mcp-under-opencode)) |
+// spec(PLUGIN under OpenCode): OpenCode has no format for a plugin of the components that [PLUGIN](#plugin) names, so for OpenCode, each component is written where OpenCode reads that kind of file.
+// spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
+#[test]
+fn the_opencode_adapter_puts_each_component_where_opencode_reads_it() {
+    use agentfile::Harness::{Antigravity, Claude, Codex, OpenCode};
+    for (file, written_for, hooked) in [
+        ("plugin-from-claude.txt", Claude, true),
+        ("plugin-from-codex.txt", Codex, false),
+        ("plugin-from-antigravity.txt", Antigravity, false),
+    ] {
+        golden_in(
+            "opencode",
+            file,
+            &plugin_layer(written_for, OpenCode, hooked),
+        );
+    }
+}
+
+/// Each rule of the subagent `id` in the file that OpenCode gets in `mode` for a
+/// Claude Code plugin named `tools` with a subagent whose front matter is
+/// `front`, and a server, as `<action> <resource> <effect>`.
+fn subagent_rules(front: &str, mode: Mode) -> Vec<String> {
+    let files = [
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name": "tools"}"#.to_owned(),
+        ),
+        ("agents/a.md", format!("---\nname: one\n{front}---\nGo.\n")),
+    ];
+    plugin_rules(&files, mode)
+}
+
+/// The rules, as [`subagent_rules`] gives them, of the subagent `tools/one` of
+/// the plugin with `files`, in the file that OpenCode gets in `mode`, for a run
+/// with a share at `/data`.
+fn plugin_rules(files: &[(&str, String)], mode: Mode) -> Vec<String> {
+    let paths = files.iter().map(|(path, _)| *path);
+    let harness = agentfile::Harness::OpenCode;
+    let plugin = extensions::plugin::read("tools", paths, harness, |path| {
+        let found = files.iter().find(|(one, _)| *one == path);
+        Ok(std::io::Cursor::new(found.unwrap().1.clone()))
+    })
+    .unwrap();
+    let tier = (agentfile::Os::Minimal, false);
+    let image = ap::adapter::extension_files(harness, tier, None, &[plugin]);
+    let [(opencode::CONFIG, image)] = image.as_slice() else {
+        panic!("{image:?}")
+    };
+    let file = opencode::config(None, None, mode, &["/data"], false, Some(image));
+    let file = json::parse(std::str::from_utf8(&file).unwrap()).unwrap();
+    let agent = file
+        .get("agents")
+        .and_then(|agents| agents.get("tools/one"));
+    let agent = agent.expect("no subagent");
+    assert_eq!(agent.get("mode").and_then(Value::as_str), Some("subagent"));
+    let rules = agent.get("permissions").and_then(Value::as_array).unwrap();
+    (rules.iter())
+        .map(|rule| {
+            ["action", "resource", "effect"]
+                .map(|name| rule.get(name).and_then(Value::as_str).unwrap())
+                .join(" ")
+        })
+        .collect()
+}
+
+// spec(PLUGIN under OpenCode): A subagent's `tools` and `disallowedTools` become permission rules for it in the adapter's file, which the adapter writes with the mode's at each start.
+// spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
+// spec(PLUGIN under OpenCode): OpenCode has one permission for every tool that edits files, so a subagent that may use one of them may use each, and one that may not use one of them may use none.
+// spec(PLUGIN under OpenCode): A subagent written for Antigravity that names its `tools` keeps those of its plugin's MCP servers, because Antigravity gives every subagent each server's.
+#[test]
+fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
+    // With no limits of its own, it has the mode's rules, as `build` has.
+    let file = opencode::config(None, None, Mode::Edit, &["/data"], false, None);
+    let file = json::parse(std::str::from_utf8(&file).unwrap()).unwrap();
+    let top = file.get("permissions").and_then(Value::as_array).unwrap();
+    assert_eq!(subagent_rules("", Mode::Edit).len(), top.len());
+
+    let ours = [
+        "* * deny",
+        "external_directory * ask",
+        "read * ask",
+        "edit * ask",
+        "read * allow",
+        "external_directory /data/* allow",
+        "opencode_worktree_create * deny",
+        "opencode_session_move * deny",
+        "cd * deny",
+    ];
+    assert_eq!(subagent_rules("tools: Read, Write\n", Mode::Ask), ours);
+    // Each of these is last, so it wins over what `tools` allows.
+    let denied = subagent_rules(
+        "tools: Read, Write\ndisallowedTools: Edit, Bash(rm:*)\n",
+        Mode::Ask,
+    );
+    let (first, last) = denied.split_at(ours.len());
+    assert_eq!(first, ours);
+    assert_eq!(last, ["edit * deny", "shell * deny"]);
+    // What covers a tool that the mode denies doesn't give it back.
+    let covering = subagent_rules("tools: mcp__opencode, mcp__opencode__*move\n", Mode::Read);
+    let (first, last) = covering.split_at(covering.len() - 3);
+    assert_eq!(first[2..4], ["opencode_* * ask", "opencode_*move * ask"]);
+    assert_eq!(last, &ours[6..]);
+    let denied = subagent_rules("disallowedTools: mcp__docs__get_*\n", Mode::Full);
+    assert_eq!(denied, ["* * allow", "docs_get_* * deny"]);
+    let denied = subagent_rules("disallowedTools: [mcp__docs]\n", Mode::Full);
+    assert_eq!(denied, ["* * allow", "docs_* * deny"]);
+    // A server's tool, as Claude Code names it, is the one that OpenCode has.
+    let tools = "tools: mcp__plugin_tools_my_notes__add-one, mcp__docs__*, mcp__ap__start_agent\n";
+    assert_eq!(
+        subagent_rules(tools, Mode::Full),
+        [
+            "* * deny",
+            "external_directory * allow",
+            "my_notes_add-one * allow",
+            "docs_* * allow",
+            "ap_start_agent * allow",
+        ]
+    );
+    // A server's name can have a `__` too, so each can be the one before the tool.
+    let tools = "disallowedTools: mcp__plugin_tools_my__notes___add\n";
+    assert_eq!(
+        subagent_rules(tools, Mode::Full),
+        [
+            "* * allow",
+            "my_notes___add * deny",
+            "my__notes__add * deny",
+        ]
+    );
+    // None of the tools is one that OpenCode has, so it may use none.
+    let none = subagent_rules("tools: KillShell\n", Mode::Full);
+    assert_eq!(none, ["* * deny", "external_directory * allow"]);
+
+    let files = [
+        (".antigravity-plugin/plugin.json", r#"{"name": "tools"}"#),
+        (
+            "mcp_config.json",
+            r#"{"mcpServers": {"my 🚀notes": {"command": "cat"}}}"#,
+        ),
+        (
+            "agents/a.md",
+            "---\nname: one\ndescription: Looks.\ntools: [read_file]\n---\nGo.\n",
+        ),
+    ]
+    .map(|(path, text)| (path, text.to_owned()));
+    assert_eq!(
+        plugin_rules(&files, Mode::Full),
+        [
+            "* * deny",
+            "external_directory * allow",
+            "read * allow",
+            "glob * allow",
+            "grep * allow",
+            "my___notes_* * allow",
+        ]
+    );
+}
+
+/// `text`, a file of OpenCode's configuration, as OpenCode 2.5.1 reads it, in a
+/// guest with no variables and no files: it takes out each `{env:` and `{file:`
+/// with all that follows it up to the next `}`, before it reads the rest as
+/// JSON. It reads no file that isn't JSON then.
+fn as_opencode_reads(text: &[u8]) -> Value {
+    let mut text = String::from_utf8(text.to_vec()).unwrap();
+    for start in ["{env:", "{file:"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(start).map(|at| from + at) {
+            let name = at + start.len();
+            match text[name..].find('}') {
+                Some(length) if length > 0 => text.replace_range(at..=name + length, ""),
+                _ => from = name,
+            }
+        }
+    }
+    json::parse(&text).unwrap_or_else(|| panic!("not JSON: {text}"))
+}
+
+// spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
+// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+#[test]
+fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
+    let odd = [
+        "x{env:",
+        "x{file:",
+        "{env:UNSET}x",
+        "{file:/etc/passwd}x",
+        "\\{env:",
+        "\"{file:",
+        "{env:{env:UNSET}",
+    ];
+    // The one thing that a value may name is a variable.
+    let values = odd.map(|one| match one {
+        "{env:UNSET}x" => "x",
+        "{env:{env:UNSET}" => "{env:",
+        one => one,
+    });
+    let server = |name: &str| extensions::mcp::Server {
+        name: name.to_owned(),
+        transport: extensions::mcp::Transport::Stdio {
+            command: "cat".to_owned(),
+            args: odd.map(String::from).to_vec(),
+            env: [(name.to_owned(), format!("${{UNSET}}{name}"))].into(),
+            cwd: None,
+        },
+    };
+    let servers = odd.map(server);
+    let limits = opencode::Limits {
+        allowed: Some(vec!["read".into()]),
+        denied: Vec::new(),
+    };
+    let subagents = odd.map(|one| (format!("tools/{one}"), limits.clone()));
+    let image = opencode::extensions(&servers, &subagents);
+    let file = opencode::config(None, None, Mode::Read, &[], false, Some(&image));
+    let file = as_opencode_reads(&file);
+    assert_eq!(
+        file.get("default_agent").and_then(Value::as_str),
+        Some("plan")
+    );
+    let found = file.get("mcp").and_then(|mcp| mcp.get("servers")).unwrap();
+    let agents = file.get("agents").unwrap();
+    for (one, value) in odd.iter().zip(values) {
+        let server = found.get(one).unwrap_or_else(|| panic!("{one}: {found:?}"));
+        let command = server.get("command").and_then(Value::as_array).unwrap();
+        let command: Vec<&str> = command.iter().filter_map(Value::as_str).collect();
+        assert_eq!(command, [&["cat"][..], &values].concat(), "{one}");
+        let variable = server.get("environment").and_then(|all| all.get(one));
+        assert_eq!(variable.and_then(Value::as_str), Some(value), "{one}");
+        let agent = agents.get(&format!("tools/{one}"));
+        let rules = agent.and_then(|agent| agent.get("permissions")).unwrap();
+        let first = &rules.as_array().unwrap()[0];
+        assert_eq!(first.get("effect").and_then(Value::as_str), Some("deny"));
+    }
 }
 
 // spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
@@ -2406,7 +2648,7 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
     assert!(!claude.contains("\"timeout\""), "{claude}");
     let agy = String::from_utf8(antigravity::mcp(&named)).unwrap();
     assert!(!agy.contains("\"timeoutSeconds\""), "{agy}");
-    let written = String::from_utf8(opencode::mcp(&named)).unwrap();
+    let written = String::from_utf8(opencode::extensions(&named, &[])).unwrap();
     assert!(!written.contains("\"timeout\""), "{written}");
 }
 
@@ -2449,7 +2691,8 @@ fn opencode_gets_each_variable_in_its_own_form() {
         ("${1A}", "${1A}", false),
     ] {
         for (server, places) in [(stdio(value), 4), (http(value), 2)] {
-            let file = String::from_utf8(opencode::mcp(std::slice::from_ref(&server))).unwrap();
+            let file = String::from_utf8(opencode::extensions(std::slice::from_ref(&server), &[]))
+                .unwrap();
             assert_eq!(file.matches(written).count(), places, "{value}: {file}");
             let warning = ap::adapter::unexpanded(agentfile::Harness::OpenCode, &server);
             let name = &server.name;
@@ -2481,7 +2724,7 @@ fn opencode_gets_the_images_servers_at_every_start() {
             "OPENCODE_DISABLE_FREE_MODELS"
         ]
     );
-    let image = opencode::mcp(&mcp_servers());
+    let image = opencode::extensions(&mcp_servers(), &[]);
     let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
     let servers = parse(&image);
     let servers = servers.get("mcp").and_then(|mcp| mcp.get("servers"));

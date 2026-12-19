@@ -1,0 +1,82 @@
+d 755 0:0 /
+d 755 0:0 /home
+d 755 1000:1000 /home/agent
+d 755 1000:1000 /home/agent/.config
+d 755 1000:1000 /home/agent/.config/opencode
+d 755 1000:1000 /home/agent/.config/opencode/commands
+d 755 1000:1000 /home/agent/.config/opencode/commands/tools
+f 644 1000:1000 /home/agent/.config/opencode/commands/tools/hello.md
+d 755 1000:1000 /home/agent/.config/opencode/skills
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools
+d 755 1000:1000 /home/agent/.config/opencode/skills/tools/lint
+f 644 1000:1000 /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+d 755 0:0 /usr
+d 755 0:0 /usr/local
+d 755 0:0 /usr/local/lib
+d 755 0:0 /usr/local/lib/ap
+d 755 1000:1000 /usr/local/lib/ap/plugins
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/.claude-plugin
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/.claude-plugin/plugin.json
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/.mcp.json
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/commands
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/commands/hello.md
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/hooks
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/hooks/hooks.json
+f 755 1000:1000 /usr/local/lib/ap/plugins/tools/server.sh
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills
+d 755 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint
+f 644 1000:1000 /usr/local/lib/ap/plugins/tools/skills/lint/SKILL.md
+=== /home/agent/.config/opencode/commands/tools/hello.md
+---
+description: "Says hello."
+---
+
+Say hello.
+=== /home/agent/.config/opencode/skills/tools/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
+=== /usr/local/lib/ap/plugins/tools/.claude-plugin/plugin.json
+{"name": "tools"}
+=== /usr/local/lib/ap/plugins/tools/.mcp.json
+{"mcpServers": {"notes": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"}}}
+=== /usr/local/lib/ap/plugins/tools/commands/hello.md
+---
+description: Says hello.
+---
+
+Say hello.
+=== /usr/local/lib/ap/plugins/tools/hooks/hooks.json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}], "Notification": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+=== /usr/local/lib/ap/plugins/tools/server.sh
+#!/bin/sh
+exec cat
+=== /usr/local/lib/ap/plugins/tools/skills/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
+=== /etc/opencode/opencode.json
+{
+  "mcp": {
+    "servers": {
+      "notes": {
+        "type": "local",
+        "command": [
+          "/usr/local/lib/ap/plugins/tools/server.sh"
+        ],
+        "codemode": false
+      }
+    }
+  }
+}
+=== warning
+OpenCode never fires `Stop`, so `ap` leaves out the plugin `tools`'s hooks on it
+=== warning
+OpenCode never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks on it

@@ -4487,6 +4487,10 @@ ends then, with status 1.
 - Under `AGENT opencode`, a `SKILL` with the name of a plugin that has
   skills is an error, because its folder would hide that plugin's skills
   from OpenCode.
+- A plugin whose folder OpenCode wouldn't read, such as one named `.tools`
+  or `node_modules`, is an error that names it. A command or a subagent whose
+  name can't be a file's, such as one with a `/`, gets a build warning that
+  names it, and is left out.
 - Under `AGENT opencode`, a plugin's MCP server sharing its name with one
   from another plugin or from `MCP` is an error, because OpenCode shows it by
   its name alone.
@@ -4504,6 +4508,27 @@ ends then, with status 1.
 - Under OpenCode, a field that OpenCode can't take, such as a `model` with
   no provider, or the tools that a command allows, gets a build warning
   that names the component's file and the field, and is left out.
+- Under OpenCode, `ap` keeps a command's `description` and `model`, and a
+  subagent's `description`, `model`, `tools`, and `disallowedTools`. A `model`
+  of `inherit` gets no warning, because OpenCode gives a command or a subagent
+  with no `model` the conversation's. A skill's folder is installed as it is,
+  and each field of its `SKILL.md` that Claude Code acts on and OpenCode
+  ignores, such as the tools that it allows, gets a build warning.
+- OpenCode runs each shell command in a plugin's command, `!` and then text in
+  backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such
+  a command gets a build warning.
+- A subagent's `tools` and `disallowedTools` become permission rules for it in
+  the adapter's file, which the adapter writes with the mode's at each start.
+  So a tool that the plugin allows still asks, or is refused, as the mode
+  says, and a project's configuration can't loosen either. A tool in `tools`
+  that OpenCode doesn't have gets a build warning, and is left out. In either
+  field, `mcp__*` and a tool of another plugin's MCP server get one too, and are
+  left out, because `ap` can't tell which tools OpenCode has for them.
+- OpenCode has one permission for every tool that edits files, so a subagent
+  that may use one of them may use each, and one that may not use one of them
+  may use none. A subagent written for Antigravity that names its `tools` keeps
+  those of its plugin's MCP servers, because Antigravity gives every subagent
+  each server's.
 
 #### SKILL under OpenCode
 

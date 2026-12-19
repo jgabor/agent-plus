@@ -47,6 +47,9 @@ pub struct Skill {
     pub metadata: BTreeMap<String, String>,
     /// The specification's experimental `allowed-tools`, as written.
     pub allowed_tools: Option<String>,
+    /// The name of each field that its front matter gives a value, a harness's
+    /// own included.
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -288,6 +291,7 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
         compatibility: keys.compatibility,
         metadata: keys.metadata,
         allowed_tools: keys.allowed_tools,
+        fields: given(&fields(bytes).0),
     };
     if !valid_name(&skill.name) {
         return Err(Problem::Name(skill.name));
@@ -315,22 +319,32 @@ pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
     Keys::read(yaml).ok()?.name
 }
 
-/// What a key in a Claude Code subagent's front matter holds.
+/// What a key in the front matter of a Claude Code component's file holds.
 pub(crate) enum Field {
     Text(String),
     /// The texts in a list.
     List(Vec<String>),
-    /// Nothing, a mapping, or an alias.
+    /// No value.
+    Empty,
+    /// A mapping or an alias.
     Other,
 }
 
-/// Each key in the front matter at the start of `bytes`, a Claude Code
-/// subagent's file, and where the file's body starts. It reads what Claude
-/// Code 2.1.323 does: a byte order mark before the front matter is skipped,
-/// the last of two values of one key counts, and front matter that isn't YAML
-/// is read again as [`quoted`] writes it, and has no keys if that isn't YAML
-/// either. YAML takes a tab between a key and its value, and the parser here
-/// doesn't, so a space replaces it.
+/// The name of each of `fields` with a value.
+pub(crate) fn given(fields: &BTreeMap<String, Field>) -> Vec<String> {
+    (fields.iter())
+        .filter(|(_, field)| !matches!(field, Field::Empty))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// Each key in the front matter at the start of `bytes`, the file of a Claude
+/// Code subagent or command, and where the file's body starts. It reads what
+/// Claude Code 2.1.323 does: a byte order mark before the front matter is
+/// skipped, the last of two values of one key counts, and front matter that
+/// isn't YAML is read again as [`quoted`] writes it, and has no keys if that
+/// isn't YAML either. YAML takes a tab between a key and its value, and the
+/// parser here doesn't, so a space replaces it.
 pub(crate) fn fields(bytes: &[u8]) -> (BTreeMap<String, Field>, usize) {
     let mark = "\u{feff}".as_bytes();
     let start = match bytes.starts_with(mark) {
@@ -362,7 +376,7 @@ fn read_fields(yaml: &str) -> Result<BTreeMap<String, Field>, Problem> {
             Event::Scalar(text, TScalarStyle::Plain, ..)
                 if matches!(&*text, "" | "~" | "null" | "Null" | "NULL") =>
             {
-                Field::Other
+                Field::Empty
             }
             Event::Scalar(text, ..) => Field::Text(text),
             Event::SequenceStart(..) => Field::List(events.texts()?),

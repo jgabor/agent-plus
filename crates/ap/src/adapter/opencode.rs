@@ -15,9 +15,10 @@
 //!
 //! Each start writes [`CONFIG`], which OpenCode reads after a project's
 //! configuration, so each key there wins. The image's holds the MCP servers,
-//! from [`mcp`], which each start keeps beside what only a run knows. A headless
-//! run gets the model as `--model` too. The other starts have no such option, so
-//! an interactive run's prompt needs [`first_prompt`] to reach it.
+//! and the limits of each plugin's subagents, from [`extensions`], which each
+//! start keeps beside what only a run knows. A headless run gets the model as
+//! `--model` too. The other starts have no such option, so an interactive run's
+//! prompt needs [`first_prompt`] to reach it.
 //!
 //! OpenCode appends the permission rules of each file to those of its agents,
 //! and the last one that matches wins: first every file's top level, and then
@@ -31,6 +32,7 @@
 //! be shared between VMs. `ap` never opens it. [`resume`] has OpenCode say in
 //! the guest which session is the latest.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use agentfile::{Auth, Effort, Mode, Settings};
@@ -185,6 +187,29 @@ pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
 
+/// Where OpenCode reads your commands, and your agents, each from a Markdown
+/// file that it names the command or the agent after, with the folders it is
+/// in.
+pub const COMMANDS: &str = "/home/agent/.config/opencode/commands";
+pub const AGENTS: &str = "/home/agent/.config/opencode/agents";
+
+/// Where the adapter keeps the files of each plugin, in a directory named after
+/// it. OpenCode reads nothing there, and the plugin's servers do.
+pub const PLUGINS: &str = "/usr/local/lib/ap/plugins";
+
+/// Where the data directory of each plugin is, named after it.
+pub const PLUGIN_DATA: &str = "/home/agent/.local/share/ap/plugins";
+
+/// The directories that OpenCode 2.5.1 finds no configuration in, as
+/// `ignoredDirectories` in its `packages/util/src/fs-util.ts` lists them.
+const IGNORED: [&str; 5] = ["node_modules", ".git", ".venv", "venv", "__pycache__"];
+
+/// Whether OpenCode finds what is in a folder named `name`. It finds no skill
+/// in one whose name starts with a dot.
+pub fn reads_folder(name: &str) -> bool {
+    !name.starts_with('.') && !IGNORED.contains(&name)
+}
+
 /// The variable that turns OpenCode's updater off.
 pub const DISABLE_AUTOUPDATE: &str = "OPENCODE_DISABLE_AUTOUPDATE";
 
@@ -323,11 +348,72 @@ const CONFIGURATION: [&str; 6] = [
 /// members: an action, the resources that it covers, and its effect. `*`
 /// stands for any text, with any `/` in it.
 #[derive(Clone)]
-struct Rule(&'static str, String, &'static str);
+struct Rule(Action, String, &'static str);
+
+/// What OpenCode calls a permission: a tool, or several that share one, such as
+/// `edit`, or `<server>_<tool>` for a tool of an MCP server.
+pub type Action = Cow<'static, str>;
 
 /// The [`Rule`] for `action` on `resource`.
-fn rule(action: &'static str, resource: &str, effect: &'static str) -> Rule {
-    Rule(action, resource.to_owned(), effect)
+fn rule(action: impl Into<Action>, resource: &str, effect: &'static str) -> Rule {
+    Rule(action.into(), resource.to_owned(), effect)
+}
+
+/// What an agent may do at most, whatever the mode allows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Limits {
+    /// The only actions it may take, if not every one.
+    pub allowed: Option<Vec<Action>>,
+    /// The actions it may not take, even if it is allowed them.
+    pub denied: Vec<Action>,
+}
+
+impl Limits {
+    /// The rules of an agent with these limits, where `mode` has `rules`. An
+    /// action that it may take stays as the mode has it, so one that asks still
+    /// asks. Each that the mode denies stays denied, because an action here can
+    /// have a `*` that stands for it.
+    fn rules(&self, mode: Mode, rules: &[Rule]) -> Vec<Rule> {
+        let mut limited = match &self.allowed {
+            None => rules.to_vec(),
+            Some(allowed) => {
+                let mut limited = vec![rule("*", "*", DENY)];
+                limited.extend((allowed.iter()).map(|one| rule(one.clone(), "*", otherwise(mode))));
+                let kept = |rule: &&Rule| rule.2 == DENY || allowed.contains(&rule.0);
+                limited.extend(rules.iter().filter(kept).cloned());
+                limited
+            }
+        };
+        limited.extend(self.denied.iter().map(|one| rule(one.clone(), "*", DENY)));
+        limited
+    }
+
+    /// These limits as permission rules, which the image's [`CONFIG`] keeps them
+    /// as.
+    fn written(&self) -> Value {
+        let allowed = self.allowed.iter().flat_map(|allowed| {
+            let each = allowed.iter().map(|one| rule(one.clone(), "*", ALLOW));
+            std::iter::once(rule("*", "*", DENY)).chain(each)
+        });
+        let denied = self.denied.iter().map(|one| rule(one.clone(), "*", DENY));
+        written(&allowed.chain(denied).collect::<Vec<_>>())
+    }
+
+    /// The limits that [`Limits::written`] wrote as `rules`.
+    fn read(rules: &Value) -> Limits {
+        let mut limits = Limits::default();
+        for rule in rules.as_array().unwrap_or_default() {
+            let member = |name| rule.get(name).and_then(Value::as_str).unwrap_or_default();
+            match (member("action"), member("effect")) {
+                ("*", DENY) => limits.allowed = Some(Vec::new()),
+                (action, DENY) => limits.denied.push(action.to_owned().into()),
+                (action, _) => {
+                    (limits.allowed.get_or_insert_default()).push(action.to_owned().into())
+                }
+            }
+        }
+        limits
+    }
 }
 
 /// `rules` as OpenCode's configuration writes them.
@@ -395,20 +481,23 @@ fn rules(mode: Mode, directories: &[&str]) -> Vec<Rule> {
 /// and its rules: the `rules` of `mode`, and then the limits that OpenCode
 /// gives the agent, which those would lift.
 fn agents(mode: Mode, rules: &[Rule]) -> [(&'static str, &'static str, Vec<Rule>); 4] {
-    let limited = |limits: &[Rule]| [rules, limits].concat();
     let plan = [
         rule("edit", "*", DENY),
         rule("edit", PLANS, otherwise(mode)),
     ];
-    let general = [rule("question", "*", DENY), rule("subagent", "*", DENY)];
-    let mut explore = vec![rule("*", "*", DENY)];
-    explore.extend(EXPLORING.map(|action| rule(action, "*", otherwise(mode))));
-    explore.extend((rules.iter().filter(|rule| EXPLORING.contains(&rule.0))).cloned());
+    let general = Limits {
+        allowed: None,
+        denied: ["question", "subagent"].map(Cow::from).into(),
+    };
+    let explore = Limits {
+        allowed: Some(EXPLORING.map(Cow::from).into()),
+        denied: Vec::new(),
+    };
     [
         ("build", "primary", rules.to_vec()),
-        ("plan", "primary", limited(&plan)),
-        ("general", "subagent", limited(&general)),
-        ("explore", "subagent", explore),
+        ("plan", "primary", [rules, &plan].concat()),
+        ("general", "subagent", general.rules(mode, rules)),
+        ("explore", "subagent", explore.rules(mode, rules)),
     ]
 }
 
@@ -461,13 +550,54 @@ pub fn unexpanded(transport: &Transport) -> bool {
     }
 }
 
+/// `root` as the text of [`CONFIG`]. Before OpenCode 2.5.1 reads that as JSON, it
+/// replaces each `{env:` and `{file:` in it, with all that follows up to the next
+/// `}`, in a key and past a quote too. A name or a value from a stranger can hold
+/// one, and OpenCode takes nothing from a file that then isn't JSON, not even
+/// the mode. So each `{` of those is written as its escape, except in a whole
+/// `{env:VAR}` in a value, which [`variables`] writes.
+fn file(root: &Value, layout: Layout) -> Vec<u8> {
+    let text = json::text(root, layout);
+    let mut out = String::with_capacity(text.len() + 1);
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find('"') {
+        let (before, inside) = rest.split_at(start + 1);
+        let mut escaped = false;
+        let end = inside.find(|c| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let (string, after) = inside.split_at(end.map_or(inside.len(), |end| end + 1));
+        let is_key = after.starts_with(':');
+        let mut parts = string.split('{');
+        out.push_str(before);
+        out.extend(parts.next());
+        for part in parts {
+            let variable = part.strip_prefix("env:").map(|rest| {
+                let name = rest.split_once('}').map(|(name, _)| name);
+                !is_key && name.is_some_and(agentfile::is_variable_name)
+            });
+            let replaced = part.starts_with("file:") || variable == Some(false);
+            out.push_str(if replaced { "\\u007b" } else { "{" });
+            out.push_str(part);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out.push('\n');
+    out.into_bytes()
+}
+
 /// What the image's [`CONFIG`] holds: `servers`, in their order, under its
-/// `mcp.servers`. A server whose transport [`super::missing_transport`] names
-/// is left out. `oauth` would have OpenCode sign in to a remote server that asks
-/// for it, and `codemode` would offer a server's tools to the model only through
-/// OpenCode's `execute`, so both are off. A server with a [`super::tool_limit`]
-/// gets it in milliseconds as `timeout.execution`, replacing OpenCode's 12 hours.
-pub fn mcp(servers: &[Server]) -> Vec<u8> {
+/// `mcp.servers`, and the limits of each of `subagents`, the plugins', by its ID,
+/// under its `agents`, which [`config`] makes the rules of a run's mode. A server
+/// whose transport [`super::missing_transport`] names is left out. `oauth` would
+/// have OpenCode sign in to a remote server that asks for it, and `codemode`
+/// would offer a server's tools to the model only through OpenCode's `execute`,
+/// so both are off. A server with a [`super::tool_limit`] gets it in milliseconds
+/// as `timeout.execution`, replacing OpenCode's 12 hours.
+pub fn extensions(servers: &[Server], subagents: &[(String, Limits)]) -> Vec<u8> {
     let text = |text: &str| Value::String(variables(text));
     let table = |pairs: &BTreeMap<String, String>| {
         let pairs = pairs.iter().map(|(key, value)| (key.clone(), text(value)));
@@ -504,8 +634,14 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
         Some((server.name.clone(), object(members)))
     });
     let servers = Value::Object(entries.collect());
-    let root = object([("mcp", object([("servers", servers)]))]);
-    format!("{}\n", json::text(&root, Layout::Indented)).into_bytes()
+    let mut root = vec![("mcp", object([("servers", servers)]))];
+    if !subagents.is_empty() {
+        let limited = subagents
+            .iter()
+            .map(|(id, limits)| (id.clone(), limits.written()));
+        root.push(("agents", Value::Object(limited.collect())));
+    }
+    file(&object(root), Layout::Indented)
 }
 
 /// A JSON object with `members`, in their order.
@@ -517,15 +653,15 @@ fn object(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
 /// What [`CONFIG`] holds for a run whose workspace has `directories` besides
 /// its working directory: no updates, `model` with `effort`, `mode`,
 /// [`PLUGIN`] when `plugin` says that the run has it, and what the `image` has
-/// there, which is the servers from [`mcp`], if it has any.
+/// there, from [`extensions`], if it has any.
 ///
-/// Each of [`agents`] is here with all that decides what it may do, because a
-/// project can give it rules, and can turn it off, and then it comes back with
-/// only what is here. Its kind and `hidden` are here because OpenCode starts
-/// with another agent, which can be a project's, when `default_agent` names a
-/// hidden one or a subagent. The model is here for `build`, and for the agent
-/// that OpenCode starts with, because an agent's model wins over the top
-/// level's.
+/// Each of [`agents`], and each subagent of a plugin, is here with all that
+/// decides what it may do, because a project can give it rules, and can turn it
+/// off, and then it comes back with only what is here. Its kind and `hidden` are
+/// here because OpenCode starts with another agent, which can be a project's,
+/// when `default_agent` names a hidden one or a subagent. The model is here for
+/// `build`, and for the agent that OpenCode starts with, because an agent's model
+/// wins over the top level's.
 pub fn config(
     model: Option<&str>,
     effort: Option<Effort>,
@@ -541,16 +677,36 @@ pub fn config(
         .map(|model| ("model".to_owned(), text(model)));
     let start = first_agent(mode);
     let rules = rules(mode, directories);
-    let agents = agents(mode, &rules).map(|(name, kind, rules)| {
+    let (mut subagents, mut servers) = (Vec::new(), Vec::new());
+    if let Some(image) = image {
+        let parsed = std::str::from_utf8(image).ok().and_then(json::parse);
+        let Some(Value::Object(members)) = parsed else {
+            unreachable!("`extensions` writes an object")
+        };
+        for (key, value) in members {
+            match (key.as_str(), value) {
+                ("agents", Value::Object(limited)) => subagents = limited,
+                (_, value) => servers.push((key, value)),
+            }
+        }
+    }
+    let agent = |name: &str, kind: &str, rules: &[Rule]| {
         let model = named.clone().filter(|_| name == "build" || name == start);
         let mut members = Vec::from_iter(model);
         members.extend([
             ("mode".to_owned(), text(kind)),
             ("hidden".to_owned(), Value::Bool(false)),
-            ("permissions".to_owned(), written(&rules)),
+            ("permissions".to_owned(), written(rules)),
         ]);
         (name.to_owned(), Value::Object(members))
-    });
+    };
+    let agents =
+        (agents(mode, &rules).iter())
+            .map(|(name, kind, rules)| agent(name, kind, rules))
+            .chain((subagents.iter()).map(|(id, limits)| {
+                agent(id, "subagent", &Limits::read(limits).rules(mode, &rules))
+            }))
+            .collect();
     let mut members = vec![("update".to_owned(), text("disable"))];
     members.extend(named);
     if mode == Mode::Read {
@@ -564,15 +720,10 @@ pub fn config(
     members.extend([
         ("default_agent".to_owned(), text(start)),
         ("permissions".to_owned(), written(&rules)),
-        ("agents".to_owned(), Value::Object(agents.into())),
+        ("agents".to_owned(), Value::Object(agents)),
     ]);
-    if let Some(image) = image {
-        match std::str::from_utf8(image).ok().and_then(json::parse) {
-            Some(Value::Object(servers)) => members.extend(servers),
-            _ => unreachable!("`mcp` writes an object"),
-        }
-    }
-    format!("{}\n", json::text(&Value::Object(members), Layout::Spaced)).into_bytes()
+    members.extend(servers);
+    file(&Value::Object(members), Layout::Spaced)
 }
 
 /// The arguments that start OpenCode taking its prompts as `taking` says, with
@@ -608,8 +759,6 @@ pub(super) const SESSION_LOCK: SessionLock = SessionLock::Agent("`AUTH login` un
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Guest;
 /// OpenCode prints its own output, so the guest reads no transcripts.
 pub(super) const TRANSCRIPTS: Option<&str> = None;
-/// The error for a `PLUGIN` instruction while plugins aren't built yet.
-pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = Some("`PLUGIN` is not built yet for OpenCode");
 /// Empty directories the image holds for OpenCode's configuration.
 pub(super) const CONFIG_DIRS: &[&str] = &[CONFIG_DIR];
 

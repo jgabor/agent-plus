@@ -18,7 +18,7 @@ use extensions::json::{self, Layout, Value};
 mod common;
 use common::{
     Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, extensions, forget_requests, listed, pin,
-    plain_text, proc_stat_in_group, reaching, requests, start_upstream,
+    plain_text, plugin, proc_stat_in_group, reaching, requests, start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -1103,6 +1103,54 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
     );
 }
 
+/// Puts beside the Agentfile the plugin `tools` of [`plugin`], written for
+/// Claude Code, with a command `note` that runs a shell command, and a subagent
+/// for each of `subagents`, a name and the `tools` that it may use. Returns the
+/// line that installs it.
+fn plugged(scratch: &Scratch, subagents: &[(&str, &str)]) -> &'static str {
+    let line = plugin(scratch, "opencode", "claude");
+    let dir = scratch.root.join("opencode/plugin");
+    fs::write(dir.join("commands/note.md"), "!`echo ran > noted.txt`\n").unwrap();
+    let dir = dir.join("agents");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, tools) in subagents {
+        let text =
+            format!("---\nname: '{name}'\ndescription: Helps.\ntools: {tools}\n---\nHelp.\n");
+        fs::write(dir.join(format!("{name}.md")), text).unwrap();
+    }
+    line
+}
+
+// spec(PLUGIN under OpenCode): OpenCode has no format for a plugin of the components that [PLUGIN](#plugin) names, so for OpenCode, each component is written where OpenCode reads that kind of file.
+// spec(PLUGIN under OpenCode): A command shows as `/<plugin>/<name>`, and a subagent as `<plugin>/<name>`, so each may share its name with one from another plugin.
+// spec(PLUGIN under OpenCode): Under OpenCode, a plugin keeps its other files in a directory of its own, and its MCP servers get its directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}`, and a data directory of its own, `~/.local/share/ap/plugins/<plugin>`, in place of `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`.
+#[test]
+fn opencode_lists_each_component_of_a_plugin() {
+    let scratch = Scratch::new("opencode-plugin");
+    let lines = extensions(&scratch, "opencode");
+    let line = plugged(&scratch, &[("looker", "Read")]);
+    build(&scratch, &format!("NETWORK -\n{lines}{line}"));
+    let mut run = Interactive::start(scratch.run("opencode"));
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
+    // The server's script is in the plugin's own directory.
+    lists_servers(&scratch, &mut run, &name, &["jot", "notes"], &[]);
+    for (path, component) in [
+        ("/api/skill", "tidy-plugin"),
+        ("/api/command", "tools/hello"),
+    ] {
+        run.wait_until(component, WITHIN, |_| {
+            let found = api_list(&scratch, &name, path);
+            found.iter().any(|one| field(one, "name") == component)
+        });
+    }
+    let agents = agents(&scratch, &mut run, &name, "/home/agent", &["tools/looker"]);
+    let looker = agent(&agents, "tools/looker");
+    assert_eq!(field(looker, "mode"), "subagent", "{looker:?}");
+}
+
 /// What OpenCode 2.5.1 tells its model when a headless run refuses a request
 /// that asks.
 const ASKED: &str = "This non-interactive run cannot ask the user for permission";
@@ -1147,8 +1195,14 @@ fn blocks(body: &Value) -> Option<Vec<&Value>> {
 /// What the model that got `calls` as its prompt got from each of them, in
 /// their order, as the fake upstream in `upstream` kept it.
 fn results(upstream: &Path, calls: &[Call]) -> Vec<String> {
+    let found = results_so_far(upstream, calls);
+    found.unwrap_or_else(|| panic!("no results of {calls:?}: {:?}", requests(upstream)))
+}
+
+/// What [`results`] returns, or `None` while the model has yet to get them.
+fn results_so_far(upstream: &Path, calls: &[Call]) -> Option<Vec<String>> {
     let line = self::calls(calls);
-    let found = (requests(upstream).iter()).find_map(|request| {
+    (requests(upstream).iter()).find_map(|request| {
         let body = json::parse(request.split_once("\r\n\r\n")?.1)?;
         let blocks = blocks(&body)?;
         if !(blocks.iter()).any(|block| field(block, "text").lines().any(|one| one == line)) {
@@ -1164,8 +1218,7 @@ fn results(upstream: &Path, calls: &[Call]) -> Vec<String> {
         });
         let text = |result: &&&Value| Some(result.get("content")?.as_str()?.to_owned());
         (results.len() == calls.len()).then(|| results.iter().map(text).collect())?
-    });
-    found.unwrap_or_else(|| panic!("no results of {line}: {:?}", requests(upstream)))
+    })
 }
 
 /// Checks what each of `calls` gave the model in `run`: the text that each of
@@ -1502,6 +1555,89 @@ fn a_command_you_approve_runs_with_everything_the_agent_reaches() {
         });
         fs::remove_file(&ran).unwrap();
     }
+}
+
+// spec(PLUGIN under OpenCode): A subagent's `tools` and `disallowedTools` become permission rules for it in the adapter's file, which the adapter writes with the mode's at each start.
+// spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
+// spec(PLUGIN under OpenCode): OpenCode runs each shell command in a plugin's command, `!` and then text in backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such a command gets a build warning.
+#[test]
+fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
+    let scratch = Scratch::new("opencode-plugin-mode");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let project = scratch.root.join("opencode/project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("notes.txt"), "a note\n").unwrap();
+    // The project allows both of them everything.
+    let rules = r#"{"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}"#;
+    let loose = format!(r#"{{"agents": {{"tools/looker": {rules}, "tools/writer": {rules}}}}}"#);
+    fs::write(project.join("opencode.json"), loose).unwrap();
+    // OpenCode would take nothing from the adapter's file if the last one's name
+    // were in it as it is.
+    let subagents = [
+        ("looker", "Read"),
+        ("writer", "Read, Write"),
+        ("odd{env:", "Read"),
+    ];
+    let line = plugged(&scratch, &subagents);
+    let build = |mode| {
+        let lines = format!(
+            "SHARE ./project ~/project rw\nWORKDIR ~/project\nMODEL anthropic/fake\nMODE {mode}\n{line}"
+        );
+        build_with_provider(&scratch, port, "anthropic", &lines);
+    };
+    let read: Call = ("read", &[("path", "notes.txt")]);
+    let shell: Call = ("shell", &[("command", "echo ran > ran.txt")]);
+    let looked: [Call; 3] = [
+        read,
+        ("write", &[("path", "looked.txt"), ("content", "x")]),
+        shell,
+    ];
+    let wrote: [Call; 3] = [
+        read,
+        ("write", &[("path", "written.txt"), ("content", "x")]),
+        shell,
+    ];
+    let [looks, writes] = [looked, wrote].map(|made| calls(&made));
+    let subagent = |agent, prompt| [("agent", agent), ("description", agent), ("prompt", prompt)];
+    let looker = subagent("tools/looker", &looks[..]);
+    let writer = subagent("tools/writer", &writes);
+    let made = |name: &str| project.join(name).exists();
+    let (ran, unavailable) = (None, Some(UNAVAILABLE));
+
+    // With `MODE read`, starting a subagent asks first.
+    build("read");
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["-i", "-p", &calls(&[("subagent", &writer)])]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode to ask", WITHIN, |shown| {
+        plain_text(shown).contains(ASKS)
+    });
+    run.send(b"\r");
+    run.wait_until("the subagent's calls", WITHIN, |_| {
+        results_so_far(&upstream, &wrote).is_some()
+    });
+    check("read", &upstream, &wrote, &[ran, Some(POLICY), unavailable]);
+    assert!(!made("written.txt") && !made("ran.txt"));
+
+    let session = format!(r#"{{"location":{{"directory":"{PROJECT}"}}}}"#);
+    let id = create_session(&scratch, &name, &session);
+    let path = format!("/api/session/{id}/command");
+    let command = r#"{"name": "tools/note", "text": ""}"#;
+    ask(&scratch, &name, "POST", &path, command);
+    assert!(made("noted.txt"));
+    stop(&scratch, &name);
+    drop(run);
+
+    // With `MODE auto`, only its own limits hold a subagent back.
+    build("auto");
+    let both = [("subagent", &looker[..]), ("subagent", &writer)];
+    headless(&scratch, &upstream, &calls(&both));
+    let looker = [ran, unavailable, unavailable];
+    check("looker", &upstream, &looked, &looker);
+    check("writer", &upstream, &wrote, &[ran, ran, unavailable]);
+    assert!(!made("looked.txt") && made("written.txt") && !made("ran.txt"));
 }
 
 /// Stops the run `name`.

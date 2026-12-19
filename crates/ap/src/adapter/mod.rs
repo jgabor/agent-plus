@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime};
 use agentfile::{Auth, Effort, Harness, Mode, Os, Reserved};
 use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
-use extensions::plugin::Kind;
+use extensions::plugin::{Kind, Plugin};
 use guest::agent::BUNDLE_VARIABLES;
 use guest::protocol::{Driver, PassThroughConfig};
 
@@ -170,7 +170,8 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
 /// gets the name that Claude Code shows.
 pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     match (kind, harness) {
-        (_, Harness::OpenCode) => unreachable!("{NO_PLUGINS}"),
+        (Kind::Command | Kind::Agent, Harness::OpenCode) => format!("{plugin}/{name}"),
+        (Kind::Skill | Kind::Server, Harness::OpenCode) => name.to_string(),
         (Kind::Server, Harness::Claude) => format!("plugin:{plugin}:{name}"),
         (Kind::Server, Harness::Antigravity) => guest::session::plugin_server(plugin, name),
         (Kind::Server, Harness::Codex) | (Kind::Agent, Harness::Antigravity) => name.to_string(),
@@ -389,7 +390,12 @@ pub fn persisted(
         ),
         Harness::OpenCode => (
             &[(OPENCODE_DATA_DIR, OPENCODE_DATABASE)],
-            &[opencode::INSTRUCTIONS, opencode::SKILLS],
+            &[
+                opencode::INSTRUCTIONS,
+                opencode::SKILLS,
+                opencode::COMMANDS,
+                opencode::AGENTS,
+            ],
             None,
             opencode::SIGN_IN_HOLDS_HISTORY,
         ),
@@ -721,21 +727,20 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
         Harness::Antigravity => (antigravity::MCP_CONFIG, antigravity::mcp(servers)),
-        Harness::OpenCode => (opencode::CONFIG, opencode::mcp(servers)),
+        Harness::OpenCode => (opencode::CONFIG, opencode::extensions(servers, &[])),
     }
 }
 
-/// Why nothing asks how OpenCode takes a plugin yet.
-const NO_PLUGINS: &str = "`ap build` refuses `PLUGIN` for OpenCode";
-
 /// Where the adapter for `harness` puts the plugins from `PLUGIN`, each in
-/// the directory below it that [`plugin_dir`] names.
+/// the directory below it that [`plugin_dir`] names. OpenCode gets the
+/// components of each in directories of their own, as [`plugin::translate`]
+/// says.
 pub fn plugins(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => claude::PLUGINS,
         Harness::Codex => codex::PLUGINS,
         Harness::Antigravity => antigravity::PLUGINS,
-        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
+        Harness::OpenCode => opencode::PLUGINS,
     }
 }
 
@@ -746,8 +751,22 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
         Harness::Claude => claude::plugin_dir(index),
         Harness::Codex => codex::plugin_dir(name),
         Harness::Antigravity => antigravity::plugin_dir(name),
-        Harness::OpenCode => unreachable!("{NO_PLUGINS}"),
+        Harness::OpenCode => name.to_string(),
     }
+}
+
+/// Whether the adapter for `harness` writes the MCP servers of a plugin in
+/// [`mcp_file`], beside those from `MCP`. Any other harness reads them in the
+/// plugin.
+pub fn registers_plugins(harness: Harness) -> bool {
+    harness == Harness::OpenCode
+}
+
+/// Whether `harness` finds none of `plugin`'s skills when `SKILL` installs one
+/// named `skill`. OpenCode has the plugin's in a folder named after it in
+/// [`skills`], and looks for no skill inside another.
+pub fn hides_skills(harness: Harness, skill: &str, plugin: &Plugin) -> bool {
+    harness == Harness::OpenCode && plugin.name == skill && !plugin.skills.is_empty()
 }
 
 /// The manifest the adapter for `harness` writes in a plugin of its own
@@ -801,17 +820,17 @@ fn tool_limit(server: &Server) -> Option<Duration> {
 
 /// The files the adapter for `harness` writes for MCP servers and plugins,
 /// each by guest path, with its content: the file that holds `servers`,
-/// when the Agentfile has an `MCP` line, from [`mcp_file`], and for Codex,
-/// the tables in that file that turn on each plugin named in `plugins`. For
-/// an agent of the tier `os`, whose `POLICY` allows it to call an agent if
-/// `calls`, that [`has_own_server`], the file also holds [`own_server`]
-/// after `servers`, and holds it alone when the Agentfile has no `MCP`
-/// line. Claude Code gets its plugins on its command line.
+/// when there are some to write, from [`mcp_file`], for Codex, the tables in
+/// that file that turn on each of `plugins`, and for OpenCode, the limits of
+/// their subagents, also in that file. For an agent of the tier `os`, whose
+/// `POLICY` allows it to call an agent if `calls`, that [`has_own_server`], the
+/// file also holds [`own_server`] after `servers`, and holds it alone when there
+/// are none. Claude Code gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
     (os, calls): (Os, bool),
     servers: Option<&[Server]>,
-    plugins: &[String],
+    plugins: &[Plugin],
 ) -> Vec<(&'static str, Vec<u8>)> {
     let with_own;
     let servers = if has_own_server(os, calls) {
@@ -824,12 +843,25 @@ pub fn extension_files(
     match harness {
         Harness::Codex if !plugins.is_empty() => {
             let mut content = mcp.map(|(_, content)| content).unwrap_or_default();
-            let tables = codex::plugins(plugins.iter().map(String::as_str));
+            let tables = codex::plugins(plugins.iter().map(|plugin| plugin.name.as_str()));
             if !content.is_empty() {
                 content.push(b'\n');
             }
             content.extend(tables);
             vec![(codex::MCP_CONFIG, content)]
+        }
+        Harness::OpenCode => {
+            let subagents: Vec<_> = plugins
+                .iter()
+                .flat_map(plugin::opencode_subagents)
+                .collect();
+            match subagents.is_empty() {
+                true => mcp.into_iter().collect(),
+                false => {
+                    let servers = servers.unwrap_or_default();
+                    vec![(opencode::CONFIG, opencode::extensions(servers, &subagents))]
+                }
+            }
         }
         _ => mcp.into_iter().collect(),
     }
@@ -1200,17 +1232,6 @@ pub fn unsupported(harness: Harness, version: &str) -> Option<String> {
         Harness::Codex => codex::unsupported(version),
         Harness::Antigravity => antigravity::unsupported(version),
         Harness::OpenCode => opencode::unsupported(version),
-    }
-}
-
-/// The error for a `PLUGIN` instruction when `harness` doesn't support plugins
-/// yet, if any.
-pub fn plugins_unsupported(harness: Harness) -> Option<&'static str> {
-    match harness {
-        Harness::Claude => claude::PLUGINS_UNSUPPORTED,
-        Harness::Codex => codex::PLUGINS_UNSUPPORTED,
-        Harness::Antigravity => antigravity::PLUGINS_UNSUPPORTED,
-        Harness::OpenCode => opencode::PLUGINS_UNSUPPORTED,
     }
 }
 

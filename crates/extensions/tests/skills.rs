@@ -220,6 +220,16 @@ fn reads_the_keys_the_specification_defines() {
                 ("version".to_string(), "1.0".to_string()),
             ]),
             allowed_tools: Some("Bash(git:*) Bash(jq:*) Read".to_string()),
+            fields: [
+                "allowed-tools",
+                "compatibility",
+                "description",
+                "license",
+                "metadata",
+                "name",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     );
 }

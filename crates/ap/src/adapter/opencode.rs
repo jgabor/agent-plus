@@ -631,7 +631,7 @@ pub(super) fn prepare_run(
         prompt = Some(Vec::new());
     }
     let plugin = option.as_deref().and_then(|prompt| {
-        if context.resume {
+        if context.resume && context.settings.model.is_some() {
             Some(resume_prompt(prompt))
         } else if context.settings.model.is_some() {
             Some(first_prompt(prompt))
@@ -693,18 +693,21 @@ pub(super) fn finish_argv(
     adapter_prompt: Option<&[u8]>,
 ) -> Vec<Vec<u8>> {
     let (argv, passed_prompt) = match resuming {
-        true => (
-            resume(
-                argv,
-                agent,
-                directory,
-                settings.model.as_deref(),
-                settings.effort,
-                settings.mode,
-                adapter_prompt.map(|_| RESUME_SESSION),
-            ),
-            None,
-        ),
+        true => {
+            let via_plugin = settings.model.is_some();
+            (
+                resume(
+                    argv,
+                    agent,
+                    directory,
+                    settings.model.as_deref(),
+                    settings.effort,
+                    settings.mode,
+                    via_plugin.then_some(RESUME_SESSION).filter(|_| adapter_prompt.is_some()),
+                ),
+                (!via_plugin).then_some(adapter_prompt).flatten(),
+            )
+        }
         false => (argv, adapter_prompt),
     };
     (argv.into_iter().map(String::into_bytes))

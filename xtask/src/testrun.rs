@@ -18,6 +18,7 @@ use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::slice::Iter;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -460,6 +461,49 @@ struct Job<'a> {
     /// The `--config` that runs its test program under `confine`, when the
     /// run holds it to what it declares.
     runner: Option<String>,
+    /// A directory for `TMPDIR` beside the tree, when `runner` is set and the
+    /// tree is beneath the caller's temporary directory.
+    temp: Option<&'a Path>,
+}
+
+/// A directory inside the caller's temporary directory, for confined test
+/// programs' `TMPDIR` when the tree is beneath that temporary directory.
+/// `confine` can't allow an ancestor of the tree itself, only its existing
+/// entries beside the tree, so a new file written directly in that ancestor
+/// would be unreadable. Created before any confined job starts, and removed
+/// when the run ends.
+struct ScratchTemp(PathBuf);
+
+impl ScratchTemp {
+    fn for_tree(root: &Path) -> Result<Option<ScratchTemp>, Problem> {
+        let Ok(root) = fs::canonicalize(root) else {
+            return Ok(None);
+        };
+        let Ok(temp) = fs::canonicalize(env::temp_dir()) else {
+            return Ok(None);
+        };
+        if !root.starts_with(&temp) || root == temp {
+            return Ok(None);
+        }
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = temp.join(format!("xt-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Some(ScratchTemp(dir))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(Problem(format!("couldn't create {}: {e}", dir.display())));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ScratchTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Builds each package's tests, one package after another, and then runs the
@@ -519,8 +563,13 @@ fn run_packages(
             }
         }
     }
+    let temp = match plan {
+        Some(plan) if plan.confine.is_some() => ScratchTemp::for_tree(root)?,
+        _ => None,
+    };
+    let temp_dir = temp.as_ref().map(|temp| temp.0.as_path());
     let jobs = match plan {
-        Some(plan) => self::plan(root, &built, plan, results)?,
+        Some(plan) => self::plan(root, &built, plan, temp_dir, results)?,
         None => (built.iter())
             .flat_map(|(package, _)| {
                 (package.programs.iter()).map(|part| Job {
@@ -528,6 +577,7 @@ fn run_packages(
                     selects: &part.selects,
                     binary: None,
                     runner: None,
+                    temp: None,
                 })
             })
             .collect(),
@@ -643,6 +693,9 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
     if let Some(threads) = threads {
         command.env(THREADS, threads.to_string());
     }
+    if let Some(temp) = job.temp {
+        command.env("TMPDIR", temp);
+    }
     hold.pass_to(&mut command);
     scratch_home(root, &mut command)?;
     command
@@ -666,6 +719,7 @@ fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, 
             selects: &selects,
             binary: None,
             runner: None,
+            temp: None,
         };
         let output = spawn(root, &job, hold, None)?
             .wait_with_output()
@@ -751,6 +805,7 @@ fn build(
         selects: &selects,
         binary: None,
         runner: None,
+        temp: None,
     };
     let mut child = spawn(root, &job, hold, threads)?;
     let stderr = child.stderr.take().expect("stderr was piped");
@@ -996,6 +1051,7 @@ fn plan<'a>(
     root: &Path,
     built: &'a [(&'a Package, Artifacts)],
     plan: &Plan,
+    temp: Option<&'a Path>,
     results: &mut Results,
 ) -> Result<Vec<Job<'a>>, Problem> {
     let mut candidates = Vec::new();
@@ -1064,11 +1120,13 @@ fn plan<'a>(
             (Some(Declared::Paths(_)), None) => (None, None),
             _ => (binary, None),
         };
+        let job_temp = runner.as_ref().and(temp);
         jobs.push(Job {
             package: &candidate.package.name,
             selects: &candidate.part.selects,
             binary,
             runner,
+            temp: job_temp,
         });
     }
     Ok(jobs)
@@ -1419,13 +1477,13 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, THREADS, TUNED_CPUS, Tests,
-        UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
+        AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, ScratchTemp, THREADS, TUNED_CPUS,
+        Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
         parse_result, program_of, show, threads,
     };
     use std::env;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -1898,5 +1956,23 @@ mod tests {
             let text = format!("//! Its tests read `{through}`.\n");
             assert!(declared(&text).is_err(), "{through}");
         }
+    }
+
+    #[test]
+    fn scratch_temp_is_created_beside_a_tree_under_temp_dir_and_removed_on_drop() {
+        let inside = tree("scratch-temp", &["Cargo.toml"]);
+        let created = ScratchTemp::for_tree(&inside).unwrap();
+        let path = created.as_ref().expect("tree is under temp_dir").0.clone();
+        assert!(path.is_dir());
+        assert_ne!(path, fs::canonicalize(&inside).unwrap());
+        assert_eq!(
+            path.parent(),
+            fs::canonicalize(env::temp_dir()).ok().as_deref()
+        );
+        drop(created);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&inside);
+        // Outside temp_dir, no scratch directory is needed.
+        assert!(ScratchTemp::for_tree(Path::new("/")).unwrap().is_none());
     }
 }

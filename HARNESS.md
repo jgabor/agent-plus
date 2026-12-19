@@ -222,6 +222,15 @@ them. A copy whose files are incomplete or whose digest isn't its pin's is left
 out. The gate keeps each pinned OS layer in the shared git directory, as it
 keeps the kernel, and gives it to a fresh tree before the tests run.
 
+After `target/journey` is prepared and before the walk counts new cache
+downloads, the runner also seeds `target/journey/cache/ap` with verified
+copies, from `xtask/harnesses/<digest>` in the shared git directory, of the
+harness files that `crates/t2/harnesses.lock` pins. Missing or corrupt entries
+are left out, no `Agentfile.lock` is prewritten, and steps 8, 19, and 22
+resolve versions and check their lockfile pins. The gate keeps each pinned
+harness file in the shared git directory when T2 runs. The nightly job's
+`harnesses` channel check keeps its own fresh cache under `target/harnesses`.
+
 The steps, with their `needs` and milestones, are listed only in
 `harness/journey.toml`, in the format under
 [Journey definition](#journey-definition). The `Roadmap details` issue shows

@@ -1522,11 +1522,10 @@ impl Kept {
         Ok(kept)
     }
 
-    /// The harness files that the T2 pins lock. T2 keeps its downloads in
-    /// `CARGO_TARGET_TMPDIR`, and `ap` names each by its digest.
-    fn harnesses(root: &Path) -> Result<Vec<Kept>, Problem> {
+    /// The harness files that the T2 pins lock, between the shared git
+    /// directory and `cache`. `ap` names each cached file by its digest.
+    fn harnesses_in(root: &Path, cache: &Path) -> Result<Vec<Kept>, Problem> {
         let store = lock::directory(root)?.join("harnesses");
-        let cache = lock::target(root).join("tmp/t2-cache/ap");
         let pins = fs::read_to_string(root.join(nightly::PINS)).unwrap_or_default();
         Ok(harness_digests(&pins)
             .into_iter()
@@ -1538,6 +1537,12 @@ impl Kept {
                 digest: digest.to_string(),
             })
             .collect())
+    }
+
+    /// The harness files that the T2 pins lock, for T2's download cache under
+    /// `CARGO_TARGET_TMPDIR`.
+    fn harnesses(root: &Path) -> Result<Vec<Kept>, Problem> {
+        Kept::harnesses_in(root, &lock::target(root).join("tmp/t2-cache/ap"))
     }
 
     /// Copies it from the store to the tree, or from the tree to the store,
@@ -1606,6 +1611,15 @@ impl Kept {
 enum Side {
     Tree,
     Store,
+}
+
+/// Seeds `cache` with verified copies of the pinned harness files from the
+/// shared git directory. Missing or corrupt entries are left out.
+pub fn seed_harnesses(root: &Path, cache: &Path) -> Result<(), Problem> {
+    for kept in Kept::harnesses_in(root, cache)? {
+        kept.copy(Side::Tree);
+    }
+    Ok(())
 }
 
 /// The digests of the files that each `HARNESS` line in `pins` locks. A

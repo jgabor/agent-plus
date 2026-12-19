@@ -222,8 +222,11 @@ fn walk(
     // Checked once, because each step's store shares the tree's copies. Upper
     // OS layers hold gigabytes, so only a walk with a step that uses them
     // hashes and seeds them.
-    let upper = steps.iter().any(|step| UPPER_OS.contains(&step.id));
-    let copies = Copies::find_layers(root, upper)?;
+    let copies = if steps.iter().any(|step| UPPER_OS.contains(&step.id)) {
+        Copies::find_layers(root, true)?
+    } else {
+        Copies::find(root)?
+    };
 
     let cache = journey.join("cache");
     let mut cached = files_under(&cache)?;

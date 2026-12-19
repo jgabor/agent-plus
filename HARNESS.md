@@ -2286,6 +2286,7 @@ the steps above" passes. No scheduled work runs on GitHub.
 | Nightly limit | 110 minutes, the last 10 kept for the report |
 | Fuzzing and mutation limit | 1 hour each, or what the nightly limit leaves |
 | Memory for fuzzing, mutation, the gate's tests, and `cargo xtask run` | 8 GiB per job, and none on macOS |
+| Concurrency for T2 tests | One program at a time; threads capped by half the host or slice memory ceiling divided across test places (768 MiB per 512 MiB VM) |
 | Memory for all agents and the refresh, on Linux | T3 Code's: slowed at 6 GiB less than the machine has, and killed at 4 GiB less |
 | CPU weight of all agents and the refresh, on Linux | T3 Code's: 10, where the default is 100 |
 | Lease length | 12 hours |
@@ -2330,6 +2331,14 @@ until then, only the limit of each job holds. At the ceiling, the kernel kills a
 process of an agent or of the refresh, and the unit's `OOMScoreAdjust` makes it
 prefer neither. A check of the refresh that loses one fails, as in a gate, and
 the [next refresh](#refresh) proves the PR again.
+
+Each T2 test boots a 512 MiB microVM that can touch all of its memory. Running
+every T2 program at once with full CPU threads across two test places can pass
+the machine's RAM before the agents' slice ceiling stops it. So `t2` runs one
+test program at a time, and caps its `RUST_TEST_THREADS` so all test places
+together stay within half the tightest of `MemTotal` and the inherited slice's
+`memory.max` and `memory.high` (and each job stays within its own limit),
+budgeting 768 MiB per concurrent VM.
 
 The places stay at 2, below the 10 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates

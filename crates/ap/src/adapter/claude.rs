@@ -26,12 +26,16 @@
 
 use std::collections::BTreeMap;
 
-use agentfile::{Effort, Mode, Settings};
+use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
-use super::{PreparedRun, SessionLock, SessionResume, Taking, json_member as member, version};
+use super::{
+    DownloadFormat, InstallFile, PreparedRun, SessionLock, SessionResume, Taking,
+    json_member as member, version,
+};
+use crate::lock::Locked;
 
 /// The command name in `/usr/local/bin` that the adapter starts.
 pub const BINARY: &str = "claude";
@@ -593,6 +597,40 @@ pub(super) const SESSION_LOCK: SessionLock = SessionLock::Shared;
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
 /// Claude Code prints its own output, so the guest reads no transcripts.
 pub(super) const TRANSCRIPTS: Option<&str> = None;
+/// Claude Code supports `PLUGIN`.
+pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = None;
+/// Claude Code needs no extra empty configuration directories in the image.
+pub(super) const CONFIG_DIRS: &[&str] = &[];
+
+/// Claude Code has no unsupported locked versions.
+pub(super) fn unsupported(_version: &str) -> Option<String> {
+    None
+}
+
+/// Claude Code reads no effort level from a model's name.
+pub(super) fn other_level(_model: &str, _effort: Effort) -> Option<&'static str> {
+    None
+}
+
+/// The warning for an `EFFORT` that Claude Code at `version_text` doesn't take.
+pub(super) fn effort_warning(version_text: &str, value: Effort) -> Option<String> {
+    effort(version_text, value).1
+}
+
+/// Claude Code supports every `MODE` with every `AUTH` method.
+pub(super) fn mode_warning(
+    _version_text: &str,
+    _value: Mode,
+    _auth: Option<Auth>,
+) -> Option<String> {
+    None
+}
+
+/// What `ap build` installs into the harness layer for Claude Code: the binary
+/// itself, streamed and verified against its digest.
+pub(super) fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
+    vec![super::main_install(locked, BINARY, DownloadFormat::Binary)]
+}
 
 /// The arguments that resume the Claude Code session `id`.
 pub(super) fn resume_arguments(id: &str) -> Vec<String> {

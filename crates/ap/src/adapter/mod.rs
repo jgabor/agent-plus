@@ -18,12 +18,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use agentfile::{Auth, Harness, Os, Reserved};
+use agentfile::{Auth, Effort, Harness, Mode, Os, Reserved};
 use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
 use extensions::plugin::Kind;
 use guest::agent::BUNDLE_VARIABLES;
 use guest::protocol::{Driver, PassThroughConfig};
+
+use crate::lock::Locked;
 
 /// The variables `ap` sets for every run, after `ENV`, from SPEC.md's ENV
 /// section.
@@ -1166,6 +1168,165 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
         Harness::Codex => codex::TRANSCRIPTS,
         Harness::Antigravity => antigravity::transcripts(taking),
         Harness::OpenCode => opencode::TRANSCRIPTS,
+    }
+}
+
+/// The command name in `/usr/local/bin` that `harness`'s adapter starts.
+pub fn binary(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => claude::BINARY,
+        Harness::Codex => codex::BINARY,
+        Harness::Antigravity => antigravity::BINARY,
+        Harness::OpenCode => opencode::BINARY,
+    }
+}
+
+/// The guest path in `/usr/local/bin` for an executable named `name`.
+fn bin_path(name: &str) -> String {
+    format!("/usr/local/bin/{name}")
+}
+
+/// Where the harness layer puts `harness`'s executable, which its adapter
+/// starts.
+pub fn binary_path(harness: Harness) -> String {
+    bin_path(binary(harness))
+}
+
+/// The error for a locked `harness` at `version` that `ap` doesn't support,
+/// if any.
+pub fn unsupported(harness: Harness, version: &str) -> Option<String> {
+    match harness {
+        Harness::Claude => claude::unsupported(version),
+        Harness::Codex => codex::unsupported(version),
+        Harness::Antigravity => antigravity::unsupported(version),
+        Harness::OpenCode => opencode::unsupported(version),
+    }
+}
+
+/// The error for a `PLUGIN` instruction when `harness` doesn't support plugins
+/// yet, if any.
+pub fn plugins_unsupported(harness: Harness) -> Option<&'static str> {
+    match harness {
+        Harness::Claude => claude::PLUGINS_UNSUPPORTED,
+        Harness::Codex => codex::PLUGINS_UNSUPPORTED,
+        Harness::Antigravity => antigravity::PLUGINS_UNSUPPORTED,
+        Harness::OpenCode => opencode::PLUGINS_UNSUPPORTED,
+    }
+}
+
+/// The effort level that `model` ends in when `harness` reads a level there
+/// and it conflicts with `effort`, if any.
+pub fn other_level(harness: Harness, model: &str, effort: Effort) -> Option<&'static str> {
+    match harness {
+        Harness::Claude => claude::other_level(model, effort),
+        Harness::Codex => codex::other_level(model, effort),
+        Harness::Antigravity => antigravity::other_level(model, effort),
+        Harness::OpenCode => opencode::other_level(model, effort),
+    }
+}
+
+/// The warning for an `EFFORT` that `harness` at `version` doesn't take, if
+/// any.
+pub fn effort_warning(harness: Harness, version: &str, effort: Effort) -> Option<String> {
+    match harness {
+        Harness::Claude => claude::effort_warning(version, effort),
+        Harness::Codex => codex::effort_warning(version, effort),
+        Harness::Antigravity => antigravity::effort_warning(version, effort),
+        Harness::OpenCode => opencode::effort_warning(version, effort),
+    }
+}
+
+/// The warning for a `MODE` that `harness` at `version` doesn't support with
+/// `auth`, if any.
+pub fn mode_warning(
+    harness: Harness,
+    version: &str,
+    mode: Mode,
+    auth: Option<Auth>,
+) -> Option<String> {
+    match harness {
+        Harness::Claude => claude::mode_warning(version, mode, auth),
+        Harness::Codex => codex::mode_warning(version, mode, auth),
+        Harness::Antigravity => antigravity::mode_warning(version, mode, auth),
+        Harness::OpenCode => opencode::mode_warning(version, mode, auth),
+    }
+}
+
+/// The configuration files `harness`'s adapter renders for the image, given
+/// `system` prompt blocks and `mode`.
+pub fn files(harness: Harness, system: &[Vec<u8>], mode: Mode) -> Vec<(&'static str, Vec<u8>)> {
+    match harness {
+        Harness::Claude => claude::files(system, mode),
+        Harness::Codex => codex::files(system),
+        Harness::Antigravity => antigravity::files(system),
+        Harness::OpenCode => opencode::files(system),
+    }
+}
+
+/// Empty directories the harness configuration layer creates for `harness`.
+pub fn config_dirs(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::Claude => claude::CONFIG_DIRS,
+        Harness::Codex => codex::CONFIG_DIRS,
+        Harness::Antigravity => antigravity::CONFIG_DIRS,
+        Harness::OpenCode => opencode::CONFIG_DIRS,
+    }
+}
+
+/// How a cached download file is unpacked and verified when `ap build`
+/// installs it into the harness layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadFormat {
+    /// The file is the executable binary itself, hashed while streamed into
+    /// the layer and checked once the layer finishes writing.
+    Binary,
+    /// The file is a single zstd frame holding the executable binary, checked
+    /// before unpacking.
+    Zstd,
+    /// The file is a gzip-compressed tar archive holding the executable binary
+    /// at this member path, checked before unpacking.
+    TarGz(&'static str),
+}
+
+/// One executable file `ap build` installs from the download cache into the
+/// harness layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallFile<'a> {
+    /// How the file is named in error messages (such as ``"`claude 2.1.323`"``
+    /// or ``"bubblewrap of `codex 0.171.0`"``).
+    pub what: String,
+    /// The SHA-256 digest of the cached download, which is also its file name
+    /// in the download cache.
+    pub sha256: &'a str,
+    /// Where the harness layer puts the executable in the guest.
+    pub path: String,
+    /// How the cached download is unpacked and verified.
+    pub format: DownloadFormat,
+}
+
+/// The main executable entry for `locked`, installed at
+/// `/usr/local/bin/{binary}` with `format`.
+pub(super) fn main_install<'a>(
+    locked: &'a Locked,
+    binary: &str,
+    format: DownloadFormat,
+) -> InstallFile<'a> {
+    InstallFile {
+        what: format!("`{}`", locked.label()),
+        sha256: &locked.sha256,
+        path: bin_path(binary),
+        format,
+    }
+}
+
+/// The files `ap build` installs into the harness layer from `locked`'s cached
+/// downloads.
+pub fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
+    match locked.harness {
+        Harness::Claude => claude::install(locked),
+        Harness::Codex => codex::install(locked),
+        Harness::Antigravity => antigravity::install(locked),
+        Harness::OpenCode => opencode::install(locked),
     }
 }
 

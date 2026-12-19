@@ -83,10 +83,13 @@
 
 use std::collections::BTreeMap;
 
-use agentfile::{Effort, Mode, Settings};
+use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::mcp::{Server, Transport};
 
-use super::{PreparedRun, SessionLock, SessionResume, Taking, version};
+use super::{
+    DownloadFormat, InstallFile, PreparedRun, SessionLock, SessionResume, Taking, version,
+};
+use crate::lock::{Companion, Locked};
 
 /// The command name in `/usr/local/bin` that the adapter starts.
 pub const BINARY: &str = "codex";
@@ -653,6 +656,52 @@ pub(super) const SESSION_LOCK: SessionLock = SessionLock::Shared;
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
 /// Codex prints its own output, so the guest reads no transcripts.
 pub(super) const TRANSCRIPTS: Option<&str> = None;
+/// Codex supports `PLUGIN`.
+pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = None;
+/// Codex needs no extra empty configuration directories in the image.
+pub(super) const CONFIG_DIRS: &[&str] = &[];
+
+/// Codex reads no effort level from a model's name.
+pub(super) fn other_level(_model: &str, _effort: Effort) -> Option<&'static str> {
+    None
+}
+
+/// The warning for an `EFFORT` that Codex at `version_text` doesn't take.
+pub(super) fn effort_warning(version_text: &str, value: Effort) -> Option<String> {
+    effort(version_text, value).1
+}
+
+/// Codex supports every `MODE` with every `AUTH` method.
+pub(super) fn mode_warning(
+    _version_text: &str,
+    _value: Mode,
+    _auth: Option<Auth>,
+) -> Option<String> {
+    None
+}
+
+/// What `ap build` installs into the harness layer for Codex: its zstd-packed
+/// binary, plus its code-mode host and bubblewrap companions when locked.
+pub(super) fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
+    let main = super::main_install(locked, BINARY, DownloadFormat::Zstd);
+    let label = main.what.clone();
+    let mut files = vec![main];
+    let companions = [
+        ("the code-mode host", &locked.code_mode_host, CODE_MODE_HOST),
+        ("bubblewrap", &locked.bwrap, BWRAP),
+    ];
+    for (what, companion, path) in companions {
+        if let Companion::Digest(digest) = companion {
+            files.push(InstallFile {
+                what: format!("{what} of {label}"),
+                sha256: digest,
+                path: path.to_owned(),
+                format: DownloadFormat::Zstd,
+            });
+        }
+    }
+    files
+}
 
 /// The arguments that resume the Codex session `id`.
 pub(super) fn resume_arguments(id: &str) -> Vec<String> {

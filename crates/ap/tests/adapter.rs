@@ -2593,16 +2593,22 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         plugin_of(&with_model),
         Some(opencode::first_prompt(b"hi").as_slice())
     );
-    let resumed = prepare(Some("a/b"), Taking::Interactive, true, Some(b"hi"));
-    assert_eq!(
-        plugin_of(&resumed),
-        Some(opencode::resume_prompt(b"hi").as_slice())
-    );
+    for model in [Some("a/b"), None] {
+        let resumed = prepare(model, Taking::Interactive, true, Some(b"hi"));
+        assert_eq!(
+            plugin_of(&resumed),
+            Some(opencode::resume_prompt(b"hi").as_slice()),
+            "{model:?}"
+        );
+    }
     for (model, taking, resume, prompt) in [
         (None, Taking::Interactive, false, Some(&b"hi"[..])),
+        (None, Taking::Interactive, true, None),
+        (None, Taking::Interactive, true, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, None),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
+        (None, Taking::Headless, true, Some(&b"hi"[..])),
     ] {
         let prepared = prepare(model, taking, resume, prompt);
         assert_eq!(

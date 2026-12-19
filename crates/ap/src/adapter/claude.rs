@@ -26,12 +26,12 @@
 
 use std::collections::BTreeMap;
 
-use agentfile::{Effort, Mode};
+use agentfile::{Effort, Mode, Settings};
 pub(super) use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
-use super::{json_member as member, version};
+use super::{PreparedRun, SessionLock, SessionResume, Taking, json_member as member, version};
 
 /// The command name in `/usr/local/bin` that the adapter starts.
 pub const BINARY: &str = "claude";
@@ -593,6 +593,63 @@ pub fn arguments(
     };
     arguments.extend(["--permission-mode".to_owned(), mode.to_owned()]);
     arguments
+}
+
+/// Whether `AUTH login` also holds Claude Code's session history.
+pub(super) const SIGN_IN_HOLDS_HISTORY: bool = false;
+/// How a run of Claude Code locks its session history.
+pub(super) const SESSION_LOCK: SessionLock = SessionLock::Shared;
+/// Where `ap run --resume` finds a Claude Code session to resume.
+pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
+/// Claude Code prints its own output, so the guest reads no transcripts.
+pub(super) const TRANSCRIPTS: Option<&str> = None;
+
+/// The arguments that resume the Claude Code session `id`.
+pub(super) fn resume_arguments(id: &str) -> Vec<String> {
+    vec!["--resume".to_owned(), id.to_owned()]
+}
+
+/// Claude Code needs no extra per-run files beyond [`super::run_files`], and
+/// leaves its prompt to the guest.
+pub(super) fn prepare_run(prompt: Option<Vec<u8>>) -> Result<PreparedRun, String> {
+    Ok(PreparedRun::with_prompt(prompt))
+}
+
+/// The arguments after `claude` for a run at `version`, up to the prompt.
+pub(super) fn run_arguments(
+    settings: &Settings,
+    version_text: &str,
+    taking: Taking,
+    (mcp, calls, plugins): (bool, bool, usize),
+    directories: &[&str],
+    resumed: Option<&str>,
+) -> Vec<String> {
+    let mut argv = match taking {
+        Taking::Headless => vec!["-p".to_owned()],
+        Taking::Interactive => Vec::new(),
+        Taking::Session => session_arguments(version_text),
+    };
+    argv.extend(arguments(
+        version_text,
+        settings.model.as_deref(),
+        settings.effort,
+        settings.mode,
+    ));
+    if mcp || super::has_own_server(settings.os, calls) {
+        argv.extend(mcp_arguments());
+    }
+    argv.extend(plugin_arguments(plugins));
+    argv.extend(workspace(directories));
+    if let Some(id) = resumed {
+        argv.extend(resume_arguments(id));
+    }
+    argv.push("--".to_owned());
+    argv
+}
+
+/// Claude Code runs its command line directly, with no wrapper.
+pub(super) fn finish_argv(argv: Vec<String>) -> Vec<Vec<u8>> {
+    super::argv_bytes(argv)
 }
 
 /// The arguments that add `directories`, from [`super::workspace`], to the

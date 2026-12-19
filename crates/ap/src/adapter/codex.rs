@@ -83,10 +83,10 @@
 
 use std::collections::BTreeMap;
 
-use agentfile::{Effort, Mode};
+use agentfile::{Effort, Mode, Settings};
 use extensions::mcp::{Server, Transport};
 
-use super::{Taking, version};
+use super::{PreparedRun, SessionLock, SessionResume, Taking, version};
 
 /// The command name in `/usr/local/bin` that the adapter starts.
 pub const BINARY: &str = "codex";
@@ -650,6 +650,66 @@ fn configured(
         }
     }
     arguments
+}
+
+/// Whether `AUTH login` also holds Codex's session history.
+pub(super) const SIGN_IN_HOLDS_HISTORY: bool = false;
+/// How a run of Codex locks its session history.
+pub(super) const SESSION_LOCK: SessionLock = SessionLock::Shared;
+/// Where `ap run --resume` finds a Codex session to resume.
+pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
+/// Codex prints its own output, so the guest reads no transcripts.
+pub(super) const TRANSCRIPTS: Option<&str> = None;
+
+/// The arguments that resume the Codex session `id`.
+pub(super) fn resume_arguments(id: &str) -> Vec<String> {
+    vec!["resume".to_owned(), id.to_owned()]
+}
+
+/// Codex needs no extra per-run files, and leaves its prompt to the guest.
+pub(super) fn prepare_run(prompt: Option<Vec<u8>>) -> Result<PreparedRun, String> {
+    Ok(PreparedRun::with_prompt(prompt))
+}
+
+/// The arguments after `codex` for a run at `version`, up to the prompt.
+pub(super) fn run_arguments(
+    settings: &Settings,
+    version_text: &str,
+    taking: Taking,
+    directories: &[&str],
+    resumed: Option<&str>,
+) -> Vec<String> {
+    let model = settings.model.as_deref();
+    let mut argv = match taking {
+        Taking::Session => session_arguments(
+            version_text,
+            model,
+            settings.effort,
+            settings.mode,
+            directories,
+        ),
+        Taking::Headless | Taking::Interactive => {
+            let mut argv = arguments(
+                version_text,
+                model,
+                settings.effort,
+                settings.mode,
+                taking == Taking::Interactive,
+            );
+            argv.extend(workspace(directories, settings.mode));
+            argv
+        }
+    };
+    if let Some(id) = resumed {
+        argv.extend(resume_arguments(id));
+    }
+    argv.push("--".to_owned());
+    argv
+}
+
+/// Codex runs its command line directly, with no wrapper.
+pub(super) fn finish_argv(argv: Vec<String>) -> Vec<Vec<u8>> {
+    super::argv_bytes(argv)
 }
 
 /// The arguments that add `directories`, from [`super::workspace`], to the

@@ -1569,6 +1569,8 @@ mod tests {
         }
 
         let copies = Copies::find_layers(&root, true).unwrap();
+        let empty = root.join("empty");
+        copies.watch(&empty);
         let home = root.join("home");
         copies.put(&home).unwrap();
         let store = |file: &str| home.join(".local/share/ap").join(file);
@@ -1576,9 +1578,15 @@ mod tests {
             let file = store(&format!("{kind}/{DESKTOP_SHA256}"));
             assert_eq!(fs::read_to_string(file).unwrap(), DESKTOP);
         }
+        assert!(!empty.join(".local/share/ap").exists());
         assert_eq!(copies.fetched(), (0, 0));
         write(store("plain-layers/0c0c"), "a compositor layer\n");
         assert_eq!(copies.fetched(), (1, 0));
+        write(
+            empty.join(".local/share/ap/zstd-layers/0a0a"),
+            "a minimal layer\n",
+        );
+        assert_eq!(copies.fetched(), (2, 0));
 
         // `find` leaves the layers above out of the store, and counts one
         // that a store gains.
@@ -1589,82 +1597,6 @@ mod tests {
         assert!(!file.exists());
         write(file, DESKTOP);
         assert_eq!(copies.fetched(), (1, 0));
-    }
-
-    #[test]
-    fn watched_empty_and_seeded_stores_count_only_unseeded_layers_fetched() {
-        const MINIMAL: &str = "minimal layer\n";
-        const MINIMAL_SHA256: &str =
-            "1ca87cd55f9d2c8b16a1cadaffd49b5930778acb07be26328866630018912877";
-        const STANDARD: &str = "standard layer\n";
-        const STANDARD_SHA256: &str =
-            "ac589738b22af5b063b25d4995586eda08447bb04d66eaaf0be9e5345ced03ba";
-        const DESKTOP_SHA256: &str =
-            "9d4bf7a1b9a948c89fb28a970842173fde2d9cef0df8cdb15c0a3399fd023b8e";
-        const COMPOSITOR_SHA256: &str = "0c0c";
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/copies-upper-watch");
-        if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
-        }
-        let write = |path: PathBuf, content: &str| {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
-        };
-        let pin = format!(
-            "sha256 = \"{MINIMAL_SHA256}\"\n\n\
-             [standard]\nsha256 = \"{STANDARD_SHA256}\"\n\n\
-             [desktop]\nsha256 = \"{DESKTOP_SHA256}\"\n\n\
-             [compositor]\nsha256 = \"{COMPOSITOR_SHA256}\"\n"
-        );
-        write(root.join("guest/os/pin.toml"), &pin);
-        for (digest, body) in [(MINIMAL_SHA256, MINIMAL), (STANDARD_SHA256, STANDARD)] {
-            for kind in ["plain-layers", "zstd-layers"] {
-                let copy = format!("target/guest/os-{digest}/{kind}/{digest}");
-                write(root.join(copy), body);
-            }
-        }
-        // Corrupt desktop copy (digest mismatch) and partial compositor copy
-        // (missing zstd-layers) are both omitted from seeding.
-        for kind in ["plain-layers", "zstd-layers"] {
-            let copy = format!("target/guest/os-{DESKTOP_SHA256}/{kind}/{DESKTOP_SHA256}");
-            write(root.join(copy), "corrupt\n");
-        }
-        write(
-            root.join(format!(
-                "target/guest/os-{COMPOSITOR_SHA256}/plain-layers/{COMPOSITOR_SHA256}"
-            )),
-            "partial\n",
-        );
-
-        let copies = Copies::find_layers(&root, true).unwrap();
-        let (step5, step16) = (root.join("step-5"), root.join("step-16"));
-        // Step 5 starts with an empty store and watches for what it downloads.
-        copies.watch(&step5);
-        copies.put(&step16).unwrap();
-        let store = |home: &Path, file: &str| home.join(".local/share/ap").join(file);
-        assert!(!store(&step5, &format!("plain-layers/{MINIMAL_SHA256}")).exists());
-        assert!(store(&step16, &format!("plain-layers/{MINIMAL_SHA256}")).is_file());
-        assert!(store(&step16, &format!("plain-layers/{STANDARD_SHA256}")).is_file());
-        assert!(!store(&step16, &format!("plain-layers/{DESKTOP_SHA256}")).exists());
-        assert!(!store(&step16, &format!("plain-layers/{COMPOSITOR_SHA256}")).exists());
-        assert_eq!(copies.fetched(), (0, 0));
-
-        // Step 5 downloads minimal; step 16 downloads the two unseeded upper
-        // layers. Seeded minimal and standard in step 16 are not counted.
-        write(
-            store(&step5, &format!("zstd-layers/{MINIMAL_SHA256}")),
-            MINIMAL,
-        );
-        assert_eq!(copies.fetched(), (1, 0));
-        write(
-            store(&step16, &format!("plain-layers/{DESKTOP_SHA256}")),
-            "a desktop layer\n",
-        );
-        write(
-            store(&step16, &format!("zstd-layers/{COMPOSITOR_SHA256}")),
-            "compositor\n",
-        );
-        assert_eq!(copies.fetched(), (3, 0));
     }
 
     #[test]

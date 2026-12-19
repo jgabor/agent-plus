@@ -2,35 +2,25 @@
 //! order the planner should take it.
 
 use crate::json::quoted;
-use crate::ledger::Program;
 use crate::{
     Problem, Verdict, accepts, bench, journey, ledger, lock, roadmap, score, testrun, workspace,
 };
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Enables per-phase timing lines on stderr when set to anything other than
-/// empty, `0`, or `false` (case-insensitive).
+/// Enables per-phase timing lines on stderr when set to a non-empty value
+/// other than `0`.
 const TIMING_VAR: &str = "XTASK_GAPS_TIMING";
-/// How many slowest test programs to print when timing is enabled.
+/// How many slowest test programs to include in the timing breakdown, matching
+/// ledger records.
 const SLOWEST_PROGRAMS: usize = 10;
 
 /// Whether `value` turns phase timing on.
 fn timing_enabled(value: Option<&OsStr>) -> bool {
-    let Some(value) = value else {
-        return false;
-    };
-    match value.to_str() {
-        Some(text) => {
-            let trimmed = text.trim();
-            !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
-        }
-        None => !value.is_empty(),
-    }
+    value.is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,101 +82,20 @@ fn snapshot_waits(waits: &Option<Arc<Mutex<WaitState>>>) -> (Duration, Duration)
     }
 }
 
-struct Timings {
-    github: Duration,
-    place_wait: Duration,
-    activity_lock_wait: Duration,
-    tests: Duration,
-    programs: Vec<Program>,
-    scoring: Duration,
-    journey: Duration,
-    journey_steps: Vec<(i64, &'static str, f64)>,
-    ledger: Duration,
-    total: Duration,
-}
-
-impl Timings {
-    fn format(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "gaps timing: github {:.3}s", self.github.as_secs_f64());
-        let _ = writeln!(
-            out,
-            "gaps timing: place_wait {:.3}s",
-            self.place_wait.as_secs_f64()
-        );
-        let _ = writeln!(
-            out,
-            "gaps timing: activity_lock_wait {:.3}s",
-            self.activity_lock_wait.as_secs_f64()
-        );
-
-        let mut by_package: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
-        let mut program_sum = 0.0;
-        for program in &self.programs {
-            program_sum += program.seconds;
-            let entry = by_package.entry(&program.package).or_insert((0, 0.0));
-            entry.0 += 1;
-            entry.1 += program.seconds;
-        }
-        let mut packages: Vec<(&str, usize, f64)> = by_package
-            .into_iter()
-            .map(|(package, (count, seconds))| (package, count, seconds))
-            .collect();
-        packages.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(b.0)));
-
-        let _ = writeln!(
-            out,
-            "gaps timing: tests {:.3}s (packages {}, programs {}, program_sum {:.3}s)",
-            self.tests.as_secs_f64(),
-            packages.len(),
-            self.programs.len(),
-            program_sum
-        );
-        for (package, count, seconds) in packages {
-            let word = if count == 1 { "program" } else { "programs" };
-            let _ = writeln!(
-                out,
-                "gaps timing: test_package {package} {seconds:.3}s ({count} {word})"
-            );
-        }
-
-        let mut slowest: Vec<&Program> = self.programs.iter().collect();
-        slowest.sort_by(|a, b| {
-            b.seconds
-                .total_cmp(&a.seconds)
-                .then_with(|| a.package.cmp(&b.package))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        for program in slowest.into_iter().take(SLOWEST_PROGRAMS) {
-            let _ = writeln!(
-                out,
-                "gaps timing: test_program {} {} {:.3}s",
-                program.package, program.name, program.seconds
-            );
-        }
-
-        let _ = writeln!(
-            out,
-            "gaps timing: scoring {:.3}s",
-            self.scoring.as_secs_f64()
-        );
-
-        let steps_sum: f64 = self.journey_steps.iter().map(|(_, _, s)| *s).sum();
-        let journey_setup = (self.journey.as_secs_f64() - steps_sum).max(0.0);
-        let _ = writeln!(
-            out,
-            "gaps timing: journey {:.3}s",
-            self.journey.as_secs_f64()
-        );
-        let _ = writeln!(out, "gaps timing: journey_setup {journey_setup:.3}s");
-        for (id, state, seconds) in &self.journey_steps {
-            let _ = writeln!(out, "gaps timing: journey_step {id} {state} {seconds:.3}s");
-        }
-
-        let _ = writeln!(out, "gaps timing: ledger {:.3}s", self.ledger.as_secs_f64());
-        let _ = writeln!(out, "gaps timing: total {:.3}s", self.total.as_secs_f64());
-        out
+/// Formats `seconds` via `ledger::Seconds::show`, replacing its proof header
+/// and prefixing every line with `gaps timing: ` so callers can filter it from
+/// stderr.
+fn format_timings(seconds: &ledger::Seconds) -> String {
+    let shown = seconds.show();
+    let mut lines = shown.lines();
+    let _header = lines.next();
+    let mut out = String::from("gaps timing: where gaps' time went, in seconds:\n");
+    for line in lines {
+        out.push_str("gaps timing: ");
+        out.push_str(line);
+        out.push('\n');
     }
+    out
 }
 
 /// A gap isn't a failure of this command. A broken spec quote is, as in
@@ -213,12 +122,14 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     // `gaps` runs no step that spends, nor one that needs such a step, so the
     // nightly job's last run says whether one passes. Only then does `gaps`
     // need GitHub, and it asks first, so a run that can't reach it stops early.
+    // `github_lookup` covers checking `journey::left_out` and, when paid steps
+    // exist, reading `Roadmap details` from GitHub.
     let github_start = Instant::now();
     let details = match journey::left_out(&root)? {
         0 => String::new(),
         _ => roadmap::last_details(&root)?,
     };
-    let github = github_start.elapsed();
+    let github_lookup = github_start.elapsed();
 
     let mut hold = lock::testing(&root)?;
 
@@ -229,7 +140,7 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     let after_tests = snapshot_waits(&waits);
     let tests = tests_wall.saturating_sub(wait_delta(before_tests, after_tests));
     let programs = if timing {
-        testrun::slowest(usize::MAX)
+        testrun::slowest(SLOWEST_PROGRAMS)
     } else {
         Vec::new()
     };
@@ -343,25 +254,28 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     }
 
     if timing {
-        let states: BTreeMap<i64, &'static str> =
-            outcomes.iter().map(|o| (o.id, o.state)).collect();
-        let journey_steps = walked_steps
-            .into_iter()
-            .map(|(id, seconds)| (id, states.get(&id).copied().unwrap_or("unknown"), seconds))
-            .collect();
-        let timings = Timings {
-            github,
-            place_wait,
-            activity_lock_wait,
-            tests,
+        let journey_s = journey.as_secs_f64();
+        let steps_sum: f64 = walked_steps.iter().map(|(_, s)| *s).sum();
+        let journey_setup = (journey_s - steps_sum).max(0.0);
+        let seconds = ledger::Seconds {
+            spent: vec![
+                ("github_lookup".to_string(), github_lookup.as_secs_f64()),
+                ("place".to_string(), place_wait.as_secs_f64()),
+                (
+                    "activity_lock".to_string(),
+                    activity_lock_wait.as_secs_f64(),
+                ),
+                ("tests".to_string(), tests.as_secs_f64()),
+                ("scoring".to_string(), scoring.as_secs_f64()),
+                ("journey_setup".to_string(), journey_setup),
+                ("journey".to_string(), journey_s),
+                ("ledger".to_string(), ledger.as_secs_f64()),
+                ("total".to_string(), total_start.elapsed().as_secs_f64()),
+            ],
+            steps: walked_steps,
             programs,
-            scoring,
-            journey,
-            journey_steps,
-            ledger,
-            total: total_start.elapsed(),
         };
-        eprint!("{}", timings.format());
+        eprint!("{}", format_timings(&seconds));
     }
 
     Ok(verdict)
@@ -369,25 +283,18 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SLOWEST_PROGRAMS, Timings, WaitState, timing_enabled};
-    use crate::ledger::Program;
+    use super::{WaitState, format_timings, timing_enabled};
+    use crate::ledger::{Program, Seconds};
     use crate::lock::Wait;
     use std::ffi::OsStr;
     use std::time::{Duration, Instant};
 
     #[test]
     fn timing_env_var_recognizes_enabled_and_disabled_values() {
-        for off in [
-            None,
-            Some(""),
-            Some("   "),
-            Some("0"),
-            Some("false"),
-            Some("FALSE"),
-        ] {
+        for off in [None, Some(""), Some("0")] {
             assert!(!timing_enabled(off.map(OsStr::new)), "{off:?}");
         }
-        for on in ["1", "true", "yes", " 1 "] {
+        for on in ["1", "true", "yes"] {
             assert!(timing_enabled(Some(OsStr::new(on))), "{on:?}");
         }
     }
@@ -414,89 +321,42 @@ mod tests {
     }
 
     #[test]
-    fn timings_format_reports_phases_clamps_setup_and_caps_slowest_programs() {
-        let mut programs: Vec<Program> = (0..12)
-            .map(|i| Program {
-                package: if i % 2 == 0 { "alpha" } else { "beta" }.to_string(),
-                name: format!("tests/p{i:02}.rs"),
-                seconds: f64::from(i) * 0.5,
+    fn format_timings_prefixes_every_line_from_ledger_seconds() {
+        let seconds = Seconds {
+            spent: vec![
+                ("github_lookup".to_string(), 0.12),
+                ("place".to_string(), 0.25),
+                ("activity_lock".to_string(), 0.05),
+                ("tests".to_string(), 5.2),
+                ("scoring".to_string(), 0.04),
+                ("journey_setup".to_string(), 0.3),
+                ("journey".to_string(), 1.4),
+                ("ledger".to_string(), 0.02),
+                ("total".to_string(), 7.0),
+            ],
+            steps: vec![(1, 0.6), (2, 0.5)],
+            programs: vec![Program {
+                package: "demo".to_string(),
+                name: "unittests src/lib.rs".to_string(),
+                seconds: 1.2,
                 tests: None,
-            })
-            .collect();
-        programs.push(Program {
-            package: "gamma".to_string(),
-            name: "unittests src/lib.rs".to_string(),
-            seconds: 10.0,
-            tests: None,
-        });
-
-        let timings = Timings {
-            github: Duration::from_millis(125),
-            place_wait: Duration::from_millis(250),
-            activity_lock_wait: Duration::from_millis(50),
-            tests: Duration::from_millis(5200),
-            programs,
-            scoring: Duration::from_millis(42),
-            journey: Duration::from_millis(1000),
-            // Sum of steps exceeds journey wall slightly: setup clamps to 0.000s.
-            journey_steps: vec![(1, "pass", 0.6), (2, "fail", 0.5)],
-            ledger: Duration::from_millis(17),
-            total: Duration::from_millis(6700),
+            }],
         };
-        let rendered = timings.format();
-        let lines: Vec<&str> = rendered.lines().collect();
-
-        assert!(lines.contains(&"gaps timing: github 0.125s"), "{rendered}");
-        assert!(
-            lines.contains(&"gaps timing: place_wait 0.250s"),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(&"gaps timing: activity_lock_wait 0.050s"),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(
-                &"gaps timing: tests 5.200s (packages 3, programs 13, program_sum 43.000s)"
-            ),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(&"gaps timing: test_package beta 18.000s (6 programs)"),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(&"gaps timing: test_package alpha 15.000s (6 programs)"),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(&"gaps timing: test_package gamma 10.000s (1 program)"),
-            "{rendered}"
-        );
-        let program_lines: Vec<&&str> = lines
-            .iter()
-            .filter(|line| line.starts_with("gaps timing: test_program "))
-            .collect();
-        assert_eq!(program_lines.len(), SLOWEST_PROGRAMS, "{rendered}");
         assert_eq!(
-            *program_lines[0],
-            "gaps timing: test_program gamma unittests src/lib.rs 10.000s"
+            format_timings(&seconds),
+            "gaps timing: where gaps' time went, in seconds:\n\
+             gaps timing:   github lookup 0.1\n\
+             gaps timing:   place 0.2\n\
+             gaps timing:   activity lock 0.1\n\
+             gaps timing:   tests 5.2\n\
+             gaps timing:   scoring 0.0\n\
+             gaps timing:   journey setup 0.3\n\
+             gaps timing:   journey 1.4\n\
+             gaps timing:   ledger 0.0\n\
+             gaps timing:   total 7.0\n\
+             gaps timing:   step 1 0.6\n\
+             gaps timing:   step 2 0.5\n\
+             gaps timing:   demo unittests src/lib.rs 1.2\n"
         );
-        assert!(lines.contains(&"gaps timing: scoring 0.042s"), "{rendered}");
-        assert!(lines.contains(&"gaps timing: journey 1.000s"), "{rendered}");
-        assert!(
-            lines.contains(&"gaps timing: journey_setup 0.000s"),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(&"gaps timing: journey_step 1 pass 0.600s"),
-            "{rendered}"
-        );
-        assert!(
-            lines.contains(&"gaps timing: journey_step 2 fail 0.500s"),
-            "{rendered}"
-        );
-        assert!(lines.contains(&"gaps timing: ledger 0.017s"), "{rendered}");
-        assert!(lines.contains(&"gaps timing: total 6.700s"), "{rendered}");
     }
 }

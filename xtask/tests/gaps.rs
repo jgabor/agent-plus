@@ -155,10 +155,7 @@ fn timing_lines(output: &Output) -> Vec<String> {
 }
 
 fn assert_seconds(token: &str, context: &str) {
-    let number = token.strip_suffix('s').unwrap_or_else(|| {
-        panic!("expected seconds token ending in 's', got {token:?} in {context:?}")
-    });
-    let value: f64 = number
+    let value: f64 = token
         .parse()
         .unwrap_or_else(|e| panic!("invalid seconds {token:?} in {context:?}: {e}"));
     assert!(
@@ -168,14 +165,14 @@ fn assert_seconds(token: &str, context: &str) {
 }
 
 fn assert_phase_line(lines: &[String], phase: &str) -> String {
-    let prefix = format!("gaps timing: {phase} ");
-    let line = lines
+    let (line, value) = lines
         .iter()
-        .find(|line| line.starts_with(&prefix))
-        .unwrap_or_else(|| panic!("missing `{prefix}...` in {lines:#?}"));
-    let rest = &line[prefix.len()..];
-    let first = rest.split_whitespace().next().unwrap_or("");
-    assert_seconds(first, line);
+        .find_map(|line| {
+            let (name, value) = line.strip_prefix("gaps timing:   ")?.rsplit_once(' ')?;
+            (name == phase).then_some((line, value))
+        })
+        .unwrap_or_else(|| panic!("missing `gaps timing:   {phase} <seconds>` in {lines:#?}"));
+    assert_seconds(value, line);
     line.clone()
 }
 
@@ -370,15 +367,6 @@ fn phase_timing_keeps_stdout_and_json_identical_and_reports_phases() {
         stderr(&plain_off)
     );
 
-    let plain_zero = gaps_env(&root, &[], &[("XTASK_GAPS_TIMING", "0")]);
-    assert_eq!(plain_zero.status.code(), Some(0), "{}", stderr(&plain_zero));
-    assert_eq!(plain_zero.stdout, plain_off.stdout);
-    assert!(
-        timing_lines(&plain_zero).is_empty(),
-        "unexpected timing lines when set to 0:\n{}",
-        stderr(&plain_zero)
-    );
-
     let plain_on = gaps_env(&root, &[], &[("XTASK_GAPS_TIMING", "1")]);
     assert_eq!(plain_on.status.code(), Some(0), "{}", stderr(&plain_on));
     assert_eq!(plain_on.stdout, plain_off.stdout);
@@ -397,64 +385,34 @@ fn phase_timing_keeps_stdout_and_json_identical_and_reports_phases() {
 
     for output in [&plain_on, &json_on] {
         let lines = timing_lines(output);
-        assert_phase_line(&lines, "github");
-        assert_phase_line(&lines, "place_wait");
-        assert_phase_line(&lines, "activity_lock_wait");
-        let tests_line = assert_phase_line(&lines, "tests");
-        let summary = tests_line
-            .split_once(" (")
-            .and_then(|(_, rest)| rest.strip_suffix(')'))
-            .unwrap_or_else(|| panic!("expected test summary in {tests_line:?}"));
-        let parts: Vec<&str> = summary.split(", ").collect();
-        assert_eq!(parts.len(), 3, "unexpected test summary in {tests_line:?}");
-        let packages: usize = parts[0]
-            .strip_prefix("packages ")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_else(|| panic!("expected package count in {tests_line:?}"));
-        let programs: usize = parts[1]
-            .strip_prefix("programs ")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_else(|| panic!("expected program count in {tests_line:?}"));
-        assert!(
-            packages >= 1,
-            "expected at least 1 package in {tests_line:?}"
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("gaps timing: where gaps' time went, in seconds:"),
+            "{lines:#?}"
         );
-        assert!(
-            programs >= 1,
-            "expected at least 1 program in {tests_line:?}"
-        );
-        let program_sum = parts[2]
-            .strip_prefix("program_sum ")
-            .unwrap_or_else(|| panic!("expected program_sum in {tests_line:?}"));
-        assert_seconds(program_sum, &tests_line);
-        let package_line = lines
-            .iter()
-            .find(|line| line.starts_with("gaps timing: test_package demo "))
-            .unwrap_or_else(|| panic!("missing demo test_package line in {lines:#?}"));
-        let package_seconds = package_line["gaps timing: test_package demo ".len()..]
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
-        assert_seconds(package_seconds, package_line);
-        let program_line = lines
-            .iter()
-            .find(|line| line.starts_with("gaps timing: test_program demo "))
-            .unwrap_or_else(|| panic!("missing demo test_program line in {lines:#?}"));
-        let program_seconds = program_line.split_whitespace().last().unwrap_or("");
-        assert_seconds(program_seconds, program_line);
+        assert_phase_line(&lines, "github lookup");
+        assert_phase_line(&lines, "place");
+        assert_phase_line(&lines, "activity lock");
+        assert_phase_line(&lines, "tests");
         assert_phase_line(&lines, "scoring");
+        assert_phase_line(&lines, "journey setup");
         assert_phase_line(&lines, "journey");
-        assert_phase_line(&lines, "journey_setup");
-        assert_phase_line(&lines, "journey_step 1 pass");
-        assert_phase_line(&lines, "journey_step 2 fail");
+        assert_phase_line(&lines, "ledger");
+        assert_phase_line(&lines, "total");
+        assert_phase_line(&lines, "step 1");
+        assert_phase_line(&lines, "step 2");
         assert!(
             !lines
                 .iter()
-                .any(|line| line.starts_with("gaps timing: journey_step 3 ")),
+                .any(|line| line.starts_with("gaps timing:   step 3 ")),
             "skipped step 3 should not have a timing line: {lines:#?}"
         );
-        assert_phase_line(&lines, "ledger");
-        assert_phase_line(&lines, "total");
+        let program_line = lines
+            .iter()
+            .find(|line| line.starts_with("gaps timing:   demo "))
+            .unwrap_or_else(|| panic!("missing demo program line in {lines:#?}"));
+        let program_seconds = program_line.split_whitespace().last().unwrap_or("");
+        assert_seconds(program_seconds, program_line);
     }
 }
 
@@ -473,23 +431,23 @@ fn phase_timing_reports_github_lookup_when_paid_steps_exist() {
     assert_eq!(on.stdout, off.stdout);
 
     let lines = timing_lines(&on);
-    assert_phase_line(&lines, "github");
-    assert_phase_line(&lines, "place_wait");
-    assert_phase_line(&lines, "activity_lock_wait");
+    assert_phase_line(&lines, "github lookup");
+    assert_phase_line(&lines, "place");
+    assert_phase_line(&lines, "activity lock");
     assert_phase_line(&lines, "tests");
     assert_phase_line(&lines, "scoring");
+    assert_phase_line(&lines, "journey setup");
     assert_phase_line(&lines, "journey");
-    assert_phase_line(&lines, "journey_setup");
-    assert_phase_line(&lines, "journey_step 3 fail");
+    assert_phase_line(&lines, "ledger");
+    assert_phase_line(&lines, "total");
+    assert_phase_line(&lines, "step 3");
     assert!(
         !lines
             .iter()
-            .any(|line| line.starts_with("gaps timing: journey_step 1 ")
-                || line.starts_with("gaps timing: journey_step 2 ")),
+            .any(|line| line.starts_with("gaps timing:   step 1 ")
+                || line.starts_with("gaps timing:   step 2 ")),
         "skipped paid steps should not have timing lines: {lines:#?}"
     );
-    assert_phase_line(&lines, "ledger");
-    assert_phase_line(&lines, "total");
 }
 
 #[cfg(target_os = "linux")]

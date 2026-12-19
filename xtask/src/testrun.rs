@@ -2,6 +2,7 @@
 //! keeps the result of every test by name, and the seconds of each test
 //! program and its tests.
 
+use crate::gate::T2_PACKAGE;
 use crate::ledger::{Program, Tests};
 use crate::lock::{self, Hold};
 use crate::workspace::{self, Package};
@@ -37,6 +38,9 @@ const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// each job, so that it knows when each test starts, and scales it on small
 /// hosts so active tests stay within the available CPUs.
 const THREADS: &str = "RUST_TEST_THREADS";
+/// Memory budgeted for each concurrent T2 test: one 512 MiB VM plus 256 MiB for
+/// `ap`, the test binary, and host overhead.
+const T2_VM_ALLOWANCE: u64 = 768 << 20;
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
 /// The shell script that runs each job's `cargo test`, which are its
@@ -387,6 +391,29 @@ fn threads(cpus: Option<usize>, at_once: usize, override_value: Option<&OsStr>) 
     }
 }
 
+/// How many tests libtest runs at once in a `t2` program so that concurrent
+/// test places together stay within half the effective memory ceiling and each
+/// job stays within its own limit. Each `t2` test boots a 512 MiB VM, so `t2`
+/// runs one program at a time and caps `RUST_TEST_THREADS` by this budget.
+fn t2_threads(
+    cpus: Option<usize>,
+    ceiling: Option<u64>,
+    job_limit: u64,
+    places: usize,
+    override_value: Option<&OsStr>,
+) -> usize {
+    let budget = match ceiling {
+        Some(ceiling) => (ceiling / 2 / places.max(1) as u64).min(job_limit),
+        None => job_limit,
+    };
+    let by_memory = (budget / T2_VM_ALLOWANCE).max(1) as usize;
+    let cap = cpus.map_or(by_memory, |cpus| by_memory.min(cpus.max(1)));
+    match threads(cpus, 1, override_value) {
+        Some(requested) => requested.min(cap),
+        None => cap,
+    }
+}
+
 pub fn run(root: &Path, hold: &mut Hold) -> Result<Results, Problem> {
     run_selected(root, hold, &|_| true, &|_| false)
 }
@@ -459,6 +486,7 @@ fn run_packages(
     let build = [BUILD.to_string()];
     let mut passed = true;
     let mut jobs = Vec::new();
+    let mut t2_jobs = Vec::new();
     for package in packages {
         hold.between()?;
         let job = Job {
@@ -467,7 +495,12 @@ fn run_packages(
         };
         let built = watch(spawn(root, &job, hold, threads)?, threads)?.passed;
         if built {
-            jobs.extend(package.programs.iter().map(|selects| Job {
+            let target = if package.name == T2_PACKAGE {
+                &mut t2_jobs
+            } else {
+                &mut jobs
+            };
+            target.extend(package.programs.iter().map(|selects| Job {
                 package: &package.name,
                 selects,
             }));
@@ -498,11 +531,70 @@ fn run_packages(
             }
         }
     }
+    let mut ran = Vec::new();
+    let mut problem = None;
+    run_jobs(
+        root,
+        hold,
+        &jobs,
+        (at_once, threads),
+        results,
+        &mut passed,
+        &mut ran,
+        &mut problem,
+    );
+    if problem.is_none() && !t2_jobs.is_empty() {
+        let places = lock::places()?;
+        let job_limit = limit::job_memory_bytes()?;
+        let t2_threads = t2_threads(
+            cpus,
+            limit::memory_ceiling(),
+            job_limit,
+            places,
+            env::var_os(THREADS).as_deref(),
+        );
+        run_jobs(
+            root,
+            hold,
+            &t2_jobs,
+            (1, Some(t2_threads)),
+            results,
+            &mut passed,
+            &mut ran,
+            &mut problem,
+        );
+    }
+    if let Some(slowest) = ran
+        .iter()
+        .max_by(|a: &&Program, b| a.seconds.total_cmp(&b.seconds))
+    {
+        eprintln!("{}", show(slowest));
+    }
+    match problem {
+        Some(problem) => Err(problem),
+        None => Ok(passed),
+    }
+}
+
+/// Runs `jobs` up to `at_once` at a time, each with `threads` test threads,
+/// recording outcomes into `results`, `passed`, `ran`, and `problem`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper sharing run_packages state across regular and T2 passes"
+)]
+fn run_jobs(
+    root: &Path,
+    hold: &mut Hold,
+    jobs: &[Job],
+    (at_once, threads): (usize, Option<usize>),
+    results: &mut Results,
+    passed: &mut bool,
+    ran: &mut Vec<Program>,
+    problem: &mut Option<Problem>,
+) {
     let (sender, receiver) = channel();
     let mut waiting = jobs.iter().peekable();
     let mut running = 0;
-    let mut problem = None;
-    let mut ran = Vec::new();
     loop {
         if problem.is_none()
             && let Err(e) = start(
@@ -514,7 +606,7 @@ fn run_packages(
                 &sender,
             )
         {
-            problem = Some(e);
+            *problem = Some(e);
         }
         if running == 0 {
             break;
@@ -523,25 +615,15 @@ fn run_packages(
         running -= 1;
         match ended {
             Ok(ended) => {
-                passed &= ended.passed;
+                *passed &= ended.passed;
                 ran.extend(results.record(&package, ended));
             }
             Err(e) => {
-                passed = false;
+                *passed = false;
                 results.all_passed = false;
                 problem.get_or_insert(e);
             }
         }
-    }
-    if let Some(slowest) = ran
-        .iter()
-        .max_by(|a: &&Program, b| a.seconds.total_cmp(&b.seconds))
-    {
-        eprintln!("{}", show(slowest));
-    }
-    match problem {
-        Some(problem) => Err(problem),
-        None => Ok(passed),
     }
 }
 
@@ -799,9 +881,11 @@ fn program_of(line: &str) -> Option<&str> {
 mod tests {
     use super::{
         AT_ONCE_OVERRIDE, Clock, Outcome, Program, THREADS, TUNED_CPUS, Tests, UNDER_UMASK, assign,
-        concurrency, default_at_once, function_of, listed, parse_result, program_of, show, threads,
+        concurrency, default_at_once, function_of, listed, parse_result, program_of, show,
+        t2_threads, threads,
     };
     use std::env;
+    use std::ffi::OsStr;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -1212,5 +1296,61 @@ mod tests {
     fn a_listing_gives_the_function_of_each_test() {
         let output = "one: test\nmodule::two: test\nbench: benchmark\n\n2 tests, 1 benchmark\n";
         assert_eq!(listed(output), ["one", "two"]);
+    }
+
+    #[test]
+    fn t2_threads_scales_to_memory_ceiling_and_places() {
+        const GIB: u64 = 1 << 30;
+        let job = 8 * GIB;
+        // 30 GiB Linux machine inside app-t3code-agents.slice (MemoryHigh 26.26 GB).
+        assert_eq!(t2_threads(Some(16), Some(26_263_302_144), job, 2, None), 8);
+        // 30.46 GiB Linux machine outside the slice.
+        assert_eq!(
+            t2_threads(Some(16), Some(31_939_212 * 1024), job, 2, None),
+            10
+        );
+        // 16 GiB 4-CPU GitHub runner is CPU-bound at 4.
+        assert_eq!(t2_threads(Some(4), Some(16 * GIB), job, 2, None), 4);
+        // 8 GiB (~7.7 GiB usable) 4-CPU boat.dev sandbox.
+        assert_eq!(t2_threads(Some(4), Some(7_900 << 20), job, 2, None), 2);
+        // Large host is still capped by the 8 GiB per-job limit.
+        assert_eq!(t2_threads(Some(32), Some(128 * GIB), job, 2, None), 10);
+        // Tight test slice scales down to 1 thread for 2 places and 2 for 1 place.
+        assert_eq!(t2_threads(Some(16), Some(3 * GIB), job, 2, None), 1);
+        assert_eq!(t2_threads(Some(16), Some(3 * GIB), job, 1, None), 2);
+        // Unknown ceiling (e.g., macOS) uses the per-job limit capped by CPUs.
+        assert_eq!(t2_threads(Some(12), None, job, 2, None), 10);
+        assert_eq!(t2_threads(Some(4), None, job, 2, None), 4);
+        // Explicit lower RUST_TEST_THREADS is honored; higher values stay capped.
+        assert_eq!(
+            t2_threads(
+                Some(16),
+                Some(26_263_302_144),
+                job,
+                2,
+                Some(OsStr::new("3"))
+            ),
+            3
+        );
+        assert_eq!(
+            t2_threads(
+                Some(16),
+                Some(26_263_302_144),
+                job,
+                2,
+                Some(OsStr::new("16"))
+            ),
+            8
+        );
+        assert_eq!(
+            t2_threads(
+                Some(16),
+                Some(26_263_302_144),
+                job,
+                2,
+                Some(OsStr::new("0"))
+            ),
+            8
+        );
     }
 }

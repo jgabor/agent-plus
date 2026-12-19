@@ -1514,12 +1514,15 @@ impl MemorySlice {
 #[cfg(target_os = "linux")]
 impl Drop for MemorySlice {
     fn drop(&mut self) {
-        let _ = Command::new("systemctl")
-            .args(["--user", "stop", &self.0])
-            .status();
-        let _ = Command::new("systemctl")
-            .args(["--user", "revert", &self.0])
-            .status();
+        use std::process::Stdio;
+
+        for verb in ["stop", "revert"] {
+            let _ = Command::new("systemctl")
+                .args(["--user", verb, &self.0])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
@@ -1570,7 +1573,14 @@ fn two_t2_runs_at_once_stay_under_the_memory_ceiling() {
     }
     git_isolated(
         &root,
-        &["worktree", "add", "-q", "-b", "other", second.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            second.to_str().unwrap(),
+        ],
     );
 
     let sync = Path::new(env!("CARGO_TARGET_TMPDIR")).join("t2-two-runs-sync");

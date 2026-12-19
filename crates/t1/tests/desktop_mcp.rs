@@ -1003,9 +1003,9 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_w
 
     // Window 1 opened under the other client's windows, moved 100 to the
     // right and 50 down, and focus raised it over them. X sent the click
-    // where the windows and menus overlap to the top menu, and the one where
-    // only the windows do to window 1, as the screen shows them. Either of
-    // the other client's windows would have said `click 110 60`.
+    // where the windows and menus overlap to a menu, and the one where only
+    // the windows do to window 1, as the screen shows them. Either of the
+    // other client's windows would have said `click 110 60`.
     for result in &results[12..] {
         assert_eq!(text(result, &["content", "0", "text"]), SETTLED);
     }

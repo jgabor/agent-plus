@@ -7,11 +7,11 @@
 //! <height>` after any menu arguments, it opens a second window of that size,
 //! like the first but filled with `0x9933cc`. Once it has asked X to map its
 //! windows, it prints `window <id>` for each window, with its ID in decimal.
-//! For each `<x> <y> <width> <height>` in its arguments, it then waits until
-//! its windows are mapped, opens an override-redirect window there, as an app
-//! opens a menu, the first filled with `0xcc6633` and the second with
-//! `0x66cc33`, and prints `menu <id>` for each menu. When a client message
-//! for a menu reaches it, it moves that menu to the x and y that the
+//! When any `<x> <y> <width> <height>` arguments are given, it then waits
+//! until its windows are mapped, opens an override-redirect window for each,
+//! as an app opens a menu, the first filled with `0xcc6633` and the second
+//! with `0x66cc33`, and prints `menu <id>` for each menu. When a client
+//! message for a menu reaches it, it moves that menu to the x and y that the
 //! message's data starts with, and raises it over the others if the number
 //! after them isn't 0. It prints `key <code> <state> <character>` for each
 //! key that reaches a window, with the evdev code, which is X's keycode less
@@ -19,9 +19,9 @@
 //! key types with no modifier by the core protocol's rules, or `?`. It asks X
 //! for that once it has the key, as X11 apps do. Once a button is released
 //! over a window, it prints `click <x> <y>`, counted from the window's top
-//! left corner, and exits.
-//! When it can't connect, it says why, and exits with 2. It speaks X11
-//! through `x11rb`'s own connection, which is Rust all the way down.
+//! left corner, and exits. When it can't connect, it says why, and exits with
+//! 2. It speaks X11 through `x11rb`'s own connection, which is Rust all the
+//! way down.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]

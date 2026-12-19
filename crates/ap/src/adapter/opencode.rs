@@ -16,7 +16,8 @@
 //! Each start writes [`CONFIG`], which OpenCode reads after a project's
 //! configuration, so each key there wins. The image's holds the MCP servers,
 //! from [`mcp`], which each start keeps beside what only a run knows. A headless
-//! run gets the model as `--model` too. The other starts have no such option.
+//! run gets the model as `--model` too. The other starts have no such option, so
+//! an interactive run's prompt needs [`first_prompt`] to reach it.
 //!
 //! OpenCode appends the permission rules of each file to those of its agents,
 //! and the last one that matches wins: first every file's top level, and then
@@ -53,8 +54,8 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
-/// The file of [`resume_prompt`]. A plugin in [`CONFIG`] is a directory, whose
-/// `index.js` OpenCode loads.
+/// The file of [`first_prompt`] or [`resume_prompt`]. A plugin in [`CONFIG`] is
+/// a directory, whose `index.js` OpenCode loads.
 pub const PLUGIN: &str = "/etc/opencode/index.js";
 
 /// Where [`resume`] writes the resumed session's ID for [`resume_prompt`],
@@ -137,6 +138,45 @@ pub fn resume_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     let file = json::string(RESUME_SESSION);
     format!("const given = {given}\nconst file = {file}\n{RESUME_PROMPT}").into_bytes()
+}
+
+/// What [`PLUGIN`] holds after the prompt that it waits for, which is `given`.
+const SWITCH: &str = r#"export default {
+  id: "ap.first-prompt",
+  setup: ({ agent, model, session }) =>
+    session.hook("prompt", async ({ sessionID, prompt }) => {
+      const own = given.startsWith("/") ? prompt.text === given : prompt.text.includes(given)
+      if (globalThis.apPrompted || !own) return
+      globalThis.apPrompted = true
+      const its = await session.get({ sessionID })
+      const named = (await agent.get({ agentID: its.agent })).data.model
+      const is = (one) => one?.providerID === named?.providerID && one?.id === named?.id
+      const offered = (await model.list()).data.find(is)
+      if (!offered || (is(its.model) && !named.variant)) return
+      const variant = offered.variants.find(({ id }) => id === named.variant)?.id
+      await session.switchModel({ sessionID, model: { ...named, variant } })
+    }),
+}
+"#;
+
+/// The plugin that gives `prompt`, the one of [`prompt`], to the model of its
+/// session's agent, which is `MODEL`. OpenCode 2.5.1 starts the session and
+/// sends the prompt as soon as it lists any model. One that a key in the
+/// environment adds comes before the plugins of a project and your home load,
+/// and one that a configuration adds comes after. OpenCode calls this hook once
+/// all of them have loaded, and before it takes the prompt.
+///
+/// You can send another prompt first, to a model that you picked, so this knows
+/// its own by the text, which a plugin of yours can add to. OpenCode doesn't
+/// send a slash command as this prompt, so a later prompt that only names the
+/// command isn't it. OpenCode can load the file again, so `globalThis` keeps
+/// that the prompt came. A turn with a model that OpenCode doesn't offer, or a
+/// variant that the model lacks, would fail, so this switches to neither. With
+/// no variant in `MODEL`, a session that has the model keeps the variant that
+/// OpenCode remembers.
+pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
+    let given = json::string(&String::from_utf8_lossy(prompt));
+    format!("const given = {given}\n{SWITCH}").into_bytes()
 }
 
 /// Where OpenCode reads your user skills, each in a directory named after it.
@@ -571,9 +611,10 @@ pub(super) fn resume_arguments(_id: &str) -> Vec<String> {
     unreachable!("`latest_session` finds none of OpenCode's")
 }
 
-/// Prepares OpenCode's per-run [`CONFIG`] (and [`PLUGIN`] when resuming
-/// interactively with a prompt), and takes over an interactive run's prompt
-/// so the guest doesn't append it as a positional argument.
+/// Prepares OpenCode's per-run [`CONFIG`] (and [`PLUGIN`] for an interactive
+/// run's prompt, when resuming or when `MODEL` is set), and takes over an
+/// interactive run's prompt so the guest doesn't append it as a positional
+/// argument.
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,
@@ -589,9 +630,16 @@ pub(super) fn prepare_run(
         option = option.filter(|prompt| !prompt.is_empty());
         prompt = Some(Vec::new());
     }
-    let resumed_prompt = context.resume.then_some(option.as_deref()).flatten();
+    let plugin = option.as_deref().and_then(|prompt| {
+        if context.resume {
+            Some(resume_prompt(prompt))
+        } else if context.settings.model.is_some() {
+            Some(first_prompt(prompt))
+        } else {
+            None
+        }
+    });
     let image = (context.configured)(CONFIG)?;
-    let plugin = resumed_prompt.map(resume_prompt);
     let mut files = vec![(
         CONFIG.to_owned(),
         config(

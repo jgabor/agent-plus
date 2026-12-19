@@ -4399,6 +4399,10 @@ turns OpenCode's free models off, because an interactive OpenCode could
 otherwise send its first prompt to one of them, when the provider that `MODEL`
 names loads late.
 
+The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even
+if OpenCode lists another provider's models first. OpenCode picks the model for
+a slash command, and for a prompt that you type.
+
 In a headless run, a `MODEL` that OpenCode doesn't offer is OpenCode's error,
 at run time. An interactive OpenCode shows no error for it, and uses another
 model.

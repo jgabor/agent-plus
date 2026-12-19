@@ -8,11 +8,12 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
-use ap::adapter::{Taking, antigravity, claude, codex, opencode};
+use ap::adapter::{self, Taking, antigravity, claude, codex, opencode};
 use extensions::json;
 
 const EFFORTS: [Effort; 5] = [
@@ -2515,6 +2516,103 @@ fn opencode_gets_the_images_servers_at_every_start() {
     }
 }
 
+// spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
+// spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
+#[test]
+fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
+    // This is the adapter's share: OpenCode loads the plugin from a directory
+    // that is there, and the plugin acts on the run's own prompt alone. Real
+    // OpenCode proves what follows from that in T2.
+    let plugin = opencode::first_prompt(b"say \"hi\" \\\n");
+    let plugin = String::from_utf8(plugin).unwrap();
+    let given = plugin
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("const given = ")
+        .unwrap();
+    assert_eq!(
+        json::parse(given),
+        Some(json::Value::String("say \"hi\" \\\n".to_owned()))
+    );
+    assert_eq!(
+        Path::new(opencode::PLUGIN),
+        Path::new(opencode::CONFIG_DIR).join("index.js")
+    );
+    for mode in MODES {
+        let members = |plugin| {
+            let config = opencode::config(Some("a/b"), None, mode, &[], plugin, None);
+            match json::parse(std::str::from_utf8(&config).unwrap()) {
+                Some(json::Value::Object(members)) => members,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut with = members(true);
+        let plugins = with.iter().position(|(name, _)| name == "plugins").unwrap();
+        let directory = json::Value::String(opencode::CONFIG_DIR.to_owned());
+        assert_eq!(with.remove(plugins).1, json::Value::Array(vec![directory]));
+        assert_eq!(with, members(false));
+    }
+
+    // `prepare_run` installs `first_prompt` only for a new interactive run with
+    // `MODEL` and a prompt, `resume_prompt` when resuming with a prompt, and no
+    // plugin otherwise.
+    let prepare = |model: Option<&str>, taking, resume, prompt: Option<&[u8]>| {
+        let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
+        let source = format!("AGENT opencode\n{model_line}");
+        let instructions = agentfile::parse(&source).unwrap();
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        let env = BTreeMap::new();
+        let configured = |_: &str| Ok(None);
+        let context = adapter::RunContext {
+            settings: &settings,
+            auth: None,
+            version: "2.5.1",
+            taking,
+            resume,
+            keeps_home: false,
+            directory: "/home/agent",
+            workspace: &[],
+            env: &env,
+            root: Path::new("/"),
+            layers: &[],
+            prompt_path: "/etc/ap/prompt",
+            configured: &configured,
+        };
+        adapter::prepare_run(&context, prompt.map(ToOwned::to_owned)).unwrap()
+    };
+    fn plugin_of(prepared: &adapter::PreparedRun) -> Option<&[u8]> {
+        prepared
+            .files
+            .iter()
+            .find(|(path, _)| path == opencode::PLUGIN)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+    let with_model = prepare(Some("a/b"), Taking::Interactive, false, Some(b"hi"));
+    assert_eq!(
+        plugin_of(&with_model),
+        Some(opencode::first_prompt(b"hi").as_slice())
+    );
+    let resumed = prepare(Some("a/b"), Taking::Interactive, true, Some(b"hi"));
+    assert_eq!(
+        plugin_of(&resumed),
+        Some(opencode::resume_prompt(b"hi").as_slice())
+    );
+    for (model, taking, resume, prompt) in [
+        (None, Taking::Interactive, false, Some(&b"hi"[..])),
+        (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
+        (Some("a/b"), Taking::Interactive, false, None),
+        (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
+    ] {
+        let prepared = prepare(model, taking, resume, prompt);
+        assert_eq!(
+            plugin_of(&prepared),
+            None,
+            "{model:?} {taking:?} {resume} {prompt:?}"
+        );
+    }
+}
+
 /// What `git credential fill` prints for `https://<host>` with `config` as
 /// git's system configuration and only `env` set, or `None` when it fails.
 fn filled(config: &[u8], host: &str, env: &[(&str, &str)]) -> Option<String> {
@@ -3388,16 +3486,6 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     );
     assert_eq!(fs::read_to_string(&session_file).unwrap(), "ses_late\n");
 
-    let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
-    let without = parse(&opencode::config(None, None, Mode::Auto, &[], false, None));
-    assert_eq!(without.get("plugins"), None);
-    let with = parse(&opencode::config(None, None, Mode::Auto, &[], true, None));
-    assert_eq!(
-        with.get("plugins"),
-        Some(&json::Value::Array(vec![json::Value::String(
-            opencode::CONFIG_DIR.to_owned()
-        )]))
-    );
     let prompt = "/greet \"hi\"\nexit";
     let plugin = String::from_utf8(opencode::resume_prompt(prompt.as_bytes())).unwrap();
     let mut lines = plugin.lines();

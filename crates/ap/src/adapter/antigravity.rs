@@ -54,27 +54,6 @@ pub const BINARY: &str = "agy";
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.gemini/AGENTS.md";
-/// Where Antigravity stores CLI state, settings, conversations, and its
-/// unified OAuth token files.
-pub const CLI_DIR: &str = "/home/agent/.gemini/antigravity-cli";
-/// The names in [`CLI_DIR`] that `AUTH login` keeps, from SPEC.md's `PERSIST`
-/// table.
-pub const CLI_CREDENTIALS: &[&str] = &[
-    "antigravity-oauth-token-unified",
-    "antigravity-oauth-token-unified-session",
-];
-/// Antigravity's XDG configuration directory, where Google sign-in writes
-/// [`CONFIG_CREDENTIALS`].
-pub const USER_CONFIG_DIR: &str = "/home/agent/.config/antigravity";
-/// The names in [`USER_CONFIG_DIR`] that `AUTH login` keeps, from SPEC.md's
-/// `PERSIST` table.
-pub const CONFIG_CREDENTIALS: &[&str] = &["credential-user-scope"];
-/// Each directory where Google sign-in writes, and the names in it that
-/// `AUTH login` keeps.
-pub const SIGN_IN_DIRECTORIES: &[(&str, &[&str])] = &[
-    (CLI_DIR, CLI_CREDENTIALS),
-    (USER_CONFIG_DIR, CONFIG_CREDENTIALS),
-];
 /// The user settings, where Antigravity 1.5.30 reads `modelProvider`,
 /// `onboardingComplete`, and `trustedWorkspaces`.
 pub const SETTINGS: &str = "/home/agent/.gemini/antigravity-cli/settings.json";

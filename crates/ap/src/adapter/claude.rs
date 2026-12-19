@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 
 use agentfile::{Effort, Mode, Settings};
-pub(super) use extensions::json::string as json_string;
+use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
@@ -45,24 +45,14 @@ pub const SETTINGS: &str = "/home/agent/.claude/settings.json";
 /// says. It is in Claude Code's configuration directory, so a run that sets
 /// `CLAUDE_CONFIG_DIR`, as `AUTH login` does, finds them there.
 pub const SKILLS: &str = "/home/agent/.claude/skills";
-/// Claude Code's configuration directory, which holds [`INSTRUCTIONS`],
-/// [`SETTINGS`], and [`SKILLS`].
-pub const CONFIG_DIR: &str = "/home/agent/.claude";
 /// The variable that names Claude Code's configuration directory. Claude
 /// Code then keeps its sign-in there, and its first-launch state, which is
 /// [`STATE`] when the variable is unset.
 pub const CONFIG_DIR_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 /// Where Claude Code reads its first-launch state when
-/// [`CONFIG_DIR_VARIABLE`] names [`CONFIG_DIR`], as a run with `AUTH login`
-/// has it.
+/// [`CONFIG_DIR_VARIABLE`] names [`super::CLAUDE_CONFIG_DIR`], as a run with
+/// `AUTH login` has it.
 pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
-/// The names in [`CONFIG_DIR`] that hold the sign-in, from SPEC.md's
-/// `PERSIST` table, which only `AUTH login` keeps.
-pub const CREDENTIALS: &[&str] = &[".credentials.json"];
-/// The names in [`CONFIG_DIR`] that `AUTH login` keeps, from SPEC.md's
-/// `PERSIST` table: the sign-in, and the first-launch state. Claude Code
-/// replaces each by rename.
-pub const SIGNED_IN: &[&str] = &[CREDENTIALS[0], ".claude.json"];
 /// The skill name Claude Code keeps for the skills it downloads from
 /// claude.ai, so it skips a skill you author with it, as
 /// <https://code.claude.com/docs/en/skills> says.

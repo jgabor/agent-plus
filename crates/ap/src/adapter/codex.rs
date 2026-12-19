@@ -107,7 +107,7 @@ pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
 /// reach a persisted home.
 pub const MCP_CONFIG: &str = "/etc/codex/config.toml";
 /// Where Codex keeps the plugins it installed and their data, in
-/// [`HOME_DIRECTORY`].
+/// [`super::CODEX_HOME_DIRECTORY`].
 pub const PLUGIN_STATE: &str = "/home/agent/.codex/plugins";
 /// The directory that holds the plugins from `PLUGIN`, each in a directory
 /// of its own: where Codex 0.171.0 finds the plugins it installed from the
@@ -171,13 +171,6 @@ pub const RUN_SQLITE_HOME: &str = "/tmp";
 
 /// The variable that names the directory Codex reads its files under.
 const HOME: &str = "CODEX_HOME";
-/// The directory every run names in [`HOME`]: `~/.codex`, which Codex uses
-/// when [`HOME`] is unset. It holds [`INSTRUCTIONS`] and [`CONFIGURATION`].
-pub const HOME_DIRECTORY: &str = "/home/agent/.codex";
-/// The names in [`HOME_DIRECTORY`] that `AUTH login` keeps, from SPEC.md's
-/// `PERSIST` table: the sign-in, which Codex replaces by rename, and the
-/// two locks Codex takes to change it.
-pub const SIGNED_IN: &[&str] = &["auth.json", "auth.lock", "auth.json.lock"];
 
 /// The variables the adapter keeps, besides the certificate variables.
 /// Every run sets [`HOME`]. The adapter writes [`CONFIGURATION`] and
@@ -188,7 +181,7 @@ pub const SET: &[&str] = &[HOME, SQLITE_HOME];
 
 /// The variables every run of Codex gets: [`HOME`].
 pub fn environment() -> Vec<(String, String)> {
-    vec![(HOME.to_owned(), HOME_DIRECTORY.to_owned())]
+    vec![(HOME.to_owned(), super::CODEX_HOME_DIRECTORY.to_owned())]
 }
 
 /// The variables Codex reads for sign-in. Codex 0.169.0 looks for these

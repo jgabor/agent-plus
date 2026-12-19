@@ -214,19 +214,69 @@ pub struct Kept {
 /// A directory in the guest, and the names in it that hold a sign-in.
 type SignInFiles = (&'static str, &'static [&'static str]);
 
+/// Claude Code's configuration directory, which holds [`claude::INSTRUCTIONS`],
+/// [`claude::SETTINGS`], and [`claude::SKILLS`], and when
+/// [`claude::CONFIG_DIR_VARIABLE`] names it, its sign-in and first-launch
+/// state. It lives here because [`LOGIN_FILES`] leaves every harness's sign-in
+/// out of every harness's `PERSIST home`.
+const CLAUDE_CONFIG_DIR: &str = "/home/agent/.claude";
+/// The names in [`CLAUDE_CONFIG_DIR`] that hold Claude Code's sign-in, from
+/// SPEC.md's `PERSIST` table, which only `AUTH login` keeps.
+const CLAUDE_CREDENTIALS: &[&str] = &[".credentials.json"];
+/// The names in [`CLAUDE_CONFIG_DIR`] that `AUTH login` keeps for Claude Code,
+/// from SPEC.md's `PERSIST` table: the sign-in, and the first-launch state.
+/// Claude Code replaces each by rename.
+const CLAUDE_SIGNED_IN: &[&str] = &[CLAUDE_CREDENTIALS[0], ".claude.json"];
+
+/// The directory every run of Codex names in `CODEX_HOME`: `~/.codex`, which
+/// Codex uses when `CODEX_HOME` is unset. It holds [`codex::INSTRUCTIONS`]
+/// and [`codex::CONFIGURATION`]. It lives here because [`LOGIN_FILES`] leaves
+/// every harness's sign-in out of every harness's `PERSIST home`.
+const CODEX_HOME_DIRECTORY: &str = "/home/agent/.codex";
+/// The names in [`CODEX_HOME_DIRECTORY`] that `AUTH login` keeps for Codex,
+/// from SPEC.md's `PERSIST` table: the sign-in, which Codex replaces by
+/// rename, and the two locks Codex takes to change it.
+const CODEX_SIGNED_IN: &[&str] = &["auth.json", "auth.lock", "auth.json.lock"];
+
+/// Each directory where Antigravity's Google sign-in writes, and the names in
+/// it that `AUTH login` keeps, from SPEC.md's `PERSIST` table: its CLI state
+/// directory with the unified OAuth token files, and its XDG configuration
+/// directory with `credential-user-scope`.
+const ANTIGRAVITY_SIGN_IN_DIRECTORIES: &[SignInFiles] = &[
+    (
+        "/home/agent/.gemini/antigravity-cli",
+        &[
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-unified-session",
+        ],
+    ),
+    (
+        "/home/agent/.config/antigravity",
+        &["credential-user-scope"],
+    ),
+];
+
+/// The directory of OpenCode's data, which holds [`OPENCODE_DATABASE`], and
+/// its logs and worktrees, which end with a run.
+const OPENCODE_DATA_DIR: &str = "/home/agent/.local/share/opencode";
+/// OpenCode's database, which holds its sign-ins and its sessions, and the
+/// write-ahead log and the index of it that SQLite keeps beside it. They are
+/// names in [`OPENCODE_DATA_DIR`].
+const OPENCODE_DATABASE: &[&str] = &["opencode.db", "opencode.db-wal", "opencode.db-shm"];
+
 /// Each harness's configuration directory, and the names in it that hold
 /// its sign-in, from SPEC.md's `PERSIST` table, which only `AUTH login`
 /// keeps. Claude Code's first-launch state isn't one of them. OpenCode's is the
 /// directory of its data.
 const LOGIN_FILES: [SignInFiles; 5] = [
-    (claude::CONFIG_DIR, claude::CREDENTIALS),
-    (codex::HOME_DIRECTORY, codex::SIGNED_IN),
-    antigravity::SIGN_IN_DIRECTORIES[0],
-    antigravity::SIGN_IN_DIRECTORIES[1],
-    (opencode::DATA_DIR, opencode::DATABASE),
+    (CLAUDE_CONFIG_DIR, CLAUDE_CREDENTIALS),
+    (CODEX_HOME_DIRECTORY, CODEX_SIGNED_IN),
+    ANTIGRAVITY_SIGN_IN_DIRECTORIES[0],
+    ANTIGRAVITY_SIGN_IN_DIRECTORIES[1],
+    (OPENCODE_DATA_DIR, OPENCODE_DATABASE),
 ];
 // `LOGIN_FILES` names each of Antigravity's sign-in directories.
-const _: () = assert!(antigravity::SIGN_IN_DIRECTORIES.len() == 2);
+const _: () = assert!(ANTIGRAVITY_SIGN_IN_DIRECTORIES.len() == 2);
 
 /// How a run of a harness locks its persisted session history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,13 +358,13 @@ pub fn persisted(
         bool,
     ) = match harness {
         Harness::Claude => (
-            &[(claude::CONFIG_DIR, claude::SIGNED_IN)],
+            &[(CLAUDE_CONFIG_DIR, CLAUDE_SIGNED_IN)],
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
             Some(claude::SESSIONS),
             claude::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::Codex => (
-            &[(codex::HOME_DIRECTORY, codex::SIGNED_IN)],
+            &[(CODEX_HOME_DIRECTORY, CODEX_SIGNED_IN)],
             &[
                 codex::INSTRUCTIONS,
                 codex::CONFIGURATION,
@@ -325,7 +375,7 @@ pub fn persisted(
             codex::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::Antigravity => (
-            antigravity::SIGN_IN_DIRECTORIES,
+            ANTIGRAVITY_SIGN_IN_DIRECTORIES,
             &[
                 antigravity::INSTRUCTIONS,
                 antigravity::SKILLS,
@@ -336,7 +386,7 @@ pub fn persisted(
             antigravity::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::OpenCode => (
-            &[(opencode::DATA_DIR, opencode::DATABASE)],
+            &[(OPENCODE_DATA_DIR, OPENCODE_DATABASE)],
             &[opencode::INSTRUCTIONS, opencode::SKILLS],
             None,
             opencode::SIGN_IN_HOLDS_HISTORY,
@@ -388,7 +438,7 @@ pub fn persisted(
         }
     }
     if login && harness == Harness::Claude {
-        environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
+        environment.push((claude::CONFIG_DIR_VARIABLE, CLAUDE_CONFIG_DIR));
     }
     if let Some(path) = history.filter(|_| sessions || home) {
         kept.push(Kept {
@@ -1417,5 +1467,144 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_harness_adapter_file_affects_no_other_harness() {
+        const HARNESSES: [(&str, &str); 4] = [
+            ("claude", "Harness::Claude"),
+            ("codex", "Harness::Codex"),
+            ("antigravity", "Harness::Antigravity"),
+            ("opencode", "Harness::OpenCode"),
+        ];
+        let code = |source: &str| -> Vec<String> {
+            let body = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+            body.lines()
+                .map(|line| {
+                    let trimmed = line.trim_start();
+                    if trimmed.starts_with("//") {
+                        String::new()
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect()
+        };
+
+        let mut violations = Vec::new();
+
+        // No harness's own adapter file reaches into another harness's module.
+        let own_files = [
+            ("claude", include_str!("claude.rs")),
+            ("codex", include_str!("codex.rs")),
+            ("antigravity", include_str!("antigravity.rs")),
+            ("opencode", include_str!("opencode.rs")),
+        ];
+        for (own, source) in own_files {
+            let lines = code(source);
+            for (other, _) in HARNESSES.into_iter().filter(|(name, _)| *name != own) {
+                let qualified = format!("{other}::");
+                let imported = format!("super::{other}");
+                for (index, line) in lines.iter().enumerate() {
+                    if line.contains(&qualified) || line.contains(&imported) {
+                        violations.push(format!(
+                            "{own}.rs:{} references `{other}`: {}",
+                            index + 1,
+                            line.trim()
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Top-level constants in mod.rs (such as LOGIN_FILES) are shared
+        // across harnesses, so they must not depend on any harness's own file.
+        let mod_lines = code(include_str!("mod.rs"));
+        let mut in_const = false;
+        for (index, line) in mod_lines.iter().enumerate() {
+            if line.starts_with("const ")
+                || line.starts_with("pub const ")
+                || line.starts_with("pub(super) const ")
+                || line.starts_with("static ")
+                || line.starts_with("pub static ")
+            {
+                in_const = true;
+            }
+            if in_const {
+                for (harness, _) in HARNESSES {
+                    let qualified = format!("{harness}::");
+                    if line.contains(&qualified) {
+                        violations.push(format!(
+                            "mod.rs:{} shared constant references `{harness}::`: {}",
+                            index + 1,
+                            line.trim()
+                        ));
+                    }
+                }
+                if line.trim_end().ends_with(';') {
+                    in_const = false;
+                }
+            }
+        }
+
+        // In plugin.rs, a reference to a harness's own module may appear only
+        // in a function named for that harness or inside that harness's match
+        // arm, never in shared helpers such as JSON escaping.
+        let plugin_lines = code(include_str!("plugin.rs"));
+        let mut current_fn = String::new();
+        let mut active_arm: Option<(&str, usize)> = None;
+        for (index, line) in plugin_lines.iter().enumerate() {
+            if let Some(rest) = line
+                .strip_prefix("pub fn ")
+                .or_else(|| line.strip_prefix("fn "))
+            {
+                current_fn = rest
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                active_arm = None;
+            } else if line.starts_with('}') {
+                current_fn.clear();
+                active_arm = None;
+            }
+            let trimmed = line.trim_start();
+            let indent = line.len() - trimmed.len();
+            if !trimmed.is_empty()
+                && let Some((_, arm_indent)) = active_arm
+                && indent <= arm_indent
+            {
+                active_arm = None;
+            }
+            if trimmed.starts_with("Harness::") && trimmed.contains("=>") {
+                active_arm = HARNESSES
+                    .iter()
+                    .find(|(_, variant)| {
+                        trimmed.starts_with(&format!("{variant} =>"))
+                            || trimmed.starts_with(&format!("{variant} if "))
+                    })
+                    .map(|(name, _)| (*name, indent));
+            }
+            for (harness, _) in HARNESSES {
+                let qualified = format!("{harness}::");
+                if line.contains(&qualified)
+                    && !current_fn.contains(harness)
+                    && !active_arm.is_some_and(|(arm, _)| arm == harness)
+                {
+                    violations.push(format!(
+                        "plugin.rs:{} in `{current_fn}` references `{harness}::` outside a \
+                         `{harness}`-only path: {}",
+                        index + 1,
+                        trimmed
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "shared adapter code reaches into a harness's own file:\n{}",
+            violations.join("\n")
+        );
     }
 }

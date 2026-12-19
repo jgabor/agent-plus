@@ -44,12 +44,21 @@ pub struct Package {
     /// is built from, and its own dev-dependencies with what they are built
     /// from, in name order.
     pub tested_with: Vec<String>,
-    /// What `cargo test` runs of it, in parts that each run alone: each part
-    /// as the options of `cargo test` that select it. The unit tests of its
-    /// library, binaries, examples, and benches that `cargo test` tests are
-    /// one part, each of its integration tests is one, and its doc tests are
-    /// the last.
-    pub programs: Vec<Vec<String>>,
+    /// What `cargo test` runs of it, in parts that each run alone. Each test
+    /// program is one: the unit tests of its library, and of each of its
+    /// binaries, examples, and benches that `cargo test` tests, and each of
+    /// its integration tests. Its doc tests are the last.
+    pub programs: Vec<Part>,
+}
+
+/// One part of a package's tests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// The options of `cargo test` that select it.
+    pub selects: Vec<String>,
+    /// The file that its test program is built from, which cargo names it
+    /// by, or none for the doc tests.
+    pub source: Option<PathBuf>,
 }
 
 struct Dependency {
@@ -131,8 +140,8 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
 
 /// The parts of a package's tests, from its targets in `cargo metadata`, as
 /// `Package::programs` says.
-fn programs(package: &Json) -> Option<Vec<Vec<String>>> {
-    let mut units: Vec<String> = Vec::new();
+fn programs(package: &Json) -> Option<Vec<Part>> {
+    let mut units = Vec::new();
     let mut tests = Vec::new();
     let mut doc = false;
     for target in package.get("targets")?.as_arr()? {
@@ -153,23 +162,26 @@ fn programs(package: &Json) -> Option<Vec<Vec<String>>> {
         if !target.get("test")?.as_bool()? {
             continue;
         }
-        let selects = match select {
-            "lib" => vec!["--lib".to_string()],
-            kind => vec![format!("--{kind}"), name.to_string()],
+        let part = Part {
+            selects: match select {
+                "lib" => vec!["--lib".to_string()],
+                kind => vec![format!("--{kind}"), name.to_string()],
+            },
+            source: Some(PathBuf::from(target.get("src_path")?.as_str()?)),
         };
         if select == "test" {
-            tests.push(selects);
+            tests.push(part);
         } else {
-            units.extend(selects);
+            units.push(part);
         }
     }
-    let mut programs = Vec::new();
-    if !units.is_empty() {
-        programs.push(units);
-    }
+    let mut programs = units;
     programs.extend(tests);
     if doc {
-        programs.push(vec!["--doc".to_string()]);
+        programs.push(Part {
+            selects: vec!["--doc".to_string()],
+            source: None,
+        });
     }
     Some(programs)
 }
@@ -204,17 +216,19 @@ mod tests {
 
     fn target(kind: &str, name: &str, test: bool, doctest: bool) -> String {
         format!(
-            "{{\"kind\":[\"{kind}\"],\"name\":\"{name}\",\"test\":{test},\"doctest\":{doctest}}}"
+            "{{\"kind\":[\"{kind}\"],\"name\":\"{name}\",\"test\":{test},\"doctest\":{doctest},\"src_path\":\"/p/{kind}/{name}.rs\"}}"
         )
     }
 
+    /// The options that select each part.
     fn parts(targets: &[String]) -> Vec<Vec<String>> {
         let package = format!("{{\"targets\":[{}]}}", targets.join(","));
-        programs(&json::parse(&package).unwrap()).unwrap()
+        let parts = programs(&json::parse(&package).unwrap()).unwrap();
+        parts.into_iter().map(|part| part.selects).collect()
     }
 
     #[test]
-    fn each_integration_test_is_a_part_and_the_unit_tests_one_more() {
+    fn each_test_program_is_a_part_and_the_doc_tests_one_more() {
         let found = parts(&[
             target("lib", "ap", true, true),
             target("bin", "ap", true, false),
@@ -225,7 +239,9 @@ mod tests {
         assert_eq!(
             found,
             [
-                vec!["--lib", "--bin", "ap", "--bin", "probe"],
+                vec!["--lib"],
+                vec!["--bin", "ap"],
+                vec!["--bin", "probe"],
                 vec!["--test", "build"],
                 vec!["--test", "run"],
                 vec!["--doc"],
@@ -248,11 +264,11 @@ mod tests {
     }
 
     #[test]
-    fn an_example_or_bench_that_cargo_test_tests_is_a_unit_test() {
+    fn an_example_or_bench_that_cargo_test_tests_is_a_part() {
         let found = parts(&[
             target("example", "demo", true, false),
             target("bench", "speed", true, false),
         ]);
-        assert_eq!(found, [vec!["--example", "demo", "--bench", "speed"]]);
+        assert_eq!(found, [vec!["--example", "demo"], vec!["--bench", "speed"]]);
     }
 }

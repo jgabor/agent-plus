@@ -1,5 +1,8 @@
 //! The merge's timeout, and a proof's ask for the activity lock. What the
 //! programs of the merge tests share is in merge/shared.rs.
+//!
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 #![cfg_attr(
     not(target_os = "linux"),

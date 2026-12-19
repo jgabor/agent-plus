@@ -1,4 +1,7 @@
 //! Runs `xtask run`, and plays the part of a bench by locking the same files.
+//!
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;

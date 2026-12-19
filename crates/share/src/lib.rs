@@ -30,8 +30,6 @@
 //! can build has a stand-in, in `macos.rs`, and each call with no macOS
 //! equivalent yet fails and says so.
 
-#[cfg(target_os = "linux")]
-mod landlock;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]

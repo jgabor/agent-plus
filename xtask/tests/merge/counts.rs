@@ -588,3 +588,99 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
         );
     }
 }
+
+/// Reads `data.txt` at the root while it runs, from the package's directory,
+/// which it reads at run time, so that its bytes are the same in every tree.
+/// No string in it names the file, so only a declaration can.
+const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let name = [\"data\", \"txt\"].join(\".\");\n    let data = std::path::Path::new(&manifest).join(\"../..\").join(name);\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
+
+/// A proof records each test program with its digests. A gate whose base
+/// holds that record runs only the programs whose bytes, or the files that
+/// they declare, changed, and names the others with the proof's commit. A
+/// program that reads a file it doesn't declare fails.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
+    /// The `landlock` package, whose `confine` holds a test program to what it
+    /// declares, with a manifest that needs no workspace settings.
+    const LANDLOCK: [(&str, &str); 3] = [
+        (
+            "crates/landlock/Cargo.toml",
+            "[package]\nname = \"landlock\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"confine\"\npath = \"src/main.rs\"\n",
+        ),
+        (
+            "crates/landlock/src/lib.rs",
+            include_str!("../../../crates/landlock/src/lib.rs"),
+        ),
+        (
+            "crates/landlock/src/main.rs",
+            include_str!("../../../crates/landlock/src/main.rs"),
+        ),
+    ];
+    let base = record(0, 0, "");
+    let reads = format!("//! Its tests read `data.txt`.\n\n{READS_DATA}");
+    // As the real workspace does, so no debug info holds the tree's path.
+    let manifest =
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[profile.dev]\ndebug = false\n";
+    let on_main = [
+        ("Cargo.toml", manifest),
+        ("harness/ledger/3.toml", base.as_str()),
+        ("data.txt", "one\n"),
+        ("crates/demo/tests/reads.rs", reads.as_str()),
+    ];
+    let plain = "#[test]\nfn plain() {\n    let file = std::env::temp_dir().join(format!(\"kept-result-{}\", std::process::id()));\n    std::fs::write(&file, \"ok\").unwrap();\n    assert_eq!(std::fs::read_to_string(&file).unwrap(), \"ok\");\n    let _ = std::fs::remove_file(&file);\n}\n";
+    let repo = Repo::with(
+        "kept-result",
+        &[&on_main[..], &LANDLOCK[..]].concat(),
+        &[("crates/demo/tests/plain.rs", plain)],
+    );
+    let output = repo.merge();
+    assert_merged(&repo, &output);
+    let proven = repo.head();
+    let record = repo.origin(&["show", &format!("{proven}:harness/ledger/7.toml")]);
+    for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
+        let entry = format!("{{ package = \"demo\", name = \"{name}\", bytes = \"");
+        assert!(record.contains(&entry), "{name}: {record}");
+    }
+
+    // A worker's branch from the proven head, in a tree at another path.
+    repo.origin(&["update-ref", "refs/heads/main", &proven]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["checkout", "-q", "-B", "8-y", "origin/main"]);
+    let gate = |change: &str, content: &str| {
+        repo.write(change, content);
+        repo.commit();
+        let output = repo.xtask(&["gate"]);
+        (output.status.code(), stdout(&output), stderr(&output))
+    };
+    let (code, out, err) = gate("crates/demo/notes.txt", "notes\n");
+    assert_eq!(code, Some(0), "{out}{err}");
+    for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
+        assert!(
+            out.contains(&format!("reuse tests demo {name}\n")),
+            "{out}{err}"
+        );
+    }
+    let tested = (record.lines())
+        .find_map(|line| line.strip_prefix("commit = "))
+        .unwrap()
+        .trim_matches('"');
+    let from = format!(
+        "tests: demo tests/reads.rs and what it reads are as they were in the proof of {tested}"
+    );
+    assert!(err.contains(&from), "{err}");
+
+    // From the proven head again, so only the declared file differs from the
+    // base, and no string in the package names it.
+    repo.git(&["checkout", "-q", "-B", "8-y", "origin/main"]);
+    let (code, out, err) = gate("data.txt", "two\n");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("reuse tests demo tests/plain.rs\n"), "{out}");
+    assert!(!out.contains("reuse tests demo tests/reads.rs"), "{out}");
+    assert!(err.contains("Running tests/reads.rs"), "{err}");
+
+    let (code, out, err) = gate("crates/demo/tests/sneaky.rs", READS_DATA);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.contains("fail tests\n"), "{out}");
+    assert!(err.contains("kind: PermissionDenied"), "{err}");
+}

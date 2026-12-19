@@ -3,6 +3,9 @@
 //! test client in the initramfs, and the compositor as `t1::desktop` gives
 //! it, unless a check leaves it out or puts the probe in its place. The
 //! harness is `desktop-probe`, which says what it does.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

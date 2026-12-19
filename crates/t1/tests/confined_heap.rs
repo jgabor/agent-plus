@@ -3,6 +3,9 @@
 //! writable with `mprotect`. The gate's tests build for glibc, whose
 //! allocator never does, so these checks run a probe built for musl, which
 //! blocks its own break, confines itself, and allocates.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

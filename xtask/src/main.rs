@@ -1,4 +1,6 @@
 //! The harness program. HARNESS.md defines its commands and exit statuses.
+//!
+//! Its tests read the whole tree, because they run cargo and git on it.
 
 #![forbid(unsafe_code)]
 

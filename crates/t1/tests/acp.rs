@@ -5,6 +5,9 @@
 //! signal ends it twice: once as an editor sends it, and once as a Ctrl-C
 //! at your terminal would. Another check ends `ap acp`'s input while it
 //! holds a session's VM back from booting.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

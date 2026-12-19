@@ -1,6 +1,9 @@
 //! Reads images back with a reader written from the kernel's
 //! `Documentation/filesystems/erofs.rst` and `fs/erofs/erofs_fs.h`, and the
 //! checks in `fs/erofs/super.c`, `inode.c`, and `dir.c`.
+//!
+//! Its tests read the whole tree, because one hashes what the compositor is
+//! built from.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;

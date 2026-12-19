@@ -11,6 +11,7 @@ vmm = { path = "../vmm" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 git = { path = "../git" }
+landlock = { path = "../landlock" }
 
 [lints]
 workspace = true

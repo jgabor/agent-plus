@@ -5,6 +5,8 @@
 //! `AP_BLESS=1 cargo test --test adapter` writes the golden files from the
 //! adapter, for a change that means to change them. Read the diff before you
 //! commit it.
+//!
+//! Its tests read `crates/ap/tests/golden/`.
 
 mod common;
 

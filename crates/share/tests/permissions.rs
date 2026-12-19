@@ -1,6 +1,9 @@
 //! The share server's `PERMISSIONS` rules, against the device's own relay in
 //! this process: each request is a FUSE request as a guest's kernel would
 //! send it, and the rules are ones `ap run` gives a share.
+//!
+//! Its tests read the whole tree, because they mount file systems, which
+//! `confine` can't allow.
 
 #![cfg(target_os = "linux")]
 

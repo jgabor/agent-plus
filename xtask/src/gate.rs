@@ -144,6 +144,9 @@ pub struct Tested {
     /// The packages whose tests ran, in the workspace's order and `t2` last,
     /// when some didn't.
     pub ran: Option<Vec<String>>,
+    /// Each test program that passed, or kept its result from the base's
+    /// proof, with its digests, for the record.
+    pub binaries: Vec<ledger::Binary>,
 }
 
 /// The checks that failed, in the order they ran.
@@ -226,6 +229,7 @@ pub fn check(
             score,
             results: None,
             ran: None,
+            binaries: base.binaries.clone(),
         })
     } else {
         test(root, hold, merging, &mut failed)?
@@ -286,17 +290,51 @@ fn test(
             lists.insert(package.name.as_str());
         }
     }
+    let proof = match &base {
+        Some(commit) if !outside_the_ledger(root, commit)?.is_empty() => {
+            ledger::newest(root, commit)?
+        }
+        _ => None,
+    };
+    hold.between()?;
+    let plan = testrun::Plan {
+        base: proof.as_ref().map_or(&[], |record| &record.binaries),
+        confine: testrun::confine(root, &packages)?,
+    };
     let kept = Kept::guest(root)?;
     for kept in &kept {
         kept.copy(Side::Tree);
     }
-    let mut results = testrun::run_selected(root, hold, &|name| runs.contains(name), &|name| {
-        lists.contains(name)
-    })?;
+    let mut results = testrun::run_selected(
+        root,
+        hold,
+        &|name| runs.contains(name),
+        &|name| lists.contains(name),
+        Some(&plan),
+    )?;
     for kept in &kept {
         kept.copy(Side::Store);
     }
+    if let Some(record) = &proof {
+        for binary in &results.reused {
+            println!("reuse tests {} {}", binary.package, binary.name);
+            eprintln!(
+                "tests: {} {} and what it reads are as they were in the proof of {}, so it didn't run, and keeps the result it had there",
+                binary.package, binary.name, record.commit
+            );
+        }
+    }
     record("tests", results.all_passed(), failed);
+    // A package whose tests didn't run keeps its entries from the base's
+    // record, because nothing that its tests read changed.
+    let mut binaries = std::mem::take(&mut results.binaries);
+    if let Some(record) = &proof {
+        binaries.extend(
+            (record.binaries.iter())
+                .filter(|binary| !runs.contains(binary.package.as_str()))
+                .cloned(),
+        );
+    }
     let left_some_out = !skipped.is_empty();
     let mut ran: Vec<String> = (ran.into_iter())
         .map(|package| package.name.clone())
@@ -311,6 +349,7 @@ fn test(
         score,
         results: Some(results),
         ran: left_some_out.then_some(ran),
+        binaries,
     }))
 }
 
@@ -325,7 +364,11 @@ fn test_t2(
     results: &mut testrun::Results,
     failed: &mut Failed,
 ) -> Result<bool, Problem> {
-    let harnesses: Vec<&str> = t2.programs.iter().filter_map(|p| harness_of(p)).collect();
+    let harnesses: Vec<&str> = t2
+        .programs
+        .iter()
+        .filter_map(|p| harness_of(&p.selects))
+        .collect();
     let Some(affected) = affected_harnesses(root, &harnesses)? else {
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
@@ -343,7 +386,8 @@ fn test_t2(
             if left_out.len() == 1 { "its" } else { "their" },
         );
         t2.programs.retain(|program| {
-            harness_of(program).is_none_or(|harness| !left_out.iter().any(|each| each == harness))
+            harness_of(&program.selects)
+                .is_none_or(|harness| !left_out.iter().any(|each| each == harness))
         });
     }
     if let Some(merging) = merging {
@@ -504,7 +548,7 @@ fn outside_the_ledger(root: &Path, commit: &str) -> Result<Vec<String>, Problem>
 /// What every package's tests read, each a path or a directory that ends in
 /// `/`: what every build reads, and the code that runs the tests and gives
 /// them their environment. A change to one runs every package's tests.
-const EVERY_TEST: [&str; 7] = [
+pub const EVERY_TEST: [&str; 7] = [
     ".cargo/",
     "Cargo.lock",
     "Cargo.toml",
@@ -632,6 +676,34 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
             for into in into.into_iter().flatten() {
                 into.packages.extend(named.packages.iter().copied());
                 into.paths.extend(named.paths.iter().cloned());
+            }
+        }
+    }
+    // What its test programs declare that they read, which no string names,
+    // even a path that the tree no longer has. A declaration that can't be
+    // read is in a file that changed since a base that passed, and that file
+    // is the package's own.
+    for part in &package.programs {
+        let Some(Ok(testrun::Declared::Paths(paths))) =
+            (part.source.as_ref()).map(|source| testrun::declared(source))
+        else {
+            continue;
+        };
+        for path in paths {
+            let path = path.trim_end_matches('/');
+            let owner = owner_package(packages, root, &format!("{path}/")).map(|(index, _)| index);
+            let under = (packages.iter().enumerate())
+                .filter(|(_, each)| {
+                    (each.directory.strip_prefix(root)).is_ok_and(|place| place.starts_with(path))
+                })
+                .map(|(index, _)| index);
+            for index in under.chain(owner) {
+                if Some(index) != own {
+                    reads.all.packages.insert(index);
+                }
+            }
+            if owner.is_none() {
+                reads.all.paths.insert(path.to_string());
             }
         }
     }
@@ -3579,6 +3651,31 @@ mod external;
             "{:?}",
             xtask.all.paths
         );
+    }
+
+    /// What a test program declares, even a path the tree doesn't have yet,
+    /// and each package under a directory it declares.
+    #[test]
+    fn a_package_reads_what_its_test_programs_declare() {
+        let root = made_up("declared-reads");
+        let mut packages = workspace(&root);
+        let source = root.join("crates/ap/tests/data.rs");
+        write(
+            &source,
+            "//! Its tests read `data.txt`, `crates/`, and `crates/git/tests/`.\n",
+        );
+        packages[1].programs.push(workspace::Part {
+            selects: vec!["--test".to_string(), "data".to_string()],
+            source: Some(source),
+        });
+        let reads = package_reads(&root, &packages, &packages[1]).unwrap();
+        let names: Vec<&str> = (reads.all.packages.iter())
+            .map(|&at| packages[at].name.as_str())
+            .collect();
+        assert_eq!(names, ["git", "vmm", "t1", "fake-harness"]);
+        let paths: Vec<&str> = reads.all.paths.iter().map(String::as_str).collect();
+        assert_eq!(paths, ["crates", "data.txt"]);
+        assert!(reads.built.packages.is_empty() && reads.built.paths.is_empty());
     }
 
     /// The nightly job and the runner gate test `main` as it is, so they run

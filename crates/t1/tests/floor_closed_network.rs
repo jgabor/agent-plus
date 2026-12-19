@@ -8,6 +8,9 @@
 //! the guest with `ap exec`. The second confines a process as the network
 //! process confines itself, and makes one attempt in it, as
 //! `floor_vmm_confined` does for the run process.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

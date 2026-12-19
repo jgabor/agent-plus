@@ -1,5 +1,8 @@
 //! Runs `gate` in real git repositories, to compare a branch with its base.
 //! A fake `gh` on `PATH` stands in for GitHub, so no test reaches it.
+//!
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 use std::fs;
 use std::path::{Path, PathBuf};

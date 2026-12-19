@@ -1,4 +1,7 @@
 //! Boots the pinned kernel to a static init in an in-memory initramfs.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

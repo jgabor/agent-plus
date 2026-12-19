@@ -1,4 +1,7 @@
 //! Echoes bytes through a real guest over virtio-vsock.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

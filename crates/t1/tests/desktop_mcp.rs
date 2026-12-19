@@ -6,6 +6,9 @@
 //! has a static `ap` build and run an agent of the fake harness with
 //! `OS desktop`, on the layers that `guest/os/pin.toml` pins, which `t1::os`
 //! fetches once.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

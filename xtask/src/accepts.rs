@@ -721,6 +721,7 @@ pub fn prove(
         return Ok(Err(failed));
     };
     stack.ran = tested.ran.clone();
+    stack.binaries = tested.binaries.clone();
     let judged = stack.judge_spec(tree, tested, prepare)?;
     failed.extend(judged.iter().flat_map(|(_, own)| own));
     gate::conclude(&failed);
@@ -792,6 +793,10 @@ struct Stack<'s, 'a> {
     since: Option<String>,
     /// The packages whose tests ran, when some didn't.
     ran: Option<Vec<String>>,
+    /// Each test program that passed on the top, or kept its result from the
+    /// base's proof, with its digests. Only the top's record has them, because
+    /// they are the digests of its tree.
+    binaries: Vec<ledger::Binary>,
     /// Whether no level changed what a test reads since the base's record.
     untested: bool,
     /// The place in the stack of the one PR that changed what the journey
@@ -881,6 +886,7 @@ impl<'s, 'a> Stack<'s, 'a> {
             base: held.map(|(record, _)| record),
             since: held_at,
             ran: None,
+            binaries: Vec::new(),
             untested,
             walker,
             bencher,
@@ -967,6 +973,11 @@ impl<'s, 'a> Stack<'s, 'a> {
             passing,
             steps,
             walked,
+            binaries: if at + 1 == self.levels.len() {
+                self.binaries.clone()
+            } else {
+                Vec::new()
+            },
         };
         let scoring = level.scoring;
         let (issue, number) = (scoring.issue as usize, scoring.number as usize);
@@ -1394,7 +1405,7 @@ fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Prob
 /// which the bench builds. A test fails while a package is on neither list,
 /// or while this one isn't what they are built from.
 #[cfg(test)]
-const BENCHED: [&str; 16] = [
+const BENCHED: [&str; 17] = [
     "acp",
     "agentfile",
     "ap",
@@ -1405,6 +1416,7 @@ const BENCHED: [&str; 16] = [
     "fake-harness",
     "git",
     "guest",
+    "landlock",
     "lint",
     "net",
     "netstack",
@@ -2049,6 +2061,7 @@ mod tests {
             score,
             results: Some(results),
             ran: None,
+            binaries: Vec::new(),
         };
         let judged = stack.judge_spec(&tree, tested, false).unwrap();
         let proven: Vec<usize> = judged.iter().map(|(score, _)| score.proven).collect();

@@ -2,20 +2,23 @@
 //! keeps the result of every test by name, and the seconds of each test
 //! program and its tests.
 
-use crate::ledger::{Program, Tests};
+use crate::json::{self, Json};
+use crate::ledger::{Binary, Program, Tests};
 use crate::lock::{self, Hold};
-use crate::workspace::{self, Package};
-use crate::{Problem, limit};
-use std::collections::HashMap;
+use crate::workspace::{self, Package, Part};
+use crate::{Problem, base, gate, limit, toml};
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::iter::Enumerate;
 use std::iter::Peekable;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::slice::Iter;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -112,6 +115,11 @@ impl Tests {
 pub struct Results {
     by_test: HashMap<(String, String), bool>,
     all_passed: bool,
+    /// Each test program that passed, or kept its result from the base's
+    /// proof, with its digests, when the run hashed them.
+    pub binaries: Vec<Binary>,
+    /// Those of `binaries` that kept their result from the base's proof.
+    pub reused: Vec<Binary>,
 }
 
 impl Results {
@@ -124,7 +132,16 @@ impl Results {
             .map(|(package, function)| ((package.to_string(), function.to_string()), true));
         Results {
             by_test: by_test.collect(),
+            ..Results::none()
+        }
+    }
+
+    fn none() -> Results {
+        Results {
+            by_test: HashMap::new(),
             all_passed: true,
+            binaries: Vec::new(),
+            reused: Vec::new(),
         }
     }
 
@@ -388,28 +405,40 @@ fn threads(cpus: Option<usize>, at_once: usize, override_value: Option<&OsStr>) 
 }
 
 pub fn run(root: &Path, hold: &mut Hold) -> Result<Results, Problem> {
-    run_selected(root, hold, &|_| true, &|_| false)
+    run_selected(root, hold, &|_| true, &|_| false, None)
+}
+
+/// What a run of the gate's tests knows of the base's proof, and whether it
+/// checks what each test program reads.
+pub struct Plan<'a> {
+    /// Each test program that passed in the base's proof, with its digests.
+    /// One whose digests are the same here keeps that result, and doesn't run.
+    pub base: &'a [Binary],
+    /// The `confine` that the run holds each test program to what it
+    /// declares with, as `confine` says. Without it, a program that declares
+    /// paths keeps the base's result, but records none of its own.
+    pub confine: Option<Confine>,
 }
 
 /// Runs the tests of each package that `runs` takes, and lists those of each
-/// other package that `lists` takes, as `list` says.
+/// other package that `lists` takes, as `list` says. With a plan, it hashes
+/// each test program and what it reads, keeps the base's result of each
+/// whose digests are the same, and holds the rest to what they declare.
 pub fn run_selected(
     root: &Path,
     hold: &mut Hold,
     runs: &dyn Fn(&str) -> bool,
     lists: &dyn Fn(&str) -> bool,
+    plan: Option<&Plan>,
 ) -> Result<Results, Problem> {
-    let mut results = Results {
-        by_test: HashMap::new(),
-        all_passed: true,
-    };
+    let mut results = Results::none();
     let (ran, rest): (Vec<Package>, Vec<Package>) = workspace::packages(root)?
         .into_iter()
         .partition(|package| runs(&package.name));
     let listed: Vec<Package> = (rest.into_iter())
         .filter(|package| lists(&package.name))
         .collect();
-    run_packages(root, &ran, &listed, hold, &mut results)?;
+    run_packages(root, &ran, &listed, hold, &mut results, plan)?;
     Ok(results)
 }
 
@@ -420,13 +449,62 @@ pub fn run_package(
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
-    run_packages(root, &[package], &[], hold, results)
+    run_packages(root, &[package], &[], hold, results, None)
 }
 
-/// One `cargo test` of a run: a package's build, or one part of its tests.
+/// One `cargo test` of a run: one part of a package's tests.
 struct Job<'a> {
     package: &'a str,
     selects: &'a [String],
+    /// Its test program's entry, when the run hashed it.
+    binary: Option<Binary>,
+    /// The `--config` that runs its test program under `confine`, when the
+    /// run holds it to what it declares.
+    runner: Option<String>,
+    /// A directory for `TMPDIR` in the caller's temporary directory, outside
+    /// the tree, when `runner` is set and the tree is beneath that temporary
+    /// directory.
+    temp: Option<&'a Path>,
+}
+
+/// A directory in the caller's temporary directory, outside the tree, for
+/// confined test programs' `TMPDIR` when the tree is beneath that temporary
+/// directory. `confine` can't allow an ancestor of the tree itself, only the
+/// existing entries beside the tree and each directory above it, so a new file
+/// written directly in that ancestor would be unreadable. Created before any
+/// confined job starts, and removed when the run ends.
+struct ScratchTemp(PathBuf);
+
+impl ScratchTemp {
+    fn for_tree(root: &Path) -> Result<Option<ScratchTemp>, Problem> {
+        let Ok(root) = fs::canonicalize(root) else {
+            return Ok(None);
+        };
+        let Ok(temp) = fs::canonicalize(env::temp_dir()) else {
+            return Ok(None);
+        };
+        if !root.starts_with(&temp) || root == temp {
+            return Ok(None);
+        }
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = temp.join(format!("xt-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Some(ScratchTemp(dir))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(Problem(format!("couldn't create {}: {e}", dir.display())));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ScratchTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Builds each package's tests, one package after another, and then runs the
@@ -437,6 +515,7 @@ struct Job<'a> {
 /// doesn't build runs no part.
 ///
 /// Each package of `listed` is built too, and runs no test, as `list` says.
+/// With a plan, each test program is hashed, and planned, as `plan` says.
 ///
 /// Before each `cargo test`, waiting work goes first, as `Hold::between`
 /// says. It can let go of the place and the activity lock, which every part
@@ -448,6 +527,7 @@ fn run_packages(
     listed: &[Package],
     hold: &mut Hold,
     results: &mut Results,
+    plan: Option<&Plan>,
 ) -> Result<bool, Problem> {
     if !hold.has_place() {
         return Err(Problem(
@@ -456,37 +536,23 @@ fn run_packages(
     }
     let cpus = thread::available_parallelism().ok().map(NonZero::get);
     let (at_once, threads) = concurrency(cpus)?;
-    let build = [BUILD.to_string()];
     let mut passed = true;
-    let mut jobs = Vec::new();
+    let mut built = Vec::new();
     for package in packages {
         hold.between()?;
-        let job = Job {
-            package: &package.name,
-            selects: &build,
-        };
-        let built = watch(spawn(root, &job, hold, threads)?, threads)?.passed;
-        if built {
-            jobs.extend(package.programs.iter().map(|selects| Job {
-                package: &package.name,
-                selects,
-            }));
-        } else {
-            passed = false;
-            results.all_passed = false;
+        match build(root, &package.name, hold, threads)? {
+            Some(artifacts) => built.push((package, artifacts)),
+            None => {
+                passed = false;
+                results.all_passed = false;
+            }
         }
     }
     for package in listed {
         hold.between()?;
-        let job = Job {
-            package: &package.name,
-            selects: &build,
-        };
-        let built = watch(spawn(root, &job, hold, threads)?, threads)?.passed;
-        let tests = if built {
-            list(root, &package.name, hold)?
-        } else {
-            None
+        let tests = match build(root, &package.name, hold, threads)? {
+            Some(_) => list(root, &package.name, hold)?,
+            None => None,
         };
         match tests {
             Some(tests) => results.by_test.extend(
@@ -498,8 +564,27 @@ fn run_packages(
             }
         }
     }
+    let temp = match plan {
+        Some(plan) if plan.confine.is_some() => ScratchTemp::for_tree(root)?,
+        _ => None,
+    };
+    let temp_dir = temp.as_ref().map(|temp| temp.0.as_path());
+    let jobs = match plan {
+        Some(plan) => self::plan(root, &built, plan, temp_dir, results)?,
+        None => (built.iter())
+            .flat_map(|(package, _)| {
+                (package.programs.iter()).map(|part| Job {
+                    package: &package.name,
+                    selects: &part.selects,
+                    binary: None,
+                    runner: None,
+                    temp: None,
+                })
+            })
+            .collect(),
+    };
     let (sender, receiver) = channel();
-    let mut waiting = jobs.iter().peekable();
+    let mut waiting = jobs.iter().enumerate().peekable();
     let mut running = 0;
     let mut problem = None;
     let mut ran = Vec::new();
@@ -519,12 +604,18 @@ fn run_packages(
         if running == 0 {
             break;
         }
-        let (package, ended) = receiver.recv().expect("each job sends once");
+        let (at, ended) = receiver.recv().expect("each job sends once");
         running -= 1;
+        let job: &Job = &jobs[at];
         match ended {
             Ok(ended) => {
                 passed &= ended.passed;
-                ran.extend(results.record(&package, ended));
+                if ended.passed
+                    && let Some(binary) = &job.binary
+                {
+                    results.binaries.push(binary.clone());
+                }
+                ran.extend(results.record(job.package, ended));
             }
             Err(e) => {
                 passed = false;
@@ -546,14 +637,15 @@ fn run_packages(
 }
 
 /// Starts waiting jobs until `at_once` run, or until work waits for the
-/// hold while a job runs. Each runs `threads` tests at once.
+/// hold while a job runs. Each runs `threads` tests at once, and sends its
+/// place among the jobs with how it ended.
 fn start(
     root: &Path,
     hold: &mut Hold,
     (at_once, threads): (usize, Option<usize>),
-    waiting: &mut Peekable<Iter<Job>>,
+    waiting: &mut Peekable<Enumerate<Iter<Job>>>,
     running: &mut usize,
-    sender: &Sender<(String, Result<Ended, Problem>)>,
+    sender: &Sender<(usize, Result<Ended, Problem>)>,
 ) -> Result<(), Problem> {
     while *running < at_once && waiting.peek().is_some() {
         if *running == 0 {
@@ -561,13 +653,11 @@ fn start(
         } else if hold.waits()? {
             return Ok(());
         }
-        let job = waiting.next().expect("a job waits");
+        let (at, job) = waiting.next().expect("a job waits");
         let child = spawn(root, job, hold, threads)?;
-        let package = job.package.to_string();
         let sender = sender.clone();
         thread::spawn(move || {
-            let ended = watch(child, threads);
-            let _ = sender.send((package, ended));
+            let _ = sender.send((at, watch(child, threads)));
         });
         *running += 1;
     }
@@ -575,23 +665,24 @@ fn start(
 }
 
 /// Starts the job's `cargo test`, under `UNDER_UMASK`. `CC` and `CXX` point
-/// at a program that fails, as in the gate, and the job has a scratch home.
-/// The job's build and tests share one memory limit, and a test that goes
-/// over it is killed, which fails the run. In a merge, our input is the pipe
-/// to the supervisor, which the tests mustn't reach. Each test program runs
-/// `threads` tests at once.
+/// at a program that fails, as in the gate, the job has a scratch home, and a
+/// confined job gets `TMPDIR` from `job.temp` when the tree is beneath the
+/// caller's temporary directory. The job's build and tests share one memory
+/// limit, and a test that goes over it is killed, which fails the run. In a
+/// merge, our input is the pipe to the supervisor, which the tests mustn't
+/// reach. Each test program runs `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
-    let mut arguments = vec![
-        "-c",
-        UNDER_UMASK,
-        "sh",
-        "cargo",
+    let mut arguments = vec!["-c", UNDER_UMASK, "sh", "cargo"];
+    if let Some(runner) = &job.runner {
+        arguments.extend(["--config", runner]);
+    }
+    arguments.extend([
         "test",
         "--package",
         job.package,
         "--locked",
         "--no-fail-fast",
-    ];
+    ]);
     arguments.extend(job.selects.iter().map(String::as_str));
     let mut command = limit::scope("sh", &arguments, None)?;
     command
@@ -603,6 +694,9 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         .stderr(Stdio::piped());
     if let Some(threads) = threads {
         command.env(THREADS, threads.to_string());
+    }
+    if let Some(temp) = job.temp {
+        command.env("TMPDIR", temp);
     }
     hold.pass_to(&mut command);
     scratch_home(root, &mut command)?;
@@ -618,24 +712,39 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
 /// run counts each of these as passed, and its spec count is a run's. Says
 /// nothing if a listing failed.
 fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, Problem> {
-    let mut listings = Vec::new();
-    for selects in [&["--", "--list"][..], &["--", "--list", "--ignored"]] {
-        let selects: Vec<String> = selects.iter().map(|word| word.to_string()).collect();
+    not_ignored(|words| {
+        let selects: Vec<String> = (["--"].iter().chain(words))
+            .map(|word| word.to_string())
+            .collect();
         let job = Job {
             package,
             selects: &selects,
+            binary: None,
+            runner: None,
+            temp: None,
         };
         let output = spawn(root, &job, hold, None)?
             .wait_with_output()
             .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
         let _ = io::stderr().lock().write_all(&output.stderr);
-        if !output.status.success() {
-            return Ok(None);
-        }
-        listings.push(listed(&String::from_utf8_lossy(&output.stdout)));
-    }
-    let ignored = listings.pop().expect("two listings");
-    let mut tests = listings.pop().expect("two listings");
+        Ok((output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+    })
+}
+
+/// The function of each test that `listing` lists with `--list`, but not
+/// with `--list --ignored`, or nothing if a listing failed. `listing` runs
+/// libtest with the words it takes, and gives what it printed if it passed.
+fn not_ignored(
+    mut listing: impl FnMut(&[&str]) -> Result<Option<String>, Problem>,
+) -> Result<Option<Vec<String>>, Problem> {
+    let Some(all) = listing(&["--list"])? else {
+        return Ok(None);
+    };
+    let Some(ignored) = listing(&["--list", "--ignored"])? else {
+        return Ok(None);
+    };
+    let ignored = listed(&ignored);
+    let mut tests = listed(&all);
     tests.retain(|test| !ignored.contains(test));
     Ok(Some(tests))
 }
@@ -648,6 +757,578 @@ fn listed(output: &str) -> Vec<String> {
         .filter_map(function_of)
         .map(str::to_string)
         .collect()
+}
+
+/// What a package's build made: each test program, by the file that it is
+/// built from, and each of the package's binaries, by its name, which its
+/// integration tests can run.
+#[derive(Default)]
+struct Artifacts {
+    tests: HashMap<PathBuf, PathBuf>,
+    binaries: Vec<(String, PathBuf)>,
+}
+
+impl Artifacts {
+    /// Keeps what one of cargo's JSON messages says that the build made.
+    fn hear(&mut self, message: &Json) -> Option<()> {
+        if message.get("reason")?.as_str()? != "compiler-artifact" {
+            return None;
+        }
+        let executable = PathBuf::from(message.get("executable")?.as_str()?);
+        let target = message.get("target")?;
+        if message.get("profile")?.get("test")?.as_bool()? {
+            let source = PathBuf::from(target.get("src_path")?.as_str()?);
+            self.tests.insert(source, executable);
+        } else if (target.get("kind")?.as_arr()?)
+            .iter()
+            .any(|kind| kind.as_str() == Some("bin"))
+        {
+            let name = target.get("name")?.as_str()?.to_string();
+            self.binaries.push((name, executable));
+        }
+        Some(())
+    }
+}
+
+/// Builds the package's tests, with cargo's own lines on our stderr, and
+/// gives what the build made, or nothing if it failed.
+fn build(
+    root: &Path,
+    package: &str,
+    hold: &Hold,
+    threads: Option<usize>,
+) -> Result<Option<Artifacts>, Problem> {
+    let selects = [
+        BUILD.to_string(),
+        "--message-format=json-render-diagnostics".to_string(),
+    ];
+    let job = Job {
+        package,
+        selects: &selects,
+        binary: None,
+        runner: None,
+        temp: None,
+    };
+    let mut child = spawn(root, &job, hold, threads)?;
+    let stderr = child.stderr.take().expect("stderr was piped");
+    let errors = thread::spawn(move || forward(stderr, |_, _| {}));
+    let stdout = child.stdout.take().expect("stdout was piped");
+    let mut artifacts = Artifacts::default();
+    for line in BufReader::new(stdout).lines() {
+        let line = line.map_err(|e| Problem(format!("couldn't read cargo's messages: {e}")))?;
+        if let Ok(message) = json::parse(&line) {
+            artifacts.hear(&message);
+        }
+    }
+    errors.join().expect("forwarding stderr doesn't panic")?;
+    let status = child
+        .wait()
+        .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
+    Ok(status.success().then_some(artifacts))
+}
+
+/// A line of a test program's root file that starts with this says what the
+/// program reads of the tree while it runs, each path from the root in
+/// backticks, as in ``//! Its tests read `SPEC.md` and `harness/journey/`.``
+/// A path that ends in `/` is a directory, and names each path under it. The
+/// sentence can go on over the `//!` lines after it, and ends with a `.`.
+const DECLARES: &str = "//! Its tests read ";
+
+/// What follows `DECLARES` in a program that reads the whole tree, then a
+/// `.`, or a `,` and the reason. Nothing it reads can be undeclared, so it
+/// doesn't run under `confine`, and its digest changes with any file in the
+/// tree.
+const WHOLE_TREE: &str = "the whole tree";
+
+/// What a test program declares that it reads of the tree.
+#[derive(Debug, PartialEq)]
+pub enum Declared {
+    Tree,
+    Paths(Vec<String>),
+}
+
+/// What the program whose root file is `source` declares that it reads, as
+/// `DECLARES` says. A program that says nothing reads nothing. Each path must
+/// be in the tree: a directory ends in `/`, and a file doesn't.
+pub fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
+    let declared = declared(source)?;
+    if let Declared::Paths(paths) = &declared {
+        for path in paths {
+            let named = path.strip_suffix('/').unwrap_or(path);
+            let whole = root.join(named);
+            let found = if path.ends_with('/') {
+                whole.is_dir()
+            } else {
+                whole.is_file()
+            };
+            // `confine` allows what a symlink names, which the digest doesn't
+            // take.
+            let mut through = root.to_path_buf();
+            let linked = named.split('/').any(|part| {
+                through.push(part);
+                through.is_symlink()
+            });
+            if !found || linked {
+                return Err(format!(
+                    "it declares `{path}`, which isn't a file, or a directory with a `/` after it, in the tree, through no symlink"
+                ));
+            }
+        }
+    }
+    Ok(declared)
+}
+
+/// What the program at `source` declares, as it spells it, whether the tree
+/// has each path or not.
+pub fn declared(source: &Path) -> Result<Declared, String> {
+    let text = fs::read_to_string(source).map_err(|e| format!("couldn't read it: {e}"))?;
+    let mut lines = text.lines().map(str::trim);
+    let mut sentence = String::new();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.strip_prefix(DECLARES) else {
+            continue;
+        };
+        if !sentence.is_empty() {
+            return Err(format!("it has two `{}` lines", DECLARES.trim_end()));
+        }
+        sentence.push_str(rest);
+        while !sentence.ends_with('.') {
+            let Some(more) = lines.next().and_then(|line| line.strip_prefix("//!")) else {
+                return Err(format!(
+                    "its `{}` sentence never ends with a `.`",
+                    DECLARES.trim_end()
+                ));
+            };
+            sentence.push(' ');
+            sentence.push_str(more.trim());
+        }
+    }
+    if sentence.is_empty() {
+        return Ok(Declared::Paths(Vec::new()));
+    }
+    if (sentence.strip_prefix(WHOLE_TREE)).is_some_and(|rest| rest == "." || rest.starts_with(','))
+    {
+        return Ok(Declared::Tree);
+    }
+    let paths: Vec<String> = (sentence.split('`').skip(1).step_by(2))
+        .map(str::to_string)
+        .collect();
+    if paths.is_empty() {
+        return Err(format!(
+            "its `{}` sentence names no path in backticks",
+            DECLARES.trim_end()
+        ));
+    }
+    for path in &paths {
+        let named = path.strip_suffix('/').unwrap_or(path);
+        // Spelled as git spells it, so the digest takes each file it names.
+        if (named.split('/')).any(|part| matches!(part, "" | "." | "..")) {
+            return Err(format!(
+                "it declares `{path}`, which has a `.`, `..`, or empty part"
+            ));
+        }
+    }
+    Ok(Declared::Paths(paths))
+}
+
+/// The workspace's `confine`, and the target it runs the tests of.
+pub struct Confine {
+    program: PathBuf,
+    host: String,
+}
+
+/// The package, and its binary, that holds a test program to what it
+/// declares: it lets the program read what existed outside the tree when it
+/// started, and in the tree only the paths it is given.
+const CONFINE: [&str; 2] = ["landlock", "confine"];
+
+/// The exit status of `confine` on a machine with no Landlock that it can
+/// use.
+const NO_LANDLOCK: i32 = 2;
+
+/// Builds the workspace's `confine`, as `CONFINE` names it, and gives where
+/// it is. Gives nothing if the workspace has no such package, or if this
+/// machine has no Landlock that it can use, and then says so on stderr.
+pub fn confine(root: &Path, packages: &[Package]) -> Result<Option<Confine>, Problem> {
+    let [package, binary] = CONFINE;
+    let unheld = "so a test program that declares what it reads keeps no result of its own";
+    if !packages.iter().any(|each| each.name == package) {
+        eprintln!("tests: the workspace has no `{package}` package, {unheld}");
+        return Ok(None);
+    }
+    let output = Command::new("cargo")
+        .args(["build", "--locked", "--package", package, "--bin", binary])
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(root)
+        .env("CC", "false")
+        .env("CXX", "false")
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| Problem(format!("couldn't run cargo: {e}")))?;
+    let built = |message: Json| {
+        let target = message.get("target")?.get("name")?.as_str()?;
+        let executable = message.get("executable")?.as_str()?;
+        (target == binary).then(|| PathBuf::from(executable))
+    };
+    let executable = (String::from_utf8_lossy(&output.stdout).lines())
+        .filter_map(|line| json::parse(line).ok())
+        .find_map(built);
+    let Some(executable) = executable.filter(|_| output.status.success()) else {
+        return Err(Problem(format!(
+            "couldn't build `{binary}`, which holds each test program to what it declares"
+        )));
+    };
+    let held = Command::new(&executable)
+        .arg(root)
+        .args(["--", "true"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Problem(format!("couldn't run {}: {e}", executable.display())))?;
+    let said = String::from_utf8_lossy(&held.stderr);
+    match held.status.code() {
+        Some(0) => {}
+        Some(NO_LANDLOCK) => {
+            eprintln!(
+                "tests: `{binary}` can't hold a program here, {unheld}: {}",
+                said.trim()
+            );
+            return Ok(None);
+        }
+        _ => return Err(Problem(format!("`{binary}` failed: {}", said.trim()))),
+    }
+    let version = Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .map_err(|e| Problem(format!("couldn't run rustc: {e}")))?;
+    let host = (String::from_utf8_lossy(&version.stdout).lines())
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_string)
+        .ok_or_else(|| Problem("`rustc -vV` names no host".to_string()))?;
+    Ok(Some(Confine {
+        program: executable,
+        host,
+    }))
+}
+
+/// The `--config` that runs each test program under `confine`, which lets it
+/// read, in the tree at `root`, only `paths`. It names the host's target, as
+/// a runner that the user's own configuration may name does, because cargo
+/// takes that one over one for `cfg(all())`, and this one over that.
+fn runner(confine: &Confine, root: &Path, paths: &[PathBuf]) -> String {
+    let words: Vec<String> = ([confine.program.as_path(), root].into_iter())
+        .chain(paths.iter().map(PathBuf::as_path))
+        .map(|word| toml::quoted(&word.to_string_lossy()))
+        .chain([toml::quoted("--")])
+        .collect();
+    format!(
+        "target.{}.runner = [{}]",
+        toml::quoted(&confine.host),
+        words.join(", ")
+    )
+}
+
+/// A test program that a plan hashes: its package and part, the name that
+/// cargo gives it, where its build put it, what it declares, and the files of
+/// the tree that its digest of inputs covers.
+struct Candidate<'a> {
+    package: &'a Package,
+    part: &'a Part,
+    name: String,
+    executable: Option<&'a PathBuf>,
+    declared: Option<Declared>,
+}
+
+/// The jobs of the built packages, as the plan says. Each test program but
+/// the doc tests is hashed, when the tree is in git: its bytes, with those of
+/// the package's binaries that its integration tests can run, and what it
+/// declares that it reads, with what every test reads, as `gate::EVERY_TEST`
+/// says. One whose digests are those of a test program in the base's proof
+/// keeps that proof's result: each test that it lists, and doesn't list as
+/// ignored, counts as passed, and it runs no job. Each other runs. One that
+/// declares paths runs under the plan's `confine`, which lets it read, in the
+/// tree, only those, what every test reads, the target, and git's files. It
+/// keeps no result without one, because nothing held it to them.
+fn plan<'a>(
+    root: &Path,
+    built: &'a [(&'a Package, Artifacts)],
+    plan: &Plan,
+    temp: Option<&'a Path>,
+    results: &mut Results,
+) -> Result<Vec<Job<'a>>, Problem> {
+    let mut candidates = Vec::new();
+    for (package, artifacts) in built {
+        for part in &package.programs {
+            let Some(source) = &part.source else {
+                candidates.push(Candidate {
+                    package,
+                    part,
+                    name: DOC_TESTS.to_string(),
+                    executable: None,
+                    declared: None,
+                });
+                continue;
+            };
+            let name = (source.strip_prefix(&package.directory))
+                .unwrap_or(source)
+                .to_string_lossy()
+                .into_owned();
+            let declared = match declaration(root, source) {
+                Ok(declared) => Some(declared),
+                Err(e) => {
+                    eprintln!("tests: {} {name}: {e}", package.name);
+                    results.all_passed = false;
+                    None
+                }
+            };
+            candidates.push(Candidate {
+                package,
+                part,
+                name,
+                executable: artifacts.tests.get(source),
+                declared,
+            });
+        }
+    }
+    let binaries = match tree_files(root)? {
+        Some(tree) => hash(root, built, &candidates, &tree)?,
+        None => (candidates.iter()).map(|_| None).collect(),
+    };
+    let mut jobs = Vec::new();
+    for (candidate, binary) in candidates.into_iter().zip(binaries) {
+        if let Some(binary) = &binary
+            && plan.base.contains(binary)
+            && let Some(executable) = candidate.executable
+            && let Some(tests) = listed_by(executable, &candidate.package.directory)?
+        {
+            let package = &candidate.package.name;
+            results
+                .by_test
+                .extend((tests.into_iter()).map(|function| ((package.clone(), function), true)));
+            results.reused.push(binary.clone());
+            results.binaries.push(binary.clone());
+            continue;
+        }
+        let (binary, runner) = match (&candidate.declared, &plan.confine) {
+            (Some(Declared::Paths(paths)), Some(confine)) => {
+                let mut readable: Vec<PathBuf> = (paths.iter())
+                    .map(String::as_str)
+                    .chain(gate::EVERY_TEST)
+                    .map(|path| root.join(path))
+                    .collect();
+                readable.extend([lock::target(root), root.join(".git")]);
+                (binary, Some(runner(confine, root, &readable)))
+            }
+            (Some(Declared::Paths(_)), None) => (None, None),
+            _ => (binary, None),
+        };
+        let job_temp = runner.as_ref().and(temp);
+        jobs.push(Job {
+            package: &candidate.package.name,
+            selects: &candidate.part.selects,
+            binary,
+            runner,
+            temp: job_temp,
+        });
+    }
+    Ok(jobs)
+}
+
+/// Each candidate's entry: its digests, or none for the doc tests, or for a
+/// program whose build or declaration is missing.
+fn hash(
+    root: &Path,
+    built: &[(&Package, Artifacts)],
+    candidates: &[Candidate],
+    tree: &[String],
+) -> Result<Vec<Option<Binary>>, Problem> {
+    let mut inputs: Vec<Vec<String>> = Vec::new();
+    for candidate in candidates {
+        inputs.push(match &candidate.declared {
+            Some(Declared::Tree) => tree.to_vec(),
+            Some(Declared::Paths(paths)) => {
+                let mut covered: Vec<&str> = paths.iter().map(String::as_str).collect();
+                covered.extend(gate::EVERY_TEST);
+                files_under(root, &covered)?
+            }
+            None => Vec::new(),
+        });
+    }
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+    for (candidate, inputs) in candidates.iter().zip(&inputs) {
+        if let (Some(executable), Some(_)) = (candidate.executable, &candidate.declared) {
+            files.insert(executable.clone());
+            files.extend(inputs.iter().map(|path| root.join(path)));
+        }
+    }
+    for (_, artifacts) in built {
+        files.extend(artifacts.binaries.iter().map(|(_, binary)| binary.clone()));
+    }
+    let files: Vec<PathBuf> = files.into_iter().collect();
+    let digested: HashMap<&PathBuf, String> = files.iter().zip(digests(&files)?).collect();
+    let lists = lock::target(root).join("digests");
+    fs::create_dir_all(&lists)
+        .map_err(|e| Problem(format!("couldn't create {}: {e}", lists.display())))?;
+    let mut texts = Vec::new();
+    for (candidate, inputs) in candidates.iter().zip(&inputs) {
+        let (Some(executable), Some(declared)) = (candidate.executable, &candidate.declared) else {
+            continue;
+        };
+        let mut bytes = format!("test {}\n", digested[executable]);
+        let artifacts = (built.iter())
+            .find(|(package, _)| package.name == candidate.package.name)
+            .map(|(_, artifacts)| artifacts);
+        let mut binaries: Vec<&(String, PathBuf)> =
+            artifacts.into_iter().flat_map(|a| &a.binaries).collect();
+        binaries.sort();
+        for (name, binary) in binaries {
+            bytes.push_str(&format!("bin {name} {}\n", digested[binary]));
+        }
+        let mut read = match declared {
+            Declared::Tree => "reads the whole tree\n".to_string(),
+            Declared::Paths(paths) => {
+                let mut paths = paths.clone();
+                paths.sort();
+                (paths.iter())
+                    .map(|path| format!("reads {path}\n"))
+                    .collect()
+            }
+        };
+        for path in inputs {
+            read.push_str(&format!("{path} {}\n", digested[&root.join(path)]));
+        }
+        texts.push(bytes);
+        texts.push(read);
+    }
+    let mut written = Vec::new();
+    for (at, text) in texts.iter().enumerate() {
+        let path = lists.join(at.to_string());
+        fs::write(&path, text)
+            .map_err(|e| Problem(format!("couldn't write {}: {e}", path.display())))?;
+        written.push(path);
+    }
+    let mut lists = digests(&written)?.into_iter();
+    let mut short = || -> Option<String> { Some(lists.next()?.chars().take(DIGEST).collect()) };
+    let mut binaries = Vec::new();
+    for candidate in candidates {
+        let binary = match (candidate.executable, &candidate.declared) {
+            (Some(_), Some(_)) => Some(Binary {
+                package: candidate.package.name.clone(),
+                name: candidate.name.clone(),
+                bytes: short().expect("each candidate has two digests"),
+                inputs: short().expect("each candidate has two digests"),
+            }),
+            _ => None,
+        };
+        binaries.push(binary);
+    }
+    Ok(binaries)
+}
+
+/// How many hexadecimal digits of a digest a record keeps, which is plenty to
+/// tell two builds or two trees apart.
+const DIGEST: usize = 16;
+
+/// Each file at or under each of `paths`, each from the root, that is on the
+/// disk, whether git ignores it or not, because `confine` lets a test read
+/// it. A directory ends in `/`. A symlink to a directory isn't followed,
+/// because a read through it meets the rules of what it names.
+fn files_under(root: &Path, paths: &[&str]) -> Result<Vec<String>, Problem> {
+    let mut files = Vec::new();
+    let mut pending: Vec<String> = (paths.iter())
+        .map(|path| path.trim_end_matches('/').to_string())
+        .collect();
+    while let Some(path) = pending.pop() {
+        let full = root.join(&path);
+        let Ok(kind) = fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if kind.is_dir() {
+            let entries = fs::read_dir(&full)
+                .map_err(|e| Problem(format!("couldn't list {}: {e}", full.display())))?;
+            for entry in entries {
+                let entry =
+                    entry.map_err(|e| Problem(format!("couldn't list {}: {e}", full.display())))?;
+                pending.push(format!("{path}/{}", entry.file_name().to_string_lossy()));
+            }
+        } else if full.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// The files of the tree, each from the root: those that git tracks and still
+/// has, and those that it doesn't ignore. Nothing outside git.
+fn tree_files(root: &Path) -> Result<Option<Vec<String>>, Problem> {
+    if !root.join(".git").exists() {
+        return Ok(None);
+    }
+    let listing = base::git_text(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    let mut files: Vec<String> = (listing.split('\0'))
+        .filter(|path| !path.is_empty() && root.join(path).is_file())
+        .map(str::to_string)
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(Some(files))
+}
+
+/// The digest of each file, in order, as `git hash-object` gives it.
+fn digests(files: &[PathBuf]) -> Result<Vec<String>, Problem> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = Command::new("git")
+        .args(["hash-object", "--no-filters", "--stdin-paths"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Problem(format!("couldn't run `git hash-object`: {e}")))?;
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    let paths: String = (files.iter())
+        .map(|file| format!("{}\n", file.display()))
+        .collect();
+    let writer = thread::spawn(move || stdin.write_all(paths.as_bytes()));
+    let output = child
+        .wait_with_output()
+        .map_err(|e| Problem(format!("couldn't wait for `git hash-object`: {e}")))?;
+    let written = writer.join().expect("writing paths doesn't panic");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let digests: Vec<String> = text.lines().map(str::to_string).collect();
+    if !output.status.success() || written.is_err() || digests.len() != files.len() {
+        return Err(Problem(format!(
+            "`git hash-object` couldn't hash the test programs and what they read: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(digests)
+}
+
+/// The function of each test that a test program would run, by its own
+/// `--list`, as `list` says. Says nothing if a listing failed.
+fn listed_by(executable: &Path, directory: &Path) -> Result<Option<Vec<String>>, Problem> {
+    not_ignored(|words| {
+        let output = Command::new(executable)
+            .args(words)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Problem(format!("couldn't run {}: {e}", executable.display())))?;
+        Ok((output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+    })
 }
 
 /// Gives `command` a home of its own in the target directory of `root`, so
@@ -798,10 +1479,13 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AT_ONCE_OVERRIDE, Clock, Outcome, Program, THREADS, TUNED_CPUS, Tests, UNDER_UMASK, assign,
-        concurrency, default_at_once, function_of, listed, parse_result, program_of, show, threads,
+        AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, ScratchTemp, THREADS, TUNED_CPUS,
+        Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
+        parse_result, program_of, show, threads,
     };
     use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -1212,5 +1896,85 @@ mod tests {
     fn a_listing_gives_the_function_of_each_test() {
         let output = "one: test\nmodule::two: test\nbench: benchmark\n\n2 tests, 1 benchmark\n";
         assert_eq!(listed(output), ["one", "two"]);
+    }
+
+    /// A directory of its own for a test, empty, in the system's temporary
+    /// directory, with `files` in it.
+    fn tree(name: &str, files: &[&str]) -> PathBuf {
+        let root = env::temp_dir().join(format!("xtask-testrun-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_declaration_names_paths_in_the_tree_over_its_lines() {
+        let root = tree("declares", &["SPEC.md", "harness/journey/1.sh"]);
+        let source = root.join("test.rs");
+        let declared = |text: &str| {
+            fs::write(&source, text).unwrap();
+            declaration(&root, &source)
+        };
+        assert_eq!(
+            declared(
+                "//! Tests.\n//!\n//! Its tests read `SPEC.md` and\n//! `harness/journey/`.\n\nfn main() {}\n"
+            ),
+            Ok(Declared::Paths(vec![
+                "SPEC.md".to_string(),
+                "harness/journey/".to_string()
+            ]))
+        );
+        assert_eq!(declared("fn main() {}\n"), Ok(Declared::Paths(Vec::new())));
+        assert_eq!(
+            declared("//! Reads `nothing` that a declaration says.\n"),
+            Ok(Declared::Paths(Vec::new()))
+        );
+        assert_eq!(
+            declared("//! Its tests read the whole tree.\n"),
+            Ok(Declared::Tree)
+        );
+        assert_eq!(
+            declared("//! Its tests read the whole tree, because they run\n//! `cargo`.\n"),
+            Ok(Declared::Tree)
+        );
+        for wrong in [
+            "//! Its tests read `harness/journey`.\n",
+            "//! Its tests read `SPEC.md/`.\n",
+            "//! Its tests read `../SPEC.md`.\n",
+            "//! Its tests read `missing.md`.\n",
+            "//! Its tests read `SPEC.md`\nfn main() {}\n",
+            "//! Its tests read nothing named.\n",
+            "//! Its tests read `SPEC.md`.\n//! Its tests read `SPEC.md`.\n",
+        ] {
+            assert!(declared(wrong).is_err(), "{wrong}");
+        }
+        // `confine` would allow what the link names, which the digest skips.
+        std::os::unix::fs::symlink(root.join("harness"), root.join("linked")).unwrap();
+        for through in ["linked/", "linked/journey/1.sh"] {
+            let text = format!("//! Its tests read `{through}`.\n");
+            assert!(declared(&text).is_err(), "{through}");
+        }
+    }
+
+    #[test]
+    fn scratch_temp_is_created_beside_a_tree_under_temp_dir_and_removed_on_drop() {
+        let inside = tree("scratch-temp", &["Cargo.toml"]);
+        let created = ScratchTemp::for_tree(&inside).unwrap();
+        let path = created.as_ref().expect("tree is under temp_dir").0.clone();
+        assert!(path.is_dir());
+        assert_ne!(path, fs::canonicalize(&inside).unwrap());
+        assert_eq!(
+            path.parent(),
+            fs::canonicalize(env::temp_dir()).ok().as_deref()
+        );
+        drop(created);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&inside);
+        // Outside temp_dir, no scratch directory is needed.
+        assert!(ScratchTemp::for_tree(Path::new("/")).unwrap().is_none());
     }
 }

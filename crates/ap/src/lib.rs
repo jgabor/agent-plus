@@ -1,4 +1,6 @@
 //! The `ap` program.
+//!
+//! Its tests read `crates/ap/Cargo.toml`.
 
 #![deny(
     clippy::print_stdout,

@@ -10,6 +10,8 @@
 //! `.txt` for each story: each case's headers, one `name: value` to a line,
 //! and a blank line after each case. Every encoder's headers are the same
 //! as `raw-data`'s for that story.
+//!
+//! Its tests read `crates/net/tests/fixtures/hpack/`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

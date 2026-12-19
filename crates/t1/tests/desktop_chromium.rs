@@ -4,6 +4,9 @@
 //! host, behind a URL rule, and a hidden secret is bound to it. Nothing
 //! reaches the internet. One run serves every check, because Chromium is
 //! slow to start.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

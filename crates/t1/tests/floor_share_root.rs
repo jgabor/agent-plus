@@ -11,6 +11,9 @@
 //! for the rest of its life. The share server's own rules against a guest
 //! that sends FUSE requests its kernel never would are the share crate's
 //! tests.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

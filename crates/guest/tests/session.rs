@@ -1,6 +1,9 @@
 //! A session through the pass-through driver: first the driver alone, then
 //! the guest agent running the fake harness, which speaks ACP itself, for a
 //! fake host, with no VM.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
 use extensions::json;

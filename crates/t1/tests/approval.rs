@@ -3,6 +3,9 @@
 //! with the static `ap` in a scratch home, so that it can answer while its
 //! prompt waits. Checks in `run.rs` follow the request in an interactive and
 //! a headless `ap run`.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

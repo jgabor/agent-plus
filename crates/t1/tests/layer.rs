@@ -1,4 +1,7 @@
 //! Mounts a stored layer in a real guest, from a read-only virtio-blk disk.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

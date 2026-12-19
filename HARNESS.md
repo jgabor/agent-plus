@@ -581,6 +581,62 @@ the spec count is what a run of every package would earn. `t2` keeps its own
 rule, above. The record of a proof that left a package's tests out names
 those that ran.
 
+**Test programs whose result is kept.** Each test program but the doc tests
+and `t2`'s says in its root file what it reads of the tree while it runs,
+each path from the root in backticks, as in
+``//! Its tests read `SPEC.md` and `harness/journey/`.`` The sentence can go
+on over the `//!` lines after it. A path that ends in `/` names each path
+under it, and ``//! Its tests read the whole tree.`` names every path. A `,`
+can take the place of its `.`, with the reason after it.
+A program that says nothing reads nothing but what every test reads, above. A
+declaration that names a path the tree doesn't have, or names one with `.`,
+`..`, or an empty part, or names one through a symlink, fails the `tests`
+check. A path that a program declares is one its package's tests read, as a
+path its code names is, and so is each package under it. The whole tree
+isn't, so the tests of a program that reads it run when what its package's
+code names changes, and its digests then decide whether it runs.
+
+The gate hashes each test program of each package whose tests run: its bytes,
+with those of the package's binaries, which its integration tests can run,
+and the files that it declares, with what every test reads. A proof's record
+lists each test program that passed, or kept its result, with both digests.
+When the base's record lists a program with the same digests, the program
+doesn't run, and keeps the result it had there. The gate prints `reuse tests
+<package> <program>` for it, names the commit of that proof on stderr, and
+counts each test that the program lists, and doesn't list as ignored, as
+passed. A package whose tests don't run keeps its programs from the base's
+record. With no base, or no change from it but in `harness/ledger/`, every
+program runs, so the nightly job and the runner gate run every test.
+
+A program's bytes hold each absolute path that it is built with, such as
+`env!("CARGO_MANIFEST_DIR")` or `env!("CARGO_BIN_EXE_ap")`, and a proof's tree
+is never at the path of a worker's. So a program keeps a proof's result only
+when it reads such a path at run time, as `std::env::var` does, because cargo
+sets both while a test runs.
+
+**What a test program reads.** The gate runs each test program that declares
+paths under `confine`, as cargo's runner. `confine` is the binary of the
+`landlock` package, and it uses Landlock to let the program, and each process it
+starts, read entries that existed outside the tree when `confine` started and
+what is beneath them, and in the tree only what the program declares, what every
+test reads, the target directory, and `.git`. A read of any other file in the
+tree, or of a new file created directly in a directory above the tree, is
+refused with a permission error. When the tree is beneath the caller's temporary
+directory, the gate gives confined programs a `TMPDIR` of their own there,
+outside the tree, so files created in `TMPDIR` stay readable, and removes it
+when the run ends. A program that stops at a permission error fails, and so does
+the `tests` check, but one that handles the error passes without the file.
+Landlock checks neither `stat` nor a listing, so a program can see that a file
+it doesn't declare is there. What a test runs from the target directory is one
+of its package's binaries, or what it builds there from files that it declares.
+A program that runs cargo on the workspace reads the whole tree, and so does one
+that mounts a file system, which Landlock refuses. The doc tests, `t2`, and a
+program that reads the whole tree, don't run under `confine`, and `t2` keeps no
+result. A workspace without the `landlock` package, or a machine whose kernel
+has no Landlock or only its first version, which refuses every move between
+directories, runs each program as it is. The gate says so on stderr, and a
+program that declares paths then keeps no result of its own.
+
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps
 a copy at `xtask/kernel/vmlinux` in the shared git directory, and gives it to a
@@ -753,10 +809,11 @@ each a job with its own memory limit. The default scales with available CPUs:
 up to six parts at once on 16 or more CPUs, and fewer parts with fewer
 `RUST_TEST_THREADS` per part on smaller hosts (at least two parts on two or
 more CPUs) so active tests don't oversubscribe. `XTASK_PACKAGES_AT_ONCE` and
-`RUST_TEST_THREADS` override either default. A part is one integration test
-program, the unit tests of a package's library, binaries, examples, and
-benches, or its doc tests. So no package's integration tests wait for each
-other, and the run is bound by the CPUs, not by its longest package. A part
+`RUST_TEST_THREADS` override either default. A part is one test program: the
+unit tests of a package's library, or of one of its binaries, examples, or
+benches, or one integration test. A package's doc tests are one more part. So
+no package's integration tests wait for each other, and the run is bound by
+the CPUs, not by its longest package. A part
 that fails fails the run, and the others finish. A package that doesn't build
 runs no part. Each line of a part's output reaches the run's stderr whole.
 Each `cargo test` of a run has umask 002, which Ubuntu and Fedora give their
@@ -984,6 +1041,9 @@ programs = [{ package = "xtask", name = "tests/nightly.rs", seconds = 41.2, test
 [downloads]
 layers = 1
 files = 2
+
+[tests]
+binaries = [{ package = "ap", name = "tests/apply.rs", bytes = "3f9c2a7e01b4d58c", inputs = "c0e1d2a3b4f5a6b7" }]
 ```
 
 | Field | Meaning |
@@ -995,6 +1055,7 @@ files = 2
 | `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes and the counts of the spec score are read for every record whose proof ran the tests |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
 | `downloads` | What the journey and the bench fetched: the pinned OS layers their stores gained, and the other files that they and the journey's download cache gained |
+| `tests` | `binaries` lists each test program that passed in the proof, or [kept its result](#check-tiers), by its package and the file that cargo names it by, with the first 16 digits of the digest of its bytes and of what it reads. Only the top of a batch has them, and a record whose proof hashed none has none |
 
 `seconds` and `downloads` decide nothing, and no check reads them. `merge`,
 `prepare`, and `land` write both, and print them as the proof ends. A record is

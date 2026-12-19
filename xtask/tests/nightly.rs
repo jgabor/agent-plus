@@ -1,5 +1,8 @@
 //! Runs `report` and `nightly` in real git repositories, with a fake `gh` on
 //! `PATH` standing in for GitHub, so no test reaches it.
+//!
+//! Its tests read the whole tree, because they run `xtask`, cargo, and git
+//! on it.
 
 #![cfg_attr(
     not(target_os = "linux"),

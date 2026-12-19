@@ -5,6 +5,9 @@
 //! host directory mounted there, and starts a script as the harness, which
 //! looks at the directory and writes in it. The guest runs through the API
 //! `ap boot` uses.
+//!
+//! Its tests read the whole tree, because they build guest programs with
+//! cargo.
 
 #![cfg(target_os = "linux")]
 

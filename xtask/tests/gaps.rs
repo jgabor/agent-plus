@@ -56,15 +56,23 @@ fn repository(name: &str, extra: &[(&str, &str)]) -> PathBuf {
 }
 
 fn gaps(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_xtask"))
+    gaps_env(root, args, &[])
+}
+
+fn gaps_env(root: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command
         .arg("gaps")
         .args(args)
         .current_dir(root)
         .env("CARGO_HOME", common::cargo_home())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("XTASK_ACTIVITY_HELD")
-        .output()
-        .unwrap()
+        .env_remove("XTASK_GAPS_TIMING");
+    for (name, value) in extra_env {
+        command.env(name, value);
+    }
+    command.output().unwrap()
 }
 
 /// A journey whose first milestone has a step that spends, and a step that
@@ -83,6 +91,14 @@ esac
 /// Runs `gaps` with these open issues on GitHub, each a number, a title, and
 /// a body.
 fn gaps_with_issues(root: &Path, issues: &[(u64, &str, &str)]) -> Output {
+    gaps_with_issues_env(root, issues, &[])
+}
+
+fn gaps_with_issues_env(
+    root: &Path,
+    issues: &[(u64, &str, &str)],
+    extra_env: &[(&str, &str)],
+) -> Output {
     let bin = root.with_extension("bin");
     if bin.exists() {
         fs::remove_dir_all(&bin).unwrap();
@@ -99,23 +115,65 @@ fn gaps_with_issues(root: &Path, issues: &[(u64, &str, &str)]) -> Output {
         })
         .collect();
     fs::write(bin.join("issues.json"), format!("[{}]\n", rows.join(","))).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_xtask"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command
         .arg("gaps")
         .current_dir(root)
         .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::path(&[&bin]))
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("XTASK_ACTIVITY_HELD")
-        .output()
-        .unwrap()
+        .env_remove("XTASK_GAPS_TIMING");
+    for (name, value) in extra_env {
+        command.env(name, value);
+    }
+    command.output().unwrap()
 }
 
 fn gaps_with_details(root: &Path, body: &str) -> Output {
     gaps_with_issues(root, &[(7, "Roadmap details", body)])
 }
 
+fn gaps_with_details_env(root: &Path, body: &str, extra_env: &[(&str, &str)]) -> Output {
+    gaps_with_issues_env(root, &[(7, "Roadmap details", body)], extra_env)
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn timing_lines(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter(|line| line.starts_with("gaps timing: "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn assert_seconds(token: &str, context: &str) {
+    let value: f64 = token
+        .parse()
+        .unwrap_or_else(|e| panic!("invalid seconds {token:?} in {context:?}: {e}"));
+    assert!(
+        value.is_finite() && value >= 0.0,
+        "non-negative finite seconds expected in {context:?}, got {value}"
+    );
+}
+
+fn assert_phase_line(lines: &[String], phase: &str) -> String {
+    let (line, value) = lines
+        .iter()
+        .find_map(|line| {
+            let (name, value) = line.strip_prefix("gaps timing:   ")?.rsplit_once(' ')?;
+            (name == phase).then_some((line, value))
+        })
+        .unwrap_or_else(|| panic!("missing `gaps timing:   {phase} <seconds>` in {lines:#?}"));
+    assert_seconds(value, line);
+    line.clone()
 }
 
 #[cfg(target_os = "linux")]
@@ -294,4 +352,123 @@ fn only_the_details_issue_says_a_step_that_spends_passed() {
         let text = stdout(&output);
         assert!(text.starts_with("milestone Paid\n"), "{issues:?}\n{text}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn phase_timing_keeps_stdout_and_json_identical_and_reports_phases() {
+    let root = repository("timing", &[("harness/ledger/3.toml", RECORD)]);
+
+    let plain_off = gaps(&root, &[]);
+    assert_eq!(plain_off.status.code(), Some(0), "{}", stderr(&plain_off));
+    assert!(
+        timing_lines(&plain_off).is_empty(),
+        "unexpected timing lines when unset:\n{}",
+        stderr(&plain_off)
+    );
+
+    let plain_on = gaps_env(&root, &[], &[("XTASK_GAPS_TIMING", "1")]);
+    assert_eq!(plain_on.status.code(), Some(0), "{}", stderr(&plain_on));
+    assert_eq!(plain_on.stdout, plain_off.stdout);
+
+    let json_off = gaps(&root, &["--json"]);
+    assert_eq!(json_off.status.code(), Some(0), "{}", stderr(&json_off));
+    assert!(
+        timing_lines(&json_off).is_empty(),
+        "unexpected timing lines on --json when unset:\n{}",
+        stderr(&json_off)
+    );
+
+    let json_on = gaps_env(&root, &["--json"], &[("XTASK_GAPS_TIMING", "1")]);
+    assert_eq!(json_on.status.code(), Some(0), "{}", stderr(&json_on));
+    assert_eq!(json_on.stdout, json_off.stdout);
+
+    for output in [&plain_on, &json_on] {
+        let lines = timing_lines(output);
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("gaps timing: where gaps' time went, in seconds:"),
+            "{lines:#?}"
+        );
+        assert_phase_line(&lines, "github lookup");
+        assert_phase_line(&lines, "place");
+        assert_phase_line(&lines, "activity lock");
+        assert_phase_line(&lines, "tests");
+        assert_phase_line(&lines, "scoring");
+        assert_phase_line(&lines, "journey setup");
+        assert_phase_line(&lines, "journey");
+        assert_phase_line(&lines, "ledger");
+        assert_phase_line(&lines, "total");
+        assert_phase_line(&lines, "step 1");
+        assert_phase_line(&lines, "step 2");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.starts_with("gaps timing:   step 3 ")),
+            "skipped step 3 should not have a timing line: {lines:#?}"
+        );
+        let program_line = lines
+            .iter()
+            .find(|line| line.starts_with("gaps timing:   demo "))
+            .unwrap_or_else(|| panic!("missing demo program line in {lines:#?}"));
+        let program_seconds = program_line.split_whitespace().last().unwrap_or("");
+        assert_seconds(program_seconds, program_line);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn phase_timing_reports_github_lookup_when_paid_steps_exist() {
+    let root = repository("timing-paid", &[("harness/journey.toml", PAID)]);
+    let details = "### 1. Paid\n\nSteps:\n\n- [x] Step 1: first\n- [x] Step 2: second\n";
+
+    let off = gaps_with_details(&root, details);
+    assert_eq!(off.status.code(), Some(0), "{}", stderr(&off));
+    assert!(timing_lines(&off).is_empty(), "{}", stderr(&off));
+
+    let on = gaps_with_details_env(&root, details, &[("XTASK_GAPS_TIMING", "1")]);
+    assert_eq!(on.status.code(), Some(0), "{}", stderr(&on));
+    assert_eq!(on.stdout, off.stdout);
+
+    let lines = timing_lines(&on);
+    assert_phase_line(&lines, "github lookup");
+    assert_phase_line(&lines, "place");
+    assert_phase_line(&lines, "activity lock");
+    assert_phase_line(&lines, "tests");
+    assert_phase_line(&lines, "scoring");
+    assert_phase_line(&lines, "journey setup");
+    assert_phase_line(&lines, "journey");
+    assert_phase_line(&lines, "ledger");
+    assert_phase_line(&lines, "total");
+    assert_phase_line(&lines, "step 3");
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("gaps timing:   step 1 ")
+                || line.starts_with("gaps timing:   step 2 ")),
+        "skipped paid steps should not have timing lines: {lines:#?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn phase_timing_preserves_exit_code_and_findings_on_broken_quote() {
+    let root = repository(
+        "timing-broken-quote",
+        &[(
+            "crates/demo/src/lib.rs",
+            "// spec(A): Nope.\n#[test]\nfn nope() {}\n",
+        )],
+    );
+    let off = gaps(&root, &[]);
+    assert_eq!(off.status.code(), Some(1), "{}", stderr(&off));
+    assert!(timing_lines(&off).is_empty(), "{}", stderr(&off));
+
+    let on = gaps_env(&root, &[], &[("XTASK_GAPS_TIMING", "1")]);
+    assert_eq!(on.status.code(), Some(1), "{}", stderr(&on));
+    assert_eq!(on.stdout, off.stdout);
+    assert!(stderr(&on).contains("spec: "), "{}", stderr(&on));
+    let lines = timing_lines(&on);
+    assert_phase_line(&lines, "scoring");
+    assert_phase_line(&lines, "total");
 }

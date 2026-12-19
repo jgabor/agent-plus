@@ -993,6 +993,9 @@ pub fn run_files(
     }
 }
 
+/// Reads a file at a guest path from the agent's configuration layer.
+pub type Configured<'a> = &'a dyn Fn(&str) -> Result<Option<Vec<u8>>, String>;
+
 /// What a harness's adapter needs to prepare per-run files and its initial
 /// prompt once the run's environment and shares are assembled.
 pub struct RunContext<'a> {
@@ -1008,7 +1011,7 @@ pub struct RunContext<'a> {
     pub root: &'a Path,
     pub layers: &'a [::store::Layer],
     pub prompt_path: &'a str,
-    pub configured: &'a dyn Fn(&str) -> Result<Option<Vec<u8>>, String>,
+    pub configured: Configured<'a>,
 }
 
 /// Per-run files and prompt state prepared by [`prepare_run`].

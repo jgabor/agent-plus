@@ -162,7 +162,8 @@ pub fn project_plugin_servers(
 /// Whether Antigravity 1.5.30 loads the plugin whose manifest, the first of
 /// its three that the plugin has, is `file` and holds `manifest`. It loads
 /// none whose manifest says it is disabled, and reads a [`ROOT`] with
-/// another format's `$schema` as that format's.
+/// another format's `$schema` as that format's. Unlike
+/// `extensions::plugin::read`, it loads a [`ROOT`] with no `$schema`.
 pub fn plugin_loads(file: &str, manifest: &[u8]) -> bool {
     let Ok(manifest) = json::object(manifest, usize::MAX) else {
         return false;

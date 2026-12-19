@@ -1823,8 +1823,9 @@ pub struct AddedServers {
 }
 
 impl AddedServers {
-    /// Puts the harness's file back as it was. Antigravity 1.5.30 keeps the
-    /// servers it has started, or is starting, because the project's own
+    /// Puts the harness's file back as it was. Rewrites in place rather than
+    /// renaming because the file can be bind-mounted. Antigravity 1.5.30 keeps
+    /// the servers it has started, or is starting, because the project's own
     /// files still name them, and from then on only those files count.
     pub fn take_out(self) -> io::Result<()> {
         match &self.before {
@@ -1864,7 +1865,10 @@ pub fn add_project_servers(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         file => {
             let mut before = Vec::new();
-            file?.read_to_end(&mut before)?;
+            file?.take(MAX_BODY as u64 + 1).read_to_end(&mut before)?;
+            if before.len() > MAX_BODY {
+                return Ok(None);
+            }
             Some(before)
         }
     };

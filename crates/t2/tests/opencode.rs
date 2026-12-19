@@ -1761,17 +1761,19 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         let lines = format!("AUTH login\nPERSIST sessions\n{lines}");
         build_with_provider(&scratch, port, "fake", &lines);
     };
+
+    // Case 1: a headless session started with no `MODEL`, as in
+    // `a_sign_in_and_each_session_last_in_opencode_s_database`. OpenCode keeps
+    // no model on that session, so before `opencode.json` loads the TUI shows
+    // an `opencode` free model.
     build("");
     headless(&scratch, &upstream, "first words");
     let first = turns(&upstream, "first words", "");
-    let expected_turn = ("other".to_owned(), None);
     assert!(
-        !first.is_empty() && first.iter().all(|one| *one == expected_turn),
+        !first.is_empty() && first.iter().all(|one| *one == ("other".to_owned(), None)),
         "{first:?}"
     );
 
-    // No `MODEL`, so OpenCode lists its free models while `WAIT_PLUGIN` still
-    // holds `opencode.json` and the session's `fake` provider.
     build("ADD ./wait.js ~/.opencode/plugins/wait.js\n");
     forget_requests(&upstream);
     let mut command = reaching(scratch.run("opencode"), &upstream);
@@ -1783,9 +1785,8 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         WITHIN,
         |shown| {
             let shown = plain_text(shown);
-            shown.contains("other")
-                && shown.contains("(unavailable)")
-                && (shown.contains("first words") || shown.contains(ANSWER))
+            shown.contains("fake/other")
+                && shown.contains("OpenCode")
                 && api_list(&scratch, &name, "/api/model")
                     .iter()
                     .any(|one| field(one, "providerID") == "opencode")
@@ -1804,10 +1805,6 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
             .any(|one| field(one, "providerID") == "fake"),
         "{listed_models:?}"
     );
-    let session = first_of(&scratch, &name, SESSIONS).unwrap();
-    let model = session.get("model").unwrap();
-    assert_eq!(field(model, "providerID"), "fake", "{session:?}");
-    assert_eq!(field(model, "id"), "other", "{session:?}");
     assert!(
         turns(&upstream, "second words", "").is_empty(),
         "{:?}",
@@ -1828,7 +1825,73 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
         !turns(&upstream, "second words", "first words").is_empty()
     });
     let taken = turns(&upstream, "second words", "first words");
-    assert!(taken.iter().all(|one| *one == expected_turn), "{taken:?}");
+    assert!(
+        taken.iter().all(|one| *one == ("other".to_owned(), None)),
+        "{taken:?}"
+    );
+    let logs = scratch.ap(&["logs", &name]);
+    let logs = String::from_utf8_lossy(&logs.stderr);
+    assert!(!logs.contains("opencode.ai"), "{logs}");
+    stop(&scratch, &name);
+    drop(run);
+
+    // Case 2: a session whose model (`fake/fake`) differs from `opencode.json`'s
+    // default (`fake/other`), resumed after a rebuild with no `MODEL`.
+    build("MODEL fake/fake\n");
+    headless(&scratch, &upstream, "stored words");
+    let stored = turns(&upstream, "stored words", "");
+    assert!(
+        !stored.is_empty() && stored.iter().all(|one| *one == ("fake".to_owned(), None)),
+        "{stored:?}"
+    );
+
+    build("ADD ./wait.js ~/.opencode/plugins/wait.js\n");
+    forget_requests(&upstream);
+    let mut command = reaching(scratch.run("opencode"), &upstream);
+    command.args(["--resume", "-i", "-p", "kept words"]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until(
+        "the resumed session to show its stored model as unavailable while free models are listed",
+        WITHIN,
+        |shown| {
+            let shown = plain_text(shown);
+            shown.contains("fake")
+                && shown.contains("(unavailable)")
+                && (shown.contains("stored words") || shown.contains(ANSWER))
+                && api_list(&scratch, &name, "/api/model")
+                    .iter()
+                    .any(|one| field(one, "providerID") == "opencode")
+        },
+    );
+    let listed_models = api_list(&scratch, &name, "/api/model");
+    assert!(
+        listed_models
+            .iter()
+            .any(|one| field(one, "providerID") == "opencode"),
+        "{listed_models:?}"
+    );
+    assert!(
+        !listed_models
+            .iter()
+            .any(|one| field(one, "providerID") == "fake"),
+        "{listed_models:?}"
+    );
+    let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
+    assert_eq!(released.status.code(), Some(0), "{released:?}");
+    run.wait_until("the prompt to reach `fake/fake`", WITHIN, |shown| {
+        let shown = plain_text(shown);
+        assert!(
+            !shown.contains("Switched model to") && !shown.contains("Model unavailable"),
+            "OpenCode switched or dropped the prompt before `fake` was listed: {shown}"
+        );
+        !turns(&upstream, "kept words", "stored words").is_empty()
+    });
+    let taken = turns(&upstream, "kept words", "stored words");
+    assert!(
+        taken.iter().all(|one| *one == ("fake".to_owned(), None)),
+        "{taken:?}"
+    );
     let logs = scratch.ap(&["logs", &name]);
     let logs = String::from_utf8_lossy(&logs.stderr);
     assert!(!logs.contains("opencode.ai"), "{logs}");

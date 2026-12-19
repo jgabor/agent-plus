@@ -1027,19 +1027,6 @@ fn version(text: &str) -> Vec<u64> {
         .collect()
 }
 
-/// The level as `EFFORT` writes it, which is also how both harnesses write
-/// it.
-fn effort_name(effort: agentfile::Effort) -> &'static str {
-    use agentfile::Effort;
-    match effort {
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Xhigh => "xhigh",
-        Effort::Max => "max",
-    }
-}
-
 /// The agent's home directory in the guest, which a file share never adds
 /// to the workspace, and `PERSIST home` keeps.
 const HOME: &str = "/home/agent";

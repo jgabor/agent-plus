@@ -12,40 +12,74 @@ pub struct Agent {
     pub version: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Harness {
-    Claude,
-    Codex,
-    Antigravity,
-    OpenCode,
+/// Defines an enum whose variants an Agentfile writes as fixed words.
+macro_rules! names {
+    ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident = $text:literal,)* }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$variant_meta])* $variant,)*
+        }
+
+        impl $name {
+            pub const ALL: &[Self] = &[$(Self::$variant,)*];
+
+            /// The word an Agentfile writes for this.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text,)*
+                }
+            }
+
+            /// The value that `name` names in an Agentfile, if any.
+            pub fn from_name(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|known| known.name() == name)
+            }
+        }
+    };
+}
+pub(crate) use names;
+
+names! {
+    Harness {
+        Claude = "claude",
+        Codex = "codex",
+        Antigravity = "antigravity",
+        OpenCode = "opencode",
+    }
 }
 
-/// The OS tier.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Os {
-    Minimal,
-    Standard,
-    #[default]
-    Desktop,
+names! {
+    /// The OS tier.
+    #[derive(Default)]
+    Os {
+        Minimal = "minimal",
+        Standard = "standard",
+        #[default]
+        Desktop = "desktop",
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effort {
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
+names! {
+    Effort {
+        Low = "low",
+        Medium = "medium",
+        High = "high",
+        Xhigh = "xhigh",
+        Max = "max",
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
-    Read,
-    Ask,
-    Edit,
-    #[default]
-    Auto,
-    Full,
+names! {
+    #[derive(Default)]
+    Mode {
+        Read = "read",
+        Ask = "ask",
+        Edit = "edit",
+        #[default]
+        Auto = "auto",
+        Full = "full",
+    }
 }
 
 /// A zstd level: `1` to `22`, or a fast mode from `-1` to `-7`.
@@ -175,18 +209,23 @@ fn check_opencode(
 /// `AUTH login`. Keeping the database would keep a sign-in that no line asked
 /// for, because OpenCode leaves its bytes there after it signs out.
 fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
-    let login = (instructions.iter()).any(|it| it.name == "AUTH" && it.arguments == ["login"]);
+    let login = (instructions.iter())
+        .any(|it| it.name == "AUTH" && it.arguments == [crate::Auth::Login.name()]);
     (instructions.iter())
         .filter(|it| it.name == "PERSIST" && !login)
-        .filter_map(|it| match it.arguments.first()?.as_str() {
-            state @ ("sessions" | "home") => Some(Error {
+        .filter_map(|it| {
+            // Keep the variants named so adding a `State` forces checking OpenCode's rule.
+            let state @ (crate::State::Sessions | crate::State::Home) =
+                crate::State::from_name(it.arguments.first()?)?;
+            Some(Error {
                 line: it.line,
                 message: format!(
-                    "`PERSIST {state}` needs `AUTH login` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH login`"
+                    "`PERSIST {}` needs `AUTH {}` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH {}`",
+                    state.name(),
+                    crate::Auth::Login.name(),
+                    crate::Auth::Login.name(),
                 ),
-            }),
-            // An error of its own.
-            _ => None,
+            })
         })
         .collect()
 }
@@ -250,50 +289,13 @@ fn setting(instruction: &Instruction) -> Option<Result<Setting, String>> {
     let name = instruction.name.as_str();
     let read: fn(&str) -> Result<Setting, String> = match name {
         "AGENT" => |value| agent(value).map(Setting::Agent),
-        "OS" => |value| {
-            word(
-                "OS",
-                value,
-                &[
-                    ("minimal", Os::Minimal),
-                    ("standard", Os::Standard),
-                    ("desktop", Os::Desktop),
-                ],
-            )
-            .map(Setting::Os)
-        },
+        "OS" => |value| word("OS", value, Os::ALL, Os::name).map(Setting::Os),
         "MODEL" => |value| match value {
             "" => Err("`MODEL` needs a model name".to_string()),
             _ => Ok(Setting::Model(value.to_string())),
         },
-        "EFFORT" => |value| {
-            word(
-                "EFFORT",
-                value,
-                &[
-                    ("low", Effort::Low),
-                    ("medium", Effort::Medium),
-                    ("high", Effort::High),
-                    ("xhigh", Effort::Xhigh),
-                    ("max", Effort::Max),
-                ],
-            )
-            .map(Setting::Effort)
-        },
-        "MODE" => |value| {
-            word(
-                "MODE",
-                value,
-                &[
-                    ("read", Mode::Read),
-                    ("ask", Mode::Ask),
-                    ("edit", Mode::Edit),
-                    ("auto", Mode::Auto),
-                    ("full", Mode::Full),
-                ],
-            )
-            .map(Setting::Mode)
-        },
+        "EFFORT" => |value| word("EFFORT", value, Effort::ALL, Effort::name).map(Setting::Effort),
+        "MODE" => |value| word("MODE", value, Mode::ALL, Mode::name).map(Setting::Mode),
         "COMPRESSION" => |value| compression(value).map(Setting::Compression),
         _ => return None,
     };
@@ -310,16 +312,7 @@ fn setting(instruction: &Instruction) -> Option<Result<Setting, String>> {
 /// Reads `<harness>[:<version>]`.
 pub(crate) fn agent(value: &str) -> Result<Agent, String> {
     let (harness, version) = value.split_once(':').unwrap_or((value, "latest"));
-    let harness = word(
-        "AGENT",
-        harness,
-        &[
-            ("claude", Harness::Claude),
-            ("codex", Harness::Codex),
-            ("antigravity", Harness::Antigravity),
-            ("opencode", Harness::OpenCode),
-        ],
-    )?;
+    let harness = word("AGENT", harness, Harness::ALL, Harness::name)?;
     if version.is_empty() {
         return Err(format!(
             "`AGENT` needs a version after `:`, such as `{value}latest`"
@@ -332,17 +325,30 @@ pub(crate) fn agent(value: &str) -> Result<Agent, String> {
 }
 
 /// Matches `value` exactly against the words that `name` takes.
-pub(crate) fn word<T: Copy>(name: &str, value: &str, words: &[(&str, T)]) -> Result<T, String> {
-    if let Some((_, found)) = words.iter().find(|(word, _)| *word == value) {
-        return Ok(*found);
+pub(crate) fn word<T: Copy>(
+    name: &str,
+    value: &str,
+    all: &[T],
+    of: fn(T) -> &'static str,
+) -> Result<T, String> {
+    if let Some(&found) = all.iter().find(|&&known| of(known) == value) {
+        return Ok(found);
     }
-    let quoted: Vec<String> = words.iter().map(|(word, _)| format!("`{word}`")).collect();
-    let list = match quoted.as_slice() {
+    let list = word_list(all, of);
+    Err(format!("`{name}` takes {list}, but found `{value}`"))
+}
+
+/// Formats `all` as backticked words joined with commas and `or`.
+pub(crate) fn word_list<T: Copy>(all: &[T], of: fn(T) -> &'static str) -> String {
+    let quoted: Vec<String> = all
+        .iter()
+        .map(|&known| format!("`{}`", of(known)))
+        .collect();
+    match quoted.as_slice() {
         [first, second] => format!("{first} or {second}"),
         [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
         [] => String::new(),
-    };
-    Err(format!("`{name}` takes {list}, but found `{value}`"))
+    }
 }
 
 /// Reads a level written as a decimal integer, such as `19` or `-3`.
@@ -357,4 +363,36 @@ fn compression(value: &str) -> Result<Compression, String> {
                 "`COMPRESSION` takes a level from `1` to `22`, or from `-1` to `-7`, but found `{value}`"
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_enum_names_round_trip() {
+        for &harness in Harness::ALL {
+            assert_eq!(Harness::from_name(harness.name()), Some(harness));
+        }
+        assert_eq!(Harness::from_name("Claude"), None);
+        assert_eq!(Harness::from_name("unknown"), None);
+
+        for &os in Os::ALL {
+            assert_eq!(Os::from_name(os.name()), Some(os));
+        }
+        assert_eq!(Os::from_name("Desktop"), None);
+        assert_eq!(Os::from_name("unknown"), None);
+
+        for &effort in Effort::ALL {
+            assert_eq!(Effort::from_name(effort.name()), Some(effort));
+        }
+        assert_eq!(Effort::from_name("High"), None);
+        assert_eq!(Effort::from_name("unknown"), None);
+
+        for &mode in Mode::ALL {
+            assert_eq!(Mode::from_name(mode.name()), Some(mode));
+        }
+        assert_eq!(Mode::from_name("Auto"), None);
+        assert_eq!(Mode::from_name("unknown"), None);
+    }
 }

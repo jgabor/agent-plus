@@ -252,9 +252,9 @@ impl OsLayer {
     /// `guest/os/pin.toml`.
     pub fn name(self) -> &'static str {
         match self {
-            OsLayer::Minimal => "minimal",
-            OsLayer::Standard => "standard",
-            OsLayer::Desktop => "desktop",
+            OsLayer::Minimal => Os::Minimal.name(),
+            OsLayer::Standard => Os::Standard.name(),
+            OsLayer::Desktop => Os::Desktop.name(),
             OsLayer::Compositor => "compositor",
         }
     }
@@ -403,11 +403,14 @@ impl Lock {
                         }
                         Some(_) => None,
                     };
+                    let parsed = arguments.first().and_then(|name| Harness::from_name(name));
                     let companions = match arguments.as_slice() {
-                        [harness, _, _] if harness != "codex" => {
+                        [_, _, _] if parsed != Some(Harness::Codex) => {
                             Some((Companion::Unpublished, Companion::Unpublished))
                         }
-                        [harness, _, _, rest @ ..] if harness == "codex" && rest.len() <= 2 => {
+                        [_, _, _, rest @ ..]
+                            if parsed == Some(Harness::Codex) && rest.len() <= 2 =>
+                        {
                             companion(rest.first()).zip(companion(rest.get(1)))
                         }
                         _ => None,
@@ -416,13 +419,8 @@ impl Lock {
                         ([harness, version, sha256, ..], Some((code_mode_host, bwrap)))
                             if check_version(version).is_ok() && is_digest(sha256) =>
                         {
-                            let harness = match harness.as_str() {
-                                "claude" => Harness::Claude,
-                                "codex" => Harness::Codex,
-                                "antigravity" => Harness::Antigravity,
-                                "opencode" => Harness::OpenCode,
-                                _ => return Err(fail(format!("`{harness}` isn't a harness"))),
-                            };
+                            let harness = parsed
+                                .ok_or_else(|| fail(format!("`{harness}` isn't a harness")))?;
                             lock.harness = Some(Locked {
                                 harness,
                                 version: version.clone(),
@@ -456,11 +454,13 @@ impl Lock {
                             }
                         }
                         _ => {
-                            return Err(fail(
-                                "`OS` takes a layer, `minimal`, `standard`, `desktop`, or \
-                                 `compositor`, a version, and a SHA-256 digest"
-                                    .to_string(),
-                            ));
+                            return Err(fail(format!(
+                                "`OS` takes a layer, `{}`, `{}`, `{}`, or `{}`, a version, and a SHA-256 digest",
+                                OsLayer::Minimal.name(),
+                                OsLayer::Standard.name(),
+                                OsLayer::Desktop.name(),
+                                OsLayer::Compositor.name(),
+                            )));
                         }
                     };
                     if lock.os.iter().any(|locked| locked.layer == image.layer) {
@@ -640,7 +640,7 @@ impl Lock {
                 };
                 format!(
                     "HARNESS {} {} {}{companions}\n",
-                    name(locked.harness),
+                    locked.harness.name(),
                     locked.version,
                     locked.sha256
                 )
@@ -1049,7 +1049,7 @@ fn resolve_github_release(
     client: &Client,
     api: &str,
 ) -> io::Result<GitHubRelease> {
-    let harness_name = name(harness);
+    let harness_name = harness.name();
     let failed = |error: io::Error| {
         io::Error::new(
             error.kind(),
@@ -1173,7 +1173,7 @@ impl Locked {
 
     /// The `AGENT` line this resolves to, such as `AGENT claude:2.1.3`.
     pub fn label(&self) -> String {
-        format!("AGENT {}:{}", name(self.harness), self.version)
+        format!("AGENT {}:{}", self.harness.name(), self.version)
     }
 }
 
@@ -1182,18 +1182,8 @@ impl Locked {
 pub fn labeled_version(label: &str, harness: Harness) -> Option<&str> {
     label
         .strip_prefix("AGENT ")?
-        .strip_prefix(name(harness))?
+        .strip_prefix(harness.name())?
         .strip_prefix(':')
-}
-
-/// The harness's name, as `AGENT` writes it.
-pub fn name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "claude",
-        Harness::Codex => "codex",
-        Harness::Antigravity => "antigravity",
-        Harness::OpenCode => "opencode",
-    }
 }
 
 /// The download cache for these values of `XDG_CACHE_HOME` and `HOME`, or
@@ -1568,5 +1558,41 @@ pub(crate) mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn harness_lock_round_trips_for_every_harness() {
+        let sha = "a".repeat(64);
+        let host_sha = "b".repeat(64);
+        let bwrap_sha = "c".repeat(64);
+        for &harness in Harness::ALL {
+            let lock = Lock {
+                harness: Some(Locked {
+                    harness,
+                    version: "1.2.3".to_string(),
+                    sha256: sha.clone(),
+                    code_mode_host: Companion::Unpublished,
+                    bwrap: Companion::Unpublished,
+                }),
+                ..Lock::default()
+            };
+            let printed = lock.text();
+            assert_eq!(Lock::read(&printed).unwrap(), lock, "{harness:?}");
+        }
+        let codex = Lock {
+            harness: Some(Locked {
+                harness: Harness::Codex,
+                version: "0.172.0".to_string(),
+                sha256: sha.clone(),
+                code_mode_host: Companion::Digest(host_sha),
+                bwrap: Companion::Digest(bwrap_sha),
+            }),
+            ..Lock::default()
+        };
+        assert_eq!(Lock::read(&codex.text()).unwrap(), codex);
+
+        let error = Lock::read(&format!("HARNESS bogus 1.2.3 {sha}\n")).unwrap_err();
+        assert_eq!(error.line, 1);
+        assert_eq!(error.message, "`bogus` isn't a harness");
     }
 }

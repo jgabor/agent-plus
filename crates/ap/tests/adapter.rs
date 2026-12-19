@@ -75,26 +75,6 @@ fn file(system: &[&str], mode: Mode, path: &str) -> Option<Vec<u8>> {
         .map(|(_, content)| content)
 }
 
-fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Read => "read",
-        Mode::Ask => "ask",
-        Mode::Edit => "edit",
-        Mode::Auto => "auto",
-        Mode::Full => "full",
-    }
-}
-
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Xhigh => "xhigh",
-        Effort::Max => "max",
-    }
-}
-
 // spec(SYSTEM): `SYSTEM` sets the harness's global instructions, the equivalent of a global `AGENTS.md`.
 // spec(SYSTEM): The adapter writes it to the harness's own location.
 // spec(SYSTEM across harnesses): | `claude` | `~/.claude/CLAUDE.md` |
@@ -117,7 +97,7 @@ fn the_settings_turn_self_updates_off() {
         assert!(
             text.contains("\"DISABLE_AUTOUPDATER\": \"1\""),
             "{}: {text}",
-            mode_name(mode)
+            mode.name()
         );
         if mode != Mode::Full {
             golden("settings.json", &settings);
@@ -138,7 +118,7 @@ fn full_mode_skips_its_first_run_warning() {
                 .unwrap()
                 .contains("skipDangerous"),
             "{}",
-            mode_name(mode)
+            mode.name()
         );
     }
 }
@@ -163,7 +143,7 @@ fn the_state_trusts_the_root_directory() {
                 "\"projects\": {\n    \"/\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }"
             ),
             "{}: {state}",
-            mode_name(mode)
+            mode.name()
         );
     }
 }
@@ -200,7 +180,7 @@ fn each_effort_maps_to_a_level_the_version_accepts() {
             let environment = claude::environment(version, Some(effort));
             lines.push_str(&format!(
                 "{version} {}: {level:?} {arguments:?} {environment:?}{}\n",
-                effort_name(effort),
+                effort.name(),
                 warning.map_or(String::new(), |warning| format!(", warning: {warning}"))
             ));
         }
@@ -265,7 +245,7 @@ fn each_mode_is_set_on_the_command_line() {
     for version in VERSIONS {
         for mode in MODES {
             let arguments = claude::arguments(version, Some("opus"), Some(Effort::High), mode);
-            lines.push_str(&format!("{version} {}: {arguments:?}\n", mode_name(mode)));
+            lines.push_str(&format!("{version} {}: {arguments:?}\n", mode.name()));
         }
     }
     golden("mode.txt", lines.as_bytes());
@@ -442,7 +422,7 @@ fn each_codex_effort_maps_to_a_level_the_version_accepts() {
             let arguments = codex::arguments(version, None, Some(effort), Mode::Full, false);
             lines.push_str(&format!(
                 "{version} {}: {level:?} {arguments:?}{}\n",
-                effort_name(effort),
+                effort.name(),
                 warning.map_or(String::new(), |warning| format!(", warning: {warning}"))
             ));
         }
@@ -514,10 +494,7 @@ fn each_codex_mode_is_set_on_the_command_line() {
                 } else {
                     "headless"
                 };
-                lines.push_str(&format!(
-                    "{version} {run} {}: {arguments:?}\n",
-                    mode_name(mode)
-                ));
+                lines.push_str(&format!("{version} {run} {}: {arguments:?}\n", mode.name()));
             }
         }
     }
@@ -535,7 +512,7 @@ fn a_codex_session_sets_what_an_interactive_run_does_with_overrides() {
     for version in CODEX_VERSIONS {
         for mode in MODES {
             let session = codex::session_arguments(version, model, effort, mode, &directories);
-            lines.push_str(&format!("{version} {}: {session:?}\n", mode_name(mode)));
+            lines.push_str(&format!("{version} {}: {session:?}\n", mode.name()));
             // The interactive run's options, each as its override.
             let mut expected = vec!["app-server".to_owned()];
             let interactive = codex::arguments(version, model, effort, mode, true);
@@ -1052,11 +1029,7 @@ fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
 /// How each `AUTH` method signs `harness` in with `provider`, one line each.
 fn sign_ins(harness: agentfile::Harness, provider: Option<&str>) -> String {
     let mut lines = String::new();
-    for (method, auth) in [
-        ("login", Auth::Login),
-        ("key", Auth::Key),
-        ("token", Auth::Token),
-    ] {
+    for &auth in Auth::ALL {
         let shown = match ap::adapter::sign_in(harness, provider, auth) {
             None => "none".to_owned(),
             Some(sign_in) if sign_in.hosts.is_empty() => format!("{} visible", sign_in.variable),
@@ -1068,7 +1041,7 @@ fn sign_ins(harness: agentfile::Harness, provider: Option<&str>) -> String {
                 shown
             }
         };
-        lines.push_str(&format!("AUTH {method}: {shown}\n"));
+        lines.push_str(&format!("AUTH {}: {shown}\n", auth.name()));
     }
     lines
 }
@@ -1772,12 +1745,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
 
 /// What [`worked_example`] gives when `MODEL` names `provider`.
 fn worked_example_with(harness: agentfile::Harness, provider: Option<&str>, url: &str) -> String {
-    let agent = match harness {
-        agentfile::Harness::Claude => "claude",
-        agentfile::Harness::Codex => "codex",
-        agentfile::Harness::Antigravity => "antigravity",
-        agentfile::Harness::OpenCode => "opencode",
-    };
+    let agent = harness.name();
     let instructions = agentfile::parse(&format!(
         "AGENT {agent}\nNETWORK -\nNETWORK +github.com\nNETWORK -gist.github.com\n\
          NETWORK +https://codeberg.org/forgejo/forgejo\n"
@@ -3530,7 +3498,7 @@ fn opencode_lines(config: Vec<u8>) -> String {
 /// The adapter's file for OpenCode, without its permission rules, and the
 /// arguments each start gets, with `model` and `effort`.
 fn opencode_with(model: Option<&str>, effort: Option<Effort>) -> String {
-    let mut lines = format!("{model:?} {:?}\n", effort.map(effort_name));
+    let mut lines = format!("{model:?} {:?}\n", effort.map(Effort::name));
     for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
         let arguments = opencode::arguments(taking, model, effort, Mode::Auto);
         lines.push_str(&format!("{taking:?}: {arguments:?}\n"));
@@ -3587,7 +3555,7 @@ fn each_opencode_mode_is_set_in_its_file() {
     let directories = ap::adapter::workspace(shared);
     let mut lines = String::new();
     for mode in MODES {
-        lines.push_str(&format!("{}\n", mode_name(mode)));
+        lines.push_str(&format!("{}\n", mode.name()));
         for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
             let arguments = opencode::arguments(taking, None, None, mode);
             lines.push_str(&format!("{taking:?}: {arguments:?}\n"));
@@ -3699,7 +3667,7 @@ fn antigravity_effort_works_with_or_without_model() {
             let arguments = antigravity::arguments("1.5.30", model, Some(effort), Mode::Auto, None);
             lines.push_str(&format!(
                 "{model:?} {}: {level} {arguments:?}\n",
-                effort_name(effort),
+                effort.name(),
             ));
         }
     }
@@ -3722,8 +3690,8 @@ fn antigravity_modes_settings_and_auto_fallback_match_golden() {
                 antigravity::arguments("1.5.30", Some("gemini-3.8-flash-low"), None, mode, auth);
             lines.push_str(&format!(
                 "{auth:?} {}: {} {arguments:?}{}\n",
-                mode_name(mode),
-                mode_name(effective),
+                mode.name(),
+                effective.name(),
                 warning.map_or(String::new(), |w| format!(", warning: {w}"))
             ));
         }
@@ -3788,8 +3756,8 @@ fn antigravity_workspace_adds_shares_and_repos_with_add_dir() {
 fn antigravity_reads_the_level_a_model_name_ends_in() {
     for effort in EFFORTS {
         for named in EFFORTS {
-            let other = (named != effort).then(|| effort_name(named));
-            let model = format!("gemini-4-neon-{}", effort_name(named));
+            let other = (named != effort).then(|| named.name());
+            let model = format!("gemini-4-neon-{}", named.name());
             // Antigravity reads the name in any case.
             for model in [model.to_uppercase(), model] {
                 let found = antigravity::other_level(&model, effort);
@@ -3906,7 +3874,7 @@ fn antigravity_session_start_and_driver_match_golden() {
             );
             lines.push_str(&format!(
                 "{auth:?} {}: argv={args:?} driver={config:?}\n",
-                mode_name(mode),
+                mode.name(),
             ));
         }
     }

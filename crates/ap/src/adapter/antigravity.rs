@@ -39,8 +39,6 @@ use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 
-use super::effort_name;
-
 /// The executable inside `agy_cli_linux_x64.tar.gz`.
 pub const ARCHIVE_MEMBER: &str = "antigravity";
 /// The command name in `/usr/local/bin` that the adapter starts.
@@ -258,7 +256,7 @@ pub fn mode(version_text: &str, mode: Mode, auth: Option<Auth>) -> (Mode, Option
 /// when that isn't the level asked for. Antigravity 1.5.30 accepts all five
 /// `EFFORT` levels (`low`, `medium`, `high`, `xhigh`, `max`).
 pub fn effort(_version_text: &str, effort: Effort) -> (&'static str, Option<String>) {
-    (effort_name(effort), None)
+    (effort.name(), None)
 }
 
 /// The level that the model's name `model` ends in, as
@@ -267,11 +265,10 @@ pub fn effort(_version_text: &str, effort: Effort) -> (&'static str, Option<Stri
 /// way to start it: a headless run fails, an interactive run uses the default
 /// model, and a session uses `effort`.
 pub fn other_level(model: &str, effort: Effort) -> Option<&'static str> {
-    use Effort::{High, Low, Max, Medium, Xhigh};
     let (_, end) = model.rsplit_once('-')?;
-    let named = ([Low, Medium, High, Xhigh, Max].into_iter())
-        .find(|&level| effort_name(level).eq_ignore_ascii_case(end))?;
-    (named != effort).then(|| effort_name(named))
+    let named =
+        (Effort::ALL.iter().copied()).find(|&level| level.name().eq_ignore_ascii_case(end))?;
+    (named != effort).then(|| named.name())
 }
 
 /// What [`MODE_SETTINGS`] holds for an interactive or headless run starting in

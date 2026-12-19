@@ -1,0 +1,42 @@
+issue = 1918
+pr = 2868
+commit = "b18001402acc07f9f3bdc4eadb8ca176321cd8b7"
+base = "10f96647d24292517aaa814903d48874d2336775"
+date = "2026-12-19"
+host = "linux-x86_64"
+spec = { proven = 1739, promises = 2081, ran = ["xtask", "acp", "extensions", "agentfile", "ap", "control", "guest", "erofs", "lint", "net", "share", "vmm", "store", "compositor", "fake-client", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1", "t2"] }
+journey = { passing = 18, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 12243952
+boot_ms = 119.7
+desktop_idle_mib = 0.21
+idle_mib = 55.81
+kernel_bytes = 15655304
+noop_build_ms = 1.53
+os_bytes = 183574528
+run_ms = 143.76
+spec_general = 1732
+spec_general_unproven = 308
+spec_promises = 2081
+spec_unproven = 342
+version_ms = 0.26
+
+[seconds]
+slot = 3241.4
+place = 0.0
+activity_lock = 420.5
+handoff = 0.0
+start = 587.3
+lint = 39.0
+tests = 552.2
+t2 = 258.8
+journey = 468.2
+bench = 43.3
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 17.4, 6 = 0.1, 7 = 0.4, 8 = 40.1, 9 = 0.8, 10 = 5.0, 11 = 6.8, 14 = 14.5, 15 = 3.1, 16 = 268.1, 17 = 22.7, 18 = 5.0, 19 = 21.1, 20 = 8.5, 22 = 37.5, 24 = 0.0, 26 = 0.0, 28 = 0.0 }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 245.1, tests = 20, longest = { name = "a_project_that_allows_everything_doesnt_loosen_the_mode", seconds = 245.1 }, sum = 3268.3 }, { package = "t2", name = "tests/antigravity.rs", seconds = 238.1, tests = 15, longest = { name = "antigravity_headless_turns_in_each_mode_against_fake_gemini", seconds = 238.1 }, sum = 2673.4 }, { package = "t2", name = "tests/codex.rs", seconds = 139.3, tests = 14, longest = { name = "codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox", seconds = 139.3 }, sum = 1805.4 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 131.8, tests = 86, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 61.6 }, sum = 1863.2 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 126.7, tests = 75, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 87.9 }, sum = 1838.2 }, { package = "t2", name = "tests/claude.rs", seconds = 116.2, tests = 16, longest = { name = "claude_code_lists_the_skill_and_the_mcp_server_it_was_given", seconds = 116.2 }, sum = 1235.4 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 111.8, tests = 42, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 76.8 }, sum = 1002.9 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 104.7, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 89.4 }, sum = 775.0 }, { package = "xtask", name = "tests/nightly.rs", seconds = 96.7, tests = 119, longest = { name = "a_mutant_over_the_memory_limit_takes_only_its_own_processes", seconds = 33.6 }, sum = 1396.5 }, { package = "xtask", name = "tests/gate.rs", seconds = 89.6, tests = 50, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 48.4 }, sum = 818.4 }]
+
+[downloads]
+layers = 5
+files = 8

@@ -456,7 +456,7 @@ impl fmt::Display for Widening {
                     [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
                     [] => String::new(),
                 };
-                write!(f, "AGENT {}", harness_name(*harness))?;
+                write!(f, "AGENT {}", harness.name())?;
                 if let Some(provider) = provider {
                     write!(f, " {}", printed(provider))?;
                 }
@@ -489,16 +489,13 @@ impl fmt::Display for Widening {
             ),
             Widening::Visible(name) => write!(f, "{} becomes visible", printed(name)),
             Widening::Sealed(name) => write!(f, "{} moves from SECRET to SEAL", printed(name)),
-            Widening::Auth(auth) => write!(
+            Widening::Auth(auth) => write!(f, "AUTH {}", auth.name()),
+            Widening::Key(variable) => write!(
                 f,
-                "AUTH {}",
-                match auth {
-                    Auth::Key => "key",
-                    Auth::Token => "token",
-                    Auth::Login => "login",
-                }
+                "AUTH {}, which reads {}",
+                Auth::Key.name(),
+                printed(variable)
             ),
-            Widening::Key(variable) => write!(f, "AUTH key, which reads {}", printed(variable)),
             Widening::Credentials(repository) => write!(f, "CREDENTIALS {}", printed(repository)),
             Widening::Allow(rule) => write!(f, "NETWORK {}", printed(&rule_text(rule))),
             Widening::Unblock(rule) => {
@@ -521,7 +518,7 @@ impl fmt::Display for Grants {
             writeln!(f)
         };
         if let Some(harness) = self.harness {
-            let mut arguments = vec![harness_name(harness)];
+            let mut arguments = vec![harness.name()];
             arguments.extend(self.provider.as_deref());
             line("AGENT", &arguments)?;
         }
@@ -547,8 +544,7 @@ impl fmt::Display for Grants {
             }
         }
         match self.auth {
-            Some(Auth::Key) => line("AUTH", &["key"])?,
-            Some(Auth::Token) => line("AUTH", &["token"])?,
+            Some(auth @ (Auth::Key | Auth::Token)) => line("AUTH", &[auth.name()])?,
             Some(Auth::Login) | None => {}
         }
         for repository in &self.credentials {
@@ -660,10 +656,10 @@ impl Grants {
                         Some(provider.clone())
                     }
                     _ => {
-                        return Err(
-                            "`AGENT` takes one harness, and for `opencode`, the provider that `MODEL` names"
-                                .to_string(),
-                        );
+                        return Err(format!(
+                            "`AGENT` takes one harness, and for `{}`, the provider that `MODEL` names",
+                            Harness::OpenCode.name()
+                        ));
                     }
                 };
                 self.harness = Some(harness);
@@ -695,7 +691,9 @@ impl Grants {
                     return Err("the grants already have an `AUTH` line".to_string());
                 }
                 match secrets::auth(arguments)? {
-                    Auth::Login => return Err("`AUTH login` isn't a grant".to_string()),
+                    Auth::Login => {
+                        return Err(format!("`AUTH {}` isn't a grant", Auth::Login.name()));
+                    }
                     auth => self.auth = Some(auth),
                 }
             }
@@ -737,16 +735,6 @@ pub fn arguments(text: &str) -> Result<Vec<String>, String> {
         rest = after.trim_start();
     }
     Ok(arguments)
-}
-
-/// The harness as `AGENT` names it.
-fn harness_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "claude",
-        Harness::Codex => "codex",
-        Harness::Antigravity => "antigravity",
-        Harness::OpenCode => "opencode",
-    }
 }
 
 fn sign(sign: Sign) -> &'static str {

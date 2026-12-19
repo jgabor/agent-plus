@@ -2502,8 +2502,8 @@ fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
 /// Where the harness layer puts the harness, which its adapter starts.
 pub fn harness_path(harness: Harness) -> String {
     let name = match harness {
-        Harness::Claude => "claude",
-        Harness::Codex => "codex",
+        Harness::Claude => ap::adapter::claude::BINARY,
+        Harness::Codex => ap::adapter::codex::BINARY,
         Harness::Antigravity => ap::adapter::antigravity::BINARY,
         Harness::OpenCode => ap::adapter::opencode::BINARY,
     };
@@ -2772,7 +2772,7 @@ impl Write for Noting<'_> {
 fn harness_key(locked: &Locked) -> String {
     let mut hash = Sha256Context::new();
     hash.update(b"harness\0");
-    hash.update(lock::name(locked.harness).as_bytes());
+    hash.update(locked.harness.name().as_bytes());
     hash.update(b"\0");
     hash.update(locked.sha256.as_bytes());
     if let Companion::Digest(host) = &locked.code_mode_host {

@@ -2409,7 +2409,7 @@ done"#;
     let new_resp = read_msg(60).unwrap();
     let sid = at(&new_resp, &["result", "sessionId"]).unwrap();
 
-    for (req_id, reason) in [(3, "max_tokens"), (4, "refusal")] {
+    for (req_id, reason) in [(3, "refusal"), (4, "max_tokens")] {
         forget_requests(&upstream);
         eprintln!("=== probe stop: {reason} ===");
         writeln!(
@@ -2425,15 +2425,17 @@ done"#;
                     if msg.get("id") == Some(&Value::Number(req_id.to_string()))
                         && msg.get("method").is_none()
                     {
-                        eprintln!("stop {reason} DONE: {msg:?}");
+                        eprintln!(
+                            "stop {reason} DONE ({} reqs): {msg:?}",
+                            requests(&upstream).len()
+                        );
                         break;
                     }
                 }
                 None => {
                     eprintln!(
-                        "stop {reason} TIMEOUT! upstream reqs ({}): {:?}",
-                        requests(&upstream).len(),
-                        requests(&upstream)
+                        "stop {reason} TIMEOUT! upstream reqs: {}",
+                        requests(&upstream).len()
                     );
                     break;
                 }

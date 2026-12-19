@@ -502,10 +502,13 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
                 && match message.get("content") {
                     Some(content) if content.as_str().is_some() => true,
                     Some(content) => content.as_array().is_some_and(|blocks| {
-                        blocks.iter().any(|b| b.get("text").is_some())
-                            && !blocks
-                                .iter()
-                                .any(|b| text(b, "type").as_deref() == Some("tool_result"))
+                        blocks.iter().any(|b| {
+                            b.get("text").and_then(Value::as_str).is_some_and(|t| {
+                                !t.starts_with("Your last response hit the output token limit")
+                            })
+                        }) && !blocks
+                            .iter()
+                            .any(|b| text(b, "type").as_deref() == Some("tool_result"))
                     }),
                     None => false,
                 }

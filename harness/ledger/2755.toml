@@ -1,0 +1,40 @@
+issue = 2755
+pr = 2869
+commit = "a0658b8f60dce018ed1be28ae5d25a74fa757f51"
+base = "072dd78b4aae07777023545e9e7ab2e52f422af4"
+date = "2026-12-19"
+host = "linux-x86_64"
+spec = { proven = 1739, promises = 2081, ran = ["t2"] }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12243952
+boot_ms = 119.7
+desktop_idle_mib = 0.21
+idle_mib = 55.81
+kernel_bytes = 15655304
+noop_build_ms = 1.53
+os_bytes = 183574528
+run_ms = 143.76
+spec_general = 1732
+spec_general_unproven = 308
+spec_promises = 2081
+spec_unproven = 342
+version_ms = 0.26
+
+[seconds]
+slot = 4293.9
+place = 0.0
+activity_lock = 0.0
+handoff = 28.9
+start = 6.1
+lint = 38.4
+tests = 66.5
+t2 = 218.1
+steps = {  }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 209.3, tests = 21, longest = { name = "a_project_that_allows_everything_doesnt_loosen_the_mode", seconds = 209.3 }, sum = 2545.2 }, { package = "t2", name = "tests/antigravity.rs", seconds = 162.6, tests = 15, longest = { name = "antigravity_session_read_mode_rejects_permissions_and_edit_and_full_hold", seconds = 162.6 }, sum = 1931.8 }, { package = "t2", name = "tests/codex.rs", seconds = 130.6, tests = 14, longest = { name = "codex_works_in_a_share_in_each_sandboxed_mode", seconds = 130.6 }, sum = 1327.8 }, { package = "t2", name = "tests/claude.rs", seconds = 101.0, tests = 16, longest = { name = "claude_code_runs_a_codex_plugins_hook_with_its_variables_set", seconds = 101.0 }, sum = 864.8 }, { package = "t2", name = "doc-tests", seconds = 0.0, tests = 0, sum = 0.0 }, { package = "t2", name = "unittests src/lib.rs", seconds = 0.0, tests = 0, sum = 0.0 }]
+
+[downloads]
+layers = 0
+files = 0

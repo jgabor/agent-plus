@@ -592,7 +592,7 @@ fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
 /// Reads `data.txt` at the root while it runs, from the package's directory,
 /// which it reads at run time, so that its bytes are the same in every tree.
 /// No string in it names the file, so only a declaration can.
-const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let data = std::path::Path::new(&manifest).join(\"../..\").join([\"data\", \"txt\"].join(\".\"));\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
+const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let name = [\"data\", \"txt\"].join(\".\");\n    let data = std::path::Path::new(&manifest).join(\"../..\").join(name);\n    assert_eq!(std::fs::read_to_string(data).unwrap().lines().count(), 1);\n}\n";
 
 /// A proof records each test program with its digests. A gate whose base
 /// holds that record runs only the programs whose bytes, or the files that
@@ -669,6 +669,9 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     );
     assert!(err.contains(&from), "{err}");
 
+    // From the proven head again, so only the declared file differs from the
+    // base, and no string in the package names it.
+    repo.git(&["checkout", "-q", "-B", "8-y", "origin/main"]);
     let (code, out, err) = gate("data.txt", "two\n");
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("reuse tests demo tests/plain.rs\n"), "{out}");

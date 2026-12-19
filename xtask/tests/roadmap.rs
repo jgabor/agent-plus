@@ -1261,3 +1261,47 @@ fn details_runs_t2_fallback_when_outside_check_fails() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn details_skips_doc_tests_and_zero_spec_targets_while_failing_spec_stays_unproven() {
+    let repo = Repo::new("target-scoped");
+    common::write(
+        &repo.root,
+        "crates/ap/src/lib.rs",
+        "/// ```\n\
+         /// compile_error!(\"doc-test should not run\");\n\
+         /// ```\n\
+         pub fn helper() {}\n\
+         #[cfg(test)]\n\
+         mod unit {\n\
+             compile_error!(\"0-spec lib unit tests should not build\");\n\
+         }\n",
+    );
+    common::write(
+        &repo.root,
+        "crates/ap/tests/failing_boot.rs",
+        "// spec(ap boot): `ap boot` boots a machine.\n\
+         #[test]\n\
+         fn boot_fails() {\n\
+             panic!(\"spec check failed\");\n\
+         }\n",
+    );
+    common::write(
+        &repo.root,
+        "crates/ap/tests/zero_spec.rs",
+        "compile_error!(\"0-spec integration binary should not build\");\n",
+    );
+
+    let output = repo.xtask(&["roadmap", "--details"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("- [x] `ap --version`: proven 1 of 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("- [ ] `ap boot`: proven 0 of 2\n"), "{text}");
+    assert!(!err.contains("Doc-tests"), "{err}");
+    assert!(!err.contains("zero_spec"), "{err}");
+}

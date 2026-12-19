@@ -262,27 +262,6 @@ fn without_a_user_session_nothing_runs() {
     assert_eq!(output.status.code(), Some(1));
 }
 
-/// A slice of the user manager for one test, stopped when the test ends. A
-/// slice outlives the scopes in it, and a dash in its name would nest it.
-#[cfg(target_os = "linux")]
-struct Slice(String);
-
-#[cfg(target_os = "linux")]
-impl Slice {
-    fn new(test: &str) -> Self {
-        Slice(format!("xtask_{test}_{}.slice", std::process::id()))
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for Slice {
-    fn drop(&mut self) {
-        let _ = Command::new("systemctl")
-            .args(["--user", "stop", &self.0])
-            .status();
-    }
-}
-
 /// Prints the cgroup of the job, and then of `xtask`, which started it.
 #[cfg(target_os = "linux")]
 const CGROUPS: &str = "cut -d: -f3 /proc/self/cgroup; cut -d: -f3 /proc/$PPID/cgroup";
@@ -293,10 +272,10 @@ const CGROUPS: &str = "cut -d: -f3 /proc/self/cgroup; cut -d: -f3 /proc/$PPID/cg
 #[test]
 fn a_job_stays_in_the_slice_of_its_caller() {
     let root = workspace("slice");
-    let slice = Slice::new("lock");
+    let slice = common::Slice::new("lock");
     let output = Command::new("systemd-run")
         .args(["--user", "--scope", "--quiet", "--collect"])
-        .arg(format!("--slice={}", slice.0))
+        .arg(format!("--slice={}", slice.name()))
         .arg("--")
         .arg(env!("CARGO_BIN_EXE_xtask"))
         .args(["run", "sh", "-c", CGROUPS])
@@ -312,7 +291,10 @@ fn a_job_stays_in_the_slice_of_its_caller() {
         .map(|cgroup| cgroup.rsplit_once('/').unwrap().0)
         .collect();
     assert_eq!(parents.len(), 2, "{stdout}");
-    assert!(parents[1].ends_with(&format!("/{}", slice.0)), "{stdout}");
+    assert!(
+        parents[1].ends_with(&format!("/{}", slice.name())),
+        "{stdout}"
+    );
     assert_eq!(parents[0], parents[1], "{stdout}");
 }
 

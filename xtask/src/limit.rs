@@ -37,7 +37,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -212,14 +212,28 @@ fn in_user_manager(cgroup: &str) -> bool {
         })
 }
 
+/// This process's `/proc/self/cgroup` content and the cgroup filesystem root
+/// (`XTASK_CGROUPS` if set, otherwise `/sys/fs/cgroup`).
+fn cgroup_context() -> (String, PathBuf) {
+    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let root = env::var_os(CGROUPS_OVERRIDE)
+        .map_or_else(|| PathBuf::from("/sys/fs/cgroup"), PathBuf::from);
+    (cgroup, root)
+}
+
+/// The unified cgroup v2 path relative to the cgroup root, from
+/// `/proc/self/cgroup`.
+fn own_cgroup(cgroup: &str) -> Option<&str> {
+    cgroup.lines().find_map(|line| line.strip_prefix("0::/"))
+}
+
 /// How many times the memory limit of this process's cgroup, or of one above it,
 /// was reached. A job has a cgroup beside this one, so its own limit doesn't
 /// count. There is none without cgroup v2, as on macOS.
 pub fn ceilings_reached() -> u64 {
-    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let own = cgroup.lines().find_map(|line| line.strip_prefix("0::/"));
-    let cgroups = env::var_os(CGROUPS_OVERRIDE).unwrap_or_else(|| "/sys/fs/cgroup".into());
-    own.map(|own| Path::new(&cgroups).join(own))
+    let (cgroup, root) = cgroup_context();
+    own_cgroup(&cgroup)
+        .map(|own| root.join(own))
         .iter()
         .flat_map(|path| path.ancestors())
         .filter_map(|path| fs::read_to_string(path.join("memory.events.local")).ok())
@@ -228,6 +242,93 @@ pub fn ceilings_reached() -> u64 {
             count.parse::<u64>().ok()
         })
         .sum()
+}
+
+/// The effective memory ceiling in bytes for jobs started by this process: the
+/// smallest of the machine's `MemTotal` and any numeric `memory.max` or
+/// `memory.high` on the cgroup slice that `--slice-inherit` inherits and its
+/// ancestors (or on the root cgroup in a cgroup namespace). Returns `None` when
+/// neither is readable, as on macOS.
+pub fn memory_ceiling() -> Option<u64> {
+    let total = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| meminfo_total(&text));
+    let (cgroup, root) = cgroup_context();
+    let slice = cgroup_ceiling(&cgroup, &root);
+    match (total, slice) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Parses `MemTotal` from `/proc/meminfo` in bytes.
+fn meminfo_total(text: &str) -> Option<u64> {
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// The tightest numeric `memory.max` or `memory.high` in bytes on the cgroup
+/// slice that jobs started by this process inherit, and its ancestors. A job
+/// starts as a sibling scope via `--slice-inherit`, so this process's own scope
+/// limit doesn't apply to it.
+fn cgroup_ceiling(cgroup: &str, cgroups_root: &Path) -> Option<u64> {
+    let start = if in_user_manager(cgroup) {
+        let own = own_cgroup(cgroup)?;
+        let path = cgroups_root.join(own);
+        if own.ends_with(".slice") {
+            path
+        } else {
+            path.parent()?.to_path_buf()
+        }
+    } else if own_cgroup(cgroup) == Some("") {
+        cgroups_root.to_path_buf()
+    } else {
+        return None;
+    };
+    let mut ceiling: Option<u64> = None;
+    for ancestor in start.ancestors() {
+        if !ancestor.starts_with(cgroups_root) {
+            break;
+        }
+        for file in ["memory.max", "memory.high"] {
+            let Ok(text) = fs::read_to_string(ancestor.join(file)) else {
+                continue;
+            };
+            if let Ok(bytes) = text.trim().parse::<u64>() {
+                ceiling = Some(ceiling.map_or(bytes, |current| current.min(bytes)));
+            }
+        }
+    }
+    ceiling
+}
+
+/// The per-job memory limit in bytes, from `XTASK_MEMORY_MAX` or `MEMORY`.
+/// Non-byte systemd sizes such as percentages fall back to `MEMORY`.
+pub fn job_memory_bytes() -> Result<u64, Problem> {
+    let default = parse_bytes(MEMORY).expect("MEMORY is a valid size");
+    Ok(parse_bytes(&memory()?).unwrap_or(default))
+}
+
+/// Parses a systemd memory size with binary suffixes (`B`, `K`, `M`, `G`, `T`)
+/// into bytes.
+fn parse_bytes(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (digits, shift) = match text.as_bytes().last()? {
+        b'B' | b'b' => (&text[..text.len() - 1], 0),
+        b'K' | b'k' => (&text[..text.len() - 1], 10),
+        b'M' | b'm' => (&text[..text.len() - 1], 20),
+        b'G' | b'g' => (&text[..text.len() - 1], 30),
+        b'T' | b't' => (&text[..text.len() - 1], 40),
+        b'0'..=b'9' => (text, 0),
+        _ => return None,
+    };
+    digits.parse::<u64>().ok()?.checked_mul(1u64 << shift)
 }
 
 /// Quotes `word` for `sh`.
@@ -418,7 +519,11 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{Deadline, couldnt_start, in_user_manager};
+    use super::{
+        Deadline, cgroup_ceiling, couldnt_start, in_user_manager, meminfo_total, parse_bytes,
+    };
+    use std::env;
+    use std::fs;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -488,5 +593,53 @@ mod tests {
         ] {
             assert_eq!(in_user_manager(cgroup), inherits, "{cgroup}");
         }
+    }
+
+    #[test]
+    fn parses_memtotal_and_systemd_byte_sizes() {
+        let meminfo = "MemTotal:       31939212 kB\nMemFree:         1000000 kB\n";
+        assert_eq!(meminfo_total(meminfo), Some(31_939_212 * 1024));
+        assert_eq!(meminfo_total("MemFree: 100 kB\n"), None);
+        assert_eq!(meminfo_total("MemTotal: bogus kB\n"), None);
+
+        assert_eq!(parse_bytes("8G"), Some(8 << 30));
+        assert_eq!(parse_bytes("512M"), Some(512 << 20));
+        assert_eq!(parse_bytes("64k"), Some(64 << 10));
+        assert_eq!(parse_bytes("1T"), Some(1 << 40));
+        assert_eq!(parse_bytes("4096B"), Some(4096));
+        assert_eq!(parse_bytes("4096"), Some(4096));
+        assert_eq!(parse_bytes("99999999999999G"), None);
+        assert_eq!(parse_bytes("50%"), None);
+        assert_eq!(parse_bytes(""), None);
+    }
+
+    #[test]
+    fn reads_cgroup_memory_ceiling_from_slice_and_ancestors_only() {
+        let root =
+            env::temp_dir().join(format!("xtask-limit-cgroup-ceiling-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let agents =
+            root.join("user.slice/user-1000.slice/user@1000.service/app.slice/agents.slice");
+        let scope = agents.join("job.scope");
+        fs::create_dir_all(&scope).unwrap();
+        // Own scope limit is smaller, but sibling jobs inherit `agents.slice`,
+        // not `job.scope`.
+        fs::write(scope.join("memory.max"), "1073741824\n").unwrap();
+        fs::write(agents.join("memory.max"), "28410785792\n").unwrap();
+        fs::write(agents.join("memory.high"), "26263302144\n").unwrap();
+        fs::write(agents.parent().unwrap().join("memory.max"), "max\n").unwrap();
+
+        let cgroup =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/agents.slice/job.scope\n";
+        assert_eq!(cgroup_ceiling(cgroup, &root), Some(26_263_302_144));
+        assert_eq!(
+            cgroup_ceiling("0::/system.slice/runner.service\n", &root),
+            None
+        );
+
+        // Container root cgroup (`0::/`) reads the root directly.
+        fs::write(root.join("memory.max"), "8589934592\n").unwrap();
+        assert_eq!(cgroup_ceiling("0::/\n", &root), Some(8_589_934_592));
+        let _ = fs::remove_dir_all(&root);
     }
 }

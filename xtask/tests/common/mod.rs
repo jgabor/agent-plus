@@ -455,3 +455,64 @@ pub fn assert_boat_calls(calls: Vec<String>, expected: &[&str]) {
         assert!(call.starts_with(expected), "{call} isn't {expected}");
     }
 }
+
+/// A slice of the user manager for one test, stopped (and any runtime drop-ins
+/// reverted) when dropped. A slice outlives the scopes in it, and a dash in its
+/// name would nest it.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub struct Slice {
+    name: String,
+    revert: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+impl Slice {
+    pub fn new(test: &str) -> Self {
+        Slice {
+            name: format!("xtask_{test}_{}.slice", std::process::id()),
+            revert: false,
+        }
+    }
+
+    pub fn with_properties(test: &str, properties: &[&str]) -> Self {
+        let slice = Slice {
+            name: format!("xtask_{test}_{}.slice", std::process::id()),
+            revert: true,
+        };
+        let set = Command::new("systemctl")
+            .args(["--user", "set-property", "--runtime", &slice.name])
+            .args(properties)
+            .output()
+            .unwrap();
+        assert!(
+            set.status.success(),
+            "{}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+        slice
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Slice {
+    fn drop(&mut self) {
+        let _ = Command::new("systemctl")
+            .args(["--user", "stop", &self.name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if self.revert {
+            let _ = Command::new("systemctl")
+                .args(["--user", "revert", &self.name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}

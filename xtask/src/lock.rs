@@ -496,7 +496,7 @@ pub fn target(root: &Path) -> PathBuf {
     env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |target| root.join(target))
 }
 
-fn places() -> Result<usize, Problem> {
+pub fn places() -> Result<usize, Problem> {
     count(PLACES_OVERRIDE, PLACES)
 }
 

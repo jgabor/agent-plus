@@ -3183,24 +3183,6 @@ echo $$ $(ps -o pgid=,sid= -p $$) > "$d/job"
     );
 }
 
-/// A slice of the user manager for one test, stopped when the test ends. A
-/// slice outlives the scopes in it, and a dash in its name would nest it.
-struct Slice(String);
-
-impl Slice {
-    fn new(test: &str) -> Self {
-        Slice(format!("xtask_{test}_{}.slice", std::process::id()))
-    }
-}
-
-impl Drop for Slice {
-    fn drop(&mut self) {
-        let _ = Command::new("systemctl")
-            .args(["--user", "stop", &self.0])
-            .status();
-    }
-}
-
 /// A test binary's job stays in the slice of the job that runs `cargo mutants`,
 /// and stops when that job stops. This job starts one with the runner that
 /// `cargo` would use, and ends once that one has started, however long it
@@ -3221,11 +3203,11 @@ while [ ! -e "$d/inner" ]; do sleep 0.1; done
 "#,
     );
     repo.touch(&["ap"]);
-    let slice = Slice::new("nightly");
+    let slice = common::Slice::new("nightly");
     let output = repo
         .command("systemd-run")
         .args(["--user", "--scope", "--quiet", "--collect"])
-        .arg(format!("--slice={}", slice.0))
+        .arg(format!("--slice={}", slice.name()))
         .args(["--", env!("CARGO_BIN_EXE_xtask"), "nightly"])
         .env(
             "XTASK_MUTATION_SECONDS",
@@ -3244,7 +3226,7 @@ while [ ! -e "$d/inner" ]; do sleep 0.1; done
     let outer = repo.read_bin("outer");
     let parent = |path: &str| path.trim().rsplit_once('/').unwrap().0.to_string();
     assert!(
-        parent(&outer).ends_with(&format!("/{}", slice.0)),
+        parent(&outer).ends_with(&format!("/{}", slice.name())),
         "{outer}"
     );
     assert_eq!(parent(cgroup), parent(&outer), "{cgroup}");

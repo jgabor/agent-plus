@@ -37,15 +37,13 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// For the whole job. A process that takes it over the limit is killed, and the
 /// others go on, so a runaway test fails. A job from `job_script` dies whole.
 const MEMORY: &str = "8G";
-/// `MEMORY` in bytes, used when computing a package's memory budget.
-const MEMORY_BYTES: u64 = 8 << 30;
 /// Replaces `MEMORY`, so that a test needn't allocate that much.
 const MEMORY_OVERRIDE: &str = "XTASK_MEMORY_MAX";
 /// Replaces `/sys/fs/cgroup`, so that a test needn't run out of memory.
@@ -214,14 +212,28 @@ fn in_user_manager(cgroup: &str) -> bool {
         })
 }
 
+/// This process's `/proc/self/cgroup` content and the cgroup filesystem root
+/// (`XTASK_CGROUPS` if set, otherwise `/sys/fs/cgroup`).
+fn cgroup_context() -> (String, PathBuf) {
+    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let root = env::var_os(CGROUPS_OVERRIDE)
+        .map_or_else(|| PathBuf::from("/sys/fs/cgroup"), PathBuf::from);
+    (cgroup, root)
+}
+
+/// The unified cgroup v2 path relative to the cgroup root, from
+/// `/proc/self/cgroup`.
+fn own_cgroup(cgroup: &str) -> Option<&str> {
+    cgroup.lines().find_map(|line| line.strip_prefix("0::/"))
+}
+
 /// How many times the memory limit of this process's cgroup, or of one above it,
 /// was reached. A job has a cgroup beside this one, so its own limit doesn't
 /// count. There is none without cgroup v2, as on macOS.
 pub fn ceilings_reached() -> u64 {
-    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let own = cgroup.lines().find_map(|line| line.strip_prefix("0::/"));
-    let cgroups = env::var_os(CGROUPS_OVERRIDE).unwrap_or_else(|| "/sys/fs/cgroup".into());
-    own.map(|own| Path::new(&cgroups).join(own))
+    let (cgroup, root) = cgroup_context();
+    own_cgroup(&cgroup)
+        .map(|own| root.join(own))
         .iter()
         .flat_map(|path| path.ancestors())
         .filter_map(|path| fs::read_to_string(path.join("memory.events.local")).ok())
@@ -241,9 +253,8 @@ pub fn memory_ceiling() -> Option<u64> {
     let total = fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| meminfo_total(&text));
-    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let cgroups = env::var_os(CGROUPS_OVERRIDE).unwrap_or_else(|| "/sys/fs/cgroup".into());
-    let slice = cgroup_ceiling(&cgroup, Path::new(&cgroups));
+    let (cgroup, root) = cgroup_context();
+    let slice = cgroup_ceiling(&cgroup, &root);
     match (total, slice) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -265,14 +276,14 @@ fn meminfo_total(text: &str) -> Option<u64> {
 /// limit doesn't apply to it.
 fn cgroup_ceiling(cgroup: &str, cgroups_root: &Path) -> Option<u64> {
     let start = if in_user_manager(cgroup) {
-        let own = cgroup.lines().find_map(|line| line.strip_prefix("0::/"))?;
+        let own = own_cgroup(cgroup)?;
         let path = cgroups_root.join(own);
         if own.ends_with(".slice") {
             path
         } else {
             path.parent()?.to_path_buf()
         }
-    } else if cgroup.lines().any(|line| line == "0::/") {
+    } else if own_cgroup(cgroup) == Some("") {
         cgroups_root.to_path_buf()
     } else {
         return None;
@@ -295,9 +306,10 @@ fn cgroup_ceiling(cgroup: &str, cgroups_root: &Path) -> Option<u64> {
 }
 
 /// The per-job memory limit in bytes, from `XTASK_MEMORY_MAX` or `MEMORY`.
-/// Non-byte systemd sizes such as percentages fall back to `MEMORY_BYTES`.
+/// Non-byte systemd sizes such as percentages fall back to `MEMORY`.
 pub fn job_memory_bytes() -> Result<u64, Problem> {
-    Ok(parse_bytes(&memory()?).unwrap_or(MEMORY_BYTES))
+    let default = parse_bytes(MEMORY).expect("MEMORY is a valid size");
+    Ok(parse_bytes(&memory()?).unwrap_or(default))
 }
 
 /// Parses a systemd memory size with binary suffixes (`B`, `K`, `M`, `G`, `T`)

@@ -395,15 +395,20 @@ fn concurrency(cpus: Option<usize>) -> Result<(usize, Option<usize>), Problem> {
     Ok((at_once, threads))
 }
 
+/// Parses a positive thread count from `RUST_TEST_THREADS`.
+fn parse_threads(override_value: &OsStr) -> Option<usize> {
+    override_value
+        .to_str()?
+        .parse::<NonZero<usize>>()
+        .ok()
+        .map(NonZero::get)
+}
+
 /// How many tests libtest runs at once in each program: what `THREADS` says,
 /// or else `default_threads(cpus, at_once)`.
 fn threads(cpus: Option<usize>, at_once: usize, override_value: Option<&OsStr>) -> Option<usize> {
     match override_value {
-        Some(value) => value
-            .to_str()?
-            .parse::<NonZero<usize>>()
-            .ok()
-            .map(NonZero::get),
+        Some(value) => parse_threads(value),
         None => cpus.map(|cpus| default_threads(cpus, at_once)),
     }
 }
@@ -425,10 +430,9 @@ fn t2_threads(
     };
     let by_memory = (budget / T2_VM_ALLOWANCE).max(1) as usize;
     let cap = cpus.map_or(by_memory, |cpus| by_memory.min(cpus.max(1)));
-    match threads(cpus, 1, override_value) {
-        Some(requested) => requested.min(cap),
-        None => cap,
-    }
+    override_value
+        .and_then(parse_threads)
+        .map_or(cap, |requested| requested.min(cap))
 }
 
 pub fn run(root: &Path, hold: &mut Hold) -> Result<Results, Problem> {
@@ -594,10 +598,12 @@ impl Drop for ScratchTemp {
 
 /// Builds each package's tests, one package after another, and then runs the
 /// parts of their tests, up to `at_once` at a time (scaled to the available
-/// CPUs, up to `AT_ONCE`). Each is a `cargo test --package` of its own, so
-/// that no package is built with another's features. Says whether they all
-/// passed. A part that fails leaves the others to finish, and a package that
-/// doesn't build runs no part.
+/// CPUs, up to `AT_ONCE`), except `t2`, which runs after the other packages,
+/// one program at a time, with `RUST_TEST_THREADS` capped to the memory budget
+/// (`t2_threads`). Each is a `cargo test --package` of its own, so that no
+/// package is built with another's features. Says whether they all passed. A
+/// part that fails leaves the others to finish, and a package that doesn't
+/// build runs no part.
 ///
 /// Each package of `listed` is built too, and runs no test, as `list` says.
 /// With a plan, each test program is hashed, and planned, as `plan` says.
@@ -622,6 +628,17 @@ fn run_packages(
     }
     let cpus = thread::available_parallelism().ok().map(NonZero::get);
     let (at_once, threads) = concurrency(cpus)?;
+    let t2_limit = if packages.iter().any(|package| package.name == T2_PACKAGE) {
+        Some(t2_threads(
+            cpus,
+            limit::memory_ceiling(),
+            limit::job_memory_bytes()?,
+            lock::places()?,
+            env::var_os(THREADS).as_deref(),
+        ))
+    } else {
+        None
+    };
     let mut passed = true;
     let mut built = Vec::new();
     for package in packages {
@@ -683,9 +700,8 @@ fn run_packages(
             })
             .collect(),
     };
-    let (t2_jobs, jobs): (Vec<Job>, Vec<Job>) = jobs
-        .into_iter()
-        .partition(|job| job.package == T2_PACKAGE);
+    let (t2_jobs, jobs): (Vec<Job>, Vec<Job>) =
+        jobs.into_iter().partition(|job| job.package == T2_PACKAGE);
     let mut ran = Vec::new();
     let mut problem = None;
     run_jobs(
@@ -698,16 +714,10 @@ fn run_packages(
         &mut ran,
         &mut problem,
     );
-    if problem.is_none() && !t2_jobs.is_empty() {
-        let places = lock::places()?;
-        let job_limit = limit::job_memory_bytes()?;
-        let t2_threads = t2_threads(
-            cpus,
-            limit::memory_ceiling(),
-            job_limit,
-            places,
-            env::var_os(THREADS).as_deref(),
-        );
+    if problem.is_none()
+        && !t2_jobs.is_empty()
+        && let Some(t2_threads) = t2_limit
+    {
         run_jobs(
             root,
             hold,

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::settings::{named, names, word};
+use crate::settings::{named, names, word, word_list};
 use crate::text::one_quoted_string;
 use crate::{Error, Harness, Instruction, Network, read_argument};
 
@@ -320,10 +320,11 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
             Item::Auth(Auth::Token)
                 if harness.is_some_and(|harness| harness != Harness::Claude) =>
             {
-                fail(
-                    "`AUTH` `token` works only with Claude Code, so it needs `AGENT claude`"
-                        .to_string(),
-                );
+                fail(format!(
+                    "`AUTH` `{}` works only with Claude Code, so it needs `AGENT {}`",
+                    Auth::Token.name(),
+                    Harness::Claude.name(),
+                ));
             }
             Item::Auth(_) => {}
         }
@@ -585,7 +586,7 @@ fn default_hosts(name: &str) -> &'static [&'static str] {
 pub(crate) fn auth(arguments: &[String]) -> Result<Auth, String> {
     match arguments {
         [value] => word("AUTH", value, Auth::ALL, Auth::name),
-        [] => Err("`AUTH` needs `login`, `key`, or `token`".to_string()),
+        [] => Err(format!("`AUTH` needs {}", word_list(Auth::ALL, Auth::name))),
         more => Err(format!(
             "`AUTH` takes one argument, but found {}",
             more.len()

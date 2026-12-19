@@ -403,12 +403,13 @@ impl Lock {
                         }
                         Some(_) => None,
                     };
+                    let parsed = arguments.first().and_then(|name| Harness::from_name(name));
                     let companions = match arguments.as_slice() {
-                        [harness, _, _] if harness != Harness::Codex.name() => {
+                        [_, _, _] if parsed != Some(Harness::Codex) => {
                             Some((Companion::Unpublished, Companion::Unpublished))
                         }
-                        [harness, _, _, rest @ ..]
-                            if harness == Harness::Codex.name() && rest.len() <= 2 =>
+                        [_, _, _, rest @ ..]
+                            if parsed == Some(Harness::Codex) && rest.len() <= 2 =>
                         {
                             companion(rest.first()).zip(companion(rest.get(1)))
                         }
@@ -418,7 +419,7 @@ impl Lock {
                         ([harness, version, sha256, ..], Some((code_mode_host, bwrap)))
                             if check_version(version).is_ok() && is_digest(sha256) =>
                         {
-                            let harness = Harness::from_name(harness)
+                            let harness = parsed
                                 .ok_or_else(|| fail(format!("`{harness}` isn't a harness")))?;
                             lock.harness = Some(Locked {
                                 harness,

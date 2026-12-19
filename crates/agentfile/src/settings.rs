@@ -214,6 +214,7 @@ fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
     (instructions.iter())
         .filter(|it| it.name == "PERSIST" && !login)
         .filter_map(|it| {
+            // Keep the variants named so adding a `State` forces checking OpenCode's rule.
             let state @ (crate::State::Sessions | crate::State::Home) =
                 crate::State::from_name(it.arguments.first()?)?;
             Some(Error {
@@ -333,16 +334,21 @@ pub(crate) fn word<T: Copy>(
     if let Some(&found) = all.iter().find(|&&known| of(known) == value) {
         return Ok(found);
     }
+    let list = word_list(all, of);
+    Err(format!("`{name}` takes {list}, but found `{value}`"))
+}
+
+/// Formats `all` as backticked words joined with commas and `or`.
+pub(crate) fn word_list<T: Copy>(all: &[T], of: fn(T) -> &'static str) -> String {
     let quoted: Vec<String> = all
         .iter()
         .map(|&known| format!("`{}`", of(known)))
         .collect();
-    let list = match quoted.as_slice() {
+    match quoted.as_slice() {
         [first, second] => format!("{first} or {second}"),
         [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
         [] => String::new(),
-    };
-    Err(format!("`{name}` takes {list}, but found `{value}`"))
+    }
 }
 
 /// Reads a level written as a decimal integer, such as `19` or `-3`.

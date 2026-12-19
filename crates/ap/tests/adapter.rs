@@ -1029,11 +1029,7 @@ fn each_adapter_lets_the_proxy_fill_authorization_and_x_api_key() {
 /// How each `AUTH` method signs `harness` in with `provider`, one line each.
 fn sign_ins(harness: agentfile::Harness, provider: Option<&str>) -> String {
     let mut lines = String::new();
-    for (method, auth) in [
-        ("login", Auth::Login),
-        ("key", Auth::Key),
-        ("token", Auth::Token),
-    ] {
+    for &auth in Auth::ALL {
         let shown = match ap::adapter::sign_in(harness, provider, auth) {
             None => "none".to_owned(),
             Some(sign_in) if sign_in.hosts.is_empty() => format!("{} visible", sign_in.variable),
@@ -1045,7 +1041,7 @@ fn sign_ins(harness: agentfile::Harness, provider: Option<&str>) -> String {
                 shown
             }
         };
-        lines.push_str(&format!("AUTH {method}: {shown}\n"));
+        lines.push_str(&format!("AUTH {}: {shown}\n", auth.name()));
     }
     lines
 }

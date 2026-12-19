@@ -2148,14 +2148,11 @@ fn option_id(permission: &Value, wanted: &str) -> Option<String> {
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
 // spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
-// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity, whose turn ends there.
 // spec(ap acp under OpenCode): For OpenCode, `ap acp` runs `opencode acp`, which speaks ACP itself, and starts a private OpenCode server for the session.
 // spec(Run under OpenCode): A session starts `opencode acp` (see [ap acp under OpenCode](#ap-acp-under-opencode)).
 // spec(ap acp across harnesses): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
 // spec(ap acp across harnesses): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
 // spec(ap acp across harnesses): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
-// spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit`, `write`, and `patch` |
-// spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
 // spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 #[test]
 fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
@@ -2309,11 +2306,9 @@ done"#;
     );
 
     // Turn 2: rejecting a permission request with `reject_once` refuses that
-    // one tool call; observe stopReason from opencode 2.5.1.
-    eprintln!("=== turn 2: reject_once ===");
+    // one tool call and ends the turn with `cancelled` (the session stays open).
     let reject_prompt = calls(&[("shell", &[("command", "echo no > rejected.txt")])]);
     let (rejected, answer) = client.prompt_answering(&session, &reject_prompt, "reject");
-    eprintln!("turn 2 done: answer={answer:?}");
     assert_eq!(
         at(&answer, &["result", "stopReason"]).as_deref(),
         Some("cancelled"),
@@ -2336,7 +2331,6 @@ done"#;
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
 
     // Turn 3: `edit` emits a `diff` with the host path, oldText, and newText.
-    eprintln!("=== turn 3: edit ===");
     let edit_prompt = calls(&[(
         "edit",
         &[
@@ -2346,7 +2340,6 @@ done"#;
         ],
     )]);
     let (edited, answer) = client.prompt_answering(&session, &edit_prompt, "once");
-    eprintln!("turn 3 done: answer={answer:?}");
     assert_eq!(
         at(&answer, &["result", "stopReason"]).as_deref(),
         Some("end_turn"),
@@ -2365,14 +2358,44 @@ done"#;
     assert_eq!(at(diff, &["oldText"]).as_deref(), Some("old line\n"));
     assert_eq!(at(diff, &["newText"]).as_deref(), Some("new line\n"));
 
+    // Turn 4: `refusal` returns `stopReason: "refusal"`.
+    let (refused, answer) = client.request(
+        "session/prompt",
+        &format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: refusal"}}]}}"#,
+            json::string(&session)
+        ),
+    );
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("refusal"),
+        "{refused:?}\nanswer={answer:?}"
+    );
+
+    // Turn 5: `max_tokens` triggers two continuations in OpenCode 2.5.1 and
+    // ends the turn with an error while keeping the session alive.
+    let (truncated, answer) = client.request(
+        "session/prompt",
+        &format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: max_tokens"}}]}}"#,
+            json::string(&session)
+        ),
+    );
+    let err_msg = at(&answer, &["error", "message"])
+        .unwrap_or_else(|| panic!("expected truncation error: {truncated:?}\nanswer={answer:?}"));
+    assert!(
+        err_msg.contains("truncated"),
+        "expected truncation message: {err_msg}"
+    );
+
     client.hang_up();
 
-    // Probe Turn 4 & 5 (`max_tokens`, `refusal`) and Turn 6 (`cancelled`) with
-    // full wire logging and a 25s line timeout.
+    // Turn 6 (`cancelled`): send `session/cancel` deterministically once a
+    // permission request arrives, and verify `stopReason` is `cancelled`.
     let mut child = acp_command(&scratch, &upstream)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -2385,12 +2408,11 @@ done"#;
             let _ = tx.send(std::mem::take(&mut line));
         }
     });
-    let read_msg = |timeout_secs: u64| -> Option<Value> {
+    let read_msg = || -> Value {
         let line = rx
-            .recv_timeout(std::time::Duration::from_secs(timeout_secs))
-            .ok()?;
-        eprintln!("ACP<<< {}", line.trim_end());
-        Some(json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}")))
+            .recv_timeout(t1::client::LINE_WAIT)
+            .expect("the next line");
+        json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"))
     };
     writeln!(
         stdin,
@@ -2398,7 +2420,7 @@ done"#;
     )
     .unwrap();
     stdin.flush().unwrap();
-    let _ = read_msg(60).unwrap();
+    let _ = read_msg();
     writeln!(
         stdin,
         r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{},"mcpServers":[]}}}}"#,
@@ -2406,47 +2428,13 @@ done"#;
     )
     .unwrap();
     stdin.flush().unwrap();
-    let new_resp = read_msg(60).unwrap();
+    let new_resp = read_msg();
     let sid = at(&new_resp, &["result", "sessionId"]).unwrap();
-
-    for (req_id, reason) in [(3, "refusal"), (4, "max_tokens")] {
-        forget_requests(&upstream);
-        eprintln!("=== probe stop: {reason} ===");
-        writeln!(
-            stdin,
-            r#"{{"jsonrpc":"2.0","id":{req_id},"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: {reason}"}}]}}}}"#,
-            json::string(&sid),
-        )
-        .unwrap();
-        stdin.flush().unwrap();
-        loop {
-            match read_msg(25) {
-                Some(msg) => {
-                    if msg.get("id") == Some(&Value::Number(req_id.to_string()))
-                        && msg.get("method").is_none()
-                    {
-                        eprintln!(
-                            "stop {reason} DONE ({} reqs): {msg:?}",
-                            requests(&upstream).len()
-                        );
-                        break;
-                    }
-                }
-                None => {
-                    eprintln!(
-                        "stop {reason} TIMEOUT! upstream reqs: {}",
-                        requests(&upstream).len()
-                    );
-                    break;
-                }
-            }
-        }
-    }
 
     let cancel_prompt = calls(&[("shell", &[("command", "echo never > cancelled.txt")])]);
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}}}"#,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}}}"#,
         json::string(&sid),
         json::string(&cancel_prompt)
     )
@@ -2454,7 +2442,7 @@ done"#;
     stdin.flush().unwrap();
     let mut cancelled = false;
     loop {
-        let msg = read_msg(60).expect("cancel read_msg");
+        let msg = read_msg();
         if !cancelled && at(&msg, &["method"]).as_deref() == Some("session/request_permission") {
             writeln!(
                 stdin,
@@ -2465,7 +2453,7 @@ done"#;
             stdin.flush().unwrap();
             cancelled = true;
         }
-        if msg.get("id") == Some(&Value::Number("5".to_owned())) && msg.get("method").is_none() {
+        if msg.get("id") == Some(&Value::Number("3".to_owned())) && msg.get("method").is_none() {
             assert!(
                 cancelled,
                 "prompt answered before permission request: {msg:?}"

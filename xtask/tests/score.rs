@@ -335,7 +335,21 @@ const UNCOMPILABLE_ZERO_SPEC: &str =
 
 #[test]
 fn score_skips_doc_tests_and_zero_spec_integration_targets() {
-    let root = with_packages("target-scoped-basic", &[("demo", UNCOMPILABLE_LIB)]);
+    let lib_with_broken_doctest = format!(
+        "/// ```\n\
+         /// std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"doc-marker\"), \"\").unwrap();\n\
+         /// compile_error!(\"doc-test should not run\");\n\
+         /// ```\n\
+         pub fn documented() {{}}\n\
+         {CHECK_ONE}"
+    );
+    let root = with_packages(
+        "target-scoped-basic",
+        &[
+            ("demo", UNCOMPILABLE_LIB),
+            ("lib-spec", &lib_with_broken_doctest),
+        ],
+    );
     common::write(&root, "demo/tests/spec_pass.rs", CHECK_ONE);
     common::write(
         &root,
@@ -349,6 +363,10 @@ fn score_skips_doc_tests_and_zero_spec_integration_targets() {
     assert_eq!(stdout, "spec 1 of 2\n");
     assert!(!stderr.contains("Doc-tests"), "{stderr}");
     assert!(!stderr.contains("zero_spec"), "{stderr}");
+    assert!(
+        !root.join("lib-spec/doc-marker").exists(),
+        "doc-test should not have run:\n{stderr}"
+    );
 }
 
 #[test]
@@ -424,7 +442,10 @@ fn score_statically_scans_unselected_targets_and_unreferenced_files() {
     let (code, stdout, stderr) = xtask_in(&root, "score");
     assert_eq!(code, Some(1), "{stderr}");
     assert_eq!(stdout, "spec 1 of 2\n");
-    assert!(stderr.contains("demo/tests/zero_spec_orphan.rs:1"), "{stderr}");
+    assert!(
+        stderr.contains("demo/tests/zero_spec_orphan.rs:1"),
+        "{stderr}"
+    );
     assert!(stderr.contains("demo/src/unreferenced.rs:1"), "{stderr}");
     assert!(stderr.contains("Gone."), "{stderr}");
 }

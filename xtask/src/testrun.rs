@@ -136,7 +136,7 @@ impl Results {
         }
     }
 
-    fn none() -> Results {
+    pub fn none() -> Results {
         Results {
             by_test: HashMap::new(),
             all_passed: true,
@@ -438,7 +438,15 @@ pub fn run_selected(
     let listed: Vec<Package> = (rest.into_iter())
         .filter(|package| lists(&package.name))
         .collect();
-    run_packages(root, &ran, &listed, hold, &mut results, plan)?;
+    run_packages(
+        root,
+        &ran,
+        &listed,
+        hold,
+        &mut results,
+        plan,
+        BuildScope::Package,
+    )?;
     Ok(results)
 }
 
@@ -449,7 +457,55 @@ pub fn run_package(
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
-    run_packages(root, &[package], &[], hold, results, None)
+    run_packages(
+        root,
+        &[package],
+        &[],
+        hold,
+        results,
+        None,
+        BuildScope::Package,
+    )
+}
+
+/// Builds (`--no-run`) and runs only the selected non-doc targets in each
+/// package's `programs`, skipping any package with no runnable targets.
+/// Score-directed callers (`gaps`, `score`, `roadmap --details`) use this so
+/// doc-tests and 0-spec targets are neither built nor run.
+pub fn run_targets(
+    root: &Path,
+    packages: &[Package],
+    hold: &mut Hold,
+    results: &mut Results,
+) -> Result<bool, Problem> {
+    run_packages(
+        root,
+        packages,
+        &[],
+        hold,
+        results,
+        None,
+        BuildScope::Targets,
+    )
+}
+
+/// Whether `build` compiles all test targets of each package or only the
+/// selected non-doc targets in `Package::programs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BuildScope {
+    Package,
+    Targets,
+}
+
+/// The target flags to pass to `cargo test --no-run` for `package` when
+/// building only selected targets. Doc-tests (`source: None`) are skipped.
+fn target_build_selects(package: &Package) -> Vec<String> {
+    package
+        .programs
+        .iter()
+        .filter(|part| part.source.is_some())
+        .flat_map(|part| part.selects.iter().cloned())
+        .collect()
 }
 
 /// One `cargo test` of a run: one part of a package's tests.
@@ -528,6 +584,7 @@ fn run_packages(
     hold: &mut Hold,
     results: &mut Results,
     plan: Option<&Plan>,
+    scope: BuildScope,
 ) -> Result<bool, Problem> {
     if !hold.has_place() {
         return Err(Problem(
@@ -539,8 +596,18 @@ fn run_packages(
     let mut passed = true;
     let mut built = Vec::new();
     for package in packages {
+        let targets = match scope {
+            BuildScope::Package => Vec::new(),
+            BuildScope::Targets => {
+                let targets = target_build_selects(package);
+                if targets.is_empty() {
+                    continue;
+                }
+                targets
+            }
+        };
         hold.between()?;
-        match build(root, &package.name, hold, threads)? {
+        match build(root, &package.name, &targets, hold, threads)? {
             Some(artifacts) => built.push((package, artifacts)),
             None => {
                 passed = false;
@@ -550,7 +617,7 @@ fn run_packages(
     }
     for package in listed {
         hold.between()?;
-        let tests = match build(root, &package.name, hold, threads)? {
+        let tests = match build(root, &package.name, &[], hold, threads)? {
             Some(_) => list(root, &package.name, hold)?,
             None => None,
         };
@@ -573,13 +640,15 @@ fn run_packages(
         Some(plan) => self::plan(root, &built, plan, temp_dir, results)?,
         None => (built.iter())
             .flat_map(|(package, _)| {
-                (package.programs.iter()).map(|part| Job {
-                    package: &package.name,
-                    selects: &part.selects,
-                    binary: None,
-                    runner: None,
-                    temp: None,
-                })
+                (package.programs.iter())
+                    .filter(|part| scope == BuildScope::Package || part.source.is_some())
+                    .map(|part| Job {
+                        package: &package.name,
+                        selects: &part.selects,
+                        binary: None,
+                        runner: None,
+                        temp: None,
+                    })
             })
             .collect(),
     };
@@ -790,18 +859,21 @@ impl Artifacts {
     }
 }
 
-/// Builds the package's tests, with cargo's own lines on our stderr, and
-/// gives what the build made, or nothing if it failed.
+/// Builds the package's tests (or only `targets` when non-empty), with cargo's
+/// own lines on our stderr, and gives what the build made, or nothing if it
+/// failed.
 fn build(
     root: &Path,
     package: &str,
+    targets: &[String],
     hold: &Hold,
     threads: Option<usize>,
 ) -> Result<Option<Artifacts>, Problem> {
-    let selects = [
+    let mut selects = vec![
         BUILD.to_string(),
         "--message-format=json-render-diagnostics".to_string(),
     ];
+    selects.extend(targets.iter().cloned());
     let job = Job {
         package,
         selects: &selects,
@@ -1481,8 +1553,9 @@ mod tests {
     use super::{
         AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, ScratchTemp, THREADS, TUNED_CPUS,
         Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
-        parse_result, program_of, show, threads,
+        parse_result, program_of, show, target_build_selects, threads,
     };
+    use crate::workspace::{Package, Part};
     use std::env;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1976,5 +2049,40 @@ mod tests {
         let _ = fs::remove_dir_all(&inside);
         // Outside temp_dir, no scratch directory is needed.
         assert!(ScratchTemp::for_tree(Path::new("/")).unwrap().is_none());
+    }
+
+    #[test]
+    fn target_build_selects_skips_doc_tests_and_keeps_selected_targets() {
+        let package = Package {
+            name: "demo".to_string(),
+            directory: PathBuf::from("/p"),
+            fake: false,
+            built_from: Vec::new(),
+            tested_with: Vec::new(),
+            programs: vec![
+                Part {
+                    selects: vec!["--lib".to_string()],
+                    source: Some(PathBuf::from("/p/src/lib.rs")),
+                },
+                Part {
+                    selects: vec!["--test".to_string(), "spec".to_string()],
+                    source: Some(PathBuf::from("/p/tests/spec.rs")),
+                },
+                Part {
+                    selects: vec!["--doc".to_string()],
+                    source: None,
+                },
+            ],
+        };
+        assert_eq!(target_build_selects(&package), ["--lib", "--test", "spec"]);
+
+        let doc_only = Package {
+            programs: vec![Part {
+                selects: vec!["--doc".to_string()],
+                source: None,
+            }],
+            ..package
+        };
+        assert!(target_build_selects(&doc_only).is_empty());
     }
 }

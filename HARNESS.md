@@ -1197,10 +1197,15 @@ thread is only a string.
 diagnostics go to stderr.
 
 `score`, `gaps`, and `roadmap --details` run only score-relevant checks:
-non-`xtask`, non-fake, non-`t2` packages that contain `// spec(` checks. When a
-promise quoted in `t2` has no passing non-fake check outside `t2`, they also
-run `t2` before reporting so outputs, findings, and exit statuses match a full
-run.
+non-`xtask`, non-fake, non-`t2` packages that contain `// spec(` checks. Within
+each qualifying package, they compile (`--no-run`) and run only test targets
+whose module tree contains at least one `// spec(` check, skipping doc-tests
+and 0-spec targets. Because unselected targets are not compiled, a build error
+in an unselected target does not fail the package build or keep selected
+targets from running (`gate`, `merge`, and `nightly` still build and run every
+target). When a promise quoted in `t2` has no passing non-fake check outside
+`t2`, they also run `t2`'s spec-bearing targets before reporting so outputs,
+findings, and exit statuses match a full run.
 
 ## Issue states
 

@@ -6,9 +6,9 @@
 #
 #     sh harness/sandbox/mbx-measure.sh plain|mbx <first> <next>
 #
-# <first> and <next> are two commits of `main`, <next> the child of <first>.
-# It prints one `case` line for each case it times, with the wall time in
-# seconds and the growth of the disk's used space in KiB, and then the gate's
+# <first> and <next> are two full commit SHAs of `main`, <next> the child of
+# <first>. It prints one `case` line for each case it times, with the wall time
+# in seconds and the growth of the disk's used space in KiB, and then the gate's
 # results, the release `ap`'s digest, and the size of mbx's store. Each run
 # has a fork of its own, so that each mbx run starts with an empty store.
 #
@@ -48,7 +48,7 @@ outside() {
     --wait --json --label "purpose=mbx-measure") || true
   fork=$(printf '%s\n' "$events" | jq -r 'select(.event == "created") | .id')
   [ -n "$fork" ] || { echo "no fork was made: $events" >&2; exit 1; }
-  trap 'timeout 60 boat delete "$fork" --yes --json >/dev/null' EXIT
+  trap 'BOAT_NO_UPDATE=1 timeout 60 boat delete "$fork" --yes --json >/dev/null' EXIT
   trap 'exit 1' HUP INT TERM
   printf '%s\n' "$events" | jq -e 'select(.event == "ready")' >/dev/null ||
     { echo "the fork wasn't ready: $events" >&2; exit 1; }
@@ -126,10 +126,19 @@ digest() {
 # In the fork: times each case, and checks what the issue asks.
 inside() {
   mode=$1 first=$2 next=$3
-  # Waits until the home directory is on the fork's disk, as `xtask` does.
+  # Waits up to 5 minutes until the home directory is on the fork's disk, as
+  # `xtask` does.
+  waited=0
   while on=$(df --output=source "$HOME") || exit; do
     case $on in
-    *ascii-lazyfs*) sleep 1 ;;
+    *ascii-lazyfs*)
+      if [ "$waited" -ge 300 ]; then
+        echo "the fork's disk didn't settle after 300s" >&2
+        exit 1
+      fi
+      sleep 1
+      waited=$((waited + 1))
+      ;;
     *) break ;;
     esac
   done

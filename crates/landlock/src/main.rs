@@ -1,9 +1,10 @@
 //! `confine <tree> [<path>...] -- <program> [<argument>...]` runs a program
-//! that may read any file outside `tree`, and inside it only the paths
-//! given, and the files beneath them. It may still list any directory, and
-//! change anything its user may. The gate runs each test program that
-//! declares what it reads this way, so a test that reads a file it didn't
-//! declare fails.
+//! that may read entries that existed outside `tree` when `confine` started
+//! and what is beneath them, and inside `tree` only the paths given and the
+//! files beneath them. A new file created directly in a directory above `tree`
+//! can't be read. The program may still list any directory, and change anything
+//! its user may. The gate runs each test program that declares what it reads
+//! this way, so a test that reads a file it didn't declare fails.
 
 /// The exit status when this machine has no Landlock that `confine` can use,
 /// which the gate takes as a machine where it runs each program as it is.

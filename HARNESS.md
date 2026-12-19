@@ -617,21 +617,25 @@ sets both while a test runs.
 **What a test program reads.** The gate runs each test program that declares
 paths under `confine`, as cargo's runner. `confine` is the binary of the
 `landlock` package, and it uses Landlock to let the program, and each process it
-starts, read any file outside the tree, and in the tree only what the program
-declares, what every test reads, the target directory, and `.git`. A read of any
-other file in the tree is refused with a permission error. A program that stops
-at the error fails, and so does the `tests` check, but one that handles the
-error passes without the file. Landlock checks neither `stat` nor a listing, so
-a program can see that a file it doesn't declare is there. What a test runs from
-the target directory is one of its package's binaries, or what it builds there
-from files that it declares. A program that runs cargo on the workspace reads
-the whole tree, and so does one that mounts a file system, which Landlock
-refuses. The doc tests, `t2`, and a program that reads the whole tree, don't run
-under `confine`, and `t2` keeps no result. A workspace without the `landlock`
-package, or a machine whose kernel has no Landlock or only its first version,
-which refuses every move between directories, runs each program as it is. The
-gate says so on stderr, and a program that declares paths then keeps no result
-of its own.
+starts, read entries that existed outside the tree when `confine` started and
+what is beneath them, and in the tree only what the program declares, what every
+test reads, the target directory, and `.git`. A read of any other file in the
+tree, or of a new file created directly in a directory above the tree, is
+refused with a permission error. When the tree is beneath the caller's temporary
+directory, the gate gives confined programs a `TMPDIR` of their own there,
+outside the tree, so files created in `TMPDIR` stay readable, and removes it
+when the run ends. A program that stops at a permission error fails, and so does
+the `tests` check, but one that handles the error passes without the file.
+Landlock checks neither `stat` nor a listing, so a program can see that a file
+it doesn't declare is there. What a test runs from the target directory is one
+of its package's binaries, or what it builds there from files that it declares.
+A program that runs cargo on the workspace reads the whole tree, and so does one
+that mounts a file system, which Landlock refuses. The doc tests, `t2`, and a
+program that reads the whole tree, don't run under `confine`, and `t2` keeps no
+result. A workspace without the `landlock` package, or a machine whose kernel
+has no Landlock or only its first version, which refuses every move between
+directories, runs each program as it is. The gate says so on stderr, and a
+program that declares paths then keeps no result of its own.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

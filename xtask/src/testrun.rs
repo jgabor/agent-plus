@@ -461,17 +461,18 @@ struct Job<'a> {
     /// The `--config` that runs its test program under `confine`, when the
     /// run holds it to what it declares.
     runner: Option<String>,
-    /// A directory for `TMPDIR` beside the tree, when `runner` is set and the
-    /// tree is beneath the caller's temporary directory.
+    /// A directory for `TMPDIR` in the caller's temporary directory, outside
+    /// the tree, when `runner` is set and the tree is beneath that temporary
+    /// directory.
     temp: Option<&'a Path>,
 }
 
-/// A directory inside the caller's temporary directory, for confined test
-/// programs' `TMPDIR` when the tree is beneath that temporary directory.
-/// `confine` can't allow an ancestor of the tree itself, only its existing
-/// entries beside the tree, so a new file written directly in that ancestor
-/// would be unreadable. Created before any confined job starts, and removed
-/// when the run ends.
+/// A directory in the caller's temporary directory, outside the tree, for
+/// confined test programs' `TMPDIR` when the tree is beneath that temporary
+/// directory. `confine` can't allow an ancestor of the tree itself, only the
+/// existing entries beside the tree and each directory above it, so a new file
+/// written directly in that ancestor would be unreadable. Created before any
+/// confined job starts, and removed when the run ends.
 struct ScratchTemp(PathBuf);
 
 impl ScratchTemp {
@@ -664,11 +665,12 @@ fn start(
 }
 
 /// Starts the job's `cargo test`, under `UNDER_UMASK`. `CC` and `CXX` point
-/// at a program that fails, as in the gate, and the job has a scratch home.
-/// The job's build and tests share one memory limit, and a test that goes
-/// over it is killed, which fails the run. In a merge, our input is the pipe
-/// to the supervisor, which the tests mustn't reach. Each test program runs
-/// `threads` tests at once.
+/// at a program that fails, as in the gate, the job has a scratch home, and a
+/// confined job gets `TMPDIR` from `job.temp` when the tree is beneath the
+/// caller's temporary directory. The job's build and tests share one memory
+/// limit, and a test that goes over it is killed, which fails the run. In a
+/// merge, our input is the pipe to the supervisor, which the tests mustn't
+/// reach. Each test program runs `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
     let mut arguments = vec!["-c", UNDER_UMASK, "sh", "cargo"];
     if let Some(runner) = &job.runner {
@@ -936,8 +938,8 @@ pub struct Confine {
 }
 
 /// The package, and its binary, that holds a test program to what it
-/// declares: it lets the program read anything outside the tree, and in it
-/// only the paths it is given.
+/// declares: it lets the program read what existed outside the tree when it
+/// started, and in the tree only the paths it is given.
 const CONFINE: [&str; 2] = ["landlock", "confine"];
 
 /// The exit status of `confine` on a machine with no Landlock that it can

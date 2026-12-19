@@ -283,16 +283,13 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     }
 }
 
-/// Creates a session on `fake/<picked>` in the run `name`'s server and runs
-/// `api session.<typed>` in it.
-fn send_in_session(scratch: &Scratch, name: &str, picked: &str, typed: &str) {
-    let create = format!(
-        r#"api session.create --data '{{"model":{{"providerID":"fake","id":"{picked}"}}}}'"#
-    );
-    let session = ask_server(scratch, name, "~", &create);
-    let id = field(session.get("data").unwrap(), "id");
-    let send = format!("api session.{typed} --param sessionID={id}");
-    server(scratch, name, "~", &send);
+/// Creates a session on `fake/<picked>` in the run `name`'s server and posts
+/// `body` to `endpoint` of that session.
+fn send_in_session(scratch: &Scratch, name: &str, picked: &str, endpoint: &str, body: &str) {
+    let create = format!(r#"{{"model":{{"providerID":"fake","id":"{picked}"}}}}"#);
+    let id = create_session(scratch, name, &create);
+    let path = format!("/api/session/{id}/{endpoint}");
+    ask(scratch, name, "POST", &path, body);
 }
 
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
@@ -356,7 +353,8 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
         &scratch,
         &name,
         "other",
-        r#"prompt --data '{"text":"more hello there"}'"#,
+        "prompt",
+        r#"{"text":"more hello there"}"#,
     );
     reaches(
         &mut run,
@@ -393,19 +391,21 @@ fn opencode_picks_the_model_for_what_you_type() {
     run.wait_until("OpenCode to show the prompt", WITHIN, |shown| {
         plain_text(shown).contains("/models")
     });
-    for (picked, typed, prompt) in [
+    for (picked, endpoint, body, prompt) in [
         (
             "other",
-            r#"prompt --data '{"text":"typed words about /models"}'"#,
+            "prompt",
+            r#"{"text":"typed words about /models"}"#,
             "typed words about /models",
         ),
         (
             "fake",
-            r#"command --data '{"name":"own","text":""}'"#,
+            "command",
+            r#"{"name":"own","text":""}"#,
             "the command's own words",
         ),
     ] {
-        send_in_session(&scratch, &name, picked, typed);
+        send_in_session(&scratch, &name, picked, endpoint, body);
         reaches(&mut run, &upstream, (prompt, ""), ("other", None));
     }
 }
@@ -433,52 +433,80 @@ done
 port=$((0x$port))
 "#;
 
-/// Asks the server that [`FIND_SERVER`] found for the path `$1`, with nothing but
-/// `bash`, because a second OpenCode would leave the VM little memory.
-const GET: &str = r#"
+/// Asks the server that [`FIND_SERVER`] found with the method `$1`, at the
+/// path `$2`, with the body `$3`, with nothing but `bash`, because a second
+/// OpenCode would leave the VM little memory.
+const ASK: &str = r#"
 exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
 password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
-printf 'GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n\r\n' "$1" "$password" >&3
+length=$(printf %s "$3" | wc -c)
+printf '%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$1" "$2" "$password" "$length" "$3" >&3
 cat <&3
 "#;
 
-/// What the server of the run `name` lists at `path` of its API.
-fn api_list(scratch: &Scratch, name: &str, path: &str) -> Vec<Value> {
-    try_api_list(scratch, name, path).unwrap_or_else(|ran| panic!("{ran:?}"))
-}
-
-/// What the server of the run `name` lists at `path` of its API, or the
-/// command's output if the server didn't answer with a list yet.
-fn try_api_list(scratch: &Scratch, name: &str, path: &str) -> Result<Vec<Value>, Output> {
-    let script = format!("{FIND_SERVER}{GET}");
-    let ran = scratch.ap(&["exec", name, "bash", "-c", &script, "bash", path]);
+/// What the server of the run `name` answers `method` at `path`, with `body`,
+/// or the command's output if it didn't answer with a 2xx status.
+fn try_ask(
+    scratch: &Scratch,
+    name: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> Result<String, Output> {
+    let script = format!("{FIND_SERVER}{ASK}");
+    let ran = scratch.ap(&[
+        "exec", name, "bash", "-c", &script, "bash", method, path, body,
+    ]);
     if !ran.status.success() {
         return Err(ran);
     }
     let answer = String::from_utf8_lossy(&ran.stdout);
-    let body = answer
-        .split_once("\r\n\r\n")
-        .and_then(|(_, body)| json::parse(body));
-    let data = body.and_then(|body| Some(body.get("data")?.as_array()?.to_vec()));
-    data.ok_or(ran)
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
+    let status = head.split(' ').nth(1).unwrap_or_default();
+    if !status.starts_with('2') {
+        return Err(ran);
+    }
+    Ok(body.to_owned())
 }
 
-/// What the run `name`'s own server answers `opencode <what>` in `directory`,
-/// with what it has loaded so far. Asking it starts no second server, which
-/// would leave the VM little memory.
-fn ask_server(scratch: &Scratch, name: &str, directory: &str, what: &str) -> Value {
-    let answer = server(scratch, name, directory, what);
+/// What the server of the run `name` answers `method` at `path`, with
+/// `body`, once it says it did that.
+fn ask(scratch: &Scratch, name: &str, method: &str, path: &str, body: &str) -> String {
+    try_ask(scratch, name, method, path, body).unwrap_or_else(|ran| panic!("{ran:?}"))
+}
+
+/// What the server of the run `name` answers at `path`.
+fn ask_server(scratch: &Scratch, name: &str, path: &str) -> Value {
+    let answer = ask(scratch, name, "GET", path, "");
     json::parse(&answer).unwrap_or_else(|| panic!("{answer}"))
 }
 
-/// What `opencode <what>` prints in `directory`, as a client of the server
-/// of the run `name`.
-fn server(scratch: &Scratch, name: &str, directory: &str, what: &str) -> String {
-    let script =
-        format!("cd {directory}{FIND_SERVER}exec opencode --server http://127.0.0.1:$port {what}");
-    let ran = scratch.ap(&["exec", name, "sh", "-c", &script]);
-    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-    String::from_utf8_lossy(&ran.stdout).into_owned()
+/// What the server of the run `name` lists at `path` of its API.
+fn api_list(scratch: &Scratch, name: &str, path: &str) -> Vec<Value> {
+    try_api_list(scratch, name, path).unwrap_or_else(|failed| panic!("{failed}"))
+}
+
+/// What the server of the run `name` lists at `path` of its API, or what went
+/// wrong if the server didn't answer with a list yet.
+fn try_api_list(scratch: &Scratch, name: &str, path: &str) -> Result<Vec<Value>, String> {
+    let body = try_ask(scratch, name, "GET", path, "").map_err(|ran| format!("{ran:?}"))?;
+    let data = json::parse(&body).and_then(|value| Some(value.get("data")?.as_array()?.to_vec()));
+    data.ok_or(body)
+}
+
+/// Creates a session with `body` on the server of the run `name`, and returns
+/// its id.
+fn create_session(scratch: &Scratch, name: &str, body: &str) -> String {
+    let session = ask(scratch, name, "POST", "/api/session", body);
+    let session = json::parse(&session).and_then(|session| session.get("data").cloned());
+    field(&session.unwrap(), "id")
+}
+
+/// `path` of the server's API, for the project in `directory`, as a client in
+/// `directory` asks for it. Without it, the server answers for the run's
+/// working directory.
+fn located(path: &str, directory: &str) -> String {
+    format!("{path}?location%5Bdirectory%5D={directory}")
 }
 
 /// The agents that the server of `run`, whose name is `name`, has in
@@ -492,8 +520,7 @@ fn agents(
 ) -> Vec<Value> {
     let mut agents = Vec::new();
     run.wait_until("OpenCode's agents", WITHIN, |_| {
-        let answer = ask_server(scratch, name, directory, "debug agents");
-        agents = answer.as_array().unwrap().to_vec();
+        agents = api_list(scratch, name, &located("/api/agent", directory));
         (awaited.iter()).all(|id| agents.iter().any(|agent| field(agent, "id") == *id))
     });
     agents
@@ -538,8 +565,8 @@ fn opencode_reads_the_key_of_each_provider_that_auth_key_knows_from_its_variable
     expected.sort();
     let mut found = Vec::new();
     run.wait_until("OpenCode to read each key", WITHIN, |_| {
-        let answer = ask_server(&scratch, &name, "~", "auth list --format json");
-        found = (answer.as_array().unwrap().iter())
+        let path = located("/api/integration", "/home/agent");
+        found = (api_list(&scratch, &name, &path).iter())
             .flat_map(|provider| {
                 let connections = provider.get("connections").and_then(Value::as_array);
                 (connections.unwrap().iter())
@@ -662,9 +689,7 @@ fn set_clock(scratch: &Scratch, name: &str, time: u64) {
     scratch.ap(&["exec", name, "sh", "-c", &script]);
 }
 
-/// The first of what the server of the run `name` lists at `path`. It asks
-/// with [`GET`], because OpenCode's own client gives the server 5 seconds to
-/// answer, which a busy machine can take.
+/// The first of what the server of the run `name` lists at `path`.
 fn first_of(scratch: &Scratch, name: &str, path: &str) -> Option<Value> {
     api_list(scratch, name, path).first().cloned()
 }
@@ -731,7 +756,7 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     let (name, retried) = retrying(&scratch, &mut run);
     let mut model = None;
     run.wait_until("OpenCode's default model", WITHIN, |_| {
-        let answer = ask_server(&scratch, &name, "~", "api model.default");
+        let answer = ask_server(&scratch, &name, "/api/model/default");
         model = answer
             .get("data")
             .filter(|data| **data != Value::Null)
@@ -844,10 +869,8 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     run.wait_until("OpenCode's first screen", WITHIN, |shown| {
         plain_text(shown).contains(FIRST_SCREEN)
     });
-    let app = "~/work/app";
-    let report = |directory: &str, what: &str| ask_server(&scratch, &name, directory, what);
-
-    let sources = report(app, "debug config");
+    let app = "/home/agent/work/app";
+    let sources = ask_server(&scratch, &name, &located("/api/config", app));
     let sources = sources.as_array().unwrap();
     let documents: Vec<String> = (sources.iter())
         .filter(|source| field(source, "type") == "document")
@@ -882,7 +905,7 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     }
     // This project turned two of OpenCode's own agents off.
     let own = ["above-agent", "explore"];
-    let off = agents(&scratch, &mut run, &name, "~/work/off", &own);
+    let off = agents(&scratch, &mut run, &name, "/home/agent/work/off", &own);
     assert_eq!(model(&off, "build"), ours);
     for what in ["system", "description"] {
         assert!(agent(&here, "explore").get(what).is_some(), "{here:?}");
@@ -890,13 +913,12 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     }
 
     run.wait_until("the adapter's model at the top level", WITHIN, |_| {
-        let answer = report(app, "api model.default");
+        let answer = ask_server(&scratch, &name, "/api/model/default");
         (answer.get("data")).is_some_and(|model| field(model, "id") == "claude-haiku-5-5")
     });
     for kind in ["command", "skill"] {
         run.wait_until(&format!("the {kind}s of both projects"), WITHIN, |_| {
-            let listed = report(app, &format!("api {kind}.list"));
-            let listed = listed.get("data").and_then(Value::as_array).unwrap();
+            let listed = api_list(&scratch, &name, &format!("/api/{kind}"));
             ["above", "near"].iter().all(|name| {
                 let name = format!("{name}-{kind}");
                 listed.iter().any(|one| field(one, "name") == name)
@@ -999,7 +1021,7 @@ mkdir ~/none"#;
     ] {
         let mut found = String::new();
         run.wait_until("OpenCode's skills", WITHIN, |_| {
-            let path = format!("/api/skill?location%5Bdirectory%5D=/home/agent/{directory}");
+            let path = located("/api/skill", &format!("/home/agent/{directory}"));
             let skills = api_list(&scratch, &name, &path);
             let named = |name: &str| skills.iter().find(|skill| field(skill, "name") == name);
             found = named("tidy-notes").map_or_else(String::new, |skill| field(skill, "path"));
@@ -1176,6 +1198,27 @@ fn headless_with(scratch: &Scratch, upstream: &Path, args: &[&str]) {
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     let out = String::from_utf8_lossy(&ran.stdout);
     assert!(out.contains(ANSWER), "{ran:?}");
+}
+
+/// Where the project of [`a_project_that_allows_everything_doesnt_loosen_the_mode`]
+/// is in the guest.
+const PROJECT: &str = "/home/agent/project";
+
+/// Gives `agent` the prompt `text` in a new session in [`PROJECT`], as `opencode
+/// run` does as a client of the server of `run`, whose name is `name`, and
+/// waits for its turn to end.
+fn prompt(scratch: &Scratch, run: &mut Interactive, name: &str, agent: &str, text: &str) {
+    let session = format!(r#"{{"agent":"{agent}","location":{{"directory":"{PROJECT}"}}}}"#);
+    let id = create_session(scratch, name, &session);
+    let text = json::text(&Value::String(text.to_owned()), Layout::Compact);
+    let path = format!("/api/session/{id}/prompt");
+    let body = format!(r#"{{"text":{text}}}"#);
+    ask(scratch, name, "POST", &path, &body);
+    // The server queues the prompt, and ends the turn with an `idle` message.
+    let idle = format!("/api/session/{id}/message?type=idle");
+    run.wait_until("the turn to end", WITHIN, |_| {
+        first_of(scratch, name, &idle).is_some()
+    });
 }
 
 // spec(MODE across harnesses): | `read` | reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing, and in an interactive Antigravity run, approving a command outside its sandbox lets that command edit. In an Antigravity session, `ap` refuses each tool call that Antigravity asks about, such as an edit, a command, or a read outside its workspace, which ends the turn. Antigravity doesn't ask before an edit under `/tmp`, or `$TMPDIR` when it is set, so that session can still change a share there | `plan` | `read-only` sandbox, approval `never` | `default`, the sandbox, `proceed-in-sandbox`, and a deny rule `write_file(*)`. In a session, only `default` | The `plan` agent. `read`, `glob`, `grep`, and `question` are allowed, a policy denies `edit`, and every other action asks |
@@ -1405,7 +1448,7 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         });
         let own = ["build", "plan", "general", "explore"];
         let awaited = [&own[..], &["loose"]].concat();
-        let agents = agents(&scratch, &mut run, &name, "~/project", &awaited);
+        let agents = agents(&scratch, &mut run, &name, PROJECT, &awaited);
         for (id, kind) in own
             .into_iter()
             .zip(["primary", "primary", "subagent", "subagent"])
@@ -1419,8 +1462,7 @@ fn a_project_that_allows_everything_doesnt_loosen_the_mode() {
         }
         forget_requests(&upstream);
         let calls = [write, plan, shell];
-        let what = format!("run --agent {agent} '{}'", self::calls(&calls));
-        server(&scratch, &name, "~/project", &what);
+        prompt(&scratch, &mut run, &name, agent, &self::calls(&calls));
         check(agent, &upstream, &calls, &expected);
         assert!(!written.exists(), "{agent}");
         fs::remove_file(project.join("ran.txt")).unwrap();
@@ -1518,11 +1560,9 @@ fn a_sign_in_and_each_session_last_in_opencode_s_database() {
     // A sign-in with a key, which is made up, as `opencode auth login` keeps
     // one.
     let (run, name) = interactive(&[], FIRST_SCREEN);
-    let sign_in = r#"auth import <<'END'
-[{"id":"cred_madeup","integrationID":"anthropic","label":"a","value":{"type":"key","key":"made-up"},"active":true}]
-END
-"#;
-    server(&scratch, &name, "~", sign_in);
+    let sign_in =
+        r#"{"integrationID":"anthropic","label":"a","value":{"type":"key","key":"made-up"}}"#;
+    ask(&scratch, &name, "POST", "/api/credential", sign_in);
     stop(&scratch, &name);
     drop(run);
 
@@ -1554,9 +1594,7 @@ END
     // becomes the one that OpenCode updated last, and then the last session,
     // once it is archived.
     let (run, name) = interactive(&["--resume"], "words of three");
-    let list = "api session.list --param parentID=null --param archived=false";
-    let listed = ask_server(&scratch, &name, "~", list);
-    let mut sessions = listed.get("data").unwrap().as_array().unwrap().to_vec();
+    let mut sessions = api_list(&scratch, &name, "/api/session?parentID=null&archived=false");
     sessions.sort_by_key(|session| millis(session.get("time").unwrap(), "created"));
     let [one, _, three] = &sessions[..] else {
         panic!("{sessions:?}");
@@ -1566,8 +1604,8 @@ END
         (three, r#"{"archived":true}"#),
     ] {
         let id = field(session, "id");
-        let what = format!("api session.update --param sessionID={id} --data '{data}'");
-        server(&scratch, &name, "~", &what);
+        let path = format!("/api/session/{id}");
+        ask(&scratch, &name, "PATCH", &path, data);
     }
     stop(&scratch, &name);
     drop(run);

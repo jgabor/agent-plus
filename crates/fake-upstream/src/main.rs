@@ -440,9 +440,18 @@ fn directive<'a>(messages: &'a [Value], prefix: &str) -> Option<&'a str> {
     messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .filter_map(|message| message.get("content")?.as_array())
-        .flatten()
-        .filter_map(|block| block.get("text")?.as_str())
+        .flat_map(|message| match message.get("content") {
+            Some(content) if content.as_str().is_some() => {
+                vec![content.as_str().unwrap()]
+            }
+            Some(content) => content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block.get("text")?.as_str())
+                .collect(),
+            None => Vec::new(),
+        })
         .flat_map(str::lines)
         .find_map(|line| line.strip_prefix(prefix))
 }

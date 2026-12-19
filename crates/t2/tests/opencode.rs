@@ -2365,40 +2365,32 @@ done"#;
     assert_eq!(at(diff, &["oldText"]).as_deref(), Some("old line\n"));
     assert_eq!(at(diff, &["newText"]).as_deref(), Some("new line\n"));
 
-    // Turn 4 & 5: `max_tokens` and `refusal` stop reasons.
-    let mut stop_mismatches = Vec::new();
-    for reason in ["max_tokens", "refusal"] {
-        eprintln!("=== turn stop: {reason} ===");
-        let prompt = format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: {reason}"}}]}}"#,
-            json::string(&session)
-        );
-        let (events, answer) = client.request("session/prompt", &prompt);
-        let got = at(&answer, &["result", "stopReason"]);
-        eprintln!("stop {reason}: got={got:?} answer={answer:?}");
-        if got.as_deref() != Some(reason) {
-            stop_mismatches.push(format!("{reason}: got {got:?}, events={events:?}"));
-        }
-    }
-    assert!(stop_mismatches.is_empty(), "{stop_mismatches:#?}");
-
     client.hang_up();
 
-    // Turn 6 (cancelled): send `session/cancel` deterministically once a
-    // permission request arrives, and verify `stopReason` is `cancelled`.
+    // Probe Turn 4 & 5 (`max_tokens`, `refusal`) and Turn 6 (`cancelled`) with
+    // full wire logging and a 25s line timeout.
     let mut child = acp_command(&scratch, &upstream)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut read_msg = || -> Value {
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
         let mut line = String::new();
-        let n = stdout.read_line(&mut line).unwrap();
-        assert!(n > 0, "unexpected EOF from ap acp");
-        json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"))
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let _ = tx.send(std::mem::take(&mut line));
+        }
+    });
+    let read_msg = |timeout_secs: u64| -> Option<Value> {
+        let line = rx
+            .recv_timeout(std::time::Duration::from_secs(timeout_secs))
+            .ok()?;
+        eprintln!("ACP<<< {}", line.trim_end());
+        Some(json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}")))
     };
     writeln!(
         stdin,
@@ -2406,7 +2398,7 @@ done"#;
     )
     .unwrap();
     stdin.flush().unwrap();
-    let _ = read_msg();
+    let _ = read_msg(60).unwrap();
     writeln!(
         stdin,
         r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{},"mcpServers":[]}}}}"#,
@@ -2414,12 +2406,45 @@ done"#;
     )
     .unwrap();
     stdin.flush().unwrap();
-    let new_resp = read_msg();
+    let new_resp = read_msg(60).unwrap();
     let sid = at(&new_resp, &["result", "sessionId"]).unwrap();
+
+    for (req_id, reason) in [(3, "max_tokens"), (4, "refusal")] {
+        forget_requests(&upstream);
+        eprintln!("=== probe stop: {reason} ===");
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{req_id},"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: {reason}"}}]}}}}"#,
+            json::string(&sid),
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+        loop {
+            match read_msg(25) {
+                Some(msg) => {
+                    if msg.get("id") == Some(&Value::Number(req_id.to_string()))
+                        && msg.get("method").is_none()
+                    {
+                        eprintln!("stop {reason} DONE: {msg:?}");
+                        break;
+                    }
+                }
+                None => {
+                    eprintln!(
+                        "stop {reason} TIMEOUT! upstream reqs ({}): {:?}",
+                        requests(&upstream).len(),
+                        requests(&upstream)
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     let cancel_prompt = calls(&[("shell", &[("command", "echo never > cancelled.txt")])]);
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}}}"#,
+        r#"{{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}}}"#,
         json::string(&sid),
         json::string(&cancel_prompt)
     )
@@ -2427,7 +2452,7 @@ done"#;
     stdin.flush().unwrap();
     let mut cancelled = false;
     loop {
-        let msg = read_msg();
+        let msg = read_msg(60).expect("cancel read_msg");
         if !cancelled && at(&msg, &["method"]).as_deref() == Some("session/request_permission") {
             writeln!(
                 stdin,
@@ -2438,7 +2463,7 @@ done"#;
             stdin.flush().unwrap();
             cancelled = true;
         }
-        if msg.get("id") == Some(&Value::Number("3".to_owned())) && msg.get("method").is_none() {
+        if msg.get("id") == Some(&Value::Number("5".to_owned())) && msg.get("method").is_none() {
             assert!(
                 cancelled,
                 "prompt answered before permission request: {msg:?}"

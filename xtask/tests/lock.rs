@@ -917,7 +917,7 @@ fn packages(name: &str, crates: &[(&str, &str)]) -> PathBuf {
 /// The second package's tests write `second`.
 fn two_packages(name: &str) -> PathBuf {
     let test = format!(
-        "{}\n#[test]\nfn takes_turns() {{\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    if std::fs::File::create_new(marks.join(\"first\")).is_ok() {{\n        meet(\"ready\", true);\n        meet(\"go\", false);\n    }} else {{\n        std::fs::write(marks.join(\"second\"), \"\").unwrap();\n    }}\n}}\n",
+        "{}\n// spec(A): One.\n#[test]\nfn takes_turns() {{\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    if std::fs::File::create_new(marks.join(\"first\")).is_ok() {{\n        meet(\"ready\", true);\n        meet(\"go\", false);\n    }} else {{\n        std::fs::write(marks.join(\"second\"), \"\").unwrap();\n    }}\n}}\n",
         common::MEET
     );
     let root = packages(name, &[("a", &test), ("b", &test)]);
@@ -948,8 +948,8 @@ fn a_meeting_at_a_fifo_does_not_wait_for_its_end() {
     writer.join().unwrap();
 }
 
-/// `xtask score`, which runs each package's tests, in a host with this many
-/// places, a package at a time.
+/// `xtask score`, which runs each spec-bearing package's tests, in a host with
+/// this many places, a package at a time.
 fn score(root: &Path, places: usize) -> Child {
     xtask(root, &["score"])
         .env(PLACES_ENV, places.to_string())
@@ -1076,12 +1076,12 @@ fn a_run_leaves_the_last_place_free_while_a_merge_waits() {
 /// `go-<package>`, and writes `done-<package>` as it ends.
 fn waits_to_end(package: &str) -> String {
     format!(
-        "{}\n#[test]\nfn waits_to_end() {{\n    meet(\"ready-{package}\", true);\n    meet(\"go-{package}\", false);\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"done-{package}\"), \"\").unwrap();\n}}\n",
+        "{}\n// spec(A): One.\n#[test]\nfn waits_to_end() {{\n    meet(\"ready-{package}\", true);\n    meet(\"go-{package}\", false);\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"done-{package}\"), \"\").unwrap();\n}}\n",
         common::MEET
     )
 }
 
-const THIRD: &str = "#[test]\nfn third() {\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"third\"), \"\").unwrap();\n}\n";
+const THIRD: &str = "// spec(A): One.\n#[test]\nfn third() {\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    std::fs::write(marks.join(\"third\"), \"\").unwrap();\n}\n";
 
 /// Two packages run side by side, and a bench comes while they run. Once the
 /// first ends, the run still keeps the activity lock while the second runs.

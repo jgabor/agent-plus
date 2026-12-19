@@ -335,10 +335,9 @@ const UNCOMPILABLE_ZERO_SPEC: &str =
 
 #[test]
 fn score_skips_doc_tests_and_zero_spec_integration_targets() {
-    let lib_with_broken_doctest = format!(
+    let lib_with_marker_doctest = format!(
         "/// ```\n\
          /// std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"doc-marker\"), \"\").unwrap();\n\
-         /// compile_error!(\"doc-test should not run\");\n\
          /// ```\n\
          pub fn documented() {{}}\n\
          {CHECK_ONE}"
@@ -347,7 +346,7 @@ fn score_skips_doc_tests_and_zero_spec_integration_targets() {
         "target-scoped-basic",
         &[
             ("demo", UNCOMPILABLE_LIB),
-            ("lib-spec", &lib_with_broken_doctest),
+            ("lib-spec", &lib_with_marker_doctest),
         ],
     );
     common::write(&root, "demo/tests/spec_pass.rs", CHECK_ONE);

@@ -582,19 +582,46 @@ struct ParsedFile {
     items: Vec<ModItem>,
 }
 
+/// Candidate `#[path]` overrides collected on a `mod` item.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PathAttrs {
+    paths: Vec<String>,
+    /// True when at least one unconditional `#[path = "..."]` was present.
+    unconditional: bool,
+}
+
 /// A module or `include!` declaration extracted from Rust source.
 #[derive(Debug, PartialEq, Eq)]
 enum ModItem {
     External {
         name: String,
-        paths: Vec<String>,
+        paths: PathAttrs,
     },
     Inline {
         name: String,
-        paths: Vec<String>,
+        paths: PathAttrs,
         items: Vec<ModItem>,
     },
     Include(String),
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => normalized.push(component),
+            },
+            other => normalized.push(other),
+        }
+    }
+    normalized
 }
 
 /// Returns whether the target rooted at `root_source` reaches at least one
@@ -612,18 +639,18 @@ fn parsed_file(
     path: &Path,
     cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
 ) -> Result<(PathBuf, Rc<ParsedFile>), Problem> {
-    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Some(parsed) = cache.get(&canon) {
-        return Ok((canon, Rc::clone(parsed)));
+    let normalized = normalize_path(path);
+    if let Some(parsed) = cache.get(&normalized) {
+        return Ok((normalized, Rc::clone(parsed)));
     }
-    let source = fs::read_to_string(&canon)
-        .map_err(|e| Problem(format!("couldn't read {}: {e}", canon.display())))?;
+    let source = fs::read_to_string(&normalized)
+        .map_err(|e| Problem(format!("couldn't read {}: {e}", normalized.display())))?;
     let parsed = Rc::new(ParsedFile {
         has_checks: !quotes_in(&source).is_empty(),
         items: parse_mod_items(&lex(&source)),
     });
-    cache.insert(canon.clone(), Rc::clone(&parsed));
-    Ok((canon, parsed))
+    cache.insert(normalized.clone(), Rc::clone(&parsed));
+    Ok((normalized, parsed))
 }
 
 fn walk_file(
@@ -635,23 +662,23 @@ fn walk_file(
     if !path.is_file() {
         return Ok(false);
     }
-    let (canon, parsed) = parsed_file(path, cache)?;
-    let parent = canon
+    let (normalized, parsed) = parsed_file(path, cache)?;
+    let parent = normalized
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .to_path_buf();
-    let owns_dir = owns_dir || canon.file_name().is_some_and(|name| name == "mod.rs");
+    let owns_dir = owns_dir || normalized.file_name().is_some_and(|name| name == "mod.rs");
     let default_dir = if owns_dir {
         parent.clone()
     } else {
-        match canon.file_stem() {
+        match normalized.file_stem() {
             Some(stem) => parent.join(stem),
             None => parent.clone(),
         }
     };
     let default_dirs = vec![default_dir];
     let attr_dirs = vec![parent.clone()];
-    if !visited.insert((canon, default_dirs.clone(), attr_dirs.clone())) {
+    if !visited.insert((normalized, default_dirs.clone(), attr_dirs.clone())) {
         return Ok(false);
     }
     if parsed.has_checks {
@@ -678,15 +705,14 @@ fn walk_items(
     for item in items {
         match item {
             ModItem::External { name, paths } => {
-                if !paths.is_empty() {
-                    for rel in paths {
-                        for dir in attr_dirs {
-                            if walk_file(&dir.join(rel), true, cache, visited)? {
-                                return Ok(true);
-                            }
+                for rel in &paths.paths {
+                    for dir in attr_dirs {
+                        if walk_file(&dir.join(rel), true, cache, visited)? {
+                            return Ok(true);
                         }
                     }
-                } else {
+                }
+                if !paths.unconditional {
                     for dir in default_dirs {
                         if walk_file(&dir.join(format!("{name}.rs")), false, cache, visited)? {
                             return Ok(true);
@@ -698,14 +724,13 @@ fn walk_items(
                 }
             }
             ModItem::Inline { name, paths, items } => {
-                let child_dirs: Vec<PathBuf> = if !paths.is_empty() {
-                    attr_dirs
-                        .iter()
-                        .flat_map(|dir| paths.iter().map(move |rel| dir.join(rel)))
-                        .collect()
-                } else {
-                    default_dirs.iter().map(|dir| dir.join(name)).collect()
-                };
+                let mut child_dirs: Vec<PathBuf> = attr_dirs
+                    .iter()
+                    .flat_map(|dir| paths.paths.iter().map(move |rel| dir.join(rel)))
+                    .collect();
+                if !paths.unconditional {
+                    child_dirs.extend(default_dirs.iter().map(|dir| dir.join(name)));
+                }
                 if walk_items(items, file_dir, &child_dirs, &child_dirs, cache, visited)? {
                     return Ok(true);
                 }
@@ -715,14 +740,18 @@ fn walk_items(
                 if !included.is_file() {
                     continue;
                 }
-                let (canon, parsed) = parsed_file(&included, cache)?;
-                if !visited.insert((canon.clone(), default_dirs.to_vec(), attr_dirs.to_vec())) {
+                let (normalized, parsed) = parsed_file(&included, cache)?;
+                if !visited.insert((
+                    normalized.clone(),
+                    default_dirs.to_vec(),
+                    attr_dirs.to_vec(),
+                )) {
                     continue;
                 }
                 if parsed.has_checks {
                     return Ok(true);
                 }
-                let inc_dir = canon
+                let inc_dir = normalized
                     .parent()
                     .unwrap_or_else(|| Path::new(""))
                     .to_path_buf();
@@ -1039,7 +1068,7 @@ fn matching_delim(tokens: &[Token], open_idx: usize, open: char, close: char) ->
     tokens.len()
 }
 
-fn extract_attr_paths(tokens: &[Token], out: &mut Vec<String>) {
+fn extract_attr_paths(tokens: &[Token], out: &mut PathAttrs, conditional: bool) {
     let tokens = match tokens.last() {
         Some(Token::Punct(',')) => &tokens[..tokens.len() - 1],
         _ => tokens,
@@ -1047,7 +1076,10 @@ fn extract_attr_paths(tokens: &[Token], out: &mut Vec<String>) {
     if let [Token::Ident(key), Token::Punct('='), Token::String(path)] = tokens
         && key == "path"
     {
-        out.push(path.clone());
+        out.paths.push(path.clone());
+        if !conditional {
+            out.unconditional = true;
+        }
         return;
     }
     if tokens.len() >= 4
@@ -1065,7 +1097,7 @@ fn extract_attr_paths(tokens: &[Token], out: &mut Vec<String>) {
                 Token::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
                 Token::Punct(',') if depth == 0 => {
                     if !first {
-                        extract_attr_paths(&inner[start..idx], out);
+                        extract_attr_paths(&inner[start..idx], out, true);
                     }
                     first = false;
                     start = idx + 1;
@@ -1074,7 +1106,7 @@ fn extract_attr_paths(tokens: &[Token], out: &mut Vec<String>) {
             }
         }
         if !first && start < inner.len() {
-            extract_attr_paths(&inner[start..], out);
+            extract_attr_paths(&inner[start..], out, true);
         }
     }
 }
@@ -1092,7 +1124,7 @@ fn parse_mod_items(tokens: &[Token]) -> Vec<ModItem> {
 
 fn parse_items(tokens: &[Token], mut i: usize, stop_at_rbrace: bool) -> (Vec<ModItem>, usize) {
     let mut items = Vec::new();
-    let mut pending_paths = Vec::new();
+    let mut pending_paths = PathAttrs::default();
     while i < tokens.len() {
         if stop_at_rbrace && tokens[i] == Token::Punct('}') {
             return (items, i + 1);
@@ -1100,7 +1132,7 @@ fn parse_items(tokens: &[Token], mut i: usize, stop_at_rbrace: bool) -> (Vec<Mod
         if tokens[i] == Token::Punct('#') && tokens.get(i + 1) == Some(&Token::Punct('[')) {
             let end = matching_delim(tokens, i + 1, '[', ']');
             if i + 2 <= end {
-                extract_attr_paths(&tokens[i + 2..end], &mut pending_paths);
+                extract_attr_paths(&tokens[i + 2..end], &mut pending_paths, false);
             }
             i = end.saturating_add(1);
             continue;
@@ -1159,20 +1191,20 @@ fn parse_items(tokens: &[Token], mut i: usize, stop_at_rbrace: bool) -> (Vec<Mod
                 _ => '}',
             };
             if tokens.get(i + 4) == Some(&Token::Punct(close)) {
-                pending_paths.clear();
+                pending_paths = PathAttrs::default();
                 items.push(ModItem::Include(path.clone()));
                 i += 5;
                 continue;
             }
         }
         if tokens[i] == Token::Punct('{') {
-            pending_paths.clear();
+            pending_paths = PathAttrs::default();
             let (inner, next) = parse_items(tokens, i + 1, true);
             items.extend(inner);
             i = next;
             continue;
         }
-        pending_paths.clear();
+        pending_paths = PathAttrs::default();
         i += 1;
     }
     (items, i)
@@ -1180,7 +1212,7 @@ fn parse_items(tokens: &[Token], mut i: usize, stop_at_rbrace: bool) -> (Vec<Mod
 
 #[cfg(test)]
 mod tests {
-    use super::{ModItem, lex, parse_mod_items, target_has_checks};
+    use super::{ModItem, PathAttrs, lex, parse_mod_items, target_has_checks};
     use std::collections::HashMap;
     use std::env;
     use std::fs;
@@ -1225,18 +1257,27 @@ mod tests {
             vec![
                 ModItem::External {
                     name: "alpha".to_string(),
-                    paths: vec!["custom/a.rs".to_string()],
+                    paths: PathAttrs {
+                        paths: vec!["custom/a.rs".to_string()],
+                        unconditional: true,
+                    },
                 },
                 ModItem::External {
                     name: "beta".to_string(),
-                    paths: vec!["custom/b.rs".to_string()],
+                    paths: PathAttrs {
+                        paths: vec!["custom/b.rs".to_string()],
+                        unconditional: false,
+                    },
                 },
                 ModItem::Inline {
                     name: "inline".to_string(),
-                    paths: vec!["dir".to_string()],
+                    paths: PathAttrs {
+                        paths: vec!["dir".to_string()],
+                        unconditional: true,
+                    },
                     items: vec![ModItem::External {
                         name: "type".to_string(),
-                        paths: Vec::new(),
+                        paths: PathAttrs::default(),
                     }],
                 },
                 ModItem::Include("part.rs".to_string()),
@@ -1269,12 +1310,20 @@ mod tests {
                 ("tests/suite/main.rs", "mod nested;\n"),
                 ("tests/suite/nested.rs", "mod leaf;\n"),
                 ("tests/suite/nested/leaf.rs", SPEC_CHECK),
+                // A conditional `#[cfg_attr(..., path = "...")]` still checks the default module.
+                (
+                    "tests/cfg_fallback.rs",
+                    "#[cfg_attr(unix, path = \"unix_imp.rs\")]\nmod imp;\n",
+                ),
+                ("tests/unix_imp.rs", "pub fn unix() {}\n"),
+                ("tests/imp.rs", SPEC_CHECK),
             ],
         );
         let mut cache = HashMap::new();
         assert!(target_has_checks(&root.join("src/lib.rs"), &mut cache).unwrap());
         assert!(!target_has_checks(&root.join("tests/cycle_only.rs"), &mut cache).unwrap());
         assert!(target_has_checks(&root.join("tests/suite/main.rs"), &mut cache).unwrap());
+        assert!(target_has_checks(&root.join("tests/cfg_fallback.rs"), &mut cache).unwrap());
         let _ = fs::remove_dir_all(&root);
     }
 }

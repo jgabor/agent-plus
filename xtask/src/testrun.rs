@@ -497,13 +497,15 @@ enum BuildScope {
     Targets,
 }
 
+/// The non-doc targets in `package.programs`.
+fn runnable_parts(package: &Package) -> impl Iterator<Item = &Part> {
+    package.programs.iter().filter(|part| part.source.is_some())
+}
+
 /// The target flags to pass to `cargo test --no-run` for `package` when
 /// building only selected targets. Doc-tests (`source: None`) are skipped.
 fn target_build_selects(package: &Package) -> Vec<String> {
-    package
-        .programs
-        .iter()
-        .filter(|part| part.source.is_some())
+    runnable_parts(package)
         .flat_map(|part| part.selects.iter().cloned())
         .collect()
 }
@@ -640,15 +642,17 @@ fn run_packages(
         Some(plan) => self::plan(root, &built, plan, temp_dir, results)?,
         None => (built.iter())
             .flat_map(|(package, _)| {
-                (package.programs.iter())
-                    .filter(|part| scope == BuildScope::Package || part.source.is_some())
-                    .map(|part| Job {
-                        package: &package.name,
-                        selects: &part.selects,
-                        binary: None,
-                        runner: None,
-                        temp: None,
-                    })
+                let parts: Box<dyn Iterator<Item = &Part>> = match scope {
+                    BuildScope::Package => Box::new(package.programs.iter()),
+                    BuildScope::Targets => Box::new(runnable_parts(package)),
+                };
+                parts.map(|part| Job {
+                    package: &package.name,
+                    selects: &part.selects,
+                    binary: None,
+                    runner: None,
+                    temp: None,
+                })
             })
             .collect(),
     };

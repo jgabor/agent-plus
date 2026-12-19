@@ -1112,12 +1112,16 @@ fn write_mcp_fixture(dir: &Path, manifest: &str) {
     fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// What [`RECORDING_MCP_SERVER`] told the model in `ran`.
-fn noted(ran: &Ran) -> String {
-    (ran.requests.iter())
+/// What [`RECORDING_MCP_SERVER`] told the model in `requests`.
+fn noted_in(requests: &[String]) -> Option<String> {
+    (requests.iter())
         .find_map(|request| Some(request.split_once("noted-ok ")?.1))
         .and_then(|info| Some(info.split_once("; noted")?.0.to_owned()))
-        .unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
+}
+
+/// What [`RECORDING_MCP_SERVER`] told the model in `ran`.
+fn noted(ran: &Ran) -> String {
+    noted_in(&ran.requests).unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
 }
 
 /// `call_mcp_tool` call JSON for `server` and `tool`.
@@ -2073,11 +2077,13 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-project"));
     let session = client.new_session("agy-project", &project);
     prompt_end_turn(&mut client, &session, "Take a note.");
+    let all = requests(&upstream);
     // Only what went out before the call's result, because Antigravity holds
     // the call until its server has started, and so could list it by then.
-    let mut first = requests(&upstream);
-    first.retain(|request| !request.contains("functionResponse"));
-    let first = first.concat();
+    let first: String = (all.iter())
+        .filter(|request| !request.contains("functionResponse"))
+        .map(String::as_str)
+        .collect();
     assert!(lists_server(&first, "proj"), "{first}");
     assert!(lists_server(&first, "my_kit_jot"), "{first}");
     let config = ap::adapter::antigravity::MCP_CONFIG;
@@ -2085,9 +2091,11 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     assert_eq!(kept.status.code(), Some(0), "{kept:?}");
 
     // The plugin's server took the note, from the plugin's directory.
-    let info = scratch.ap(&["exec", &session, "cat", "/tmp/notes-info.txt"]);
-    let info = String::from_utf8_lossy(&info.stdout).into_owned();
-    let folder = info.lines().next().unwrap_or_default();
+    let info =
+        noted_in(&all).unwrap_or_else(|| panic!("the server told the model nothing: {all:?}"));
+    let (folder, _) = info
+        .split_once("; ARGS=")
+        .unwrap_or_else(|| panic!("{info}"));
     assert!(folder.ends_with("/.agents/plugins/my.kit"), "{info}");
 
     let far = format!("{}/far", ap::adapter::antigravity::MCP_STARTED);

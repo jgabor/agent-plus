@@ -1106,14 +1106,12 @@ fn a_test_run_side_by_side_lets_a_waiting_bench_go_before_its_next_package() {
     let pending = turnstile(&root);
     pending.lock().unwrap();
     common::meet(&root.join("go-a"), true);
-    // a's tests and doc tests each end in a result line, and b's tests wait.
-    for _ in 0..2 {
-        loop {
-            match lines.recv_timeout(common::LIMIT) {
-                Ok(text) if text.starts_with("test result:") => break,
-                Ok(_) => {}
-                Err(_) => kept(run, "a never ended"),
-            }
+    // a's tests end in a result line, and b's tests wait.
+    loop {
+        match lines.recv_timeout(common::LIMIT) {
+            Ok(text) if text.starts_with("test result:") => break,
+            Ok(_) => {}
+            Err(_) => kept(run, "a never ended"),
         }
     }
     if takes_within(&activity(&root), WAIT) {

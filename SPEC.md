@@ -4693,6 +4693,9 @@ The only channel for `antigravity` is `latest`.
 - Under `AGENT antigravity`, a plugin's MCP server may share its name with
   one from another plugin or from `MCP`, because Antigravity shows it as
   `<plugin>_<name>`, and a plugin's MCP server named `ap` is installed.
+  Antigravity writes `<plugin>` there with a `_` for each character of the
+  plugin's name but an ASCII letter or digit, `_`, and `-`, so the server `x`
+  of a plugin `a.b` is `a_b_x`.
 - In a plugin rendered for Antigravity, `.antigravity-plugin/plugin.json`
   gets the `version` that the plugin's manifest sets, when it is text.
 - In a plugin rendered for Antigravity, each subagent's file goes directly

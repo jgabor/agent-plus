@@ -172,7 +172,7 @@ pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     match (kind, harness) {
         (_, Harness::OpenCode) => unreachable!("{NO_PLUGINS}"),
         (Kind::Server, Harness::Claude) => format!("plugin:{plugin}:{name}"),
-        (Kind::Server, Harness::Antigravity) => format!("{plugin}_{name}"),
+        (Kind::Server, Harness::Antigravity) => guest::session::plugin_server(plugin, name),
         (Kind::Server, Harness::Codex) | (Kind::Agent, Harness::Antigravity) => name.to_string(),
         (Kind::Skill | Kind::Command, _) | (Kind::Agent, Harness::Claude | Harness::Codex) => {
             format!("{plugin}:{name}")

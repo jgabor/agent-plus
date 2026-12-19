@@ -90,15 +90,19 @@
 //! client move the first menu to 500 and 180, under the second, and once X
 //! has the pointer in it there, calls `screenshot`. Then it has the client
 //! move the first menu to 510 and 190 and raise it, at once, and once X has
-//! the pointer in it there, calls `screenshot` again. Last, it makes the
+//! the pointer in it there, calls `screenshot` again. Next, it makes the
 //! first menu transient for window 3, and the second for the first menu, has
 //! the client move the first to 200 and 120, and then the second to 230 and
 //! 140, over the first, and once X has the pointer in each there, calls
 //! `capture` for windows 2 and 3. Then it makes the second menu transient for
 //! the root window, has the client move it to 220 and 160, and once X has the
-//! pointer in it there, calls `capture` for window 2. It prints each answer
-//! but `pointer_move`'s as above. The clients keep their windows until the
-//! machine powers off.
+//! pointer in it there, calls `capture` for window 2. Last, it calls `move`
+//! for window 1 to 100 and 50, and `focus` for window 1. Once X's input focus
+//! is on window 1, it calls `click` at 260 and 170, where the windows and
+//! menus overlap, and at 110 and 60, where the windows do. It prints each
+//! answer but `pointer_move`'s as above, then `x11`, its length, a newline,
+//! and the next line that either client printed. A client that no click
+//! reached keeps its windows until the machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
@@ -359,8 +363,6 @@ fn x11() -> Vec<u8> {
 /// between them, as the module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11_keys() -> Vec<u8> {
-    use x11rb::protocol::xproto::ConnectionExt as _;
-
     ask(&call("windows", "{}"));
     // XWayland answers a connection once it is ready.
     let (display, _) = x11rb::connect(None).unwrap();
@@ -369,12 +371,6 @@ fn x11_keys() -> Vec<u8> {
         .unwrap();
     let mut keys = BufReader::new(x11.stdout.take().unwrap());
     let window = x11_id(&mut keys, "window");
-    // The compositor gives X's input focus on its own connection to X, and
-    // the keys on XWayland's to the compositor, so a key waits until X has
-    // the focus where the key should go.
-    let focused = || {
-        while display.get_input_focus().unwrap().reply().unwrap().focus != window {}
-    };
     windows_until(|said| said.contains(r#""title":"x11-client""#));
     // A keymap that changes changes what the keys before it type too, so each
     // call waits until the client has asked X about the last one's keys, a
@@ -393,7 +389,7 @@ fn x11_keys() -> Vec<u8> {
     for answer in [
         ask(&call("move", r#"{"window":1,"x":700,"y":300}"#)),
         {
-            focused();
+            focused(&display, window);
             typed("key", r#"{"keys":"a"}"#, 1)
         },
         typed("type", r#"{"text":"b"}"#, 1),
@@ -405,7 +401,7 @@ fn x11_keys() -> Vec<u8> {
         ask(&call("type", r#"{"text":"w"}"#)),
         ask(&call("focus", r#"{"window":1}"#)),
         {
-            focused();
+            focused(&display, window);
             ask(&call("windows", "{}"))
         },
         typed("type", r#"{"text":"Grüße"}"#, 5),
@@ -431,8 +427,8 @@ fn x11_keys() -> Vec<u8> {
 }
 
 /// Opens X11 windows with two menus over them, captures each, clicks a menu,
-/// and has the menus moved and raised, as the module says, and returns what
-/// it prints.
+/// has the menus moved and raised, and clicks a menu and the first window
+/// once focus has raised it, as the module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11_menu() -> Vec<u8> {
     use x11rb::connection::Connection as _;
@@ -448,19 +444,22 @@ fn x11_menu() -> Vec<u8> {
     let shown = |count: usize| {
         windows_until(|said| said.matches(r#""title":"x11-client""#).count() == count);
     };
-    let other = Command::new("/x11-client")
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let (said, stdout_of_both) = io::pipe().unwrap();
+    let mut said = BufReader::new(said);
+    let client = |args: &[&str]| {
+        (Command::new("/x11-client").args(args))
+            .stdout(stdout_of_both.try_clone().unwrap())
+            .spawn()
+            .unwrap()
+    };
+    let other = client(&[]);
+    let other_window = x11_id(&mut said, "window");
     shown(1);
-    let mut x11 = (Command::new("/x11-client"))
-        .args(["250", "150", "200", "100"])
-        .args(["420", "120", "200", "100"])
-        .args(["280", "180"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = BufReader::new(x11.stdout.take().unwrap());
+    let x11 = client(&[
+        "250", "150", "200", "100", "420", "120", "200", "100", "280", "180",
+    ]);
+    // Only the clients hold the pipe now, so a read ends if both do.
+    drop(stdout_of_both);
     let [_, window] = [(); 2].map(|()| x11_id(&mut said, "window"));
     let [first, second] = [(); 2].map(|()| x11_id(&mut said, "menu"));
     shown(3);
@@ -534,13 +533,33 @@ fn x11_menu() -> Vec<u8> {
             pointed(second, 410, 250);
             capture(2)
         },
+        ask(&call("move", r#"{"window":1,"x":100,"y":50}"#)),
+        ask(&call("focus", r#"{"window":1}"#)),
+        {
+            // The compositor restacks X's windows before it gives X's input
+            // focus, on one connection, so X has done both.
+            focused(&display, other_window);
+            ask(&call("click", r#"{"x":260,"y":170}"#))
+        },
+        ask(&call("click", r#"{"x":110,"y":60}"#)),
     ] {
         stdout.extend(framed("answer", &answer));
     }
-    // The clients keep their windows until the machine powers off, so
-    // nothing waits for them.
+    let mut clicked = String::new();
+    said.read_line(&mut clicked).unwrap();
+    stdout.extend(framed("x11", clicked.as_bytes()));
+    // A client that no click reached keeps its windows until the machine
+    // powers off, so nothing waits for either.
     drop((other, x11));
     stdout
+}
+
+/// Waits until X's input focus is on `window`. The compositor gives it on
+/// its own connection to X, and keys and clicks on XWayland's to the
+/// compositor, so what should reach `window` waits for this.
+#[cfg(target_os = "linux")]
+fn focused(display: &impl x11rb::protocol::xproto::ConnectionExt, window: u32) {
+    while display.get_input_focus().unwrap().reply().unwrap().focus != window {}
 }
 
 /// The X11 window ID on the next line that `/x11-client` prints, which

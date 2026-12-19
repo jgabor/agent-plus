@@ -2234,7 +2234,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
                 .and_then(|u| u.get("content"))
                 .and_then(Value::as_array);
             assert!(
-                content.is_none_or(Vec::is_empty),
+                content.is_none_or(|items| items.is_empty()),
                 "unexpected streaming tool output: {msg:?}"
             );
         }

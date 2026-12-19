@@ -13,7 +13,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,6 +57,63 @@ pub fn pin(harness: &str) -> Pin {
 /// included, and how long any other `ap` command may take.
 const WITHIN: &str = "600";
 
+/// How many scratch homes (and thus tests, builds, and 512 MiB VMs) a T2 test
+/// binary may keep alive at once, so a 16-thread test job keeps room under
+/// `xtask`'s 8 GiB memory limit even if every VM touches all of its memory at
+/// the same time.
+pub const MAX_VMS: usize = 8;
+
+/// Limits how many scratch homes run at once in a test binary.
+pub struct Slots {
+    limit: usize,
+    live: Mutex<usize>,
+    freed: Condvar,
+}
+
+/// Holds one slot from [`Slots`] until dropped.
+pub struct Slot<'a> {
+    slots: &'a Slots,
+}
+
+impl Slots {
+    pub const fn new(limit: usize) -> Slots {
+        Slots {
+            limit,
+            live: Mutex::new(0),
+            freed: Condvar::new(),
+        }
+    }
+
+    /// Waits until fewer than `self.limit` slots are held and takes one.
+    pub fn acquire(&self) -> Slot<'_> {
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        while *live >= self.limit {
+            live = self
+                .freed
+                .wait(live)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *live += 1;
+        Slot { slots: self }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut live = self
+            .slots
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *live -= 1;
+        self.slots.freed.notify_one();
+    }
+}
+
+/// The process-wide scratch-home slots, capping concurrent `ap build` runs,
+/// live harness layers in the job's page cache, and live VMs.
+static SCRATCHES: Slots = Slots::new(MAX_VMS);
+
 /// A home of its own, with the kernel and the OS layer in its store, so that
 /// `ap` reads none of the owner's files. Downloads go to a cache that
 /// outlasts it, so that a harness is downloaded once per tree. The gate
@@ -69,10 +126,14 @@ pub struct Scratch {
     /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs.
     runtime: PathBuf,
     ap: PathBuf,
+    /// Held until after `Drop` removes `root`, freeing its layers from the
+    /// job's page cache before the next waiting test starts building.
+    _slot: Slot<'static>,
 }
 
 impl Scratch {
     pub fn new(test: &str) -> Scratch {
+        let slot = SCRATCHES.acquire();
         let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let root = tmp.join(format!("t2-{test}-{}", process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -94,6 +155,7 @@ impl Scratch {
             cache,
             runtime,
             ap: guest_binary::ap(),
+            _slot: slot,
         }
     }
 
@@ -159,6 +221,8 @@ impl Drop for Scratch {
 /// stops the VM, so a failed check leaves none behind.
 pub struct Interactive {
     run: Child,
+    /// Whether `run` has already been reaped by `try_wait`.
+    exited: bool,
     /// Everything the terminal has shown.
     shown: Arc<Mutex<Vec<u8>>>,
     /// Closing this stops the reader, which lets go of its side of the
@@ -204,6 +268,7 @@ impl Interactive {
         });
         Interactive {
             run,
+            exited: false,
             shown,
             stop_reading: Some(stop_reading),
             reader: Some(reader),
@@ -232,6 +297,9 @@ impl Interactive {
             // Read before `done` asks, so a run that gets there and then
             // exits still passes.
             let exited = self.run.try_wait().unwrap();
+            if exited.is_some() {
+                self.exited = true;
+            }
             let shown = self.shown();
             if done(&shown) {
                 return;
@@ -255,13 +323,79 @@ impl Interactive {
 
 impl Drop for Interactive {
     fn drop(&mut self) {
+        // Once `try_wait` has reaped `run`, its PID can be reused as another
+        // group's ID, so wait for the process group only while `run` is still
+        // unreaped.
+        let pgid = (!self.exited).then(|| self.run.id());
         let _ = self.run.kill();
+        if let Some(pgid) = pgid {
+            wait_for_group_exit(pgid);
+        }
         let _ = self.run.wait();
         drop(self.stop_reading.take());
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
     }
+}
+
+/// Waits until the unreaped `ap run` that led process group `pgid` and every
+/// helper in its process group (such as `ap-run-process`) have exited and
+/// released their memory.
+#[cfg(target_os = "linux")]
+fn wait_for_group_exit(pgid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while group_has_live_memory(pgid) {
+        if Instant::now() >= deadline {
+            eprintln!("warning: process group {pgid} still had live memory after 10s");
+            return;
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls `/proc` until `PDEATHSIG` has finished freeing the VM's memory"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wait_for_group_exit(_pgid: u32) {}
+
+/// Whether any process in process group `pgid` still has a live thread (and
+/// therefore may still hold its address space).
+#[cfg(target_os = "linux")]
+fn group_has_live_memory(pgid: u32) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|text| text.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if proc_stat_in_group(&stat, pgid) && t1::running(pid) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parses `/proc/<pid>/stat` and returns true when its `pgrp` equals `pgid`.
+#[cfg(target_os = "linux")]
+pub fn proc_stat_in_group(stat: &str, pgid: u32) -> bool {
+    let Some((_, after_comm)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    let mut fields = after_comm.split_whitespace();
+    let _state = fields.next();
+    let _ppid = fields.next();
+    fields
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .is_some_and(|pgrp| pgrp == pgid)
 }
 
 /// An MCP server over stdio, in `sh`, because `OS minimal` has no Node. It

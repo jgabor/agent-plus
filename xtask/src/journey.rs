@@ -4,7 +4,7 @@ use crate::bench::{self, Copies};
 use crate::ledger::Downloads;
 use crate::toml::{self, Value};
 use crate::workspace::{self, no_cargo};
-use crate::{Problem, Verdict, group, limit, lock, score};
+use crate::{Problem, Verdict, gate, group, limit, lock, score};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
@@ -231,13 +231,7 @@ fn walk(
     };
 
     let cache = journey.join("cache");
-    let mut cached = files_under(&cache)?;
-    // The steps put the fake harness in the cache by its digest, so that no
-    // build downloads it.
-    let fake = bin.join(FAKE_HARNESS);
-    if fake.is_file() {
-        cached.insert(cache.join("ap").join(bench::sha256(&fake)?));
-    }
+    let cached = prepare_cache(root, &cache, &bin)?;
     let mut timed = Vec::new();
     let mut passed = HashSet::new();
     let mut spending = HashSet::new();
@@ -277,7 +271,7 @@ fn walk(
     let (layers, files) = copies.fetched();
     let fetched = Downloads {
         layers,
-        files: files + files_under(&cache)?.difference(&cached).count(),
+        files: files + fetched_cache_files(&cache, &cached)?,
     };
     *WALKED.lock().unwrap_or_else(PoisonError::into_inner) = Some((timed, fetched));
     Ok(outcomes)
@@ -301,6 +295,26 @@ fn needed(steps: Vec<Step>, id: i64) -> Result<Vec<Step>, Problem> {
         .into_iter()
         .filter(|step| wanted.contains(&step.id))
         .collect())
+}
+
+/// Seeds `cache/ap` with verified copies of pinned harness artifacts from the
+/// shared git directory, then captures the cache baseline (including the fake
+/// harness path, if built) for [`Downloads`] accounting.
+fn prepare_cache(root: &Path, cache: &Path, bin: &Path) -> Result<HashSet<PathBuf>, Problem> {
+    gate::seed_harnesses(root, &cache.join("ap"))?;
+    let mut cached = files_under(cache)?;
+    // The steps put the fake harness in the cache by its digest, so that no
+    // build downloads it.
+    let fake = bin.join(FAKE_HARNESS);
+    if fake.is_file() {
+        cached.insert(cache.join("ap").join(bench::sha256(&fake)?));
+    }
+    Ok(cached)
+}
+
+/// Files added under `cache` after `baseline` was captured.
+fn fetched_cache_files(cache: &Path, baseline: &HashSet<PathBuf>) -> Result<usize, Problem> {
+    Ok(files_under(cache)?.difference(baseline).count())
 }
 
 /// Every file under `directory`, which may not exist.
@@ -725,11 +739,15 @@ fn floor_check_exists(root: &Path, floor: &str) -> Result<bool, Problem> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{FAKES, FLOORS, READS, UPPER_OS, read_steps, reads, step_processes};
+    use super::{
+        FAKES, FLOORS, READS, UPPER_OS, fetched_cache_files, prepare_cache, read_steps, reads,
+        step_processes,
+    };
     use crate::{base, score, workspace};
     use std::collections::HashSet;
     use std::fs;
     use std::path::Path;
+    use std::process::Command;
 
     #[test]
     fn a_package_s_tests_are_read_only_for_the_floors() {
@@ -988,5 +1006,84 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn prepare_cache_seeds_verified_harnesses_into_the_downloads_baseline() {
+        const CLAUDE: &str = "claude\n";
+        const CLAUDE_DIGEST: &str =
+            "98038b25280788a45a2f06c209513024c99adee81c6416b691b4b5872db7e027";
+        const CODEX: &str = "codex\n";
+        const CODEX_DIGEST: &str =
+            "243b0dc9b847e66c440dca985e10fe0ce9e29c379b018ddd5747ba8948f84cc8";
+        const MISSING_DIGEST: &str =
+            "0b5cce476d907a33fc1edf79523f93e89cf2f4e3a98b4735cd37242384da37b7";
+        const STALE_DIGEST: &str =
+            "44ea8ede9025c26663124ceeefca2a35e40e5021cd116e436d368e2deae3355e";
+        const FAKE: &str = "fake-harness\n";
+        const FAKE_DIGEST: &str =
+            "5fbb6d8801366486280ffdaab09a7bc8cf37b9ca6b903a6f4aa99f4a396907f6";
+
+        let root = workspace::root()
+            .unwrap()
+            .join("target/unit/journey-harness-cache");
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(&root).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        let write = |path: std::path::PathBuf, content: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+        write(
+            root.join("crates/t2/harnesses.lock"),
+            &format!(
+                "HARNESS claude 2.0.0 {CLAUDE_DIGEST}\n\
+                 HARNESS codex 0.1.0 {CODEX_DIGEST} {MISSING_DIGEST} -\n"
+            ),
+        );
+        // Valid, corrupt, and unpinned entries in the shared store;
+        // `MISSING_DIGEST` is absent.
+        let store = root.join(".git/xtask/harnesses");
+        write(store.join(CLAUDE_DIGEST), CLAUDE);
+        write(store.join(CODEX_DIGEST), "corrupt\n");
+        write(store.join(STALE_DIGEST), "stale\n");
+
+        let bin = root.join("target/journey/bin");
+        write(bin.join(super::FAKE_HARNESS), FAKE);
+        let cache = root.join("target/journey/cache");
+        let ap_cache = cache.join("ap");
+
+        let baseline = prepare_cache(&root, &cache, &bin).unwrap();
+        assert_eq!(
+            fs::read_to_string(ap_cache.join(CLAUDE_DIGEST)).unwrap(),
+            CLAUDE
+        );
+        assert!(!ap_cache.join(CODEX_DIGEST).exists());
+        assert!(!ap_cache.join(MISSING_DIGEST).exists());
+        assert!(!ap_cache.join(STALE_DIGEST).exists());
+        assert!(baseline.contains(&ap_cache.join(CLAUDE_DIGEST)));
+        assert!(baseline.contains(&ap_cache.join(FAKE_DIGEST)));
+        assert_eq!(baseline.len(), 2, "{baseline:?}");
+
+        // Seeded harnesses are in the baseline, so they count as 0 downloads.
+        assert_eq!(fetched_cache_files(&cache, &baseline).unwrap(), 0);
+
+        // Placing the fake harness in the cache by its digest still counts as 0.
+        write(ap_cache.join(FAKE_DIGEST), FAKE);
+        assert_eq!(fetched_cache_files(&cache, &baseline).unwrap(), 0);
+
+        // Downloading a missing or rejected harness counts each new file.
+        write(ap_cache.join(MISSING_DIGEST), "codex-host\n");
+        assert_eq!(fetched_cache_files(&cache, &baseline).unwrap(), 1);
+        write(ap_cache.join(CODEX_DIGEST), CODEX);
+        assert_eq!(fetched_cache_files(&cache, &baseline).unwrap(), 2);
     }
 }

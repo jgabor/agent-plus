@@ -1,0 +1,42 @@
+issue = 2836
+pr = 2878
+commit = "66817c41a36581ed6b54113a2b6eb97cd649fb89"
+base = "c0cba5fb3c5f11e645aadfaaa23a57046ee42c56"
+date = "2026-12-19"
+host = "linux-x86_64"
+spec = { proven = 1745, promises = 2087, ran = ["ap", "control", "guest", "erofs", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1", "t2"] }
+journey = { passing = 18, steps = 30 }
+reason = ""
+
+[budgets]
+binary_bytes = 12252144
+boot_ms = 119.02
+desktop_idle_mib = 0.14
+idle_mib = 55.73
+kernel_bytes = 15655304
+noop_build_ms = 1.5
+os_bytes = 183574528
+run_ms = 146.98
+spec_general = 1738
+spec_general_unproven = 308
+spec_promises = 2087
+spec_unproven = 342
+version_ms = 0.26
+
+[seconds]
+slot = 7365.8
+place = 0.0
+activity_lock = 0.0
+handoff = 14.6
+start = 8.5
+lint = 36.6
+tests = 191.5
+t2 = 181.5
+journey = 447.6
+bench = 40.4
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 19.0, 6 = 0.1, 7 = 0.4, 8 = 45.0, 9 = 0.8, 10 = 5.0, 11 = 6.7, 14 = 14.5, 15 = 3.0, 16 = 257.7, 17 = 13.6, 18 = 2.7, 19 = 18.3, 20 = 6.8, 22 = 34.7, 24 = 0.0, 26 = 0.0, 28 = 0.0 }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 174.8, tests = 21, longest = { name = "a_sign_in_and_each_session_last_in_opencode_s_database", seconds = 174.8 }, sum = 2297.2 }, { package = "t2", name = "tests/antigravity.rs", seconds = 139.2, tests = 15, longest = { name = "antigravity_session_first_prompt_waits_for_mcp_servers_to_start", seconds = 139.2 }, sum = 1614.9 }, { package = "t2", name = "tests/codex.rs", seconds = 120.4, tests = 14, longest = { name = "codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox", seconds = 120.4 }, sum = 1151.3 }, { package = "t2", name = "tests/claude.rs", seconds = 87.2, tests = 16, longest = { name = "claude_code_runs_a_tool_in_the_guest", seconds = 87.2 }, sum = 687.0 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 38.9 }, { package = "t1", name = "tests/acp.rs", seconds = 30.4, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 30.4 }, sum = 47.0 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1, tests = 39, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 65.0 }, { package = "ap", name = "tests/apply.rs", seconds = 28.1, tests = 96, longest = { name = "nested_trees_that_name_one_missing_file_many_times_stay_pending", seconds = 25.2 }, sum = 133.6 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 25.1, tests = 15, longest = { name = "a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server", seconds = 25.0 }, sum = 240.1 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 21.1, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 21.1 }, sum = 21.1 }]
+
+[downloads]
+layers = 4
+files = 8

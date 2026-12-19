@@ -34,10 +34,15 @@
 //! Codex), and refuses `--mode auto` with a Gemini API key (`AUTH key`), so
 //! the adapter falls back to `edit`'s settings with a build warning.
 
-use agentfile::{Auth, Effort, Mode};
+use std::io;
+use std::path::Path;
+
+use agentfile::{Auth, Effort, Mode, Os, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
+
+use super::{PreparedRun, RunContext, SessionLock, SessionResume, Taking};
 
 /// The executable inside `agy_cli_linux_x64.tar.gz`.
 pub const ARCHIVE_MEMBER: &str = "antigravity";
@@ -629,6 +634,135 @@ fn expand_string<'a>(
     let changed = expanded != *text;
     *text = expanded;
     changed
+}
+
+/// Whether `AUTH login` also holds Antigravity's session history.
+pub(super) const SIGN_IN_HOLDS_HISTORY: bool = false;
+/// How a run of Antigravity locks its session history.
+pub(super) const SESSION_LOCK: SessionLock = SessionLock::Directory("an Antigravity agent");
+/// Where `ap run --resume` finds an Antigravity session to resume.
+pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
+
+/// The transcript directory the guest reads after a headless run, or `None`
+/// for other runs.
+pub(super) fn transcripts(taking: Taking) -> Option<&'static str> {
+    (taking == Taking::Headless).then_some(TRANSCRIPTS)
+}
+
+/// The arguments that resume the Antigravity session `id`.
+pub(super) fn resume_arguments(id: &str) -> Vec<String> {
+    vec!["--resume".to_owned(), id.to_owned()]
+}
+
+/// Prepares Antigravity's per-run files: [`MODE_SETTINGS`] outside sessions,
+/// and expanded [`MCP_CONFIG`] and plugin MCP files against the guest
+/// environment. Leaves `prompt` to the guest.
+pub(super) fn prepare_run(
+    context: &RunContext<'_>,
+    prompt: Option<Vec<u8>>,
+) -> Result<PreparedRun, String> {
+    let mut files = Vec::new();
+    if context.taking != Taking::Session {
+        files.push((
+            MODE_SETTINGS.to_owned(),
+            mode_settings(
+                context.version,
+                context.settings.mode,
+                context.auth,
+                context.directory,
+                context.workspace,
+            ),
+        ));
+    }
+    // Antigravity expands almost no `${VAR}` in its MCP files, so expand each
+    // here against the guest's environment and place it at every run's start
+    // (over any persisted home via `from_image`).
+    let mut guest_env: Vec<(Vec<u8>, Vec<u8>)> = context
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    guest::agent::name_bundle(&mut guest_env);
+    if context.settings.os == Os::Desktop {
+        guest::agent::name_display(&mut guest_env);
+    }
+    if let Some(raw) = (context.configured)(MCP_CONFIG)? {
+        let expanded = expand_mcp(&raw, &guest_env, &[]).unwrap_or(raw);
+        files.push((MCP_CONFIG.to_owned(), expanded));
+    } else if context.keeps_home {
+        files.push((MCP_CONFIG.to_owned(), mcp(&[])));
+    }
+    let plugin_files = plugin_mcp(context.root, context.layers, &guest_env)
+        .map_err(|error| format!("can't read a plugin's MCP servers: {error}"))?;
+    files.extend(plugin_files);
+    Ok(PreparedRun {
+        files,
+        prompt,
+        adapter_prompt: None,
+    })
+}
+
+/// The MCP file of each plugin in the agent's `layers` in the store at `root`
+/// that has a variable for `ap` to expand for Antigravity, by guest path, with
+/// each one expanded against `env`.
+fn plugin_mcp(
+    root: &Path,
+    layers: &[::store::Layer],
+    env: &[(Vec<u8>, Vec<u8>)],
+) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let store = ::store::Layers::new(root);
+    let mut files = Vec::new();
+    for layer in (layers.iter()).filter(|layer| layer.instruction.starts_with("PLUGIN ")) {
+        let mut image = store.open(&layer.digest)?;
+        let names = erofs::read_dir(&mut image, PLUGINS.as_bytes())?;
+        for name in names.into_iter().flatten() {
+            let path = plugin_mcp_config(&String::from_utf8_lossy(&name));
+            let raw = erofs::read_file(&mut image, path.as_bytes())?;
+            let left = &super::plugin::AGENT_PLUGINS_VARIABLES;
+            let expanded = raw.and_then(|raw| expand_mcp(&raw, env, left));
+            files.extend(expanded.map(|expanded| (path, expanded)));
+        }
+    }
+    Ok(files)
+}
+
+/// The arguments after `agy` for a run at `version`, up to the prompt.
+pub(super) fn run_arguments(
+    settings: &Settings,
+    auth: Option<Auth>,
+    version_text: &str,
+    taking: Taking,
+    directories: &[&str],
+    resumed: Option<&str>,
+) -> Vec<String> {
+    if taking == Taking::Session {
+        return session_arguments(version_text, settings.mode, auth, directories);
+    }
+    let mut argv = arguments(
+        version_text,
+        settings.model.as_deref(),
+        settings.effort,
+        settings.mode,
+        auth,
+    );
+    argv.extend(workspace(directories));
+    if let Some(id) = resumed {
+        argv.extend(resume_arguments(id));
+    }
+    // `--` keeps an interactive prompt starting with `-` from reading as a
+    // flag. `-p` takes the prompt as its own flag value, so it comes last
+    // before the prompt.
+    match taking {
+        Taking::Interactive => argv.push("--".to_owned()),
+        Taking::Headless => argv.push("-p".to_owned()),
+        Taking::Session => unreachable!(),
+    }
+    argv
+}
+
+/// Antigravity runs its command line directly, with no wrapper.
+pub(super) fn finish_argv(argv: Vec<String>) -> Vec<Vec<u8>> {
+    super::argv_bytes(argv)
 }
 
 /// The arguments that add `directories`, from [`super::workspace`], to the

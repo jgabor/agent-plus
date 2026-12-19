@@ -146,7 +146,7 @@ use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Policy, Port, Rule, Secrets,
     Settings, Share, ShareMode, Sources, State, Workdir,
 };
-use ap::adapter::{Keeps, RunFiles, Taking};
+use ap::adapter::{Keeps, RunContext, RunFiles, SessionLock, SessionResume, Taking};
 use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
@@ -2623,13 +2623,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             fail(format!("agent {name} has no {shown} layer"))
         })?;
     // The adapter's variables come after `ENV`'s, so they win.
-    let adapter = match harness {
-        Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
-        Harness::Codex => ap::adapter::codex::environment(),
-        Harness::Antigravity => ap::adapter::antigravity::environment(),
-        Harness::OpenCode => ap::adapter::opencode::environment(settings.provider()),
-    };
-    for (key, value) in adapter {
+    for (key, value) in ap::adapter::environment(&settings, version) {
         env.insert(key.into_bytes(), value.into_bytes());
     }
     // The share from `--share` is a directory.
@@ -2643,18 +2637,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .iter()
             .map(|(path, directory)| (path.as_str(), *directory)),
     );
-    if harness == Harness::Antigravity && taking != Taking::Session {
-        written.push((
-            ap::adapter::antigravity::MODE_SETTINGS,
-            ap::adapter::antigravity::mode_settings(
-                version,
-                settings.mode,
-                secrets.auth,
-                &directory,
-                &directories,
-            ),
-        ));
-    }
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     // A `PLUGIN` line installs one plugin, or one for each name it picks
@@ -2713,15 +2695,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                         Ok(sub)
                     });
                 }
-                // OpenCode's one database holds its sign-in and its history.
-                if harness == Harness::OpenCode {
-                    history = host.as_ref().ok().cloned();
-                }
                 ("sign-in", host, mode.map(share::Mode::Names))
             }
             Keeps::Sessions => {
                 let host = ap::store::sessions(&root, &name, named, started_in.as_deref());
-                let host = host.inspect(|host| history = Some(host.clone()));
                 ("sessions", host, Ok(share::Mode::State))
             }
             Keeps::Home(left_out) => {
@@ -2734,6 +2711,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         };
         let failed = |error: io::Error| fail(format!("can't keep the agent's {what}: {error}"));
         let host = host.map_err(failed)?;
+        if kept.history {
+            history = Some(host.clone());
+        }
         roots.push(Opened {
             directory: File::open(&host).map_err(failed)?,
             file: None,
@@ -2751,7 +2731,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
     // What the build put at `path` in the harness configuration layer.
-    let configured = |path: &str| -> Result<Option<Vec<u8>>, Error> {
+    let configured = |path: &str| -> Result<Option<Vec<u8>>, String> {
         (record.layers.iter().rev())
             .find(|layer| layer.instruction == super::build::CONFIGURATION)
             .map(|layer| {
@@ -2760,71 +2740,30 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             })
             .transpose()
             .map(Option::flatten)
-            .map_err(|error| fail(format!("can't read the agent's configuration: {error}")))
+            .map_err(|error| format!("can't read the agent's configuration: {error}"))
     };
     // A resumed session gets no `PROMPT`, as `interactive` says. A session's
     // prompts are ACP's.
-    let mut prompt = match args.resume {
+    let prompt = match args.resume {
         true => Some(args.prompt.clone().unwrap_or_default()),
         false => args.prompt.clone(),
     };
-    // OpenCode takes an interactive run's prompt as an option, or through a
-    // plugin when resuming, and the guest would add it as the last argument.
-    let mut option = None;
-    if harness == Harness::OpenCode && taking == Taking::Interactive {
-        option = match prompt {
-            Some(prompt) => Some(prompt),
-            None => configured(super::build::PROMPT)?,
-        };
-        option = option.filter(|prompt| !prompt.is_empty());
-        prompt = Some(Vec::new());
-    }
-    let (resumed_prompt, passed_prompt) = match args.resume {
-        true => (option, None),
-        false => (None, option),
+    let run_context = RunContext {
+        settings: &settings,
+        auth: secrets.auth,
+        version,
+        taking,
+        resume: args.resume,
+        keeps_home,
+        directory: &directory,
+        workspace: &directories,
+        env: &env,
+        root: &root,
+        layers: &record.layers,
+        prompt_path: super::build::PROMPT,
+        configured: &configured,
     };
-    if harness == Harness::OpenCode {
-        let image = configured(ap::adapter::opencode::CONFIG)?;
-        let plugin = resumed_prompt
-            .as_deref()
-            .map(ap::adapter::opencode::resume_prompt);
-        written.push((
-            ap::adapter::opencode::CONFIG,
-            ap::adapter::opencode::config(
-                settings.model.as_deref(),
-                settings.effort,
-                settings.mode,
-                &directories,
-                plugin.is_some(),
-                image.as_deref(),
-            ),
-        ));
-        written.extend(plugin.map(|plugin| (ap::adapter::opencode::PLUGIN, plugin)));
-    }
-    // Antigravity expands almost no `${VAR}` in its MCP files, so expand each
-    // here against the guest's environment and place it at every run's start
-    // (over any persisted home via `from_image`).
-    let mut plugin_mcp_files = Vec::new();
-    if harness == Harness::Antigravity {
-        let mut guest_env: Vec<(Vec<u8>, Vec<u8>)> =
-            env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        guest::agent::name_bundle(&mut guest_env);
-        if settings.os == Os::Desktop {
-            guest::agent::name_display(&mut guest_env);
-        }
-        if let Some(raw) = configured(ap::adapter::antigravity::MCP_CONFIG)? {
-            let expanded =
-                ap::adapter::antigravity::expand_mcp(&raw, &guest_env, &[]).unwrap_or(raw);
-            written.push((ap::adapter::antigravity::MCP_CONFIG, expanded));
-        } else if keeps_home {
-            written.push((
-                ap::adapter::antigravity::MCP_CONFIG,
-                ap::adapter::antigravity::mcp(&[]),
-            ));
-        }
-        plugin_mcp_files = antigravity_plugin_mcp(&root, &record.layers, &guest_env)
-            .map_err(|error| fail(format!("can't read a plugin's MCP servers: {error}")))?;
-    }
+    let prepared = ap::adapter::prepare_run(&run_context, prompt).map_err(fail)?;
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.
     let mounts: Vec<Mount> = (shares.iter().zip(&roots))
@@ -2853,35 +2792,32 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
         opened.rules = rules;
     }
-    let exclusive_sessions = ap::adapter::exclusive_sessions(harness);
+    let session_lock = ap::adapter::session_lock(harness);
     let held = |error: io::Error| fail(format!("can't hold the agent's sessions: {error}"));
     let active = (history.as_deref())
-        .map(|history| hold_state(history, args.resume || exclusive_sessions))
+        .map(|history| hold_state(history, args.resume || session_lock.is_exclusive()))
         .transpose()
         .map_err(held)?;
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
-    // working directory, which no other run is active in. Under Antigravity,
-    // only one run can be active in a session history at a time, and under
-    // OpenCode, only one with the sign-in. OpenCode finds its session in the
-    // guest.
-    let resumed = match (args.resume, &history, &active) {
-        (_, _, Some(None)) if harness == Harness::OpenCode => {
-            return Err(only_one(&root, &name, "`AUTH login` under OpenCode"));
-        }
-        (_, _, _) if harness == Harness::OpenCode => None,
-        (false, _, Some(None)) => {
-            return Err(fail(format!(
-                "another run of agent {name} is active in {directory}, and only one run of an \
-                 Antigravity agent can use a session history at a time"
-            )));
-        }
-        (false, _, _) => None,
-        (true, _, Some(None)) => {
-            return Err(fail(format!(
+    // working directory, which no other run is active in. Some harnesses hold
+    // a session history or sign-in alone, or find the resumed session inside
+    // the guest.
+    if let Some(None) = active {
+        return Err(match (session_lock, args.resume) {
+            (SessionLock::Agent(line), _) => only_one(&root, &name, line),
+            (_, true) => fail(format!(
                 "another run of agent {name} is active in {directory}, so its session can't be resumed"
-            )));
-        }
-        (true, Some(history), Some(Some(_))) => {
+            )),
+            (SessionLock::Directory(who), false) => fail(format!(
+                "another run of agent {name} is active in {directory}, and only one run of {who} \
+                 can use a session history at a time"
+            )),
+            (SessionLock::Shared, false) => unreachable!("a shared lock never blocks"),
+        });
+    }
+    let resumed = match (args.resume, ap::adapter::session_resume(harness), &history) {
+        (false, _, _) | (true, SessionResume::Guest, _) => None,
+        (true, SessionResume::Host, Some(history)) => {
             let latest = ap::adapter::latest_session(harness, &history.join("tree"), &directory);
             let latest = latest
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
@@ -2892,14 +2828,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 })?;
             Some(latest)
         }
-        (true, _, _) => unreachable!("a run that resumes keeps sessions"),
+        (true, SessionResume::Host, None) => unreachable!("a run that resumes keeps sessions"),
     };
     let active = Active {
         history: active.flatten(),
         home: kept_home,
     };
     if let Some(history) = &active.history
-        && !exclusive_sessions
+        && !session_lock.is_exclusive()
     {
         // Other runs in the directory can start from here.
         history.lock_shared().map_err(held)?;
@@ -2914,23 +2850,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(|(path, directory)| (path.as_str(), *directory)),
         resumed.as_deref(),
     );
-    let argv = match args.resume && harness == Harness::OpenCode {
-        true => ap::adapter::opencode::resume(
-            argv,
-            &name,
-            &directory,
-            settings.model.as_deref(),
-            settings.effort,
-            settings.mode,
-            resumed_prompt
-                .as_ref()
-                .map(|_| ap::adapter::opencode::RESUME_SESSION),
-        ),
-        false => argv,
-    };
-    let argv = (argv.into_iter().map(String::into_bytes))
-        .chain(passed_prompt.map(|prompt| ap::adapter::opencode::prompt(&prompt)))
-        .collect();
+    let argv = ap::adapter::finish_argv(
+        argv,
+        &settings,
+        &name,
+        &directory,
+        args.resume,
+        prepared.adapter_prompt.as_deref(),
+    );
 
     let start = Start {
         argv,
@@ -2944,13 +2871,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 overlay: opened.overlay,
             })
             .collect(),
-        files: [guest_files(written), guest_files(plugin_mcp_files)].concat(),
+        files: [guest_files(written), guest_files(prepared.files)].concat(),
         absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
-        transcripts: (harness == Harness::Antigravity && taking == Taking::Headless)
-            .then(|| ap::adapter::antigravity::TRANSCRIPTS.into()),
-        prompt,
+        transcripts: ap::adapter::transcripts(harness, taking).map(Into::into),
+        prompt: prepared.prompt,
         terminal,
     };
     let driver = args
@@ -3071,31 +2997,6 @@ fn hold_state(state: &Path, alone: bool) -> io::Result<Option<File>> {
     }
 }
 
-/// The MCP file of each plugin in the agent's `layers` in the store at `root`
-/// that has a variable for `ap` to expand for Antigravity, by guest path, with
-/// each one expanded against `env`.
-fn antigravity_plugin_mcp(
-    root: &Path,
-    layers: &[::store::Layer],
-    env: &[(Vec<u8>, Vec<u8>)],
-) -> io::Result<Vec<(String, Vec<u8>)>> {
-    use ap::adapter::antigravity::{self, PLUGINS};
-    let store = ::store::Layers::new(root);
-    let mut files = Vec::new();
-    for layer in (layers.iter()).filter(|layer| layer.instruction.starts_with("PLUGIN ")) {
-        let mut image = store.open(&layer.digest)?;
-        let names = erofs::read_dir(&mut image, PLUGINS.as_bytes())?;
-        for name in names.into_iter().flatten() {
-            let path = antigravity::plugin_mcp_config(&String::from_utf8_lossy(&name));
-            let raw = erofs::read_file(&mut image, path.as_bytes())?;
-            let left = &ap::adapter::plugin::AGENT_PLUGINS_VARIABLES;
-            let expanded = raw.and_then(|raw| antigravity::expand_mcp(&raw, env, left));
-            files.extend(expanded.map(|expanded| (path, expanded)));
-        }
-    }
-    Ok(files)
-}
-
 /// `files`, by guest path, as the guest takes them.
 fn guest_files(files: Vec<(impl AsRef<str>, Vec<u8>)>) -> Vec<GuestFile> {
     (files.into_iter())
@@ -3111,13 +3012,8 @@ fn guest_files(files: Vec<(impl AsRef<str>, Vec<u8>)>) -> Vec<GuestFile> {
 /// as `taking` says, for the `version` the build locked and the guest paths
 /// of the run's shares and repositories, each with whether it is a
 /// directory. SPEC.md's MODE section: each of them joins the harness's
-/// workspace. SPEC.md's MCP section: when the agent has an `MCP` line (the
-/// first of `extensions`), or has `ap`'s own server, as
-/// [`ap::adapter::has_own_server`] says, Claude Code is pointed at the file
-/// the adapter wrote its servers in.
-/// SPEC.md's PLUGIN section: Claude Code is pointed at each of the agent's
-/// plugins, which the second counts. Codex reads both from its own
-/// configuration on every start. SPEC.md's
+/// workspace. SPEC.md's MCP and PLUGIN sections: `extensions` gives whether
+/// the agent has an `MCP` line and how many plugins it installs. SPEC.md's
 /// PERSIST: the session `resumed` is resumed, after every other option.
 fn harness_argv<'a>(
     (settings, auth, calls): (&Settings, Option<Auth>, bool),
@@ -3129,93 +3025,14 @@ fn harness_argv<'a>(
 ) -> Vec<String> {
     let workspace = ap::adapter::workspace(shares);
     let mut argv = vec![super::build::harness_path(settings.agent.harness)];
-    let model = settings.model.as_deref();
-    match settings.agent.harness {
-        Harness::Claude => {
-            match taking {
-                Taking::Headless => argv.push("-p".to_owned()),
-                Taking::Interactive => {}
-                Taking::Session => {
-                    argv.extend(ap::adapter::claude::session_arguments(version));
-                }
-            }
-            argv.extend(ap::adapter::claude::arguments(
-                version,
-                model,
-                settings.effort,
-                settings.mode,
-            ));
-            if mcp || ap::adapter::has_own_server(settings.os, calls) {
-                argv.extend(ap::adapter::claude::mcp_arguments());
-            }
-            argv.extend(ap::adapter::claude::plugin_arguments(plugins));
-            argv.extend(ap::adapter::claude::workspace(&workspace));
-        }
-        Harness::Codex if taking == Taking::Session => {
-            argv.extend(ap::adapter::codex::session_arguments(
-                version,
-                model,
-                settings.effort,
-                settings.mode,
-                &workspace,
-            ));
-        }
-        Harness::Codex => {
-            argv.extend(ap::adapter::codex::arguments(
-                version,
-                model,
-                settings.effort,
-                settings.mode,
-                taking == Taking::Interactive,
-            ));
-            argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
-        }
-        Harness::Antigravity => {
-            if taking == Taking::Session {
-                argv.extend(ap::adapter::antigravity::session_arguments(
-                    version,
-                    settings.mode,
-                    auth,
-                    &workspace,
-                ));
-                return argv;
-            }
-            argv.extend(ap::adapter::antigravity::arguments(
-                version,
-                model,
-                settings.effort,
-                settings.mode,
-                auth,
-            ));
-            argv.extend(ap::adapter::antigravity::workspace(&workspace));
-            if let Some(id) = resumed {
-                argv.extend(ap::adapter::resume(settings.agent.harness, id));
-            }
-            // `--` keeps an interactive prompt starting with `-` from reading
-            // as a flag. `-p` takes the prompt as its own flag value, so it
-            // comes last before the prompt.
-            match taking {
-                Taking::Interactive => argv.push("--".to_owned()),
-                Taking::Headless => argv.push("-p".to_owned()),
-                Taking::Session => unreachable!(),
-            }
-            return argv;
-        }
-        Harness::OpenCode => argv.extend(ap::adapter::opencode::arguments(
-            taking,
-            model,
-            settings.effort,
-            settings.mode,
-        )),
-    }
-    if let Some(id) = resumed {
-        argv.extend(ap::adapter::resume(settings.agent.harness, id));
-    }
-    // `--` keeps a prompt that starts with `-` from reading as a flag. No
-    // prompt follows an OpenCode that isn't headless.
-    if settings.agent.harness != Harness::OpenCode || taking == Taking::Headless {
-        argv.push("--".to_owned());
-    }
+    argv.extend(ap::adapter::run_arguments(
+        (settings, auth, calls),
+        version,
+        taking,
+        (mcp, plugins),
+        &workspace,
+        resumed,
+    ));
     argv
 }
 

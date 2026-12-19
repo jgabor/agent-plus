@@ -32,11 +32,11 @@
 
 use std::collections::BTreeMap;
 
-use agentfile::{Effort, Mode};
+use agentfile::{Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
-use super::Taking;
+use super::{PreparedRun, RunContext, SessionLock, SessionResume, Taking};
 
 /// The name of the executable, in `opencode-linux-x64.tar.gz`, and in
 /// `/usr/local/bin`, where the adapter starts it.
@@ -564,6 +564,113 @@ pub fn arguments(
         arguments.extend(["--model".to_owned(), model]);
     }
     arguments
+}
+
+/// Whether `AUTH login` also holds OpenCode's session history.
+pub(super) const SIGN_IN_HOLDS_HISTORY: bool = true;
+/// How a run of OpenCode locks its persisted sign-in and session database.
+pub(super) const SESSION_LOCK: SessionLock = SessionLock::Agent("`AUTH login` under OpenCode");
+/// Where `ap run --resume` finds an OpenCode session to resume.
+pub(super) const SESSION_RESUME: SessionResume = SessionResume::Guest;
+/// OpenCode prints its own output, so the guest reads no transcripts.
+pub(super) const TRANSCRIPTS: Option<&str> = None;
+
+/// OpenCode finds its session in the guest via [`resume`], never on the host.
+pub(super) fn resume_arguments(_id: &str) -> Vec<String> {
+    unreachable!("`latest_session` finds none of OpenCode's")
+}
+
+/// Prepares OpenCode's per-run [`CONFIG`] (and [`PLUGIN`] when resuming
+/// interactively with a prompt), and takes over an interactive run's prompt
+/// so the guest doesn't append it as a positional argument.
+pub(super) fn prepare_run(
+    context: &RunContext<'_>,
+    mut prompt: Option<Vec<u8>>,
+) -> Result<PreparedRun, String> {
+    // OpenCode takes an interactive run's prompt as an option, or through a
+    // plugin when resuming, and the guest would add it as the last argument.
+    let mut option = None;
+    if context.taking == Taking::Interactive {
+        option = match prompt {
+            Some(prompt) => Some(prompt),
+            None => (context.configured)(context.prompt_path)?,
+        };
+        option = option.filter(|prompt| !prompt.is_empty());
+        prompt = Some(Vec::new());
+    }
+    let resumed_prompt = context.resume.then_some(option.as_deref()).flatten();
+    let image = (context.configured)(CONFIG)?;
+    let plugin = resumed_prompt.map(resume_prompt);
+    let mut files = vec![(
+        CONFIG.to_owned(),
+        config(
+            context.settings.model.as_deref(),
+            context.settings.effort,
+            context.settings.mode,
+            context.workspace,
+            plugin.is_some(),
+            image.as_deref(),
+        ),
+    )];
+    files.extend(plugin.map(|plugin| (PLUGIN.to_owned(), plugin)));
+    Ok(PreparedRun {
+        files,
+        prompt,
+        adapter_prompt: option,
+    })
+}
+
+/// The arguments after `opencode` for a run, up to the prompt.
+pub(super) fn run_arguments(
+    settings: &Settings,
+    taking: Taking,
+    resumed: Option<&str>,
+) -> Vec<String> {
+    let mut argv = arguments(
+        taking,
+        settings.model.as_deref(),
+        settings.effort,
+        settings.mode,
+    );
+    if let Some(id) = resumed {
+        argv.extend(resume_arguments(id));
+    }
+    // `--` keeps a prompt that starts with `-` from reading as a flag. No
+    // prompt follows an OpenCode that isn't headless.
+    if taking == Taking::Headless {
+        argv.push("--".to_owned());
+    }
+    argv
+}
+
+/// Wraps `argv` in [`resume`] when resuming, or appends [`prompt`] for an
+/// interactive run's prompt when not resuming.
+pub(super) fn finish_argv(
+    argv: Vec<String>,
+    settings: &Settings,
+    agent: &str,
+    directory: &str,
+    resuming: bool,
+    adapter_prompt: Option<&[u8]>,
+) -> Vec<Vec<u8>> {
+    let (argv, passed_prompt) = match resuming {
+        true => (
+            resume(
+                argv,
+                agent,
+                directory,
+                settings.model.as_deref(),
+                settings.effort,
+                settings.mode,
+                adapter_prompt.map(|_| RESUME_SESSION),
+            ),
+            None,
+        ),
+        false => (argv, adapter_prompt),
+    };
+    (argv.into_iter().map(String::into_bytes))
+        .chain(passed_prompt.map(prompt))
+        .collect()
 }
 
 /// The argument that gives an interactive OpenCode `prompt` as its first.

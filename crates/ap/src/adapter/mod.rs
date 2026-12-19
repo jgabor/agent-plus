@@ -96,6 +96,17 @@ pub enum Taking {
     Session,
 }
 
+/// The variables a run of `settings`'s harness at `version` gets, after
+/// `ENV`'s.
+pub fn environment(settings: &agentfile::Settings, version: &str) -> Vec<(String, String)> {
+    match settings.agent.harness {
+        Harness::Claude => claude::environment(version, settings.effort),
+        Harness::Codex => codex::environment(),
+        Harness::Antigravity => antigravity::environment(),
+        Harness::OpenCode => opencode::environment(settings.provider()),
+    }
+}
+
 /// The driver that runs a session of `settings`'s harness at `version` with
 /// `auth` in the guest: Claude Code's translates its `stream-json`, Codex's
 /// its app server's messages, Antigravity's passes ACP through with the
@@ -194,6 +205,10 @@ pub struct Kept {
     /// The paths beneath it that show the image's own files, which the
     /// adapter manages, so they come from the image on every run.
     pub from_image: Vec<&'static str>,
+    /// Whether this share holds the agent's session history: true for
+    /// [`Keeps::Sessions`], and for a [`Keeps::SignIn`] whose database holds
+    /// the history too, as OpenCode's does.
+    pub history: bool,
 }
 
 /// A directory in the guest, and the names in it that hold a sign-in.
@@ -213,13 +228,57 @@ const LOGIN_FILES: [SignInFiles; 5] = [
 // `LOGIN_FILES` names each of Antigravity's sign-in directories.
 const _: () = assert!(antigravity::SIGN_IN_DIRECTORIES.len() == 2);
 
-/// Whether a run of `harness` holds its session history alone, because the
-/// harness opens the SQLite databases there with write-ahead logs, which can't
-/// be shared between VMs. OpenCode's one database holds the sign-in too, so it
-/// is in the share that [`Keeps::SignIn`] names, and each run of an agent with
-/// `AUTH login` has the same one.
-pub fn exclusive_sessions(harness: Harness) -> bool {
-    matches!(harness, Harness::Antigravity | Harness::OpenCode)
+/// How a run of a harness locks its persisted session history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionLock {
+    /// Runs in the same directory share the history; only `--resume` takes it
+    /// alone while it reads the latest session.
+    Shared,
+    /// Only one run at a time can use a directory's session history, because
+    /// the harness opens SQLite databases there with write-ahead logs. The
+    /// string names the kind of agent in the error message.
+    Directory(&'static str),
+    /// The sign-in share holds the history too, so only one run of the agent
+    /// can hold it at a time. The string names the Agentfile requirement in
+    /// `only_one`.
+    Agent(&'static str),
+}
+
+impl SessionLock {
+    /// Whether every run holds the lock alone for its whole lifetime.
+    pub fn is_exclusive(self) -> bool {
+        !matches!(self, Self::Shared)
+    }
+}
+
+/// How a run of `harness` locks its persisted session history.
+pub fn session_lock(harness: Harness) -> SessionLock {
+    match harness {
+        Harness::Claude => claude::SESSION_LOCK,
+        Harness::Codex => codex::SESSION_LOCK,
+        Harness::Antigravity => antigravity::SESSION_LOCK,
+        Harness::OpenCode => opencode::SESSION_LOCK,
+    }
+}
+
+/// Where `ap run --resume` finds the session to resume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionResume {
+    /// On the host, with [`latest_session`], passed on the harness's command
+    /// line.
+    Host,
+    /// Inside the guest, by the harness itself.
+    Guest,
+}
+
+/// Where `ap run --resume` finds the session to resume for `harness`.
+pub fn session_resume(harness: Harness) -> SessionResume {
+    match harness {
+        Harness::Claude => claude::SESSION_RESUME,
+        Harness::Codex => codex::SESSION_RESUME,
+        Harness::Antigravity => antigravity::SESSION_RESUME,
+        Harness::OpenCode => opencode::SESSION_RESUME,
+    }
 }
 
 /// What a run of `harness` mounts of the agent's persisted state, in the
@@ -242,11 +301,17 @@ pub fn persisted(
     sessions: bool,
     home: bool,
 ) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
-    let (sign_ins, managed, history): (&[SignInFiles], &[&str], Option<&str>) = match harness {
+    let (sign_ins, managed, history, sign_in_history): (
+        &[SignInFiles],
+        &[&str],
+        Option<&str>,
+        bool,
+    ) = match harness {
         Harness::Claude => (
             &[(claude::CONFIG_DIR, claude::SIGNED_IN)],
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
             Some(claude::SESSIONS),
+            claude::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::Codex => (
             &[(codex::HOME_DIRECTORY, codex::SIGNED_IN)],
@@ -257,6 +322,7 @@ pub fn persisted(
                 codex::SKILLS,
             ],
             Some(codex::SESSIONS),
+            codex::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::Antigravity => (
             antigravity::SIGN_IN_DIRECTORIES,
@@ -267,11 +333,13 @@ pub fn persisted(
                 antigravity::PLUGINS,
             ],
             Some(antigravity::SESSIONS),
+            antigravity::SIGN_IN_HOLDS_HISTORY,
         ),
         Harness::OpenCode => (
             &[(opencode::DATA_DIR, opencode::DATABASE)],
             &[opencode::INSTRUCTIONS, opencode::SKILLS],
             None,
+            opencode::SIGN_IN_HOLDS_HISTORY,
         ),
     };
     let beneath = |root: &str| -> Vec<&'static str> {
@@ -306,6 +374,7 @@ pub fn persisted(
             keeps: Keeps::Home(left_out),
             path: HOME,
             from_image: beneath(HOME),
+            history: false,
         });
     }
     if login && !home {
@@ -314,6 +383,7 @@ pub fn persisted(
                 keeps: Keeps::SignIn(signed_in),
                 path: directory,
                 from_image: beneath(directory),
+                history: sign_in_history,
             });
         }
     }
@@ -325,6 +395,7 @@ pub fn persisted(
             keeps: Keeps::Sessions,
             path,
             from_image: Vec::new(),
+            history: true,
         });
         if harness == Harness::Codex && !home {
             environment.push((codex::SQLITE_HOME, codex::RUN_SQLITE_HOME));
@@ -536,9 +607,10 @@ pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> O
 /// one.
 pub fn resume(harness: Harness, id: &str) -> Vec<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity => vec!["--resume".to_owned(), id.to_owned()],
-        Harness::Codex => vec!["resume".to_owned(), id.to_owned()],
-        Harness::OpenCode => unreachable!("`latest_session` finds none of OpenCode's"),
+        Harness::Claude => claude::resume_arguments(id),
+        Harness::Codex => codex::resume_arguments(id),
+        Harness::Antigravity => antigravity::resume_arguments(id),
+        Harness::OpenCode => opencode::resume_arguments(id),
     }
 }
 
@@ -918,6 +990,132 @@ pub fn run_files(
                 antigravity::settings(directory, placeholder.is_some()),
             )],
         },
+    }
+}
+
+/// Reads a file at a guest path from the agent's configuration layer.
+pub type Configured<'a> = &'a dyn Fn(&str) -> Result<Option<Vec<u8>>, String>;
+
+/// What a harness's adapter needs to prepare per-run files and its initial
+/// prompt once the run's environment and shares are assembled.
+pub struct RunContext<'a> {
+    pub settings: &'a agentfile::Settings,
+    pub auth: Option<Auth>,
+    pub version: &'a str,
+    pub taking: Taking,
+    pub resume: bool,
+    pub keeps_home: bool,
+    pub directory: &'a str,
+    pub workspace: &'a [&'a str],
+    pub env: &'a BTreeMap<Vec<u8>, Vec<u8>>,
+    pub root: &'a Path,
+    pub layers: &'a [::store::Layer],
+    pub prompt_path: &'a str,
+    pub configured: Configured<'a>,
+}
+
+/// Per-run files and prompt state prepared by [`prepare_run`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedRun {
+    /// Extra files to write in the guest root, by guest path.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The prompt left for the guest to deliver, or `Some(Vec::new())` when
+    /// the adapter took it over.
+    pub prompt: Option<Vec<u8>>,
+    /// The prompt the adapter took over to pass via [`finish_argv`], if any.
+    pub adapter_prompt: Option<Vec<u8>>,
+}
+
+impl PreparedRun {
+    /// A run whose harness needs no extra files and leaves `prompt` to the
+    /// guest.
+    pub(super) fn with_prompt(prompt: Option<Vec<u8>>) -> Self {
+        Self {
+            files: Vec::new(),
+            prompt,
+            adapter_prompt: None,
+        }
+    }
+}
+
+/// Prepares per-run configuration files and initial prompt delivery for
+/// `context`'s harness.
+pub fn prepare_run(
+    context: &RunContext<'_>,
+    prompt: Option<Vec<u8>>,
+) -> Result<PreparedRun, String> {
+    match context.settings.agent.harness {
+        Harness::Claude => claude::prepare_run(prompt),
+        Harness::Codex => codex::prepare_run(prompt),
+        Harness::Antigravity => antigravity::prepare_run(context, prompt),
+        Harness::OpenCode => opencode::prepare_run(context, prompt),
+    }
+}
+
+/// The harness's arguments after its executable, up to the prompt, for the
+/// agent's `settings`, `auth`, and `calls` (whether `POLICY` allows calling an
+/// agent), at `version`, taking prompts as `taking` says, with `mcp` and
+/// `plugins`, `workspace` directories from [`workspace`], and the host-found
+/// session `resumed`, if any.
+pub fn run_arguments(
+    (settings, auth, calls): (&agentfile::Settings, Option<Auth>, bool),
+    version: &str,
+    taking: Taking,
+    (mcp, plugins): (bool, usize),
+    workspace: &[&str],
+    resumed: Option<&str>,
+) -> Vec<String> {
+    match settings.agent.harness {
+        Harness::Claude => claude::run_arguments(
+            settings,
+            version,
+            taking,
+            (mcp, calls, plugins),
+            workspace,
+            resumed,
+        ),
+        Harness::Codex => codex::run_arguments(settings, version, taking, workspace, resumed),
+        Harness::Antigravity => {
+            antigravity::run_arguments(settings, auth, version, taking, workspace, resumed)
+        }
+        Harness::OpenCode => opencode::run_arguments(settings, taking, resumed),
+    }
+}
+
+/// Finishes `argv` (executable and [`run_arguments`]) as guest bytes, applying
+/// any in-guest resume wrapper and adapter-handled prompt from
+/// [`prepare_run`].
+pub fn finish_argv(
+    argv: Vec<String>,
+    settings: &agentfile::Settings,
+    agent: &str,
+    directory: &str,
+    resume: bool,
+    adapter_prompt: Option<&[u8]>,
+) -> Vec<Vec<u8>> {
+    match settings.agent.harness {
+        Harness::Claude => claude::finish_argv(argv),
+        Harness::Codex => codex::finish_argv(argv),
+        Harness::Antigravity => antigravity::finish_argv(argv),
+        Harness::OpenCode => {
+            opencode::finish_argv(argv, settings, agent, directory, resume, adapter_prompt)
+        }
+    }
+}
+
+/// `argv` as raw byte strings for the guest.
+pub(super) fn argv_bytes(argv: Vec<String>) -> Vec<Vec<u8>> {
+    argv.into_iter().map(String::into_bytes).collect()
+}
+
+/// The guest directory whose transcripts the guest prints what a run left out
+/// from, when `harness` needs that for `taking`.
+pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
+    match harness {
+        Harness::Claude => claude::TRANSCRIPTS,
+        Harness::Codex => codex::TRANSCRIPTS,
+        Harness::Antigravity => antigravity::transcripts(taking),
+        Harness::OpenCode => opencode::TRANSCRIPTS,
     }
 }
 

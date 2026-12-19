@@ -761,6 +761,159 @@ fi
     assert_journey(&root, "pass step 5\npass step 16\njourney 2 of 2\n");
 }
 
+/// The digests of `claude\n`, `codex\n`, and `codex-host\n`.
+const CLAUDE_DIGEST: &str = "98038b25280788a45a2f06c209513024c99adee81c6416b691b4b5872db7e027";
+const CODEX_DIGEST: &str = "243b0dc9b847e66c440dca985e10fe0ce9e29c379b018ddd5747ba8948f84cc8";
+const CODEX_HOST_DIGEST: &str = "0b5cce476d907a33fc1edf79523f93e89cf2f4e3a98b4735cd37242384da37b7";
+
+/// A git-initialized journey workspace whose `crates/t2/harnesses.lock` is
+/// `pins` and whose `.git/xtask/harnesses/` holds `store_files`.
+fn harness_workspace(
+    name: &str,
+    steps: &str,
+    pins: &str,
+    store_files: &[(&str, &str)],
+    scripts: &[(&str, &str)],
+) -> PathBuf {
+    let t2 = common::manifest("t2");
+    let mut files = vec![
+        ("crates/t2/Cargo.toml", t2.as_str()),
+        ("crates/t2/src/lib.rs", ""),
+        ("crates/t2/harnesses.lock", pins),
+    ];
+    files.extend_from_slice(scripts);
+    let root = workspace(name, steps, &files);
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    if !store_files.is_empty() {
+        let store = root.join(".git/xtask/harnesses");
+        fs::create_dir_all(&store).unwrap();
+        for (digest, content) in store_files {
+            fs::write(store.join(digest), content).unwrap();
+        }
+    }
+    root
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pinned_harnesses_from_the_shared_store_are_seeded_into_the_journey_cache() {
+    let pins = format!(
+        "# Pinned harnesses.\n\
+         HARNESS claude 2.0.0 {CLAUDE_DIGEST}\n\
+         HARNESS codex 0.1.0 {CODEX_DIGEST} {CODEX_HOST_DIGEST} -\n"
+    );
+    let script = format!(
+        "#!/bin/sh\nset -eu\n\
+         cache=\"$XDG_CACHE_HOME/ap\"\n\
+         [ \"$(cat \"$cache/{CLAUDE_DIGEST}\")\" = claude ]\n\
+         [ \"$(cat \"$cache/{CODEX_DIGEST}\")\" = codex ]\n\
+         [ \"$(cat \"$cache/{CODEX_HOST_DIGEST}\")\" = codex-host ]\n\
+         [ ! -e \"$cache/{STALE_DIGEST}\" ]\n\
+         [ ! -e Agentfile.lock ]\n"
+    );
+    let root = harness_workspace(
+        "harness-valid",
+        &step(1, "", "harness/journey/harness.sh"),
+        &pins,
+        &[
+            (CLAUDE_DIGEST, "claude\n"),
+            (CODEX_DIGEST, "codex\n"),
+            (CODEX_HOST_DIGEST, "codex-host\n"),
+            (STALE_DIGEST, "stale\n"),
+        ],
+        &[("harness/journey/harness.sh", &script)],
+    );
+    // Run twice to confirm seeding runs again after `install` clears
+    // `target/journey`.
+    for _ in 0..2 {
+        let output = journey(&root);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{err}");
+        assert_eq!(stdout(&output), "pass step 1\njourney 1 of 1\n", "{err}");
+        assert!(!err.contains("harness:"), "{err}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn corrupt_and_missing_shared_harness_entries_are_omitted_while_valid_ones_are_seeded() {
+    let pins = format!(
+        "HARNESS claude 2.0.0 {CLAUDE_DIGEST}\n\
+         HARNESS codex 0.1.0 {CODEX_DIGEST} {CODEX_HOST_DIGEST} -\n"
+    );
+    let first = format!(
+        "#!/bin/sh\nset -eu\n\
+         cache=\"$XDG_CACHE_HOME/ap\"\n\
+         [ \"$(cat \"$cache/{CLAUDE_DIGEST}\")\" = claude ]\n\
+         [ ! -e \"$cache/{CODEX_DIGEST}\" ]\n\
+         [ ! -e \"$cache/{CODEX_HOST_DIGEST}\" ]\n\
+         for p in \"$cache\"/*.part; do [ ! -e \"$p\" ]; done\n\
+         printf 'codex-host\\n' > \"$cache/{CODEX_HOST_DIGEST}\"\n"
+    );
+    let second = format!(
+        "#!/bin/sh\nset -eu\n\
+         cache=\"$XDG_CACHE_HOME/ap\"\n\
+         [ \"$(cat \"$cache/{CLAUDE_DIGEST}\")\" = claude ]\n\
+         [ \"$(cat \"$cache/{CODEX_HOST_DIGEST}\")\" = codex-host ]\n"
+    );
+    let steps = format!(
+        "{}{}",
+        step(1, "", "harness/journey/first.sh"),
+        step(2, "1", "harness/journey/second.sh"),
+    );
+    let root = harness_workspace(
+        "harness-corrupt-missing",
+        &steps,
+        &pins,
+        &[(CLAUDE_DIGEST, "claude\n"), (CODEX_DIGEST, "corrupt\n")],
+        &[
+            ("harness/journey/first.sh", &first),
+            ("harness/journey/second.sh", &second),
+        ],
+    );
+    let output = journey(&root);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert_eq!(
+        stdout(&output),
+        "pass step 1\npass step 2\njourney 2 of 2\n",
+        "{err}"
+    );
+    assert!(
+        err.contains(CODEX_DIGEST) && err.contains("doesn't match its pin"),
+        "{err}"
+    );
+    assert!(!err.contains(CODEX_HOST_DIGEST), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_shared_harness_store_leaves_the_journey_cache_empty() {
+    let pins = format!("HARNESS claude 2.0.0 {CLAUDE_DIGEST}\n");
+    let script = format!(
+        "#!/bin/sh\nset -eu\n\
+         [ ! -e \"$XDG_CACHE_HOME/ap/{CLAUDE_DIGEST}\" ]\n\
+         [ ! -e Agentfile.lock ]\n"
+    );
+    let root = harness_workspace(
+        "harness-no-store",
+        &step(1, "", "harness/journey/harness.sh"),
+        &pins,
+        &[],
+        &[("harness/journey/harness.sh", &script)],
+    );
+    let output = journey(&root);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert_eq!(stdout(&output), "pass step 1\njourney 1 of 1\n", "{err}");
+    assert!(!err.contains("harness:"), "{err}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn steps_run_in_id_order() {

@@ -897,7 +897,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 // spec(OS): A click on an X11 app's menu or tooltip leaves the keyboard where it was.
 // spec(OS): A capture holds the window's popups too, as far as they lie over the window.
 // spec(OS): An X11 app's menu or tooltip is a popup of the window that the app makes it transient for, directly or through other open menus.
-// spec(OS): When the app names no window that is open, it is a popup of each of the app's windows.
+// spec(OS): When the app names no window that is open, it is a popup of each window that the app opened on the same connection to X.
 #[test]
 fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_a_click_on_one_keeps_the_keyboard()
  {

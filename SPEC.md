@@ -1914,7 +1914,7 @@ size in both is no larger than the screen's. A capture holds the window's
 popups too, as far as they lie over the window. An X11 app's menu or tooltip
 is a popup of the window that the app makes it transient for, directly or
 through other open menus. When the app names no window that is open, it is a
-popup of each of the app's windows.
+popup of each window that the app opened on the same connection to X.
 
 `ui_tree` returns a JSON object for the window's element, whose fields are
 `id`, `role`, `name`, `actions`, and `children`, which holds an object of

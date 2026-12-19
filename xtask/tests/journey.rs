@@ -372,40 +372,153 @@ fn steps_share_a_download_cache_and_each_starts_with_an_empty_store() {
 
 /// The digest of `os\n`, the uncompressed layer that the OS pin names.
 const OS_DIGEST: &str = "6adc3cbcc7923c4ff9cbe6a1dd13e7f4cf99dd072363ce88feca9fdbf55c9f24";
+/// The digests of `standard\n`, `desktop\n`, `compositor\n`, and `stale\n`.
+const STANDARD_DIGEST: &str = "161bd156bb16ca3083a08787e3a1aec94ae8418afb99b662a3c3c6c47811f324";
+const DESKTOP_DIGEST: &str = "e1eb72e080d8498fb7988921455ab4e66cc25cefd4b1a802446ed9e798e18b8b";
+const COMPOSITOR_DIGEST: &str = "43053b2ecaa315138b30cf282c47ccd0f3d8c6423992ec1b60ac0bcaa7dd9cdb";
+const STALE_DIGEST: &str = "44ea8ede9025c26663124ceeefca2a35e40e5021cd116e436d368e2deae3355e";
+
+/// Files under `target/guest/os-<digest>` for a layer seed: uncompressed, then
+/// compressed, omitting either when `None`.
+fn os_seed_files(digest: &str, plain: Option<&str>, zstd: Option<&str>) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    if let Some(plain) = plain {
+        files.push((
+            format!("target/guest/os-{digest}/plain-layers/{digest}"),
+            plain.to_string(),
+        ));
+    }
+    if let Some(zstd) = zstd {
+        files.push((
+            format!("target/guest/os-{digest}/zstd-layers/{digest}"),
+            zstd.to_string(),
+        ));
+    }
+    files
+}
+
+/// Valid seed files for all three upper OS layers (`standard`, `desktop`,
+/// `compositor`).
+fn all_upper_os_seeds() -> Vec<(String, String)> {
+    let mut upper = os_seed_files(STANDARD_DIGEST, Some("standard\n"), Some("frame\n"));
+    upper.extend(os_seed_files(
+        DESKTOP_DIGEST,
+        Some("desktop\n"),
+        Some("frame\n"),
+    ));
+    upper.extend(os_seed_files(
+        COMPOSITOR_DIGEST,
+        Some("compositor\n"),
+        Some("frame\n"),
+    ));
+    upper
+}
+
+/// A journey workspace whose `guest/os/pin.toml` pins `OS minimal` (plus any
+/// `extra_os_pins` tables) and whose `guest/kernel/pin.toml` pins a kernel with
+/// the same bytes. When `plain` is `Some`, its tree holds copies of `minimal`
+/// and the kernel with those bytes, plus `upper_files`. Each step's script
+/// receives `$store`, `$guest`, `$layer`, `$minimal`, `$standard`, `$desktop`,
+/// `$compositor`, `$stale`, and shell helpers `seeded` and `absent`.
+fn guest_workspace(
+    name: &str,
+    steps: &str,
+    extra_os_pins: &str,
+    plain: Option<&str>,
+    upper_files: &[(String, String)],
+    script: &str,
+) -> PathBuf {
+    let base_pin =
+        format!("version = \"1\"\nurl = \"https://example.com/os\"\nsha256 = \"{OS_DIGEST}\"\n");
+    let os_pin = format!("{base_pin}{extra_os_pins}");
+    let script = format!(
+        "#!/bin/sh\nset -eu\n\
+         store=\"$HOME/.local/share/ap\"\n\
+         guest=\"$PWD/../../../guest\"\n\
+         layer={OS_DIGEST}\n\
+         minimal={OS_DIGEST}\n\
+         standard={STANDARD_DIGEST}\n\
+         desktop={DESKTOP_DIGEST}\n\
+         compositor={COMPOSITOR_DIGEST}\n\
+         stale={STALE_DIGEST}\n\
+         seeded() {{\n\
+           d=$1; body=$2\n\
+           [ \"$(cat \"$store/plain-layers/$d\")\" = \"$body\" ]\n\
+           [ \"$(cat \"$store/zstd-layers/$d\")\" = frame ]\n\
+           [ \"$(stat -c '%i' \"$store/plain-layers/$d\")\" = \"$(stat -c '%i' \"$guest/os-$d/plain-layers/$d\")\" ]\n\
+           [ \"$(stat -c '%i' \"$store/zstd-layers/$d\")\" = \"$(stat -c '%i' \"$guest/os-$d/zstd-layers/$d\")\" ]\n\
+         }}\n\
+         absent() {{\n\
+           d=$1\n\
+           [ ! -e \"$store/plain-layers/$d\" ]\n\
+           [ ! -e \"$store/zstd-layers/$d\" ]\n\
+         }}\n\
+         {script}"
+    );
+    let mut owned = Vec::new();
+    if let Some(plain) = plain {
+        owned.extend(os_seed_files(OS_DIGEST, Some(plain), Some("frame\n")));
+        owned.push(("target/guest/vmlinux".to_string(), plain.to_string()));
+    }
+    owned.extend(upper_files.iter().cloned());
+    let mut files: Vec<(&str, &str)> = vec![
+        ("guest/os/pin.toml", os_pin.as_str()),
+        ("guest/kernel/pin.toml", base_pin.as_str()),
+        ("harness/journey/os.sh", script.as_str()),
+    ];
+    for (path, content) in &owned {
+        files.push((path.as_str(), content.as_str()));
+    }
+    workspace(name, steps, &files)
+}
 
 /// A journey of steps 4, 5, and 6, whose workspace pins the layer `os\n`, and
 /// a kernel with the same bytes. Its tree holds copies of both whose bytes
-/// are `plain`, if any. Each step's script is `script`, with the store it
-/// would start with in `$store`, and the pinned digest in `$layer`.
+/// are `plain`, if any.
 fn os_workspace(name: &str, plain: Option<&str>, script: &str) -> PathBuf {
-    let pin =
-        format!("version = \"1\"\nurl = \"https://example.com/os\"\nsha256 = \"{OS_DIGEST}\"\n");
-    let script =
-        format!("#!/bin/sh\nset -eu\nstore=\"$HOME/.local/share/ap\"\nlayer={OS_DIGEST}\n{script}");
     let toml = format!(
         "{}{}{}",
         step(4, "", "harness/journey/os.sh"),
         step(5, "", "harness/journey/os.sh"),
         step(6, "", "harness/journey/os.sh"),
     );
-    let seed = format!("target/guest/os-{OS_DIGEST}");
-    let (zstd, uncompressed) = (
-        format!("{seed}/zstd-layers/{OS_DIGEST}"),
-        format!("{seed}/plain-layers/{OS_DIGEST}"),
+    guest_workspace(name, &toml, "", plain, &[], script)
+}
+
+/// A journey workspace whose `guest/os/pin.toml` pins `minimal`, `standard`,
+/// `desktop`, and `compositor`, with valid copies of `minimal` and the kernel
+/// in `target/guest` plus `upper_files`.
+fn upper_os_workspace(
+    name: &str,
+    steps: &str,
+    upper_files: &[(String, String)],
+    script: &str,
+) -> PathBuf {
+    let extra = format!(
+        "\n[standard]\nversion = \"1\"\nurl = \"https://example.com/standard\"\nsha256 = \"{STANDARD_DIGEST}\"\n\n\
+         [desktop]\nversion = \"1\"\nurl = \"https://example.com/desktop\"\nsha256 = \"{DESKTOP_DIGEST}\"\n\n\
+         [compositor]\nversion = \"1\"\nurl = \"https://example.com/compositor\"\nsha256 = \"{COMPOSITOR_DIGEST}\"\n"
     );
-    let mut files = vec![
-        ("guest/os/pin.toml", pin.as_str()),
-        ("guest/kernel/pin.toml", pin.as_str()),
-        ("harness/journey/os.sh", script.as_str()),
-    ];
-    if let Some(plain) = plain {
-        files.extend([
-            (zstd.as_str(), "frame\n"),
-            (uncompressed.as_str(), plain),
-            ("target/guest/vmlinux", plain),
-        ]);
-    }
-    workspace(name, &toml, &files)
+    guest_workspace(name, steps, &extra, Some("os\n"), upper_files, script)
+}
+
+/// Installs a `sha256sum` wrapper under `root/tools` that appends its arguments
+/// to a log file before delegating to the real `sha256sum`.
+fn sha256sum_logger(root: &Path) -> (std::ffi::OsString, PathBuf) {
+    let real_sha256sum = std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set"))
+        .map(|dir| dir.join("sha256sum"))
+        .find(|path| path.is_file())
+        .expect("sha256sum is on PATH");
+    let tools = root.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let log = root.join("sha256sum.log");
+    let wrapper = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        log.display(),
+        real_sha256sum.display()
+    );
+    common::write_tool(&tools.join("sha256sum"), &wrapper);
+    (common::path(&[&tools]), log)
 }
 
 #[cfg(target_os = "linux")]
@@ -444,6 +557,208 @@ fn a_copy_of_the_os_layer_that_does_not_match_its_pin_is_not_used() {
         &root,
         "pass step 4\npass step 5\npass step 6\njourney 3 of 3\n",
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upper_os_layers_are_hard_linked_when_the_walk_includes_step_16() {
+    let upper = all_upper_os_seeds();
+    let steps = format!(
+        "{}{}{}",
+        step(1, "", "harness/journey/os.sh"),
+        step(5, "1", "harness/journey/os.sh"),
+        step(16, "5", "harness/journey/os.sh"),
+    );
+    let script = "\
+if [ \"${PWD##*/step-}\" = 5/work ]; then
+  [ ! -e \"$store\" ]
+else
+  seeded \"$minimal\" os
+  seeded \"$standard\" standard
+  seeded \"$desktop\" desktop
+  seeded \"$compositor\" compositor
+  [ \"$(cat \"$store/layers/$minimal\")\" = os ]
+  [ \"$(stat -c '%i' \"$store/layers/$minimal\")\" = \"$(stat -c '%i' \"$guest/vmlinux\")\" ]
+fi
+";
+    let root = upper_os_workspace("upper-valid", &steps, &upper, script);
+    assert_journey(
+        &root,
+        "pass step 1\npass step 5\npass step 16\njourney 3 of 3\n",
+    );
+    let output = journey_with(&root, &["16"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "pass step 1\npass step 5\npass step 16\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_walk_without_upper_os_steps_skips_hashing_and_seeding_upper_layers() {
+    let upper = all_upper_os_seeds();
+    let steps = format!(
+        "{}{}{}",
+        step(1, "", "harness/journey/os.sh"),
+        step(5, "1", "harness/journey/os.sh"),
+        step(16, "5", "harness/journey/os.sh"),
+    );
+    let script = "\
+seeded \"$minimal\" os
+[ \"$(cat \"$store/layers/$minimal\")\" = os ]
+absent \"$standard\"
+absent \"$desktop\"
+absent \"$compositor\"
+";
+    let root = upper_os_workspace("upper-skip", &steps, &upper, script);
+    let (path, log) = sha256sum_logger(&root);
+
+    let output = journey_command(&root, &["1"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "pass step 1\n");
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(logged.contains(OS_DIGEST), "{logged}");
+    assert!(logged.contains("vmlinux"), "{logged}");
+    for digest in [STANDARD_DIGEST, DESKTOP_DIGEST, COMPOSITOR_DIGEST] {
+        assert!(
+            !logged.contains(digest),
+            "hashed {digest} for step 1:\n{logged}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_walk_with_step_16_hashes_each_upper_os_layer_once() {
+    let upper = all_upper_os_seeds();
+    let steps = format!(
+        "{}{}{}",
+        step(1, "", "harness/journey/os.sh"),
+        step(5, "1", "harness/journey/os.sh"),
+        step(16, "5", "harness/journey/os.sh"),
+    );
+    let script = "\
+if [ \"${PWD##*/step-}\" = 5/work ]; then
+  [ ! -e \"$store\" ]
+else
+  seeded \"$minimal\" os
+  seeded \"$standard\" standard
+  seeded \"$desktop\" desktop
+  seeded \"$compositor\" compositor
+fi
+";
+    let root = upper_os_workspace("upper-hash-once", &steps, &upper, script);
+    let (path, log) = sha256sum_logger(&root);
+
+    let output = journey_command(&root, &["16"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "pass step 1\npass step 5\npass step 16\n");
+    let logged = fs::read_to_string(&log).unwrap();
+    for digest in [
+        OS_DIGEST,
+        STANDARD_DIGEST,
+        DESKTOP_DIGEST,
+        COMPOSITOR_DIGEST,
+    ] {
+        let count = logged.lines().filter(|line| line.contains(digest)).count();
+        assert_eq!(count, 1, "expected {digest} hashed once:\n{logged}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn partial_upper_os_layer_copies_are_omitted_while_complete_ones_are_seeded() {
+    // `standard` lacks its zstd frame, `desktop` lacks its plain copy, and
+    // `compositor` holds both valid files.
+    let mut upper = os_seed_files(STANDARD_DIGEST, Some("standard\n"), None);
+    upper.extend(os_seed_files(DESKTOP_DIGEST, None, Some("frame\n")));
+    upper.extend(os_seed_files(
+        COMPOSITOR_DIGEST,
+        Some("compositor\n"),
+        Some("frame\n"),
+    ));
+    let steps = format!(
+        "{}{}",
+        step(5, "", "harness/journey/os.sh"),
+        step(16, "5", "harness/journey/os.sh"),
+    );
+    let script = "\
+if [ \"${PWD##*/step-}\" = 5/work ]; then
+  [ ! -e \"$store\" ]
+else
+  seeded \"$minimal\" os
+  absent \"$standard\"
+  absent \"$desktop\"
+  seeded \"$compositor\" compositor
+  [ \"$(cat \"$store/layers/$minimal\")\" = os ]
+fi
+";
+    let root = upper_os_workspace("upper-partial", &steps, &upper, script);
+    assert_journey(&root, "pass step 5\npass step 16\njourney 2 of 2\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stale_and_corrupt_upper_os_layer_copies_are_not_used() {
+    // `standard` has corrupt plain bytes, `desktop` has only a stale digest
+    // directory, and `compositor` is valid.
+    let mut upper = os_seed_files(STANDARD_DIGEST, Some("corrupt\n"), Some("frame\n"));
+    upper.extend(os_seed_files(
+        STALE_DIGEST,
+        Some("stale\n"),
+        Some("frame\n"),
+    ));
+    upper.extend(os_seed_files(
+        COMPOSITOR_DIGEST,
+        Some("compositor\n"),
+        Some("frame\n"),
+    ));
+    let steps = format!(
+        "{}{}",
+        step(5, "", "harness/journey/os.sh"),
+        step(16, "5", "harness/journey/os.sh"),
+    );
+    let script = "\
+if [ \"${PWD##*/step-}\" = 5/work ]; then
+  [ ! -e \"$store\" ]
+else
+  seeded \"$minimal\" os
+  absent \"$standard\"
+  absent \"$desktop\"
+  absent \"$stale\"
+  seeded \"$compositor\" compositor
+  [ \"$(cat \"$store/layers/$minimal\")\" = os ]
+fi
+";
+    let root = upper_os_workspace("upper-stale-corrupt", &steps, &upper, script);
+    assert_journey(&root, "pass step 5\npass step 16\njourney 2 of 2\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn absent_upper_os_layer_copies_leave_step_16_with_only_minimal_and_kernel() {
+    let steps = format!(
+        "{}{}",
+        step(5, "", "harness/journey/os.sh"),
+        step(16, "5", "harness/journey/os.sh"),
+    );
+    let script = "\
+if [ \"${PWD##*/step-}\" = 5/work ]; then
+  [ ! -e \"$store\" ]
+else
+  seeded \"$minimal\" os
+  absent \"$standard\"
+  absent \"$desktop\"
+  absent \"$compositor\"
+  [ \"$(cat \"$store/layers/$minimal\")\" = os ]
+fi
+";
+    let root = upper_os_workspace("upper-absent", &steps, &[], script);
+    assert_journey(&root, "pass step 5\npass step 16\njourney 2 of 2\n");
 }
 
 #[cfg(target_os = "linux")]

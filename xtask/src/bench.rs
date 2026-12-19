@@ -203,9 +203,9 @@ impl Copies {
     }
 
     /// `find`, with the copy of each OS layer above `OS minimal` too, when
-    /// `upper`. Those take seconds to check, so only a bench that runs them
-    /// finds them.
-    fn find_layers(root: &Path, upper: bool) -> Result<Copies, Problem> {
+    /// `upper`. Those take seconds to check, so only a bench or journey that
+    /// runs them finds them.
+    pub fn find_layers(root: &Path, upper: bool) -> Result<Copies, Problem> {
         let mut copies = Vec::new();
         let mut pinned = Vec::new();
         for guest in [Guest::Os, Guest::Kernel] {
@@ -1569,6 +1569,8 @@ mod tests {
         }
 
         let copies = Copies::find_layers(&root, true).unwrap();
+        let empty = root.join("empty");
+        copies.watch(&empty);
         let home = root.join("home");
         copies.put(&home).unwrap();
         let store = |file: &str| home.join(".local/share/ap").join(file);
@@ -1576,9 +1578,15 @@ mod tests {
             let file = store(&format!("{kind}/{DESKTOP_SHA256}"));
             assert_eq!(fs::read_to_string(file).unwrap(), DESKTOP);
         }
+        assert!(!empty.join(".local/share/ap").exists());
         assert_eq!(copies.fetched(), (0, 0));
         write(store("plain-layers/0c0c"), "a compositor layer\n");
         assert_eq!(copies.fetched(), (1, 0));
+        write(
+            empty.join(".local/share/ap/zstd-layers/0a0a"),
+            "a minimal layer\n",
+        );
+        assert_eq!(copies.fetched(), (2, 0));
 
         // `find` leaves the layers above out of the store, and counts one
         // that a store gains.

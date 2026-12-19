@@ -439,10 +439,11 @@ mod client {
     /// modifier in the checks that run this, by the names that
     /// libxkbcommon before 1.12 gives them in XKB text, and the numbers
     /// that later versions give.
-    const NUMBERED: [(&str, &str); 5] = [
+    const NUMBERED: [(&str, &str); 6] = [
         ("Escape", "0xff1b"),
         ("Control_L", "0xffe3"),
         ("ISO_Level3_Shift", "0xfe03"),
+        ("odiaeresis", "0xf6"),
         ("udiaeresis", "0xfc"),
         ("ssharp", "0xdf"),
     ];

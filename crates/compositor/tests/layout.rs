@@ -75,8 +75,8 @@ const MODIFIERS: [(&str, &str, [Keysym; 2]); 4] = [
     ),
 ];
 
-/// The names that `key` takes besides those of the keysyms of printable
-/// ASCII and the modifiers.
+/// The names of the US layout's keys besides those of printable ASCII, which
+/// each layout presses or refuses.
 const NAMED: [&str; 44] = [
     "Return",
     "Tab",
@@ -232,9 +232,10 @@ fn given(keymap: &xkb::Keymap, selected: u32) -> BTreeSet<u32> {
 }
 
 /// Checks that `layout` types each printable ASCII character, a newline,
-/// and a tab, and presses each name that `key` takes, as libxkbcommon's
-/// `keymap` gives it with the layout at `selected`, and refuses each that no
-/// key gives with at most Shift and AltGr.
+/// and a tab, as libxkbcommon's `keymap` gives it with the layout at
+/// `selected`. Checks that it presses the name that libxkbcommon has for
+/// each keysym the layout gives, and refuses each other character and name
+/// of [`NAMED`], which no key gives with at most Shift and AltGr.
 fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32) {
     let given = given(keymap, selected);
     for character in ' '..='~' {
@@ -255,7 +256,8 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32
         assert_eq!(last_pressed(keymap, selected, &events), keysym, "{name}");
     }
     let characters = (' '..='~').map(|character| xkb::utf32_to_keysym(u32::from(character)));
-    let names = (characters.map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
+    let keysyms = characters.chain(given.iter().copied().map(Keysym::new));
+    let names = (keysyms.map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
     for named in names {
         let keysym = xkb::keysym_from_name(&named, xkb::KEYSYM_NO_FLAGS);
         let pressed = layout.key_events(&named);
@@ -341,16 +343,35 @@ fn each_modifier_is_the_key_that_holds_it_in_each_layout() {
     }
 }
 
+// The keymap is the guest's, so what it gives doesn't change with the
+// `xkeyboard-config` installed here.
 #[test]
-fn the_default_layout_is_libxkbcommon_s_us_english() {
-    let us = keymap("us", "", "");
-    // Each name that `key` takes is a key on it.
+fn the_default_layout_is_the_us_keymap_as_libxkbcommon_reads_it() {
+    let us = common::compiled(include_str!("../../vmm/src/us.xkb"));
+    // Each of these names is a key on it.
     let given = given(&us, 0);
     for named in NAMED {
         let keysym = xkb::keysym_from_name(named, xkb::KEYSYM_NO_FLAGS);
         assert!(given.contains(&keysym.raw()), "{named}");
     }
     check_layout("the default", &Layout::default(), &us, 0);
+}
+
+#[test]
+fn each_name_that_vmm_lists_is_libxkbcommon_s() {
+    let mut known = 0;
+    for line in include_str!("../../vmm/src/keysyms.txt").lines() {
+        let (name, number) = line.split_once(' ').unwrap();
+        // The list is libxkbcommon 1.13.3's, and an earlier version lacks
+        // its newest names.
+        let keysym = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS);
+        if keysym != Keysym::NoSymbol {
+            assert_eq!(u32::from_str_radix(number, 16), Ok(keysym.raw()), "{name}");
+            known += 1;
+        }
+    }
+    // Version 1.6 has 2,572.
+    assert!(known > 2500, "{known}");
 }
 
 /// What `text` types, as libxkbcommon has it, with each part's keys pressed

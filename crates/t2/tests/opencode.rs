@@ -291,22 +291,57 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     let (_upstream, port) = start_upstream(&upstream);
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("slow.js"), SLOW_PLUGIN).unwrap();
+    fs::write(
+        dir.join("wait.js"),
+        format!("const gate = \"{LIST_MODEL}\"\n{WAIT_PLUGIN}"),
+    )
+    .unwrap();
     // OpenCode lists Anthropic's models at once, because of the key, which is
-    // made up, and `fake` only once the plugin is ready.
+    // made up, and `fake` only once `WAIT_PLUGIN` is released.
     build_with_provider(
         &scratch,
         port,
         "fake",
-        "ADD ./slow.js ~/.opencode/plugins/slow.js\nMODEL fake/fake\n\
+        "ADD ./wait.js ~/.opencode/plugins/wait.js\nMODEL fake/fake\n\
          ENV ANTHROPIC_API_KEY made-up\n",
     );
     let mut command = reaching(scratch.run("opencode"), &upstream);
     command.args(["-i", "-p", "hello there"]);
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
+    run.wait_until(
+        "OpenCode to submit the prompt before `fake` is listed",
+        WITHIN,
+        |shown| plain_text(shown).contains("hello there"),
+    );
+    let listed_models = api_list(&scratch, &name, "/api/model");
+    assert!(
+        !listed_models.iter().any(|one| field(one, "id") == "fake"),
+        "{listed_models:?}"
+    );
+    assert!(
+        listed_models
+            .iter()
+            .any(|one| field(one, "providerID") == "anthropic"),
+        "{listed_models:?}"
+    );
+    let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
+    assert_eq!(released.status.code(), Some(0), "{released:?}");
+    let mut polls = 0u32;
     run.wait_until("the model's answer", WITHIN, |shown| {
-        plain_text(shown).contains(ANSWER)
+        if plain_text(shown).contains(ANSWER) {
+            return true;
+        }
+        polls += 1;
+        if polls.is_multiple_of(10) {
+            let logs = scratch.ap(&["logs", &name]);
+            let logs = String::from_utf8_lossy(&logs.stderr);
+            assert!(
+                !logs.contains("api.anthropic.com"),
+                "OpenCode sent the prompt to Anthropic: {logs}"
+            );
+        }
+        false
     });
     reaches(&mut run, &upstream, ("hello there", ""), ("fake", None));
     // No rule opens the other provider's host, so a request to it shows.

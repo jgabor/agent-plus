@@ -8,11 +8,12 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
-use ap::adapter::{Taking, antigravity, claude, codex, opencode};
+use ap::adapter::{self, Taking, antigravity, claude, codex, opencode};
 use extensions::json;
 
 const EFFORTS: [Effort; 5] = [
@@ -2544,6 +2545,64 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         let directory = json::Value::String(opencode::CONFIG_DIR.to_owned());
         assert_eq!(with.remove(plugins).1, json::Value::Array(vec![directory]));
         assert_eq!(with, members(false));
+    }
+
+    // `prepare_run` installs `first_prompt` only for a new interactive run with
+    // `MODEL` and a prompt, `resume_prompt` when resuming with a prompt, and no
+    // plugin otherwise.
+    let prepare = |model: Option<&str>, taking, resume, prompt: Option<&[u8]>| {
+        let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
+        let source = format!("AGENT opencode\n{model_line}");
+        let instructions = agentfile::parse(&source).unwrap();
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        let env = BTreeMap::new();
+        let configured = |_: &str| Ok(None);
+        let context = adapter::RunContext {
+            settings: &settings,
+            auth: None,
+            version: "2.5.1",
+            taking,
+            resume,
+            keeps_home: false,
+            directory: "/home/agent",
+            workspace: &[],
+            env: &env,
+            root: Path::new("/"),
+            layers: &[],
+            prompt_path: "/etc/ap/prompt",
+            configured: &configured,
+        };
+        adapter::prepare_run(&context, prompt.map(ToOwned::to_owned)).unwrap()
+    };
+    fn plugin_of(prepared: &adapter::PreparedRun) -> Option<&[u8]> {
+        prepared
+            .files
+            .iter()
+            .find(|(path, _)| path == opencode::PLUGIN)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+    let with_model = prepare(Some("a/b"), Taking::Interactive, false, Some(b"hi"));
+    assert_eq!(
+        plugin_of(&with_model),
+        Some(opencode::first_prompt(b"hi").as_slice())
+    );
+    let resumed = prepare(Some("a/b"), Taking::Interactive, true, Some(b"hi"));
+    assert_eq!(
+        plugin_of(&resumed),
+        Some(opencode::resume_prompt(b"hi").as_slice())
+    );
+    for (model, taking, resume, prompt) in [
+        (None, Taking::Interactive, false, Some(&b"hi"[..])),
+        (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
+        (Some("a/b"), Taking::Interactive, false, None),
+        (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
+    ] {
+        let prepared = prepare(model, taking, resume, prompt);
+        assert_eq!(
+            plugin_of(&prepared),
+            None,
+            "{model:?} {taking:?} {resume} {prompt:?}"
+        );
     }
 }
 

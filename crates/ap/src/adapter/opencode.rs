@@ -158,6 +158,7 @@ const SWITCH: &str = r#"export default {
     }),
 }
 "#;
+
 /// The plugin that gives `prompt`, the one of [`prompt`], to the model of its
 /// session's agent, which is `MODEL`. OpenCode 2.5.1 starts the session and
 /// sends the prompt as soon as it lists any model. One that a key in the
@@ -177,6 +178,7 @@ pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     format!("const given = {given}\n{SWITCH}").into_bytes()
 }
+
 /// Where OpenCode reads your user skills, each in a directory named after it.
 pub const SKILLS: &str = "/home/agent/.config/opencode/skills";
 
@@ -609,9 +611,10 @@ pub(super) fn resume_arguments(_id: &str) -> Vec<String> {
     unreachable!("`latest_session` finds none of OpenCode's")
 }
 
-/// Prepares OpenCode's per-run [`CONFIG`] (and [`PLUGIN`] when resuming
-/// interactively with a prompt), and takes over an interactive run's prompt
-/// so the guest doesn't append it as a positional argument.
+/// Prepares OpenCode's per-run [`CONFIG`] (and [`PLUGIN`] for an interactive
+/// run's prompt, when resuming or when `MODEL` is set), and takes over an
+/// interactive run's prompt so the guest doesn't append it as a positional
+/// argument.
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,

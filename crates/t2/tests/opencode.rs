@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -412,13 +412,16 @@ fn opencode_picks_the_model_for_what_you_type() {
 
 /// Finds the private server of the run, its port, and its password.
 const FIND_SERVER: &str = r#"
+server=
 for process in /proc/[0-9]*; do
   [ "$(readlink "$process/exe")" = /usr/local/bin/opencode ] || continue
-  tr '\0' '\n' < "$process/cmdline" | grep -qx serve && break
+  tr '\0' '\n' < "$process/cmdline" | grep -qx serve && server=$process && break
 done
-OPENCODE_PASSWORD=$(tr '\0' '\n' < "$process/environ" | sed -n 's/^OPENCODE_PASSWORD=//p')
+[ -n "$server" ] || exit 1
+OPENCODE_PASSWORD=$(tr '\0' '\n' < "$server/environ" | sed -n 's/^OPENCODE_PASSWORD=//p')
 export OPENCODE_PASSWORD
-for socket in "$process"/fd/*; do
+port=
+for socket in "$server"/fd/*; do
   inode=$(readlink "$socket" | sed -n 's/^socket:\[\(.*\)\]$/\1/p')
   [ -n "$inode" ] || continue
   # A listening socket is in state 0A, and its inode is the tenth field. The
@@ -426,13 +429,14 @@ for socket in "$process"/fd/*; do
   port=$(awk -v inode="$inode" '$4 == "0A" && $10 == inode && sub("^0100007F:", "", $2) { print $2 }' /proc/net/tcp)
   [ -z "$port" ] || break
 done
+[ -n "$port" ] || exit 1
 port=$((0x$port))
 "#;
 
 /// Asks the server that [`FIND_SERVER`] found for the path `$1`, with nothing but
 /// `bash`, because a second OpenCode would leave the VM little memory.
 const GET: &str = r#"
-exec 3<>"/dev/tcp/127.0.0.1/$port"
+exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
 password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
 printf 'GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\n\r\n' "$1" "$password" >&3
 cat <&3
@@ -440,14 +444,23 @@ cat <&3
 
 /// What the server of the run `name` lists at `path` of its API.
 fn api_list(scratch: &Scratch, name: &str, path: &str) -> Vec<Value> {
+    try_api_list(scratch, name, path).unwrap_or_else(|ran| panic!("{ran:?}"))
+}
+
+/// What the server of the run `name` lists at `path` of its API, or the
+/// command's output if the server didn't answer with a list yet.
+fn try_api_list(scratch: &Scratch, name: &str, path: &str) -> Result<Vec<Value>, Output> {
     let script = format!("{FIND_SERVER}{GET}");
     let ran = scratch.ap(&["exec", name, "bash", "-c", &script, "bash", path]);
+    if !ran.status.success() {
+        return Err(ran);
+    }
     let answer = String::from_utf8_lossy(&ran.stdout);
     let body = answer
         .split_once("\r\n\r\n")
         .and_then(|(_, body)| json::parse(body));
     let data = body.and_then(|body| Some(body.get("data")?.as_array()?.to_vec()));
-    data.unwrap_or_else(|| panic!("{ran:?}"))
+    data.ok_or(ran)
 }
 
 /// What the run `name`'s own server answers `opencode <what>` in `directory`,
@@ -611,13 +624,17 @@ const CLOCK: &str = "/tmp/clock";
 /// `build_blocked` names, once that is there. The agent isn't root, so nothing
 /// in the guest can set the guest's own clock. OpenCode 2.5.1 reads how long it
 /// has retried from this one.
+///
+/// Until then the clock runs `behind`, so each retry is already due when
+/// OpenCode draws it. That draws the retry as `Retry due`, as a busy machine
+/// can, and never as `Retrying in`.
 const CLOCK_PLUGIN: &str = r#"import { readFileSync } from "node:fs"
 const now = Date.now
 Date.now = () => {
   try {
     return Number(readFileSync(clock, "utf8"))
   } catch {
-    return now()
+    return now() - behind
   }
 }
 export default { id: "clock", setup: () => {} }
@@ -627,7 +644,8 @@ export default { id: "clock", setup: () => {} }
 fn build_blocked(scratch: &Scratch) {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
-    let plugin = format!("const clock = \"{CLOCK}\"\n{CLOCK_PLUGIN}");
+    let behind = 10 * MINUTE;
+    let plugin = format!("const clock = \"{CLOCK}\"\nconst behind = {behind}\n{CLOCK_PLUGIN}");
     fs::write(dir.join("clock.js"), plugin).unwrap();
     build(
         scratch,
@@ -674,12 +692,16 @@ fn turn(
     turn.unwrap()
 }
 
-/// The name of `run`, and its first turn, once OpenCode shows `retrying` and
-/// so its server is up, and tries its model again.
-fn retrying(scratch: &Scratch, run: &mut Interactive, retrying: &str) -> (String, Value) {
+/// The name of `run`, and its first turn, once its server is up and OpenCode
+/// tries its model again. Only the server says so for sure, because OpenCode
+/// redraws only the cells that change, so its terminal need never hold a
+/// retry line whole.
+fn retrying(scratch: &Scratch, run: &mut Interactive) -> (String, Value) {
     let name = listed(scratch, run);
+    run.wait_until("OpenCode's server", WITHIN, |_| {
+        try_api_list(scratch, &name, SESSIONS).is_ok()
+    });
     let what = "OpenCode to try its model again";
-    run.wait_until(what, WITHIN, |shown| plain_text(shown).contains(retrying));
     let first = turn(scratch, run, &name, what, |turn| retries_at(turn).is_some());
     (name, first)
 }
@@ -706,7 +728,7 @@ fn opencode_with_no_model_uses_a_free_one_at_opencode_ai() {
     let mut command = scratch.run("opencode");
     command.args(["-p", "hello there"]);
     let mut run = Interactive::start(command);
-    let (name, retried) = retrying(&scratch, &mut run, "retrying");
+    let (name, retried) = retrying(&scratch, &mut run);
     let mut model = None;
     run.wait_until("OpenCode's default model", WITHIN, |_| {
         let answer = ask_server(&scratch, &name, "~", "api model.default");
@@ -744,7 +766,12 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
     let mut command = scratch.run("opencode");
     command.args(["-i", "-p", "hello there"]);
     let mut run = Interactive::start(command);
-    let (name, first) = retrying(&scratch, &mut run, "Retrying in");
+    let (name, first) = retrying(&scratch, &mut run);
+    // The order a busy machine draws: first due, and then, once `set_clock`
+    // puts the server ahead of the terminal, `Retrying in` only in part.
+    run.wait_until("OpenCode to draw its retry as due", WITHIN, |shown| {
+        plain_text(shown).contains("Retry due")
+    });
 
     // The session started before the first try failed, so this is less than an
     // hour after that failure, however slow the machine is. The turn's own

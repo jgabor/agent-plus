@@ -472,13 +472,13 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     let array = |name| member(name).and_then(Value::as_array).unwrap_or_default();
     let messages = array("messages");
     let text = |value: &Value, name| Some(value.get(name)?.as_str()?.to_owned());
-    let blocks_of = |slice: &[Value]| -> Vec<&Value> {
+    fn blocks_of(slice: &[Value]) -> Vec<&Value> {
         slice
             .iter()
             .filter_map(|message| message.get("content")?.as_array())
             .flatten()
             .collect()
-    };
+    }
     let all_blocks = blocks_of(messages);
     let total_called = all_blocks
         .iter()
@@ -490,15 +490,16 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
         .iter()
         .rposition(|message| {
             message.get("role").and_then(Value::as_str) == Some("user")
-                && message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|content| {
-                        content.iter().any(|b| b.get("text").is_some())
-                            && !content
+                && match message.get("content") {
+                    Some(content) if content.as_str().is_some() => true,
+                    Some(content) => content.as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|b| b.get("text").is_some())
+                            && !blocks
                                 .iter()
                                 .any(|b| text(b, "type").as_deref() == Some("tool_result"))
-                    })
+                    }),
+                    None => false,
+                }
         })
         .unwrap_or(0);
     let turn = &messages[turn_start..];

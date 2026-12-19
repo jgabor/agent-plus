@@ -3,6 +3,7 @@
 //! fake host, with no VM.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
+use extensions::json;
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 use guest::session::{self, Drive, Out, PassThrough};
 
@@ -626,6 +627,63 @@ fn a_plugin_s_server_names_start_with_the_plugin_s_as_antigravity_writes_it() {
 }
 
 #[test]
+fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
+    // What Antigravity 1.5.30 gave each server of a plugin in the project's
+    // `.agents/plugins`: its directory, `PLUGIN_ROOT`, and no data directory.
+    let config = br#"{"mcpServers": {
+        "bare": {"command": "./run.sh"},
+        "full": {"command": "${PLUGIN_ROOT}/x", "args": ["${PLUGIN_ROOT}/a", "[${PLUGIN_DATA}]", "${HOME}"],
+            "cwd": "sub", "env": {"A": "${PLUGIN_ROOT}", "PLUGIN_ROOT": "mine"}, "timeoutSeconds": 5},
+        "up": {"command": "x", "cwd": "${PLUGIN_ROOT}/../.."},
+        "away": {"command": "x", "cwd": "/usr"},
+        "data": {"command": "x", "cwd": "${PLUGIN_DATA}"},
+        "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"},
+        "null": {"command": "x", "cwd": null, "env": null},
+        "odd": {"command": "x", "args": "a", "cwd": 5, "env": "A=1"}}}"#;
+    let servers: Vec<(String, String)> = session::project_plugin_servers(config, "my.kit", "/p/k")
+        .into_iter()
+        .map(|(name, server)| (name, json::text(&server, json::Layout::Compact)))
+        .collect();
+    let expected = [
+        ("my_kit_bare", r#"{"command":"./run.sh","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_full", r#"{"command":"${PLUGIN_ROOT}/x","args":["/p/k/a","[]","${HOME}"],"timeoutSeconds":5,"cwd":"/p/k/sub","env":{"A":"/p/k","PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_up", r#"{"command":"x","cwd":"/p/k/../..","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_away", r#"{"command":"x","cwd":"/usr","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_data", r#"{"command":"x","cwd":"/p/k/","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_web", r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}"}"#),
+        ("my_kit_", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_null", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        // Antigravity starts no server with one of these.
+        ("my_kit_odd", r#"{"command":"x","args":"a","cwd":5,"env":"A=1"}"#),
+    ]
+    .map(|(name, server)| (name.to_owned(), server.to_owned()));
+    assert_eq!(servers, expected);
+}
+
+#[test]
+fn antigravity_loads_a_plugin_whose_manifest_it_reads_and_that_is_not_disabled() {
+    use extensions::plugin::{ANTIGRAVITY, ANTIGRAVITY_SCHEMA, GEMINI, ROOT, SCHEMA};
+    for file in [ANTIGRAVITY, GEMINI, ROOT] {
+        for (manifest, loads) in [
+            (r#"{"name": "k"}"#, true),
+            ("{}", true),
+            (r#"{"disabled": false}"#, true),
+            (r#"{"disabled": true}"#, false),
+            ("[]", false),
+            ("{", false),
+        ] {
+            let loaded = session::plugin_loads(file, manifest.as_bytes());
+            assert_eq!(loaded, loads, "{file} {manifest}");
+        }
+    }
+    for (schema, loads) in [(ANTIGRAVITY_SCHEMA, true), (SCHEMA, false)] {
+        let manifest = format!(r#"{{"$schema": "{schema}"}}"#);
+        assert_eq!(session::plugin_loads(ROOT, manifest.as_bytes()), loads);
+        assert!(session::plugin_loads(ANTIGRAVITY, manifest.as_bytes()));
+    }
+}
+
+#[test]
 fn only_a_plugin_whose_enabled_is_false_is_off() {
     let config = br#"{"plugins": {"off": {"enabled": false}, "on": {"enabled": true},
         "text": {"enabled": "false"}, "zero": {"enabled": 0}, "none": {}, "odd": false}}"#;
@@ -709,7 +767,8 @@ mod harness {
     };
     use guest::agent::{self, Split};
     use guest::protocol::{
-        ConfigKey, ConfigSetting, Driver, PassThroughConfig, ProtocolError, ToGuest, ToHost,
+        ConfigKey, ConfigSetting, Driver, PassThroughConfig, ProtocolError, Servers, ToGuest,
+        ToHost,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -1172,6 +1231,38 @@ mod harness {
             ),
             "{report}"
         );
+        assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    // spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
+    #[test]
+    fn the_first_prompt_comes_after_the_project_s_servers_are_taken_out() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("project-servers");
+        for made in ["config", ".agents", ".git", "mcp/proj"] {
+            fs::create_dir_all(directory.join(made)).unwrap();
+        }
+        fs::write(
+            directory.join(".agents/mcp_config.json"),
+            r#"{"mcpServers": {"proj": {"command": "x"}}}"#,
+        )
+        .unwrap();
+        let in_directory = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+        let config = PassThroughConfig {
+            servers: Some(Servers {
+                config: in_directory("config"),
+                started: in_directory("mcp"),
+            }),
+            ..PassThroughConfig::default()
+        };
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough(config));
+        // Only the project's servers make the file, so once they are taken
+        // out, the turn finds none to delete.
+        let prompt = host.prompt("delete config/mcp_config.json");
+        let (_, result) = host.ended(&prompt, || panic!("no question"));
+        let failed = result.unwrap_err().message;
+        let absent = "couldn't delete config/mcp_config.json";
+        assert!(failed.contains(absent), "{failed}");
         assert_eq!(host.end(), [ToHost::Exited(0)]);
     }
 

@@ -63,8 +63,8 @@ registers one remote server, named `example`.
   in Claude Code's `.claude.json`, and claude.ai connectors under a
   claude.ai sign-in. `NETWORK` applies to all of them.
 - In an Antigravity [session](../cli/api.md#sessions), `ap` holds the first
-  prompt until the servers from `MCP` and from plugins have started, for 15
-  seconds at most.
+  prompt until the servers from `MCP`, from plugins, and from the project's
+  `.agents` have started, for 15 seconds at most.
 
 `ap`'s own server lets the agent call other agents, as
 [`POLICY`](policy.md) allows, and gives it computer-use tools in the

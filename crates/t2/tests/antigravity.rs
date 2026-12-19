@@ -1112,12 +1112,16 @@ fn write_mcp_fixture(dir: &Path, manifest: &str) {
     fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// What [`RECORDING_MCP_SERVER`] told the model in `ran`.
-fn noted(ran: &Ran) -> String {
-    (ran.requests.iter())
+/// What [`RECORDING_MCP_SERVER`] told the model in `requests`.
+fn noted_in(requests: &[String]) -> Option<String> {
+    (requests.iter())
         .find_map(|request| Some(request.split_once("noted-ok ")?.1))
         .and_then(|info| Some(info.split_once("; noted")?.0.to_owned()))
-        .unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
+}
+
+/// What [`RECORDING_MCP_SERVER`] told the model in `ran`.
+fn noted(ran: &Ran) -> String {
+    noted_in(&ran.requests).unwrap_or_else(|| panic!("the server told the model nothing: {ran:?}"))
 }
 
 /// `call_mcp_tool` call JSON for `server` and `tool`.
@@ -2014,6 +2018,97 @@ fn antigravity_session_first_prompt_waits_for_a_plugin_s_mcp_servers_to_start() 
     let started = format!("{}/my_tools_jot", ap::adapter::antigravity::MCP_STARTED);
     let listed = scratch.ap(&["exec", &session, "test", "-d", &started]);
     assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    client.hang_up();
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in the working directory, and in each directory above it up to the one that holds `.git`, if one does.
+// spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
+// spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
+// spec(MCP under Antigravity): One with the same name as a server that `ap` lists doesn't start.
+#[test]
+fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
+    let scratch = Scratch::new("antigravity-project-mcp");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    set_tool(&upstream, Some(&mcp_tool_call("my_kit_jot", "note")));
+    let project = scratch.root.join("project");
+    let agents = project.join(".agents");
+    let kit = agents.join("plugins/my.kit");
+    fs::create_dir_all(kit.join(".antigravity-plugin")).unwrap();
+    // Directory name and manifest `name` differ so the test proves which one
+    // Antigravity 1.5.30 uses as the server prefix.
+    fs::write(
+        kit.join(".antigravity-plugin/plugin.json"),
+        r#"{"name": "other.name", "version": "1.0.0"}"#,
+    )
+    .unwrap();
+    // Antigravity on its own starts neither before the first prompt, so that
+    // prompt lists them only if `ap` had them started.
+    for (directory, config) in [
+        (
+            &agents,
+            r#"{"mcpServers": {"proj": {"command": "/bin/sh", "args": [".agents/server.sh"], "env": {"HOLD": "1"}}}}"#,
+        ),
+        (
+            &kit,
+            r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"], "env": {"HOLD": "1"}}}}"#,
+        ),
+    ] {
+        fs::write(directory.join("mcp_config.json"), config).unwrap();
+        fs::write(directory.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
+    }
+    // Antigravity starts this directory's servers once it takes the prompt.
+    // Its `proj` would leave a file, but the project's `proj` is running.
+    // `far` holds `initialize` longer than `kit`'s `jot` (2 s vs 1 s), so if
+    // Antigravity started `other_name_jot` (manifest name) instead of keeping
+    // `my_kit_jot` (directory name), it would appear before `far` does.
+    let shared = scratch.root.join("agy-project/shared/.agents");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(
+        shared.join("mcp_config.json"),
+        r#"{"mcpServers": {"proj": {"command": "/bin/sh", "args": ["-c", ": > /tmp/shared-proj"]},
+            "far": {"command": "/bin/sh", "args": ["/home/agent/shared/.agents/server.sh"], "env": {"HOLD": "2"}}}}"#,
+    )
+    .unwrap();
+    fs::write(shared.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
+    // The agent has no server of its own, so nothing else makes the file.
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-project",
+        "MODE full\nSHARE ./shared ~/shared\n",
+    );
+    forget_requests(&upstream);
+    let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-project"));
+    let session = client.new_session("agy-project", &project);
+    prompt_end_turn(&mut client, &session, "Take a note.");
+    let all = requests(&upstream);
+    // Only the first main model request (not the title generator, and before
+    // any tool result), because Antigravity holds the call until its server
+    // has started, and so could list it by then.
+    let first = (all.iter())
+        .find(|request| request.contains("call_mcp_tool") && !request.contains("functionResponse"))
+        .unwrap_or_else(|| panic!("no first prompt request: {all:?}"));
+    assert!(lists_server(first, "proj"), "{first}");
+    assert!(lists_server(first, "my_kit_jot"), "{first}");
+    let config = ap::adapter::antigravity::MCP_CONFIG;
+    let kept = scratch.ap(&["exec", &session, "test", "!", "-e", config]);
+    assert_eq!(kept.status.code(), Some(0), "{kept:?}");
+
+    // The plugin's server took the note, from the plugin's directory.
+    let info =
+        noted_in(&all).unwrap_or_else(|| panic!("the server told the model nothing: {all:?}"));
+    let (folder, _) = info
+        .split_once("; ARGS=")
+        .unwrap_or_else(|| panic!("{info}"));
+    assert!(folder.ends_with("/.agents/plugins/my.kit"), "{info}");
+
+    let mcp = ap::adapter::antigravity::MCP_STARTED;
+    let started = format!(
+        "until [ -d {mcp}/far ]; do sleep 0.1; done; ls -1 {mcp}; [ ! -e /tmp/shared-proj ] && [ ! -d {mcp}/other_name_jot ]"
+    );
+    let started = scratch.ap(&["exec", &session, "timeout", "120", "sh", "-c", &started]);
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
     client.hang_up();
 }
 

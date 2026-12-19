@@ -640,3 +640,167 @@ fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
         assert!(start.elapsed() < within, "{unread:?}");
     }
 }
+
+/// Writes `contents` at `path`, and makes the directories above it.
+fn write_at(path: PathBuf, contents: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, the first prompt sees the project's servers in the same way: those in `.agents/mcp_config.json`, and those of each plugin in `.agents/plugins`, in the working directory, and in each directory above it up to the one that holds `.git`, if one does.
+// spec(MCP under Antigravity): Antigravity starts these only once it takes a prompt, so `ap` lists them in `~/.gemini/config/mcp_config.json` while Antigravity starts, and takes them out before the first prompt.
+// spec(MCP under Antigravity): In an Antigravity session, where several of these have a server of the same name, the one in `~/.gemini/config` runs.
+// spec(MCP under Antigravity): Without one there, an `.agents/mcp_config.json` comes before a plugin, and then the directory nearest the root comes first.
+// spec(MCP under Antigravity): In an Antigravity session, the servers in any other `SHARE` or `REPO` directory start only once Antigravity takes the first prompt, so that prompt may not see them.
+// spec(MCP under Antigravity): One with the same name as a server that `ap` lists doesn't start.
+#[test]
+fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
+    let dir = fresh_root("servers-project");
+    let servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    let before = fs::read(&file).unwrap();
+    // `repo` has the `.git`, so nothing above it is the project's, even if
+    // the agent shares it.
+    let repo = dir.join("outside/repo");
+    let sub = repo.join("a/sub");
+    write_at(repo.join(".git"), "gitdir: elsewhere");
+    let own = |command: &str, names: &[&str]| {
+        let servers: Vec<String> = (names.iter())
+            .map(|name| format!(r#""{name}": {{"command": "{command}"}}"#))
+            .collect();
+        format!(r#"{{"mcpServers": {{{}}}}}"#, servers.join(", "))
+    };
+    write_at(
+        dir.join("outside/.agents/mcp_config.json"),
+        &own("outside", &["outside", "top"]),
+    );
+    write_at(
+        repo.join(".agents/mcp_config.json"),
+        &own("top", &["top", "both", "notes"]),
+    );
+    write_at(
+        sub.join(".agents/mcp_config.json"),
+        &own("sub", &["sub", "both", "kit_jot"]),
+    );
+    let plugins = repo.join(".agents/plugins");
+    for plugin in ["kit", "off", "bare"] {
+        let config = own("plugin", &["jot", "more"]);
+        write_at(plugins.join(plugin).join("mcp_config.json"), &config);
+    }
+    for plugin in ["kit", "off"] {
+        write_at(
+            plugins.join(plugin).join(".gemini-plugin/plugin.json"),
+            "{}",
+        );
+    }
+    write_at(
+        Path::new(&servers.config).join("config.json"),
+        r#"{"plugins": {"off": {"enabled": false}}}"#,
+    );
+
+    let added = agent::add_project_servers(&servers, &sub).unwrap().unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    let config = extensions::json::parse(&text).unwrap();
+    let listed: Vec<(&str, Option<&str>)> = (config.get("mcpServers").unwrap().as_object())
+        .unwrap()
+        .iter()
+        .map(|(name, server)| {
+            (
+                name.as_str(),
+                server.get("command").and_then(|c| c.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("notes", None),
+            ("ap", None),
+            ("top", Some("top")),
+            ("both", Some("top")),
+            ("sub", Some("sub")),
+            ("kit_jot", Some("sub")),
+            ("kit_more", Some("plugin")),
+        ]
+    );
+    added.take_out().unwrap();
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    // A plugin of the user's has the name too, so its server runs.
+    let plugin = Path::new(&servers.config).join("plugins/kit");
+    write_at(plugin.join("mcp_config.json"), &own("user", &["more"]));
+    let added = agent::add_project_servers(&servers, &sub).unwrap().unwrap();
+    let names = session::server_names(&fs::read(&file).unwrap(), None);
+    assert_eq!(names, ["notes", "ap", "top", "both", "sub", "kit_jot"]);
+    added.take_out().unwrap();
+
+    fs::create_dir_all(dir.join("bare/.git")).unwrap();
+    assert!(
+        agent::add_project_servers(&servers, &dir.join("bare"))
+            .unwrap()
+            .is_none(),
+        "a project with no server changes nothing"
+    );
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, `ap` reads no more than 64 KiB of each of the project's files, and lists none of the project's servers if they would make `mcp_config.json` larger than that, so the first prompt may not see them.
+#[test]
+fn a_project_s_servers_never_make_the_harness_s_file_too_long_to_read() {
+    const LIMIT: usize = 64 * 1024;
+    let dir = fresh_root("servers-project-long");
+    let servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    let before = fs::read(&file).unwrap();
+    let project = dir.join("project");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    // The first fits with the user's servers. The second is read, but
+    // doesn't fit with them. The third would fit, but isn't read whole.
+    for (command, length, listed) in [
+        (LIMIT / 2, LIMIT, true),
+        (LIMIT - 50, LIMIT, false),
+        (1, LIMIT + 1, false),
+    ] {
+        let command = "x".repeat(command);
+        let server = format!(r#"{{"mcpServers": {{"long": {{"command": "{command}"}}}}"#);
+        let config = format!("{server}{}}}", " ".repeat(length - server.len() - 1));
+        assert_eq!(config.len(), length);
+        write_at(project.join(".agents/mcp_config.json"), &config);
+        let added = agent::add_project_servers(&servers, &project).unwrap();
+        assert_eq!(added.is_some(), listed, "{} {length}", command.len());
+        if let Some(added) = added {
+            added.take_out().unwrap();
+        }
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_harness_s_file_that_only_a_project_s_servers_make_is_gone_once_they_are_taken_out() {
+    let dir = fresh_root("servers-project-only");
+    let servers = Servers {
+        config: dir.join("new/config").to_str().unwrap().to_owned(),
+        started: dir.join("mcp").to_str().unwrap().to_owned(),
+    };
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    // Antigravity follows a symlink there too.
+    write_at(
+        dir.join("kept.json"),
+        r#"{"mcpServers": {"proj": {"command": "x"}}}"#,
+    );
+    for made in [".agents", ".git"] {
+        fs::create_dir_all(dir.join("project").join(made)).unwrap();
+    }
+    std::os::unix::fs::symlink(
+        "../../kept.json",
+        dir.join("project/.agents/mcp_config.json"),
+    )
+    .unwrap();
+    let added = agent::add_project_servers(&servers, &dir.join("project"));
+    let added = added.unwrap().unwrap();
+    assert_eq!(
+        session::server_names(&fs::read(&file).unwrap(), None),
+        ["proj"]
+    );
+    added.take_out().unwrap();
+    assert!(!file.exists());
+}

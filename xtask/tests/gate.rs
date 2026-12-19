@@ -1486,46 +1486,6 @@ fn stays_quiet_when_mutated_crate_own_tests_also_change() {
 #[cfg(target_os = "linux")]
 const T2_VM: &str = include_str!("fixtures/gate/t2_vm.rs");
 
-/// A temporary systemd user slice with a fixed `MemoryMax` and no swap, cleaned
-/// up (both unit and runtime drop-ins) when dropped.
-#[cfg(target_os = "linux")]
-struct MemorySlice(String);
-
-#[cfg(target_os = "linux")]
-impl MemorySlice {
-    fn new(test: &str, memory_max: &str) -> Self {
-        let name = format!("xtask_{test}_{}.slice", std::process::id());
-        let set = Command::new("systemctl")
-            .args([
-                "--user",
-                "set-property",
-                "--runtime",
-                &name,
-                &format!("MemoryMax={memory_max}"),
-                "MemorySwapMax=0",
-            ])
-            .output()
-            .unwrap();
-        assert!(set.status.success(), "{}", stderr(&set));
-        MemorySlice(name)
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for MemorySlice {
-    fn drop(&mut self) {
-        use std::process::Stdio;
-
-        for verb in ["stop", "revert"] {
-            let _ = Command::new("systemctl")
-                .args(["--user", verb, &self.0])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn names_in(dir: &Path) -> BTreeSet<String> {
     fs::read_dir(dir)
@@ -1595,11 +1555,33 @@ fn two_t2_runs_at_once_stay_under_the_memory_ceiling() {
     // 2.5 GiB across 2 places allows 1 concurrent 512 MiB VM per run (1 GiB
     // total plus overhead), while starting 2+ programs or 2+ threads per run
     // reaches 4-6 GiB and is OOM-killed by the slice.
-    let slice = MemorySlice::new("t2_memory", "2500M");
+    let slice =
+        common::Slice::with_properties("t2_memory", &["MemoryMax=2500M", "MemorySwapMax=0"]);
+    // Confirm the memory controller is delegated and the slice's `memory.max`
+    // is active in cgroupfs, so the test can't pass vacuously without a limit.
+    let probe = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .arg(format!("--slice={}", slice.name()))
+        .args([
+            "--",
+            "sh",
+            "-c",
+            "cg=$(cut -d: -f3 /proc/self/cgroup); cat \"/sys/fs/cgroup$(dirname \"$cg\")/memory.max\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert_eq!(
+        stdout(&probe).trim(),
+        (2500u64 << 20).to_string(),
+        "slice memory.max was not enforced: {}",
+        stderr(&probe)
+    );
+
     let spawn_gate = |dir: &Path, label: &str| {
         Command::new("systemd-run")
             .args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--slice={}", slice.0))
+            .arg(format!("--slice={}", slice.name()))
             .arg("--")
             .arg(env!("CARGO_BIN_EXE_xtask"))
             .arg("gate")

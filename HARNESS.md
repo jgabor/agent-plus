@@ -736,14 +736,15 @@ each a job with its own memory limit. The default scales with available CPUs:
 up to six parts at once on 16 or more CPUs, and fewer parts with fewer
 `RUST_TEST_THREADS` per part on smaller hosts (at least two parts on two or
 more CPUs) so active tests don't oversubscribe. `XTASK_PACKAGES_AT_ONCE` and
-`RUST_TEST_THREADS` override either default. A part is one integration test
-program, the unit tests of a package's library, binaries, examples, and
-benches, or its doc tests. So no package's integration tests wait for each
-other, and the run is bound by the CPUs, not by its longest package. A part
-that fails fails the run, and the others finish. A package that doesn't build
-runs no part. Each line of a part's output reaches the run's stderr whole.
-Each `cargo test` of a run has umask 002, which Ubuntu and Fedora give their
-users, so a test that assumes 022 fails on every host.
+`RUST_TEST_THREADS` override either default (except for `t2`, as
+[Isolation and limits](#isolation-and-limits) says). A part is one integration
+test program, the unit tests of a package's library, binaries, examples, and
+benches, or its doc tests. So no other package's integration tests wait for
+each other, and the run is bound by the CPUs, not by its longest package. A
+part that fails fails the run, and the others finish. A package that doesn't
+build runs no part. Each line of a part's output reaches the run's stderr
+whole. Each `cargo test` of a run has umask 002, which Ubuntu and Fedora give
+their users, so a test that assumes 022 fails on every host.
 
 **Fuzzing.** The nightly job fuzzes the Agentfile parser, network rule
 matching, and device input from the guest. A target for code with an oracle
@@ -2233,10 +2234,12 @@ the [next refresh](#refresh) proves the PR again.
 
 Each T2 test boots a 512 MiB microVM that can touch all of its memory. Running
 every T2 program at once with full CPU threads across two test places can pass
-the machine's RAM before the agents' slice ceiling stops it. So `t2` runs one
-test program at a time, and caps its `RUST_TEST_THREADS` so all test places
-together stay within half the tightest of `MemTotal` and the inherited slice's
-`memory.max` and `memory.high` (and each job stays within its own limit),
+the machine's RAM before the agents' slice ceiling stops it. So `t2` runs after
+other packages, one test program at a time (ignoring `XTASK_PACKAGES_AT_ONCE`),
+and caps its `RUST_TEST_THREADS` (which can only lower that cap) so all test
+places together stay within half the tightest of `MemTotal` and the inherited
+slice's `memory.max` and `memory.high` (leaving the other half for other tests,
+builds, agents, and host services) and each job stays within its own limit,
 budgeting 768 MiB per concurrent VM.
 
 The places stay at 2, below the 10 worker slots on Linux, because three test

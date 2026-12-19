@@ -1146,7 +1146,7 @@ fn opencode_lists_each_component_of_a_plugin() {
             found.iter().any(|one| field(one, "name") == component)
         });
     }
-    let agents = agents(&scratch, &mut run, &name, "~", &["tools/looker"]);
+    let agents = agents(&scratch, &mut run, &name, "/home/agent", &["tools/looker"]);
     let looker = agent(&agents, "tools/looker");
     assert_eq!(field(looker, "mode"), "subagent", "{looker:?}");
 }
@@ -1621,14 +1621,11 @@ fn a_plugin_s_subagent_keeps_to_its_tools_and_to_the_mode() {
     check("read", &upstream, &wrote, &[ran, Some(POLICY), unavailable]);
     assert!(!made("written.txt") && !made("ran.txt"));
 
-    let api = |what: &str| server(&scratch, &name, "~/project", &format!("api {what}"));
-    let session = api("session.create --data '{}'");
-    let session = json::parse(&session).and_then(|it| it.get("data").cloned());
-    let id = field(&session.expect("no session"), "id");
+    let session = format!(r#"{{"location":{{"directory":"{PROJECT}"}}}}"#);
+    let id = create_session(&scratch, &name, &session);
+    let path = format!("/api/session/{id}/command");
     let command = r#"{"name": "tools/note", "text": ""}"#;
-    api(&format!(
-        "session.command --param sessionID={id} --data '{command}'"
-    ));
+    ask(&scratch, &name, "POST", &path, command);
     assert!(made("noted.txt"));
     stop(&scratch, &name);
     drop(run);

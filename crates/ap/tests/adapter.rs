@@ -2192,7 +2192,7 @@ fn plugin_rules(files: &[(&str, String)], mode: Mode) -> Vec<String> {
     let [(opencode::CONFIG, image)] = image.as_slice() else {
         panic!("{image:?}")
     };
-    let file = opencode::config(None, None, mode, &["/data"], Some(image));
+    let file = opencode::config(None, None, mode, &["/data"], false, Some(image));
     let file = json::parse(std::str::from_utf8(&file).unwrap()).unwrap();
     let agent = file
         .get("agents")
@@ -2216,7 +2216,7 @@ fn plugin_rules(files: &[(&str, String)], mode: Mode) -> Vec<String> {
 #[test]
 fn a_plugin_s_subagent_keeps_its_limits_and_the_mode() {
     // With no limits of its own, it has the mode's rules, as `build` has.
-    let file = opencode::config(None, None, Mode::Edit, &["/data"], None);
+    let file = opencode::config(None, None, Mode::Edit, &["/data"], false, None);
     let file = json::parse(std::str::from_utf8(&file).unwrap()).unwrap();
     let top = file.get("permissions").and_then(Value::as_array).unwrap();
     assert_eq!(subagent_rules("", Mode::Edit).len(), top.len());
@@ -2355,7 +2355,7 @@ fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
     };
     let subagents = odd.map(|one| (format!("tools/{one}"), limits.clone()));
     let image = opencode::extensions(&servers, &subagents);
-    let file = opencode::config(None, None, Mode::Read, &[], Some(&image));
+    let file = opencode::config(None, None, Mode::Read, &[], false, Some(&image));
     let file = as_opencode_reads(&file);
     assert_eq!(
         file.get("default_agent").and_then(Value::as_str),

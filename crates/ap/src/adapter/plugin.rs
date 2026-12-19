@@ -23,7 +23,6 @@ use extensions::json::{Layout, Value, string as json};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Agent, Body, Command, Format, LeftOut, Part, Plugin};
 
-use super::opencode::{Action, Limits};
 use super::{antigravity, claude, codex, opencode};
 
 /// The places Claude Code reads a plugin's components from by default,
@@ -888,7 +887,7 @@ pub fn unasked(harness: Harness, mode: Mode, plugin: &Plugin) -> Vec<String> {
 }
 
 /// Each subagent of `plugin` that OpenCode loads, by its ID, with its limits.
-pub fn opencode_subagents(plugin: &Plugin) -> Vec<(String, Limits)> {
+pub fn opencode_subagents(plugin: &Plugin) -> Vec<(String, opencode::Limits)> {
     (agents(Harness::OpenCode, plugin))
         .filter(|(_, why)| why.is_none())
         .map(|(agent, _)| {
@@ -913,11 +912,11 @@ pub fn opencode_subagents(plugin: &Plugin) -> Vec<(String, Limits)> {
 fn opencode_limits<'a>(
     agent: &'a Agent,
     plugin: &Plugin,
-) -> (Limits, Vec<(&'static str, &'a str)>) {
+) -> (opencode::Limits, Vec<(&'static str, &'a str)>) {
     let actions = |tool: &str| opencode_actions(tool, &plugin.name);
     let mut unknown = Vec::new();
     let allowed = agent.tools.as_ref().map(|tools| {
-        let mut allowed: Vec<Action> = vec!["external_directory".into()];
+        let mut allowed: Vec<opencode::Action> = vec!["external_directory".into()];
         for tool in tools {
             let actions = actions(tool);
             if actions.is_empty() {
@@ -929,7 +928,7 @@ fn opencode_limits<'a>(
             let servers = plugin
                 .servers
                 .iter()
-                .map(|server| server_action(&server.name, "*"));
+                .map(|server| opencode_server_action(&server.name, "*"));
             allowed.extend(servers);
         }
         once_each(allowed)
@@ -942,19 +941,19 @@ fn opencode_limits<'a>(
         }
         denied.extend(actions);
     }
-    let limits = Limits {
+    let limits = opencode::Limits {
         allowed,
         denied: once_each(denied),
     };
     (limits, unknown)
 }
 
-/// `actions`, with each one only where it is first.
-fn once_each(actions: impl IntoIterator<Item = Action>) -> Vec<Action> {
+/// `items`, with each one only where it is first.
+fn once_each<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut once = Vec::new();
-    for action in actions {
-        if !once.contains(&action) {
-            once.push(action);
+    for item in items {
+        if !once.contains(&item) {
+            once.push(item);
         }
     }
     once
@@ -969,7 +968,7 @@ fn once_each(actions: impl IntoIterator<Item = Action>) -> Vec<Action> {
 /// for another plugin's server, because nothing says where the plugin's name
 /// ends, or for a name longer than any tool's. Claude Code reads no more than the name of a tool with a rule in
 /// parentheses, such as `Bash(git:*)`.
-fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
+fn opencode_actions(tool: &str, plugin: &str) -> Vec<opencode::Action> {
     let name = tool.split('(').next().unwrap_or_default();
     let Some(of_server) = name.strip_prefix("mcp__") else {
         let found = OPENCODE_TOOLS.iter().find(|(one, _)| *one == name);
@@ -990,18 +989,20 @@ fn opencode_actions(tool: &str, plugin: &str) -> Vec<Action> {
         let (server, rest) = of_server.split_at_checked(at)?;
         Some((server, rest.strip_prefix("__")?))
     });
-    let mut actions: Vec<Action> = ends
-        .map(|(server, tool)| server_action(server, if tool.is_empty() { "*" } else { tool }))
+    let mut actions: Vec<opencode::Action> = ends
+        .map(|(server, tool)| {
+            opencode_server_action(server, if tool.is_empty() { "*" } else { tool })
+        })
         .collect();
     if actions.is_empty() {
-        actions.push(server_action(of_server, "*"));
+        actions.push(opencode_server_action(of_server, "*"));
     }
     actions
 }
 
 /// The permission that OpenCode 2.5.1 asks for `tool` of the MCP server named
 /// `server`, where a `*` stands for any text.
-fn server_action(server: &str, tool: &str) -> Action {
+fn opencode_server_action(server: &str, tool: &str) -> opencode::Action {
     let tool: Vec<String> = tool.split('*').map(opencode_name).collect();
     format!("{}_{}", opencode_name(server), tool.join("*")).into()
 }

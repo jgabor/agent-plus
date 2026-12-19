@@ -2310,8 +2310,10 @@ done"#;
 
     // Turn 2: rejecting a permission request with `reject_once` refuses that
     // one tool call; observe stopReason from opencode 2.5.1.
+    eprintln!("=== turn 2: reject_once ===");
     let reject_prompt = calls(&[("shell", &[("command", "echo no > rejected.txt")])]);
     let (rejected, answer) = client.prompt_answering(&session, &reject_prompt, "reject");
+    eprintln!("turn 2 done: answer={answer:?}");
     assert_eq!(
         at(&answer, &["result", "stopReason"]).as_deref(),
         Some("cancelled"),
@@ -2334,6 +2336,7 @@ done"#;
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
 
     // Turn 3: `edit` emits a `diff` with the host path, oldText, and newText.
+    eprintln!("=== turn 3: edit ===");
     let edit_prompt = calls(&[(
         "edit",
         &[
@@ -2343,6 +2346,7 @@ done"#;
         ],
     )]);
     let (edited, answer) = client.prompt_answering(&session, &edit_prompt, "once");
+    eprintln!("turn 3 done: answer={answer:?}");
     assert_eq!(
         at(&answer, &["result", "stopReason"]).as_deref(),
         Some("end_turn"),
@@ -2364,6 +2368,7 @@ done"#;
     // Turn 4 & 5: `max_tokens` and `refusal` stop reasons.
     let mut stop_mismatches = Vec::new();
     for reason in ["max_tokens", "refusal"] {
+        eprintln!("=== turn stop: {reason} ===");
         let prompt = format!(
             r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: {reason}"}}]}}"#,
             json::string(&session)

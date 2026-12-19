@@ -2557,11 +2557,14 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     // `prepare_run` installs `first_prompt` only for a new interactive run with
     // `MODEL` and a prompt, `resume_prompt` when resuming with a prompt, and no
     // plugin otherwise.
-    let prepare = |model: Option<&str>, taking, resume, prompt: Option<&[u8]>| {
+    let settings_for = |model: Option<&str>| {
         let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
         let source = format!("AGENT opencode\n{model_line}");
         let instructions = agentfile::parse(&source).unwrap();
-        let settings = agentfile::Settings::read(&instructions).unwrap();
+        agentfile::Settings::read(&instructions).unwrap()
+    };
+    let prepare = |model: Option<&str>, taking, resume, prompt: Option<&[u8]>| {
+        let settings = settings_for(model);
         let env = BTreeMap::new();
         let configured = |_: &str| Ok(None);
         let context = adapter::RunContext {
@@ -2593,16 +2596,57 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         plugin_of(&with_model),
         Some(opencode::first_prompt(b"hi").as_slice())
     );
-    let resumed = prepare(Some("a/b"), Taking::Interactive, true, Some(b"hi"));
-    assert_eq!(
-        plugin_of(&resumed),
-        Some(opencode::resume_prompt(b"hi").as_slice())
+    let fresh_argv = adapter::finish_argv(
+        vec![
+            "/usr/local/bin/opencode".to_owned(),
+            "--standalone".to_owned(),
+        ],
+        &settings_for(Some("a/b")),
+        "notes",
+        "/home/agent",
+        false,
+        with_model.adapter_prompt.as_deref(),
     );
+    assert_eq!(
+        fresh_argv.last().map(Vec::as_slice),
+        Some(&b"--prompt=hi"[..])
+    );
+    for model in [Some("a/b"), None] {
+        let resumed = prepare(model, Taking::Interactive, true, Some(b"hi"));
+        assert_eq!(
+            plugin_of(&resumed),
+            Some(opencode::resume_prompt(b"hi").as_slice()),
+            "{model:?}"
+        );
+        let argv = adapter::finish_argv(
+            vec![
+                "/usr/local/bin/opencode".to_owned(),
+                "--standalone".to_owned(),
+            ],
+            &settings_for(model),
+            "notes",
+            "/home/agent",
+            true,
+            resumed.adapter_prompt.as_deref(),
+        );
+        assert!(
+            argv.iter()
+                .any(|arg| arg == opencode::RESUME_SESSION.as_bytes()),
+            "{model:?}: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg.starts_with(b"--prompt=")),
+            "{model:?}: {argv:?}"
+        );
+    }
     for (model, taking, resume, prompt) in [
         (None, Taking::Interactive, false, Some(&b"hi"[..])),
+        (None, Taking::Interactive, true, None),
+        (None, Taking::Interactive, true, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, Some(&b""[..])),
         (Some("a/b"), Taking::Interactive, false, None),
         (Some("a/b"), Taking::Headless, false, Some(&b"hi"[..])),
+        (None, Taking::Headless, true, Some(&b"hi"[..])),
     ] {
         let prepared = prepare(model, taking, resume, prompt);
         assert_eq!(

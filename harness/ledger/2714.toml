@@ -1,0 +1,39 @@
+issue = 2714
+pr = 2881
+commit = "bcdcf22bd31a0e4aabd833099ea4cf42e07ce21a"
+base = "ea5f2d2e73de5067da9501be170ca6a618ac9e19"
+date = "2026-12-19"
+host = "linux-x86_64"
+spec = { proven = 1754, promises = 2096, ran = ["ap", "control", "guest", "erofs", "share", "vmm", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1", "t2"] }
+journey = { passing = 18, steps = 30, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 12309488
+boot_ms = 119.66
+desktop_idle_mib = 0.15
+idle_mib = 56
+kernel_bytes = 15655304
+noop_build_ms = 1.52
+os_bytes = 183574528
+run_ms = 143.34
+spec_general = 1738
+spec_general_unproven = 308
+spec_promises = 2096
+spec_unproven = 342
+version_ms = 0.3
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 4.2
+lint = 18.9
+tests = 130.7
+t2 = 121.8
+steps = {  }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 115.0, tests = 24, longest = { name = "an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_key", seconds = 92.4 }, sum = 1429.9 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 39.8 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0, tests = 39, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 64.7 }, { package = "ap", name = "tests/apply.rs", seconds = 26.4, tests = 96, longest = { name = "nested_trees_that_name_one_missing_file_many_times_stay_pending", seconds = 23.2 }, sum = 137.9 }, { package = "t1", name = "tests/acp.rs", seconds = 24.7, tests = 2, longest = { name = "a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm", seconds = 24.7 }, sum = 36.0 }, { package = "t1", name = "tests/run.rs", seconds = 20.5, tests = 84, longest = { name = "ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm", seconds = 10.8 }, sum = 187.6 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 17.9, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 17.9 }, sum = 17.9 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 16.5, tests = 15, longest = { name = "a_program_in_the_guest_types_an_emoji_into_chromium_s_text_field", seconds = 16.5 }, sum = 137.0 }, { package = "t1", name = "tests/floor_closed_network.rs", seconds = 13.3, tests = 5, longest = { name = "floor_closed_network", seconds = 13.3 }, sum = 16.4 }, { package = "ap", name = "tests/build.rs", seconds = 12.9, tests = 233, longest = { name = "a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 10.6 }, sum = 118.1 }]
+
+[downloads]
+layers = 0
+files = 0

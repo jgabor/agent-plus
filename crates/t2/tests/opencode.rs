@@ -301,13 +301,7 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     let scratch = Scratch::new("opencode-second-key");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let dir = scratch.root.join("opencode");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("wait.js"),
-        format!("const gate = \"{LIST_MODEL}\"\n{WAIT_PLUGIN}"),
-    )
-    .unwrap();
+    write_wait_plugin(&scratch);
     // OpenCode lists Anthropic's models at once, because of the key, which is
     // made up, and `fake` only once `WAIT_PLUGIN` is released.
     build_with_provider(
@@ -351,12 +345,7 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
         }
         polls += 1;
         if polls.is_multiple_of(10) {
-            let logs = scratch.ap(&["logs", &name]);
-            let logs = String::from_utf8_lossy(&logs.stderr);
-            assert!(
-                !logs.contains("api.anthropic.com"),
-                "OpenCode sent the prompt to Anthropic: {logs}"
-            );
+            assert_no_host(&scratch, &name, "api.anthropic.com");
         }
         false
     });
@@ -376,9 +365,7 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
         ("other", None),
     );
     // No rule opens the other provider's host, so a request to it shows.
-    let logs = scratch.ap(&["logs", &name]);
-    let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
-    assert!(!logs.contains("api.anthropic.com"), "{logs}");
+    assert_no_host(&scratch, &name, "api.anthropic.com");
 }
 
 // spec(MODEL under OpenCode): OpenCode picks the model for a slash command, and for a prompt that you type.
@@ -1666,13 +1653,8 @@ export default {
 }
 "#;
 
-// spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
-// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `/exit` is sent as a prompt.
-#[test]
-fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
-    let scratch = Scratch::new("opencode-resume-late");
-    let upstream = scratch.root.join("upstream");
-    let (_upstream, port) = start_upstream(&upstream);
+/// Writes [`WAIT_PLUGIN`] to `opencode/wait.js` in `scratch`.
+fn write_wait_plugin(scratch: &Scratch) {
     let dir = scratch.root.join("opencode");
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -1680,8 +1662,35 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
         format!("const gate = \"{LIST_MODEL}\"\n{WAIT_PLUGIN}"),
     )
     .unwrap();
+}
+
+/// Checks that the run `name`'s network log holds no decision for `host`
+/// (ignoring subdomains such as `models.opencode.ai` when `host` is
+/// `opencode.ai`).
+fn assert_no_host(scratch: &Scratch, name: &str, host: &str) {
+    let logs = scratch.ap(&["logs", name]);
+    let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
+    let hit = logs.lines().any(|line| {
+        line.split_whitespace().nth(2).is_some_and(|dest| {
+            dest == host
+                || dest
+                    .strip_prefix(host)
+                    .is_some_and(|rest| rest.starts_with(':'))
+        })
+    });
+    assert!(!hit, "OpenCode reached {host}: {logs}");
+}
+
+// spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
+// spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `/exit` is sent as a prompt.
+#[test]
+fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
+    let scratch = Scratch::new("opencode-resume-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    write_wait_plugin(&scratch);
     fs::write(
-        dir.join("greet.md"),
+        scratch.root.join("opencode/greet.md"),
         "---\ndescription: Greets.\n---\ncommand saw: $ARGUMENTS\n",
     )
     .unwrap();
@@ -1740,6 +1749,127 @@ fn a_resumed_opencode_run_sends_its_prompt_when_its_model_lists_late() {
         });
         let taken = turns(&upstream, expected, "first words");
         assert!(taken.iter().all(|one| *one == turn), "{prompt}: {taken:?}");
+        stop(&scratch, &name);
+    }
+}
+
+// spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
+// spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
+#[test]
+fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_first() {
+    let scratch = Scratch::new("opencode-resume-no-model-late");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    write_wait_plugin(&scratch);
+    // Only a top-level `model` (no `agents.build.model`), matching
+    // `a_sign_in_and_each_session_last_in_opencode_s_database`.
+    let config = format!(
+        r#"{{"model":"fake/other","provider":{{"fake":{{"npm":"@ai-sdk/anthropic","models":{{"fake":{{}},"other":{{}}}},"options":{{"baseURL":"https://host.ap.internal:{port}/v1","apiKey":"unused"}}}}}}}}"#
+    );
+    fs::write(scratch.root.join("opencode/opencode.json"), config).unwrap();
+    let build = |lines: &str| {
+        let lines = format!(
+            "ADD ./opencode.json ~/opencode.json\n{UPSTREAM_LINES}AUTH login\nPERSIST sessions\n{lines}"
+        );
+        self::build(&scratch, &lines);
+    };
+    let assert_kept = |shown: &str| {
+        assert!(
+            !shown.contains("Switched model to") && !shown.contains("Model unavailable"),
+            "OpenCode switched or dropped the prompt before `fake` was listed: {shown}"
+        );
+    };
+
+    // First: a headless session started with no `MODEL`, as in
+    // `a_sign_in_and_each_session_last_in_opencode_s_database` (OpenCode keeps
+    // no model on that session, so the TUI shows an `opencode` free model while
+    // `opencode.json` is held). Second: a session whose stored model
+    // (`fake/fake`) differs from `opencode.json`'s top-level default
+    // (`fake/other`), resumed after a rebuild with no `MODEL`.
+    for (initial, first_prompt, second_prompt, expected_model, marker, stored) in [
+        (
+            "",
+            "first words",
+            "second words",
+            "other",
+            "OpenCode",
+            false,
+        ),
+        (
+            "MODEL fake/fake\n",
+            "stored words",
+            "kept words",
+            "fake",
+            "(unavailable)",
+            true,
+        ),
+    ] {
+        build(initial);
+        headless(&scratch, &upstream, first_prompt);
+        let first = turns(&upstream, first_prompt, "");
+        let turn = (expected_model.to_owned(), None);
+        assert!(
+            !first.is_empty() && first.iter().all(|one| *one == turn),
+            "{first:?}"
+        );
+
+        build("ADD ./wait.js ~/.opencode/plugins/wait.js\n");
+        forget_requests(&upstream);
+        let mut command = reaching(scratch.run("opencode"), &upstream);
+        command.args(["--resume", "-i", "-p", second_prompt]);
+        let mut run = Interactive::start(command);
+        let name = listed(&scratch, &mut run);
+        run.wait_until(
+            "the resumed session to open with free models listed before `fake`",
+            WITHIN,
+            |shown| {
+                let shown = plain_text(shown);
+                assert_kept(&shown);
+                shown.contains(expected_model)
+                    && shown.contains(marker)
+                    && (shown.contains(first_prompt) || shown.contains(ANSWER))
+                    && api_list(&scratch, &name, "/api/model")
+                        .iter()
+                        .any(|one| field(one, "providerID") == "opencode")
+            },
+        );
+        let listed_models = api_list(&scratch, &name, "/api/model");
+        assert!(
+            listed_models
+                .iter()
+                .any(|one| field(one, "providerID") == "opencode"),
+            "{listed_models:?}"
+        );
+        assert!(
+            !listed_models
+                .iter()
+                .any(|one| field(one, "providerID") == "fake"),
+            "{listed_models:?}"
+        );
+        let session = first_of(&scratch, &name, SESSIONS).unwrap();
+        if stored {
+            let model = session.get("model").unwrap();
+            assert_eq!(field(model, "providerID"), "fake", "{session:?}");
+            assert_eq!(field(model, "id"), expected_model, "{session:?}");
+        } else {
+            assert_eq!(session.get("model"), None, "{session:?}");
+        }
+        assert!(
+            turns(&upstream, second_prompt, "").is_empty(),
+            "{:?}",
+            requests(&upstream)
+        );
+        assert_no_host(&scratch, &name, "opencode.ai");
+
+        let released = scratch.ap(&["exec", &name, "touch", LIST_MODEL]);
+        assert_eq!(released.status.code(), Some(0), "{released:?}");
+        run.wait_until("the prompt to reach the session's model", WITHIN, |shown| {
+            assert_kept(&plain_text(shown));
+            !turns(&upstream, second_prompt, first_prompt).is_empty()
+        });
+        let taken = turns(&upstream, second_prompt, first_prompt);
+        assert!(taken.iter().all(|one| *one == turn), "{taken:?}");
+        assert_no_host(&scratch, &name, "opencode.ai");
         stop(&scratch, &name);
     }
 }

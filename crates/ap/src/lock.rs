@@ -717,24 +717,24 @@ pub fn settle(
             }
             resolved
         }
-        _ if agent.harness == Harness::Codex => {
-            resolve_codex(&agent.version, client, origins.codex_api)?
-        }
-        _ if agent.harness == Harness::Antigravity => resolve_one_asset(
-            agent,
-            "Antigravity",
-            ("", ANTIGRAVITY_ASSET),
-            client,
-            origins.antigravity_api,
-        )?,
-        _ if agent.harness == Harness::OpenCode => resolve_one_asset(
-            agent,
-            "OpenCode",
-            (OPENCODE_TAG, OPENCODE_ASSET),
-            client,
-            origins.opencode_api,
-        )?,
-        _ => resolve(agent, client, origins.claude)?,
+        _ => match agent.harness {
+            Harness::Claude => resolve(agent, client, origins.claude)?,
+            Harness::Codex => resolve_codex(&agent.version, client, origins.codex_api)?,
+            Harness::Antigravity => resolve_one_asset(
+                agent,
+                "Antigravity",
+                ("", ANTIGRAVITY_ASSET),
+                client,
+                origins.antigravity_api,
+            )?,
+            Harness::OpenCode => resolve_one_asset(
+                agent,
+                "OpenCode",
+                (OPENCODE_TAG, OPENCODE_ASSET),
+                client,
+                origins.opencode_api,
+            )?,
+        },
     };
     let store = Store::flat(cache);
     let changed = lock.harness.as_ref() != Some(&locked);

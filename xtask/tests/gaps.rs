@@ -475,3 +475,119 @@ fn phase_timing_preserves_exit_code_and_findings_on_broken_quote() {
     assert_phase_line(&lines, "scoring");
     assert_phase_line(&lines, "total");
 }
+
+fn mark_check(sentence: &str) -> String {
+    format!(
+        "// spec(A): {sentence}\n#[test]\nfn check() {{\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}}\n"
+    )
+}
+
+const MARK_PLAIN: &str = "#[test]\nfn plain() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}\n";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gaps_skips_xtask_fakes_zero_spec_crates_and_t2_on_healthy_trees() {
+    let xtask_toml = common::manifest("xtask");
+    let fake_toml = common::manifest("fake-demo");
+    let plain_toml = common::manifest("plain");
+    let t2_toml = common::manifest("t2");
+    let mark_zulu = mark_check("Zulu.");
+    let mark_yankee = mark_check("Yankee.");
+    let root = repository(
+        "scoped-healthy",
+        &[
+            ("harness/ledger/3.toml", RECORD),
+            ("crates/xtask/Cargo.toml", &xtask_toml),
+            ("crates/xtask/src/lib.rs", &mark_zulu),
+            ("crates/fake-demo/Cargo.toml", &fake_toml),
+            ("crates/fake-demo/src/lib.rs", &mark_yankee),
+            ("crates/plain/Cargo.toml", &plain_toml),
+            ("crates/plain/src/lib.rs", MARK_PLAIN),
+            ("crates/t2/Cargo.toml", &t2_toml),
+            ("crates/t2/src/lib.rs", &mark_yankee),
+        ],
+    );
+
+    let output = gaps(&root, &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "milestone Early\n\
+         step 2 fail Later on: second\n\
+         step 3 skip Early: third\n\
+         budget run_ms 2000 of 1000 Run\n\
+         budget boot_ms none of 150 Boot\n\
+         promise A: Zulu.\n\
+         promise B: Alpha.\n"
+    );
+    for skipped in ["xtask", "fake-demo", "plain", "t2"] {
+        assert!(
+            !root.join("crates").join(skipped).join("marker").exists(),
+            "{skipped} should not have run:\n{}",
+            stderr(&output)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gaps_runs_t2_fallback_when_outside_check_fails() {
+    let xtask_toml = common::manifest("xtask");
+    let fake_toml = common::manifest("fake-demo");
+    let plain_toml = common::manifest("plain");
+    let t2_toml = common::manifest("t2");
+    let mark_yankee = mark_check("Yankee.");
+    let root = repository(
+        "scoped-t2-fallback",
+        &[
+            ("harness/ledger/3.toml", RECORD),
+            (
+                "crates/demo/src/lib.rs",
+                "// spec(A): Yankee.\n#[test]\nfn yankee() {\n    panic!(\"outside check failed\");\n}\n",
+            ),
+            ("crates/xtask/Cargo.toml", &xtask_toml),
+            ("crates/xtask/src/lib.rs", &mark_yankee),
+            ("crates/fake-demo/Cargo.toml", &fake_toml),
+            ("crates/fake-demo/src/lib.rs", &mark_yankee),
+            ("crates/plain/Cargo.toml", &plain_toml),
+            ("crates/plain/src/lib.rs", MARK_PLAIN),
+            ("crates/t2/Cargo.toml", &t2_toml),
+            ("crates/t2/src/lib.rs", &mark_yankee),
+        ],
+    );
+
+    let output = gaps(&root, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("crates/t2/src/lib.rs:1"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("no passing check outside t2"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        stdout(&output),
+        "milestone Early\n\
+         step 2 fail Later on: second\n\
+         step 3 skip Early: third\n\
+         budget run_ms 2000 of 1000 Run\n\
+         budget boot_ms none of 150 Boot\n\
+         promise A: Zulu.\n\
+         promise B: Alpha.\n"
+    );
+    assert!(
+        root.join("crates/t2/marker").exists(),
+        "t2 fallback should have run:\n{}",
+        stderr(&output)
+    );
+    for skipped in ["xtask", "fake-demo", "plain"] {
+        assert!(
+            !root.join("crates").join(skipped).join("marker").exists(),
+            "{skipped} should not have run:\n{}",
+            stderr(&output)
+        );
+    }
+}

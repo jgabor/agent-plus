@@ -2,14 +2,17 @@
 
 use crate::gate::T2_PACKAGE;
 use crate::journey::{self, JOURNEY_FILE};
+use crate::lock::{self, Hold};
 use crate::readme::{self, README_FILE};
 use crate::spec::Arrives;
 use crate::testrun::{self, Results};
-use crate::{Problem, Verdict, accepts, bench, ledger, lock, spec, workspace};
+use crate::workspace::{self, Package};
+use crate::{Problem, Verdict, accepts, bench, ledger, spec};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// A SPEC.md heading, and a unit's text under it.
 pub type Sentence = (String, String);
@@ -78,11 +81,84 @@ impl Score {
     }
 }
 
+/// The result of running score-relevant tests and computing the spec score,
+/// with wall durations for `gaps` timing.
+pub struct Measured {
+    pub score: Score,
+    pub tests: Duration,
+    pub scoring: Duration,
+}
+
+/// Whether `package` has at least one `// spec(` check.
+fn has_checks(package: &Package) -> Result<bool, Problem> {
+    for file in rust_files(&package.directory)? {
+        let source = fs::read_to_string(&file)
+            .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
+        if !quotes_in(&source).is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Runs only the non-`xtask`, non-fake, non-`t2` packages that contain
+/// `// spec(` checks and computes the spec score. When any promise quoted by
+/// `t2` lacks a passing non-fake check outside `t2`, runs `t2` as a fallback
+/// and recomputes before returning so outputs, findings, and exit statuses
+/// match a full workspace run.
+pub fn measure(root: &Path, hold: &mut Hold) -> Result<Measured, Problem> {
+    let scan_start = Instant::now();
+    let mut selected = HashSet::new();
+    let mut t2 = None;
+    for package in workspace::packages(root)? {
+        if package.name == "xtask" || package.fake {
+            continue;
+        }
+        if package.name == T2_PACKAGE {
+            t2 = Some(package);
+            continue;
+        }
+        if has_checks(&package)? {
+            selected.insert(package.name);
+        }
+    }
+    let mut scoring = scan_start.elapsed();
+
+    let tests_start = Instant::now();
+    let mut results = testrun::run_selected(
+        root,
+        hold,
+        &|name| selected.contains(name),
+        &|_| false,
+        None,
+    )?;
+    let mut tests = tests_start.elapsed();
+
+    let compute_start = Instant::now();
+    let (mut score, needs_t2) = tally(root, Some(&results))?;
+    scoring += compute_start.elapsed();
+
+    if needs_t2 && let Some(t2) = t2 {
+        let fallback_tests_start = Instant::now();
+        testrun::run_package(root, t2, hold, &mut results)?;
+        tests += fallback_tests_start.elapsed();
+
+        let fallback_compute_start = Instant::now();
+        score = compute(root, &results)?;
+        scoring += fallback_compute_start.elapsed();
+    }
+
+    Ok(Measured {
+        score,
+        tests,
+        scoring,
+    })
+}
+
 pub fn run(json: bool) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let mut hold = lock::testing(&root)?;
-    let results = testrun::run(&root, &mut hold)?;
-    let score = compute(&root, &results)?;
+    let score = measure(&root, &mut hold)?.score;
     report_findings(&score);
     let (proven, promises) = (score.proven, score.promises.len());
     let record = ledger::at_head(&root)?;
@@ -128,16 +204,16 @@ pub fn report_findings(score: &Score) {
 }
 
 pub fn compute(root: &Path, results: &Results) -> Result<Score, Problem> {
-    tally(root, Some(results))
+    Ok(tally(root, Some(results))?.0)
 }
 
 /// The score before any test has run, which proves nothing. Its findings are
 /// all of `compute`'s but the one that reads a test's result.
 pub fn before_tests(root: &Path) -> Result<Score, Problem> {
-    tally(root, None)
+    Ok(tally(root, None)?.0)
 }
 
-fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
+fn tally(root: &Path, results: Option<&Results>) -> Result<(Score, bool), Problem> {
     let text = fs::read_to_string(root.join("SPEC.md"))
         .map_err(|e| Problem(format!("couldn't read SPEC.md: {e}")))?;
     let extracted = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md: {e}")))?;
@@ -232,10 +308,12 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
             }
         }
     }
+    let mut needs_t2 = false;
     for sentence in &ordered {
         if let Some((shown, line)) = in_t2.get(sentence)
             && !elsewhere.contains(sentence)
         {
+            needs_t2 = true;
             let what = if results.is_some() {
                 "no passing check"
             } else {
@@ -256,15 +334,18 @@ fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
     let is_general = |(heading, _): &&Sentence| !harnesses.contains(heading);
     let general = promises.iter().filter(is_general).count();
     let general_unproven = unproven.iter().filter(is_general).count();
-    Ok(Score {
-        proven: proven.len(),
-        promises,
-        general,
-        quoted,
-        findings,
-        unproven,
-        general_unproven,
-    })
+    Ok((
+        Score {
+            proven: proven.len(),
+            promises,
+            general,
+            quoted,
+            findings,
+            unproven,
+            general_unproven,
+        },
+        needs_t2,
+    ))
 }
 
 /// The milestones must list exactly the commands that SPEC.md has for v0.1.0,

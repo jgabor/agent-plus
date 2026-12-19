@@ -11,7 +11,7 @@ use crate::readme::{self, Line, README_FILE};
 use crate::score::{self, Score, Sentence};
 use crate::spec::{self, Arrives, Command};
 use crate::work::{self, ACTION_NEEDED, ANSWER_NEEDED, LAND_NEEDED, PARKED};
-use crate::{Problem, Verdict, base, lock, report, testrun, workspace};
+use crate::{Problem, Verdict, base, lock, report, workspace};
 use std::fs;
 use std::path::Path;
 
@@ -47,7 +47,7 @@ pub fn run(details: bool) -> Result<Verdict, Problem> {
     let outcomes = journey::outcomes(&root, &journey::Keys::new())?;
     // Only the details count proven promises, which takes a run of the tests.
     let score = match details {
-        true => Some(score::compute(&root, &testrun::run(&root, &mut hold)?)?),
+        true => Some(score::measure(&root, &mut hold)?.score),
         false => None,
     };
     drop(hold);

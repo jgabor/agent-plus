@@ -1136,7 +1136,7 @@ is a failure, and 2 is bad usage or an environment error.
 |---|---|
 | `cargo xtask gate [--sandbox]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a fork of the [warm sandbox](#worker), which is the newest stopped sandbox named `agent-plus-warm` |
 | `cargo xtask spec` | Prints each finding of the gate's `spec` check that needs no test result, and exits 1 if there is one. It runs no test, and takes no [place](#check-tiers) |
-| `cargo xtask score` | Runs the tests, and prints the three scores |
+| `cargo xtask score` | Runs the score-relevant tests, and prints the three scores |
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
@@ -1195,6 +1195,12 @@ thread is only a string.
 
 `score`, `gaps`, and `report` take `--json`. Results go to stdout, and
 diagnostics go to stderr.
+
+`score`, `gaps`, and `roadmap --details` run only score-relevant checks:
+non-`xtask`, non-fake, non-`t2` packages that contain `// spec(` checks. When a
+promise quoted in `t2` has no passing non-fake check outside `t2`, they also
+run `t2` before reporting so outputs, findings, and exit statuses match a full
+run.
 
 ## Issue states
 

@@ -1159,3 +1159,105 @@ fn a_workspace_outside_git_lists_no_files() {
         "{text}"
     );
 }
+
+fn mark_check(heading: &str, sentence: &str) -> String {
+    format!(
+        "// spec({heading}): {sentence}\n#[test]\nfn check() {{\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}}\n"
+    )
+}
+
+const MARK_PLAIN: &str = "#[test]\nfn plain() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}\n";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn details_skips_xtask_fakes_zero_spec_crates_and_t2_on_healthy_trees() {
+    let repo = Repo::new("scoped-healthy");
+    let mark_boot = mark_check("ap boot", "`ap boot` boots a machine.");
+    let mark_version = mark_check("ap --version", "`ap --version` prints the version.");
+    for (name, source) in [
+        ("xtask", mark_boot.as_str()),
+        ("fake-demo", mark_version.as_str()),
+        ("plain", MARK_PLAIN),
+        ("t2", mark_version.as_str()),
+    ] {
+        common::write(
+            &repo.root,
+            &format!("crates/{name}/Cargo.toml"),
+            &common::manifest(name),
+        );
+        common::write(&repo.root, &format!("crates/{name}/src/lib.rs"), source);
+    }
+    common::lockfile(&repo.root);
+
+    let text = repo.details();
+    assert!(
+        text.contains("- [x] `ap --version`: proven 1 of 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("- [ ] `ap boot`: proven 0 of 2\n"), "{text}");
+    for skipped in ["xtask", "fake-demo", "plain", "t2"] {
+        assert!(
+            !repo
+                .root
+                .join("crates")
+                .join(skipped)
+                .join("marker")
+                .exists(),
+            "{skipped} should not have run"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn details_runs_t2_fallback_when_outside_check_fails() {
+    let repo = Repo::new("scoped-t2-fallback");
+    let mark_version = mark_check("ap --version", "`ap --version` prints the version.");
+    common::write(
+        &repo.root,
+        "crates/ap/tests/checks.rs",
+        "// spec(ap --version): `ap --version` prints the version.\n\
+         #[test]\n\
+         fn the_version_prints() {\n\
+             panic!(\"outside check failed\");\n\
+         }\n\n\
+         // spec(Build): A rebuild is a hit.\n\
+         #[test]\n\
+         fn a_rebuild_is_a_hit() {}\n",
+    );
+    for (name, source) in [
+        ("xtask", mark_version.as_str()),
+        ("fake-demo", mark_version.as_str()),
+        ("plain", MARK_PLAIN),
+        ("t2", mark_version.as_str()),
+    ] {
+        common::write(
+            &repo.root,
+            &format!("crates/{name}/Cargo.toml"),
+            &common::manifest(name),
+        );
+        common::write(&repo.root, &format!("crates/{name}/src/lib.rs"), source);
+    }
+    common::lockfile(&repo.root);
+
+    let text = repo.details();
+    assert!(
+        text.contains("- [x] `ap --version`: proven 1 of 1\n"),
+        "{text}"
+    );
+    assert!(
+        repo.root.join("crates/t2/marker").exists(),
+        "t2 fallback should have run"
+    );
+    for skipped in ["xtask", "fake-demo", "plain"] {
+        assert!(
+            !repo
+                .root
+                .join("crates")
+                .join(skipped)
+                .join("marker")
+                .exists(),
+            "{skipped} should not have run"
+        );
+    }
+}

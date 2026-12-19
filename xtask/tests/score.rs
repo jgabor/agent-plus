@@ -211,3 +211,109 @@ fn spec_leaves_what_needs_a_test_result_to_the_tests() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
 }
+
+const MARK_PLAIN: &str = "#[test]\nfn plain() {\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}\n";
+const FAILING_ONE: &str =
+    "// spec(A): One.\n#[test]\nfn one() {\n    panic!(\"outside check failed\");\n}\n";
+
+#[test]
+fn score_skips_xtask_fakes_zero_spec_crates_and_t2_on_healthy_trees() {
+    let mark_one = marks("One.");
+    let mark_two = marks("Two.");
+    let root = with_packages(
+        "scoped-healthy",
+        &[
+            ("demo", CHECK_ONE),
+            ("xtask", &mark_two),
+            ("fake-demo", &mark_one),
+            ("uses-fake", &mark_one),
+            ("plain", MARK_PLAIN),
+            ("t2", &mark_one),
+        ],
+    );
+    common::write(
+        &root,
+        "uses-fake/Cargo.toml",
+        &format!(
+            "{}[dependencies]\nfake-demo = {{ path = \"../fake-demo\" }}\n",
+            common::manifest("uses-fake")
+        ),
+    );
+    common::lockfile(&root);
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, "spec 1 of 2\n");
+    assert!(!stderr.contains("spec: "), "{stderr}");
+    for skipped in ["xtask", "fake-demo", "uses-fake", "plain", "t2"] {
+        assert!(
+            !root.join(skipped).join("marker").exists(),
+            "{skipped} should not have run:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn score_runs_t2_fallback_when_outside_check_fails() {
+    let mark_one = marks("One.");
+    let root = with_packages(
+        "scoped-t2-fallback",
+        &[
+            ("demo", FAILING_ONE),
+            ("xtask", &mark_one),
+            ("fake-demo", &mark_one),
+            ("plain", MARK_PLAIN),
+            ("t2", &mark_one),
+        ],
+    );
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout, "spec 1 of 2\n");
+    assert!(stderr.contains("t2/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("no passing check outside t2"), "{stderr}");
+    assert!(
+        root.join("t2/marker").exists(),
+        "t2 fallback should have run:\n{stderr}"
+    );
+    for skipped in ["xtask", "fake-demo", "plain"] {
+        assert!(
+            !root.join(skipped).join("marker").exists(),
+            "{skipped} should not have run:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn score_statically_scans_skipped_packages_for_findings() {
+    let stale_fake = marks("Gone.");
+    let orphan_plain = format!("// spec(A): One.\nfn not_a_test() {{}}\n{MARK_PLAIN}");
+    let t2_with_stale = format!(
+        "{}\n// spec(A): Gone2.\n#[test]\nfn stale() {{\n    std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"marker\"), \"\").unwrap();\n}}\n",
+        marks("One.")
+    );
+    let root = with_packages(
+        "scoped-static-findings",
+        &[
+            ("demo", CHECK_ONE),
+            ("fake-demo", &stale_fake),
+            ("plain", &orphan_plain),
+            ("t2", &t2_with_stale),
+        ],
+    );
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout, "spec 1 of 2\n");
+    assert!(stderr.contains("fake-demo/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("Gone."), "{stderr}");
+    assert!(stderr.contains("plain/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("t2/src/lib.rs:"), "{stderr}");
+    assert!(stderr.contains("Gone2."), "{stderr}");
+    for skipped in ["fake-demo", "plain", "t2"] {
+        assert!(
+            !root.join(skipped).join("marker").exists(),
+            "{skipped} should not have run:\n{stderr}"
+        );
+    }
+}

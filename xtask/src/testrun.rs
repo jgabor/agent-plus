@@ -794,6 +794,36 @@ pub enum Declared {
 /// `DECLARES` says. A program that says nothing reads nothing. Each path must
 /// be in the tree: a directory ends in `/`, and a file doesn't.
 pub fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
+    let declared = declared(source)?;
+    if let Declared::Paths(paths) = &declared {
+        for path in paths {
+            let named = path.strip_suffix('/').unwrap_or(path);
+            let whole = root.join(named);
+            let found = if path.ends_with('/') {
+                whole.is_dir()
+            } else {
+                whole.is_file()
+            };
+            // `confine` allows what a symlink names, which the digest doesn't
+            // take.
+            let mut through = root.to_path_buf();
+            let linked = named.split('/').any(|part| {
+                through.push(part);
+                through.is_symlink()
+            });
+            if !found || linked {
+                return Err(format!(
+                    "it declares `{path}`, which isn't a file, or a directory with a `/` after it, in the tree, through no symlink"
+                ));
+            }
+        }
+    }
+    Ok(declared)
+}
+
+/// What the program at `source` declares, as it spells it, whether the tree
+/// has each path or not.
+pub fn declared(source: &Path) -> Result<Declared, String> {
     let text = fs::read_to_string(source).map_err(|e| format!("couldn't read it: {e}"))?;
     let mut lines = text.lines().map(str::trim);
     let mut sentence = String::new();
@@ -835,16 +865,9 @@ pub fn declaration(root: &Path, source: &Path) -> Result<Declared, String> {
     for path in &paths {
         let named = path.strip_suffix('/').unwrap_or(path);
         // Spelled as git spells it, so the digest takes each file it names.
-        let plain = (named.split('/')).all(|part| !matches!(part, "" | "." | ".."));
-        let whole = root.join(named);
-        let found = if path.ends_with('/') {
-            whole.is_dir()
-        } else {
-            whole.is_file()
-        };
-        if !plain || !found {
+        if (named.split('/')).any(|part| matches!(part, "" | "." | "..")) {
             return Err(format!(
-                "it declares `{path}`, which isn't a file, or a directory with a `/` after it, in the tree"
+                "it declares `{path}`, which has a `.`, `..`, or empty part"
             ));
         }
     }
@@ -1146,8 +1169,6 @@ fn hash(
 /// tell two builds or two trees apart.
 const DIGEST: usize = 16;
 
-/// The files of the tree, each from the root: those that git tracks and still
-/// has, and those that it doesn't ignore. Nothing outside git.
 /// Each file at or under each of `paths`, each from the root, that is on the
 /// disk, whether git ignores it or not, because `confine` lets a test read
 /// it. A directory ends in `/`. A symlink to a directory isn't followed,
@@ -1179,6 +1200,8 @@ fn files_under(root: &Path, paths: &[&str]) -> Result<Vec<String>, Problem> {
     Ok(files)
 }
 
+/// The files of the tree, each from the root: those that git tracks and still
+/// has, and those that it doesn't ignore. Nothing outside git.
 fn tree_files(root: &Path) -> Result<Option<Vec<String>>, Problem> {
     if !root.join(".git").exists() {
         return Ok(None);
@@ -1868,6 +1891,12 @@ mod tests {
             "//! Its tests read `SPEC.md`.\n//! Its tests read `SPEC.md`.\n",
         ] {
             assert!(declared(wrong).is_err(), "{wrong}");
+        }
+        // `confine` would allow what the link names, which the digest skips.
+        std::os::unix::fs::symlink(root.join("harness"), root.join("linked")).unwrap();
+        for through in ["linked/", "linked/journey/1.sh"] {
+            let text = format!("//! Its tests read `{through}`.\n");
+            assert!(declared(&text).is_err(), "{through}");
         }
     }
 }

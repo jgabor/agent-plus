@@ -590,8 +590,11 @@ under it, and ``//! Its tests read the whole tree.`` names every path. A `,`
 can take the place of its `.`, with the reason after it.
 A program that says nothing reads nothing but what every test reads, above. A
 declaration that names a path the tree doesn't have, or names one with `.`,
-`..`, or an empty part, fails the `tests` check. A path that a program
-declares is one its package's tests read, as a path its code names is.
+`..`, or an empty part, or names one through a symlink, fails the `tests`
+check. A path that a program declares is one its package's tests read, as a
+path its code names is, and so is each package under it. The whole tree
+isn't, so the tests of a program that reads it run when what its package's
+code names changes, and its digests then decide whether it runs.
 
 The gate hashes each test program of each package whose tests run: its bytes,
 with those of the package's binaries, which its integration tests can run,

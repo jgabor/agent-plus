@@ -133,20 +133,25 @@ pub fn restrict_reading(roots: &[BorrowedFd]) -> io::Result<bool> {
     restrict_rights(2, READ_FILE | REFER, &rules)
 }
 
-/// Restricts the rights in `only` that this kernel knows of, but where a
-/// rule allows them: each a root, and the rights it allows beneath it. Returns
-/// false, and changes nothing, on a kernel whose Landlock is older than
-/// `least`.
-fn restrict_rights(least: c_long, only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
+/// The version of this kernel's Landlock, which is below 1 without it.
+fn version() -> c_long {
     // SAFETY: asking for the version takes no pointer.
-    let version = unsafe {
+    unsafe {
         syscall(
             CREATE_RULESET,
             std::ptr::null::<Ruleset>(),
             0usize,
             CREATE_RULESET_VERSION,
         )
-    };
+    }
+}
+
+/// Restricts the rights in `only` that this kernel knows of, but where a
+/// rule allows them: each a root, and the rights it allows beneath it. Returns
+/// false, and changes nothing, on a kernel whose Landlock is older than
+/// `least`.
+fn restrict_rights(least: c_long, only: u64, rules: &[(BorrowedFd, u64)]) -> io::Result<bool> {
+    let version = version();
     if version < least {
         return Ok(false);
     }
@@ -265,7 +270,10 @@ mod tests {
         let base = Path::new(&base);
         let root = File::open(base.join("root")).unwrap();
         fs::create_dir_all(base.join("root/below")).unwrap();
-        assert!(restrict_reading(&[root.as_fd()]).unwrap());
+        if !restrict_reading(&[root.as_fd()]).unwrap() {
+            println!("unrestricted");
+            return;
+        }
         let inside = fs::read(base.join("root/inside")).map(drop);
         let outside = fs::read(base.join("outside")).map(drop);
         let written = fs::write(base.join("outside"), "changed");
@@ -314,6 +322,11 @@ mod tests {
     #[test]
     fn a_process_restricted_in_reading_reads_only_beneath_its_roots_and_changes_anything() {
         let output = restricted("tests::reading_restricted_process", READING_VARIABLE);
+        // The first version refuses every move to another directory.
+        if version() < 2 {
+            assert!(output.contains("unrestricted"), "{output}");
+            return;
+        }
         assert!(
             output.contains(&format!("inside Ok(()) outside {DENIED}")),
             "{output}"

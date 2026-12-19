@@ -679,21 +679,32 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
             }
         }
     }
-    // What its test programs declare that they read, which no string names.
-    // A declaration that can't be read fails the run of the tests.
+    // What its test programs declare that they read, which no string names,
+    // even a path that the tree no longer has. A declaration that can't be
+    // read is in a file that changed since a base that passed, and that file
+    // is the package's own.
     for part in &package.programs {
         let Some(Ok(testrun::Declared::Paths(paths))) =
-            (part.source.as_ref()).map(|source| testrun::declaration(root, source))
+            (part.source.as_ref()).map(|source| testrun::declared(source))
         else {
             continue;
         };
         for path in paths {
             let path = path.trim_end_matches('/');
-            match owner_package(packages, root, &format!("{path}/")) {
-                Some((index, _)) if Some(index) != own => reads.all.packages.insert(index),
-                Some(_) => false,
-                None => reads.all.paths.insert(path.to_string()),
-            };
+            let owner = owner_package(packages, root, &format!("{path}/")).map(|(index, _)| index);
+            let under = (packages.iter().enumerate())
+                .filter(|(_, each)| {
+                    (each.directory.strip_prefix(root)).is_ok_and(|place| place.starts_with(path))
+                })
+                .map(|(index, _)| index);
+            for index in under.chain(owner) {
+                if Some(index) != own {
+                    reads.all.packages.insert(index);
+                }
+            }
+            if owner.is_none() {
+                reads.all.paths.insert(path.to_string());
+            }
         }
     }
     Ok(reads)
@@ -3640,6 +3651,31 @@ mod external;
             "{:?}",
             xtask.all.paths
         );
+    }
+
+    /// What a test program declares, even a path the tree doesn't have yet,
+    /// and each package under a directory it declares.
+    #[test]
+    fn a_package_reads_what_its_test_programs_declare() {
+        let root = made_up("declared-reads");
+        let mut packages = workspace(&root);
+        let source = root.join("crates/ap/tests/data.rs");
+        write(
+            &source,
+            "//! Its tests read `data.txt`, `crates/`, and `crates/git/tests/`.\n",
+        );
+        packages[1].programs.push(workspace::Part {
+            selects: vec!["--test".to_string(), "data".to_string()],
+            source: Some(source),
+        });
+        let reads = package_reads(&root, &packages, &packages[1]).unwrap();
+        let names: Vec<&str> = (reads.all.packages.iter())
+            .map(|&at| packages[at].name.as_str())
+            .collect();
+        assert_eq!(names, ["git", "vmm", "t1", "fake-harness"]);
+        let paths: Vec<&str> = reads.all.paths.iter().map(String::as_str).collect();
+        assert_eq!(paths, ["crates", "data.txt"]);
+        assert!(reads.built.packages.is_empty() && reads.built.paths.is_empty());
     }
 
     /// The nightly job and the runner gate test `main` as it is, so they run

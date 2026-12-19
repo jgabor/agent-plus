@@ -795,8 +795,11 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             .map_err(|error| format!("ap: {error}"))?;
     }
     let changed = harness_changed || plan_stale;
-    let codex = (lock.harness.as_ref()).filter(|locked| locked.harness == Harness::Codex);
-    if let Some(error) = codex.and_then(|locked| ap::adapter::codex::unsupported(&locked.version)) {
+    if let Some(error) = lock
+        .harness
+        .as_ref()
+        .and_then(|locked| ap::adapter::unsupported(locked.harness, &locked.version))
+    {
         return Err(at(agent_line, &error));
     }
     if let Some(warning) = effort_warning(&instructions, &lock) {
@@ -1445,10 +1448,10 @@ fn plan(
         errors.dedup();
         return Err(errors);
     };
-    if settings.agent.harness == Harness::OpenCode {
+    if let Some(message) = ap::adapter::plugins_unsupported(settings.agent.harness) {
         let not_built: Vec<Error> = (instructions.iter())
             .filter(|it| it.name == "PLUGIN")
-            .map(|it| fail(it.line, "`PLUGIN` is not built yet for OpenCode".to_owned()))
+            .map(|it| fail(it.line, message.to_owned()))
             .collect();
         if !not_built.is_empty() {
             resolved.stopped(&not_built);
@@ -2219,10 +2222,7 @@ fn settle_sources(
 /// `EFFORT`.
 fn level_conflict(instructions: &[Instruction], settings: &Settings) -> Option<Error> {
     let (model, effort) = (settings.model.as_deref()?, settings.effort?);
-    let level = match settings.agent.harness {
-        Harness::Antigravity => ap::adapter::antigravity::other_level(model, effort)?,
-        Harness::Claude | Harness::Codex | Harness::OpenCode => return None,
-    };
+    let level = ap::adapter::other_level(settings.agent.harness, model, effort)?;
     let model_line = line_of(instructions, "MODEL")?;
     let line = line_of(instructions, "EFFORT")?;
     Some(Error {
@@ -2243,12 +2243,7 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let settings = Settings::read(instructions).ok()?;
     let locked = lock.harness.as_ref()?;
     let effort = settings.effort?;
-    let warning = match settings.agent.harness {
-        Harness::Claude => ap::adapter::claude::effort(&locked.version, effort).1,
-        Harness::Codex => ap::adapter::codex::effort(&locked.version, effort).1,
-        Harness::Antigravity => ap::adapter::antigravity::effort(&locked.version, effort).1,
-        Harness::OpenCode => None,
-    };
+    let warning = ap::adapter::effort_warning(settings.agent.harness, &locked.version, effort);
     Some(Error {
         line: line_of(instructions, "EFFORT")?,
         message: warning?,
@@ -2262,12 +2257,12 @@ fn mode_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let settings = Settings::read(instructions).ok()?;
     let secrets = Secrets::read(instructions).ok()?;
     let locked = lock.harness.as_ref()?;
-    let warning = match settings.agent.harness {
-        Harness::Antigravity => {
-            ap::adapter::antigravity::mode(&locked.version, settings.mode, secrets.auth).1
-        }
-        Harness::Claude | Harness::Codex | Harness::OpenCode => None,
-    };
+    let warning = ap::adapter::mode_warning(
+        settings.agent.harness,
+        &locked.version,
+        settings.mode,
+        secrets.auth,
+    );
     let line = line_of(instructions, "MODE")
         .or_else(|| line_of(instructions, "AUTH"))
         .unwrap_or_else(|| agent_line(instructions));
@@ -2419,23 +2414,11 @@ fn configuration(
         mode: 0o755,
         entries: BTreeMap::new(),
     };
-    let files = match settings.agent.harness {
-        Harness::Claude => ap::adapter::claude::files(system, settings.mode),
-        Harness::Codex => ap::adapter::codex::files(system),
-        Harness::Antigravity => ap::adapter::antigravity::files(system),
-        Harness::OpenCode => ap::adapter::opencode::files(system),
-    };
-    for (path, content) in files {
+    for (path, content) in ap::adapter::files(settings.agent.harness, system, settings.mode) {
         insert(&mut root, path, text_file(content));
     }
-    if settings.agent.harness == Harness::Antigravity {
-        // Ensure `~/.gemini/config` exists in the image so a run can always
-        // place `mcp_config.json` there (including an empty one under
-        // `PERSIST home` after MCP lines are removed).
-        dir_at(&mut root, "/home/agent/.gemini/config");
-    }
-    if settings.agent.harness == Harness::OpenCode {
-        dir_at(&mut root, ap::adapter::opencode::CONFIG_DIR);
+    for dir in ap::adapter::config_dirs(settings.agent.harness) {
+        dir_at(&mut root, dir);
     }
     for (path, content) in
         ap::adapter::extension_files(settings.agent.harness, (settings.os, calls), mcp, plugins)
@@ -2501,89 +2484,47 @@ fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
 
 /// Where the harness layer puts the harness, which its adapter starts.
 pub fn harness_path(harness: Harness) -> String {
-    let name = match harness {
-        Harness::Claude => ap::adapter::claude::BINARY,
-        Harness::Codex => ap::adapter::codex::BINARY,
-        Harness::Antigravity => ap::adapter::antigravity::BINARY,
-        Harness::OpenCode => ap::adapter::opencode::BINARY,
-    };
-    format!("/usr/local/bin/{name}")
+    ap::adapter::binary_path(harness)
 }
 
 /// Writes the harness layer into `layers` at `level` as an uncompressed EROFS
-/// image, as it is made: the binary in the locked file in the download cache
-/// `cache`, as an executable at [`harness_path`], and for Codex its code-mode
-/// host and bubblewrap, if it has them, at
-/// [`ap::adapter::codex::CODE_MODE_HOST`] and [`ap::adapter::codex::BWRAP`].
-/// Claude Code's file is the binary, each of Codex's holds one in one zstd
-/// frame, and Antigravity's and OpenCode's hold it in a gzip-compressed tar
-/// archive.
-/// Each file is hashed as it is read, and a digest that isn't the locked one
-/// is an error. The store's error comes back inside the layer's.
+/// image, as it is made: each executable file [`ap::adapter::install`] names,
+/// from the download cache `cache`. Each file is hashed as it is read, and a
+/// digest that isn't the locked one is an error. The store's error comes back
+/// inside the layer's.
 fn harness(
     locked: &Locked,
     cache: &Path,
     layers: &::store::Layers,
     level: i8,
 ) -> io::Result<io::Result<::store::WrittenLayer>> {
-    let path = cache.join(&locked.sha256);
-    let shown = path.display();
+    let main_path = cache.join(&locked.sha256);
+    let shown = main_path.display();
     let mut root = erofs::Dir {
         mode: 0o755,
         entries: BTreeMap::new(),
     };
-    let hash = Rc::new(RefCell::new(Sha256Context::new()));
-    match locked.harness {
-        Harness::Claude => {
-            let file = open_cached(&format!("`{}`", locked.label()), &path)?;
-            let size = file.metadata()?.len();
-            let content = Hashing {
-                file,
-                hash: Rc::clone(&hash),
-            };
-            insert(
-                &mut root,
-                &harness_path(locked.harness),
-                executable(size, Box::new(content)),
-            );
-        }
-        Harness::Codex => {
-            let label = format!("`{}`", locked.label());
-            let (size, content) = unpacked(&label, &path, &locked.sha256)?;
-            insert(
-                &mut root,
-                &harness_path(locked.harness),
-                executable(size, content),
-            );
-            let companions = [
-                (
-                    "the code-mode host",
-                    &locked.code_mode_host,
-                    ap::adapter::codex::CODE_MODE_HOST,
-                ),
-                ("bubblewrap", &locked.bwrap, ap::adapter::codex::BWRAP),
-            ];
-            for (what, companion, at) in companions {
-                if let Companion::Digest(digest) = companion {
-                    let what = format!("{what} of {label}");
-                    let (size, content) = unpacked(&what, &cache.join(digest), digest)?;
-                    insert(&mut root, at, executable(size, content));
-                }
+    let mut streamed = Vec::new();
+    for item in ap::adapter::install(locked) {
+        let path = cache.join(item.sha256);
+        let (size, content): (u64, Box<dyn Read>) = match item.format {
+            ap::adapter::DownloadFormat::Binary => {
+                let file = open_cached(&item.what, &path)?;
+                let size = file.metadata()?.len();
+                let hash = Rc::new(RefCell::new(Sha256Context::new()));
+                let content = Hashing {
+                    file,
+                    hash: Rc::clone(&hash),
+                };
+                streamed.push((item.sha256, path, hash));
+                (size, Box::new(content))
             }
-        }
-        Harness::Antigravity | Harness::OpenCode => {
-            let label = format!("`{}`", locked.label());
-            let member = match locked.harness {
-                Harness::Antigravity => ap::adapter::antigravity::ARCHIVE_MEMBER,
-                _ => ap::adapter::opencode::BINARY,
-            };
-            let (size, content) = unpacked_targz(&label, &path, &locked.sha256, member)?;
-            insert(
-                &mut root,
-                &harness_path(locked.harness),
-                executable(size, content),
-            );
-        }
+            ap::adapter::DownloadFormat::Zstd => unpacked(&item.what, &path, item.sha256)?,
+            ap::adapter::DownloadFormat::TarGz(member) => {
+                unpacked_targz(&item.what, &path, item.sha256, member)?
+            }
+        };
+        insert(&mut root, &item.path, executable(size, content));
     }
     let mut writer = match layers.writer(level) {
         Ok(writer) => writer,
@@ -2606,8 +2547,8 @@ fn harness(
             ));
         }
     }
-    if locked.harness == Harness::Claude {
-        check_digest(&locked.sha256, &path, &hash)?;
+    for (sha256, path, hash) in streamed {
+        check_digest(sha256, &path, &hash)?;
     }
     Ok(writer.finish())
 }

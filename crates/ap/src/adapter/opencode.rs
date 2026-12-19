@@ -33,11 +33,14 @@
 
 use std::collections::BTreeMap;
 
-use agentfile::{Effort, Mode, Settings};
+use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
-use super::{PreparedRun, RunContext, SessionLock, SessionResume, Taking};
+use super::{
+    DownloadFormat, InstallFile, PreparedRun, RunContext, SessionLock, SessionResume, Taking,
+};
+use crate::lock::Locked;
 
 /// The name of the executable, in `opencode-linux-x64.tar.gz`, and in
 /// `/usr/local/bin`, where the adapter starts it.
@@ -605,6 +608,44 @@ pub(super) const SESSION_LOCK: SessionLock = SessionLock::Agent("`AUTH login` un
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Guest;
 /// OpenCode prints its own output, so the guest reads no transcripts.
 pub(super) const TRANSCRIPTS: Option<&str> = None;
+/// The error for a `PLUGIN` instruction while plugins aren't built yet.
+pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = Some("`PLUGIN` is not built yet for OpenCode");
+/// Empty directories the image holds for OpenCode's configuration.
+pub(super) const CONFIG_DIRS: &[&str] = &[CONFIG_DIR];
+
+/// OpenCode has no unsupported locked versions.
+pub(super) fn unsupported(_version: &str) -> Option<String> {
+    None
+}
+
+/// OpenCode reads no effort level from a model's name.
+pub(super) fn other_level(_model: &str, _effort: Effort) -> Option<&'static str> {
+    None
+}
+
+/// OpenCode takes every `EFFORT` level with no warning.
+pub(super) fn effort_warning(_version_text: &str, _value: Effort) -> Option<String> {
+    None
+}
+
+/// OpenCode supports every `MODE` with every `AUTH` method.
+pub(super) fn mode_warning(
+    _version_text: &str,
+    _value: Mode,
+    _auth: Option<Auth>,
+) -> Option<String> {
+    None
+}
+
+/// What `ap build` installs into the harness layer for OpenCode: its
+/// executable from the `.tar.gz` release archive.
+pub(super) fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
+    vec![super::main_install(
+        locked,
+        BINARY,
+        DownloadFormat::TarGz(BINARY),
+    )]
+}
 
 /// OpenCode finds its session in the guest via [`resume`], never on the host.
 pub(super) fn resume_arguments(_id: &str) -> Vec<String> {

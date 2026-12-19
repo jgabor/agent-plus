@@ -45,7 +45,10 @@ use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 
-use super::{PreparedRun, RunContext, SessionLock, SessionResume, Taking};
+use super::{
+    DownloadFormat, InstallFile, PreparedRun, RunContext, SessionLock, SessionResume, Taking,
+};
+use crate::lock::Locked;
 
 /// The executable inside `agy_cli_linux_x64.tar.gz`.
 pub const ARCHIVE_MEMBER: &str = "antigravity";
@@ -624,6 +627,38 @@ pub(super) const SIGN_IN_HOLDS_HISTORY: bool = false;
 pub(super) const SESSION_LOCK: SessionLock = SessionLock::Directory("an Antigravity agent");
 /// Where `ap run --resume` finds an Antigravity session to resume.
 pub(super) const SESSION_RESUME: SessionResume = SessionResume::Host;
+/// Antigravity supports `PLUGIN`.
+pub(super) const PLUGINS_UNSUPPORTED: Option<&str> = None;
+/// Empty directories the image holds for Antigravity's configuration, so a run
+/// can always place `mcp_config.json` there (including an empty one under
+/// `PERSIST home` after MCP lines are removed).
+pub(super) const CONFIG_DIRS: &[&str] = &[CONFIG_DIR];
+
+/// Antigravity has no unsupported locked versions.
+pub(super) fn unsupported(_version: &str) -> Option<String> {
+    None
+}
+
+/// The warning for an `EFFORT` that Antigravity at `version_text` doesn't take.
+pub(super) fn effort_warning(version_text: &str, value: Effort) -> Option<String> {
+    effort(version_text, value).1
+}
+
+/// The warning for a `MODE` that Antigravity at `version_text` doesn't support
+/// with `auth`.
+pub(super) fn mode_warning(version_text: &str, value: Mode, auth: Option<Auth>) -> Option<String> {
+    mode(version_text, value, auth).1
+}
+
+/// What `ap build` installs into the harness layer for Antigravity: its
+/// executable from the `.tar.gz` release archive.
+pub(super) fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
+    vec![super::main_install(
+        locked,
+        BINARY,
+        DownloadFormat::TarGz(ARCHIVE_MEMBER),
+    )]
+}
 
 /// The transcript directory the guest reads after a headless run, or `None`
 /// for other runs.

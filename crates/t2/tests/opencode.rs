@@ -1209,9 +1209,7 @@ const PROJECT: &str = "/home/agent/project";
 /// waits for its turn to end.
 fn prompt(scratch: &Scratch, run: &mut Interactive, name: &str, agent: &str, text: &str) {
     let session = format!(r#"{{"agent":"{agent}","location":{{"directory":"{PROJECT}"}}}}"#);
-    let session = ask(scratch, name, "POST", "/api/session", &session);
-    let session = json::parse(&session).and_then(|session| session.get("data").cloned());
-    let id = field(&session.unwrap(), "id");
+    let id = create_session(scratch, name, &session);
     let text = json::text(&Value::String(text.to_owned()), Layout::Compact);
     let path = format!("/api/session/{id}/prompt");
     let body = format!(r#"{{"text":{text}}}"#);

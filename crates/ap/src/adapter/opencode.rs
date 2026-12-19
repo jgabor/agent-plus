@@ -167,13 +167,13 @@ const SWITCH: &str = r#"export default {
 /// all of them have loaded, and before it takes the prompt.
 ///
 /// You can send another prompt first, to a model that you picked, so this knows
-/// its own by the text, which a plugin of yours can add to. OpenCode replaces it
-/// for a slash command, so this never sees that one come, and a later prompt that
-/// only names the command isn't it. OpenCode can load the file again, so
-/// `globalThis` keeps that the prompt came. A turn with a model that OpenCode
-/// doesn't offer, or a variant that the model lacks, would fail, so this
-/// switches to neither. With no variant in `MODEL`, a session that has the model
-/// keeps the variant that OpenCode remembers.
+/// its own by the text, which a plugin of yours can add to. OpenCode doesn't
+/// send a slash command as this prompt, so a later prompt that only names the
+/// command isn't it. OpenCode can load the file again, so `globalThis` keeps
+/// that the prompt came. A turn with a model that OpenCode doesn't offer, or a
+/// variant that the model lacks, would fail, so this switches to neither. With
+/// no variant in `MODEL`, a session that has the model keeps the variant that
+/// OpenCode remembers.
 pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     format!("const given = {given}\n{SWITCH}").into_bytes()

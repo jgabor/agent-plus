@@ -2525,9 +2525,16 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     // OpenCode proves what follows from that in T2.
     let plugin = opencode::first_prompt(b"say \"hi\" \\\n");
     let plugin = String::from_utf8(plugin).unwrap();
-    let (given, rest) = plugin.split_once('\n').unwrap();
-    assert_eq!(given, r#"const given = "say \"hi\" \\\u000a""#);
-    assert!(rest.contains(": prompt.text.includes(given)"), "{rest}");
+    let given = plugin
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("const given = ")
+        .unwrap();
+    assert_eq!(
+        json::parse(given),
+        Some(json::Value::String("say \"hi\" \\\n".to_owned()))
+    );
     assert_eq!(
         Path::new(opencode::PLUGIN),
         Path::new(opencode::CONFIG_DIR).join("index.js")
@@ -3479,16 +3486,6 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     );
     assert_eq!(fs::read_to_string(&session_file).unwrap(), "ses_late\n");
 
-    let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
-    let without = parse(&opencode::config(None, None, Mode::Auto, &[], false, None));
-    assert_eq!(without.get("plugins"), None);
-    let with = parse(&opencode::config(None, None, Mode::Auto, &[], true, None));
-    assert_eq!(
-        with.get("plugins"),
-        Some(&json::Value::Array(vec![json::Value::String(
-            opencode::CONFIG_DIR.to_owned()
-        )]))
-    );
     let prompt = "/greet \"hi\"\nexit";
     let plugin = String::from_utf8(opencode::resume_prompt(prompt.as_bytes())).unwrap();
     let mut lines = plugin.lines();

@@ -283,6 +283,18 @@ fn an_interactive_opencode_run_takes_its_prompt_first() {
     }
 }
 
+/// Creates a session on `fake/<picked>` in the run `name`'s server and runs
+/// `api session.<typed>` in it.
+fn send_in_session(scratch: &Scratch, name: &str, picked: &str, typed: &str) {
+    let create = format!(
+        r#"api session.create --data '{{"model":{{"providerID":"fake","id":"{picked}"}}}}'"#
+    );
+    let session = ask_server(scratch, name, "~", &create);
+    let id = field(session.get("data").unwrap(), "id");
+    let send = format!("api session.{typed} --param sessionID={id}");
+    server(scratch, name, "~", &send);
+}
+
 // spec(MODEL under OpenCode): The prompt that `ap run` gives a new interactive OpenCode goes to `MODEL`, even if OpenCode lists another provider's models first.
 #[test]
 fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_key() {
@@ -310,9 +322,14 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
     run.wait_until(
-        "OpenCode to submit the prompt before `fake` is listed",
+        "OpenCode to open a session on Anthropic before `fake` is listed",
         WITHIN,
-        |shown| plain_text(shown).contains("hello there"),
+        |shown| {
+            plain_text(shown).contains("hello there")
+                && first_of(&scratch, &name, SESSIONS)
+                    .and_then(|session| session.get("model")?.get("providerID").cloned())
+                    == Some(Value::String("anthropic".to_owned()))
+        },
     );
     let listed_models = api_list(&scratch, &name, "/api/model");
     assert!(
@@ -344,6 +361,20 @@ fn an_interactive_opencode_runs_prompt_reaches_model_beside_another_providers_ke
         false
     });
     reaches(&mut run, &upstream, ("hello there", ""), ("fake", None));
+    // Once the run's own prompt has gone, a later prompt that still contains
+    // its text keeps the model that you picked.
+    send_in_session(
+        &scratch,
+        &name,
+        "other",
+        r#"prompt --data '{"text":"more hello there"}'"#,
+    );
+    reaches(
+        &mut run,
+        &upstream,
+        ("more hello there", ""),
+        ("other", None),
+    );
     // No rule opens the other provider's host, so a request to it shows.
     let logs = scratch.ap(&["logs", &name]);
     let logs = String::from_utf8_lossy(&logs.stderr).into_owned();
@@ -387,13 +418,7 @@ fn opencode_picks_the_model_for_what_you_type() {
             "the command's own words",
         ),
     ] {
-        let create = format!(
-            r#"api session.create --data '{{"model":{{"providerID":"fake","id":"{picked}"}}}}'"#
-        );
-        let session = ask_server(&scratch, &name, "~", &create);
-        let id = field(session.get("data").unwrap(), "id");
-        let send = format!("api session.{typed} --param sessionID={id}");
-        server(&scratch, &name, "~", &send);
+        send_in_session(&scratch, &name, picked, typed);
         reaches(&mut run, &upstream, (prompt, ""), ("other", None));
     }
 }

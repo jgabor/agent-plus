@@ -889,7 +889,8 @@ START  ON USE  LINE  WHAT
 - A source that is not checked has a row that says so, beside its
   `not checked` warning.
 - Each count is an estimate of the tokens that the Agentfile adds, and the
-  same text gets the same count under every `AGENT` and `MODEL`.
+  same text gets the same count under every `AGENT` and `MODEL`. A text's
+  token count is its byte length divided by 4, rounded up.
 - No count gives a finding, and neither does the total.
 - `ap lint --cost` exits 0 unless it found an error. `--cost` with
   `--strict` is bad usage.

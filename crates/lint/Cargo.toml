@@ -9,5 +9,8 @@ publish.workspace = true
 agentfile = { path = "../agentfile" }
 extensions = { path = "../extensions" }
 
+[dev-dependencies]
+bpe-openai = { version = "0.3.3", default-features = false }
+
 [lints]
 workspace = true

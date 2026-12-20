@@ -311,12 +311,24 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
     Ok(skill)
 }
 
+/// The keys in the front matter at the start of `bytes`, if it has front
+/// matter that this reader takes.
+fn keys(bytes: &[u8]) -> Option<Keys> {
+    let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
+    Keys::read(yaml).ok()
+}
+
 /// The `name` in the front matter at the start of `bytes`, if it has front
 /// matter that this reader takes, and a `name` in it. An Antigravity
 /// subagent's file starts with front matter of the same form.
 pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
-    let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
-    Keys::read(yaml).ok()?.name
+    keys(bytes)?.name
+}
+
+/// The `description` in the front matter at the start of `bytes`, if it has
+/// front matter that this reader takes, and a `description` in it.
+pub fn description(bytes: &[u8]) -> Option<String> {
+    keys(bytes)?.description
 }
 
 /// What a key in the front matter of a Claude Code component's file holds.

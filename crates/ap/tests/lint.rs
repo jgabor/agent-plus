@@ -1367,7 +1367,10 @@ fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
     ]);
     let output = scratch.ap(&["lint"]);
     let out = stderr(&output);
-    assert!(!out.contains('\x1b') && !out.contains('\u{202e}'), "{out:?}");
+    assert!(
+        !out.contains('\x1b') && !out.contains('\u{202e}'),
+        "{out:?}"
+    );
     assert_eq!(
         printed(&output, 0),
         [

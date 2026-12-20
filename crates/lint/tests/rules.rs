@@ -571,10 +571,7 @@ fn trigger_overlap_flags_pairs_at_two_thirds_and_skips_near_misses() {
         ]
     );
     for text in ["extract", "watermark", "interactive", "Alpha", "Deploy"] {
-        assert!(
-            found.iter().all(|f| !f.message.contains(text)),
-            "{found:?}"
-        );
+        assert!(found.iter().all(|f| !f.message.contains(text)), "{found:?}");
     }
 }
 
@@ -632,9 +629,9 @@ fn trigger_overlap_skips_skills_past_max_file_and_reports_on_later_line() {
     let at = padded(described("at", shared), MAX_FILE);
     let earlier = described("zeta", shared);
     let skills = [
+        skill(8, "at", &at),
         skill(4, "big", &big),
         skill(5, "zeta", &earlier),
-        skill(8, "at", &at),
     ];
     let found = check(&[], b"", &skills);
     assert_eq!(
@@ -644,10 +641,7 @@ fn trigger_overlap_skips_skills_past_max_file_and_reports_on_later_line() {
                 4,
                 "skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads"
             ),
-            warning(
-                8,
-                "trigger-overlap: skills zeta and at share 8 of 8 words"
-            ),
+            warning(8, "trigger-overlap: skills zeta and at share 8 of 8 words"),
         ]
     );
 }

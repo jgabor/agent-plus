@@ -3308,6 +3308,70 @@ fn an_earlier_result_isnt_read_again() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn an_earlier_run_s_restricted_directories_are_cleared() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct Restore(Vec<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    let repo = Repo::new("restricted-mutants");
+    repo.set_mutants("exit 0\n");
+    repo.touch(&["ap"]);
+
+    let tmp = repo.root.join("target/mutants/tmp");
+    let mut restore = Restore(Vec::new());
+    for (name, mode) in [
+        ("listless", 0o311),
+        ("sealed", 0o555),
+        ("closed", 0o500),
+        ("noaccess", 0o000),
+    ] {
+        let dir = tmp.join(name).join("inner");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("file");
+        fs::write(&file, "x\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        restore.0.push(dir.clone());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let nested_outer = tmp.join("nested");
+    let nested_inner = nested_outer.join("inner");
+    fs::create_dir_all(&nested_inner).unwrap();
+    fs::write(nested_inner.join("file"), "x\n").unwrap();
+    // Unlock outer before inner on drop if clearing fails.
+    restore.0.push(nested_outer.clone());
+    restore.0.push(nested_inner.clone());
+    fs::set_permissions(&nested_inner, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&nested_outer, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let outside = repo.root.join("target/outside-readonly");
+    fs::create_dir_all(&outside).unwrap();
+    restore.0.push(outside.clone());
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+    symlink(&outside, tmp.join("link")).unwrap();
+
+    let output = repo.xtask(&["nightly"]);
+    assert_mutation_ran(&repo, &output, 0, "pass");
+    assert!(
+        stdout(&output).lines().any(|line| line == "pass mutation"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        fs::symlink_metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o555,
+        "clearing target/mutants must not follow symlinks"
+    );
+}
+
 fn with_fuzz(name: &str, main: &str) -> Repo {
     let fuzz = common::manifest("fuzz");
     Repo::with(

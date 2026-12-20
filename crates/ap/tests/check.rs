@@ -964,3 +964,136 @@ fn bad_usage_and_non_absolute_home() {
         ["ap: HOME isn't an absolute path, so there's no place for the store"]
     );
 }
+
+#[test]
+fn check_warns_on_denied_remote_mcp_and_hidden_secret_headers_like_build() {
+    let scratch = Scratch::new("mcp-warnings");
+
+    // 1. Breaking tree: denied MCP URLs (from `MCP` line and `PLUGIN`) and
+    // hidden secret headers (unbound host and disallowed header).
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             NETWORK +https://scoped.example.com/v1\n\
+             SECRET API_TOKEN @scoped.example.com\n\
+             MCP denied https://scoped.example.com/v2/mcp\n\
+             MCP ./servers\n\
+             PLUGIN ./tools\n",
+        ),
+        (
+            "servers/.mcp.json",
+            r#"{"mcpServers": {
+              "bad_header": {
+                "type": "http",
+                "url": "https://scoped.example.com/v1/mcp",
+                "headers": {"X-Custom": "${API_TOKEN}"}
+              },
+              "bad_host": {
+                "type": "http",
+                "url": "https://other.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+              }
+            }}
+"#,
+        ),
+        ("tools/.claude-plugin/plugin.json", "{\"name\": \"tools\"}\n"),
+        (
+            "tools/.mcp.json",
+            r#"{"mcpServers": {
+              "plug_bad": {
+                "type": "http",
+                "url": "https://plug.example.com/mcp",
+                "headers": {"X-Plug": "${API_TOKEN}"}
+              }
+            }}
+"#,
+        ),
+    ]);
+
+    // Compare `ap check` contract warnings directly with `ap build` warnings on
+    // the exact same tree (build stops at approval after printing warnings).
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let mut built: Vec<String> = lines(&build)
+        .into_iter()
+        .filter(|line| line.starts_with("Agentfile:"))
+        .collect();
+    built.sort();
+    assert!(
+        built.len() >= 5,
+        "expected network and secret warnings from ap build: {built:?}"
+    );
+    assert!(built.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
+        && l.contains("`denied`")
+        && l.contains("the default")), "{built:?}");
+    assert!(built.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+        && l.contains("`bad_header`")
+        && l.contains("`X-Custom`")
+        && l.contains("`API_TOKEN`")), "{built:?}");
+    assert!(built.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+        && l.contains("`bad_host`")
+        && l.contains("`Authorization`")
+        && l.contains("`API_TOKEN`")), "{built:?}");
+    assert!(built.iter().any(|l| l.starts_with("Agentfile:6: warning: ")
+        && l.contains("`plug_bad`")
+        && l.contains("`X-Plug`")
+        && l.contains("`API_TOKEN`")), "{built:?}");
+
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(checked, built);
+    assert_eq!(printed(&scratch.ap(&["check", "--strict"]), 1), built);
+
+    // 2. Clean tree: allowed URLs, bound host + allowlisted header, guest
+    // loopback, variable host, visible secret -> no warnings at all.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             NETWORK +https://scoped.example.com/v1\n\
+             SECRET API_TOKEN @scoped.example.com\n\
+             SECRET VIS visible\n\
+             MCP ok https://scoped.example.com/v1/mcp\n\
+             MCP local http://127.0.0.1:8080/mcp\n\
+             MCP ./servers\n\
+             PLUGIN ./tools\n",
+        ),
+        (
+            "servers/.mcp.json",
+            r#"{"mcpServers": {
+              "good": {
+                "type": "http",
+                "url": "https://scoped.example.com/v1/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+              },
+              "vis": {
+                "type": "http",
+                "url": "https://scoped.example.com/v1/mcp",
+                "headers": {"X-Custom": "${VIS}"}
+              },
+              "var_host": {
+                "type": "http",
+                "url": "https://${MCP_HOST}/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+              }
+            }}
+"#,
+        ),
+        (
+            "tools/.mcp.json",
+            r#"{"mcpServers": {
+              "plug_ok": {
+                "type": "http",
+                "url": "https://scoped.example.com/v1/plug",
+                "headers": {"x-api-key": "${API_TOKEN}"}
+              }
+            }}
+"#,
+        ),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["check"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["check", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+}

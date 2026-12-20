@@ -435,3 +435,104 @@ fn floor_auth_key_opencode() {
         &[("OPENCODE_DISABLE_AUTOUPDATE", "1")],
     );
 }
+
+// spec(SECRET): A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as `${NAME}`, gets a build warning that names the server, the header, and the secret when the server's host isn't one of the secret's bound hosts, or when the header isn't on the adapter's allowlist, because the server would get the placeholder.
+#[test]
+fn floor_hidden_secret_leaves_placeholder_in_disallowed_header_and_unbound_host() {
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let scratch = scratch("floor-hidden-secret-mcp-oracle");
+    let directory = scratch.root.join("upstream");
+    let (_upstream, port) = upstream::start(&directory);
+    scratch.trust(&fs::read_to_string(directory.join("ca.pem")).unwrap());
+
+    const BOUND_VALUE: &str = "oracle-bound-secret-7a91c3e2";
+    const UNBOUND_VALUE: &str = "oracle-unbound-secret-4f82b1d9";
+
+    scratch.build(
+        "oracle",
+        &agentfile_for(
+            "claude:0.0.0",
+            "NETWORK -\nNETWORK +host.ap.internal\nNETWORK +api.example.com\n\
+             SECRET BOUND @host.ap.internal\n\
+             SECRET UNBOUND @api.example.com\n",
+        ),
+    );
+
+    let mut run = Started(
+        scratch
+            .command(&["run", "oracle", "-p", "Check hidden secret headers."])
+            .env("BOUND", BOUND_VALUE)
+            .env("UNBOUND", UNBOUND_VALUE)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut report = String::new();
+    BufReader::new(run.0.stdout.take().unwrap())
+        .read_line(&mut report)
+        .unwrap();
+    assert!(report.starts_with("{\"arguments\":"), "{report}");
+    assert!(!report.contains(BOUND_VALUE), "{report}");
+    assert!(!report.contains(UNBOUND_VALUE), "{report}");
+
+    let bound_placeholder = seen(&report, "BOUND");
+    let unbound_placeholder = seen(&report, "UNBOUND");
+    assert_eq!(bound_placeholder.len(), 32, "{report}");
+    assert_eq!(unbound_placeholder.len(), 32, "{report}");
+    assert_ne!(bound_placeholder, BOUND_VALUE);
+    assert_ne!(unbound_placeholder, UNBOUND_VALUE);
+
+    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+    let row = listed.lines().nth(1).expect("ap ps lists the run");
+    let name = row.split_whitespace().next().unwrap().to_owned();
+
+    // Send one request to `host.ap.internal` carrying:
+    // - `BOUND` (bound to `host.ap.internal`) in an allowlisted header (`Authorization`, positive control)
+    // - `BOUND` in a disallowed header (`X-Custom-Token`)
+    // - `UNBOUND` (bound only to `api.example.com`, not `host.ap.internal`) in an allowlisted header (`x-api-key`)
+    let guest_script = format!(
+        r#"
+request=$(printf 'POST /oracle HTTP/1.1\r\nHost: host.ap.internal:{port}\r\nAuthorization: Bearer %s\r\nX-Custom-Token: %s\r\nx-api-key: %s\r\nContent-Length: 0\r\n\r\n' \
+  "$BOUND" "$BOUND" "$UNBOUND")
+coproc tls {{
+  timeout 60 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
+    -connect host.ap.internal:{port} 2>/dev/null
+}}
+pid=$tls_PID
+printf '%s' "$request" >&"${{tls[1]}}"
+IFS= read -r answer <&"${{tls[0]}}"
+exec {{tls[1]}}>&-
+wait "$pid"
+echo "${{answer%$'\r'}}"
+"#
+    );
+    let tried = scratch.ap(&["exec", &name, "bash", "-c", &guest_script]);
+    let stdout = String::from_utf8_lossy(&tried.stdout).into_owned();
+    assert_eq!(tried.status.code(), Some(0), "{tried:?}");
+    assert_eq!(stdout.trim(), "HTTP/1.1 404 Not Found", "{stdout}");
+
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+
+    let requests = upstream::kept(&directory, 1);
+    let req = &requests[0];
+    // Control: bound host + allowlisted header receives the real value.
+    assert!(
+        req.contains(&format!("\r\nAuthorization: Bearer {BOUND_VALUE}\r\n")),
+        "{req}"
+    );
+    // Disallowed header receives the placeholder unchanged.
+    assert!(
+        req.contains(&format!("\r\nX-Custom-Token: {bound_placeholder}\r\n")),
+        "{req}"
+    );
+    // Unbound host receives the placeholder unchanged even in an allowlisted header.
+    assert!(
+        req.contains(&format!("\r\nx-api-key: {unbound_placeholder}\r\n")),
+        "{req}"
+    );
+    assert_eq!(count(req, UNBOUND_VALUE), 0, "{req}");
+}

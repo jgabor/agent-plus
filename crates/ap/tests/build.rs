@@ -11339,3 +11339,425 @@ fn update_drops_the_model_line() {
         format!("HARNESS claude 2.1.311 {digest}\n")
     );
 }
+
+// spec(MCP): A remote server, from an `MCP` line or a plugin, whose URL the network policy denies gets a build warning that names the server and the rule that decides, named as `ap inspect --network` names it.
+#[test]
+fn remote_mcp_denied_by_network_gets_a_build_warning() {
+    let scratch = Scratch::new("mcp-network-warn");
+
+    // Missing `NETWORK` defaults to `-`: both an `MCP` line and a plugin server
+    // get a warning naming the server and `the default`, matching `ap inspect --network`.
+    let dir = scratch.project(
+        "missing",
+        "AGENT claude\nOS minimal\nMCP docs https://mcp.example.com/mcp\nPLUGIN ./tools\n",
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"api": {"type": "http", "url": "https://api.tools.dev/mcp"}}"#,
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    let lines: Vec<&str> = warnings.lines().collect();
+    assert_eq!(lines.len(), 2, "{warnings}");
+    assert!(lines[0].starts_with("Agentfile:3: warning: "), "{lines:?}");
+    assert!(
+        lines[0].contains("`docs`") && lines[0].contains("the default"),
+        "{lines:?}"
+    );
+    assert!(lines[1].starts_with("Agentfile:4: warning: "), "{lines:?}");
+    assert!(
+        lines[1].contains("`api`") && lines[1].contains("the default"),
+        "{lines:?}"
+    );
+    // The rule name matches `ap inspect --network`.
+    for (url, warning) in [
+        ("https://mcp.example.com/mcp", lines[0]),
+        ("https://api.tools.dev/mcp", lines[1]),
+    ] {
+        let inspect = scratch.ap(&dir, &["inspect", "missing", &format!("--network={url}")]);
+        assert_eq!(inspect.status.code(), Some(1), "{}", stderr(&inspect));
+        let inspected = stdout(&inspect);
+        let rule = inspected.trim().split("  ").nth(1).unwrap();
+        assert!(warning.contains(rule), "warning={warning} rule={rule}");
+    }
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "{}", stderr(&strict));
+    assert!(
+        stderr(&strict).contains("Agentfile:3: "),
+        "{}",
+        stderr(&strict)
+    );
+
+    // URL path rules, explicit deny rules, IP rules, and `host.ap.internal`.
+    let dir = scratch.project(
+        "rules",
+        "AGENT claude\nOS minimal\n\
+         NETWORK -\n\
+         NETWORK +https://scoped.example.com/v1\n\
+         NETWORK -https://scoped.example.com/v1/admin\n\
+         NETWORK -blocked.example.com\n\
+         NETWORK +10.0.0.0/8\n\
+         NETWORK -10.0.0.5\n\
+         MCP ok https://scoped.example.com/v1/mcp\n\
+         MCP other_path https://scoped.example.com/v2/mcp\n\
+         MCP admin https://scoped.example.com/v1/admin/mcp\n\
+         MCP dotdot https://scoped.example.com/v1/../v2\n\
+         MCP blocked https://blocked.example.com/mcp\n\
+         MCP lan_bad https://10.0.0.5/mcp\n\
+         MCP lan_ok https://10.0.0.6/mcp\n\
+         MCP yours https://host.ap.internal:8080/mcp\n\
+         MCP model https://api.anthropic.com/mcp\n\
+         PLUGIN ./tools\n",
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"denied_plug": {"type": "http", "url": "https://blocked.example.com/p"}}"#,
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    let lines: Vec<&str> = warnings.lines().collect();
+    let expected = [
+        (10, "other_path", "the default"),
+        (11, "admin", "NETWORK -https://scoped.example.com/v1/admin"),
+        (12, "dotdot", "the request path"),
+        (13, "blocked", "NETWORK -blocked.example.com"),
+        (14, "lan_bad", "NETWORK -10.0.0.5"),
+        (16, "yours", "the default"),
+        (18, "denied_plug", "NETWORK -blocked.example.com"),
+    ];
+    assert_eq!(lines.len(), expected.len(), "{warnings}");
+    for (got, (line, server, rule)) in lines.iter().zip(expected) {
+        assert!(
+            got.starts_with(&format!("Agentfile:{line}: warning: ")),
+            "got={got} expected line {line}"
+        );
+        assert!(got.contains(&format!("`{server}`")), "{got}");
+        assert!(got.contains(rule), "got={got} expected rule={rule}");
+    }
+    assert!(!warnings.contains("`ok`"), "{warnings}");
+    assert!(!warnings.contains("`lan_ok`"), "{warnings}");
+    assert!(!warnings.contains("`model`"), "{warnings}");
+
+    // Clean tree: every remote server allowed -> no warning, `--strict` passes.
+    let dir = scratch.project(
+        "clean",
+        "AGENT claude\nOS minimal\n\
+         NETWORK -\n\
+         NETWORK +https://scoped.example.com/v1\n\
+         NETWORK +host.ap.internal\n\
+         NETWORK +api.tools.dev\n\
+         MCP ok https://scoped.example.com/v1/mcp\n\
+         MCP yours https://host.ap.internal:8080/mcp\n\
+         MCP model https://api.anthropic.com/mcp\n\
+         PLUGIN ./tools\n",
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"api": {"type": "http", "url": "https://api.tools.dev/mcp"}}"#,
+    );
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
+}
+
+// spec(MCP): A server whose host a variable stands for gets no such warning, because only a run knows its host.
+// spec(MCP): Neither does a server on the guest's own loopback, or one that the harness doesn't register.
+#[test]
+fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
+    let scratch = Scratch::new("mcp-network-exempt");
+
+    // Variable host and guest loopback servers get no network warning under `NETWORK -`.
+    let dir = scratch.project(
+        "exempt",
+        "AGENT claude\nOS minimal\nNETWORK -\n\
+         MCP four http://127.0.0.1:8080/mcp\n\
+         MCP six http://[::1]:8080/mcp\n\
+         MCP any http://0.0.0.0:8080/mcp\n\
+         MCP ./servers\n\
+         PLUGIN ./tools\n",
+    );
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {
+          "var_url": {"type": "http", "url": "${API_URL}/mcp"},
+          "var_host": {"type": "http", "url": "https://${MCP_HOST}/mcp"},
+          "local": {"type": "http", "url": "http://LocalHost:3000/mcp"}
+        }}"#,
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"plug_var": {"type": "http", "url": "https://${PLUG_HOST}/mcp"},
+            "plug_local": {"type": "http", "url": "http://127.0.0.1:9000/mcp"}}"#,
+    );
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
+
+    // Unregistered transports (`sse`, `ws`) on Codex, Antigravity, and OpenCode
+    // get only the transport warning, never a network denial warning.
+    for harness in ["codex:0.171.0", "antigravity:1.5.30", "opencode:2.5.1"] {
+        let name = harness.split(':').next().unwrap();
+        let dir = scratch.project(
+            &format!("unreg-{name}"),
+            &format!("AGENT {harness}\nOS minimal\nNETWORK -\nMCP ./servers\nPLUGIN ./tools\n"),
+        );
+        mcp_source(
+            &dir.join("servers"),
+            ".mcp.json",
+            r#"{"mcpServers": {
+              "events": {"type": "sse", "url": "https://events.example.com/sse"},
+              "socket": {"type": "ws", "url": "wss://socket.example.com/ws"}
+            }}"#,
+        );
+        plugin_with_servers(
+            &dir.join("tools"),
+            r#"{"stream": {"type": "sse", "url": "https://stream.example.com/sse"}}"#,
+        );
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{harness}: {}",
+            stderr(&output)
+        );
+        let warnings = stderr(&output);
+        assert!(
+            !warnings.contains("NETWORK"),
+            "{harness}: unregistered server got a network warning: {warnings}"
+        );
+        assert!(
+            !warnings.contains("the default"),
+            "{harness}: unregistered server got a network warning: {warnings}"
+        );
+    }
+}
+
+// spec(SECRET): A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as `${NAME}`, gets a build warning that names the server, the header, and the secret when the server's host isn't one of the secret's bound hosts, or when the header isn't on the adapter's allowlist, because the server would get the placeholder.
+// spec(SECRET): A server that the harness doesn't register gets no such warning.
+#[test]
+fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() {
+    let scratch = Scratch::new("mcp-secret-headers");
+
+    // 1. Breaking cases across every harness, from both `MCP` and `PLUGIN`.
+    for (harness, allows_goog) in [
+        ("claude", false),
+        ("codex:0.171.0", false),
+        ("antigravity:1.5.30", true),
+        ("opencode:2.5.1", false),
+    ] {
+        let tag = harness.split(':').next().unwrap();
+        let dir = scratch.project(
+            &format!("bad-{tag}"),
+            &format!(
+                "AGENT {harness}\nOS minimal\n\
+                 NETWORK +\n\
+                 SECRET API_TOKEN @api.example.com\n\
+                 SECRET GITHUB_TOKEN\n\
+                 MCP ./servers\n\
+                 PLUGIN ./tools\n"
+            ),
+        );
+        mcp_source(
+            &dir.join("servers"),
+            ".mcp.json",
+            r#"{"mcpServers": {
+              "bad_header": {
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {"X-Custom": "${API_TOKEN}"}
+              },
+              "bad_host": {
+                "type": "http",
+                "url": "https://other.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+              },
+              "subdomain": {
+                "type": "http",
+                "url": "https://sub.api.example.com/mcp",
+                "headers": {"x-api-key": "${API_TOKEN}"}
+              },
+              "goog": {
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {"x-goog-api-key": "${API_TOKEN}"}
+              },
+              "gh_wrong": {
+                "type": "http",
+                "url": "https://other.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"}
+              }
+            }}"#,
+        );
+        plugin_with_servers(
+            &dir.join("tools"),
+            r#"{"plug_bad": {
+                "type": "http",
+                "url": "https://other.example.com/mcp",
+                "headers": {"X-Plugin-Key": "${API_TOKEN}"}
+            }}"#,
+        );
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{harness}: {}",
+            stderr(&output)
+        );
+        let warnings = stderr(&output);
+        let find = |line: usize, server: &str, header: &str, secret: &str| {
+            warnings.lines().any(|w| {
+                w.starts_with(&format!("Agentfile:{line}: warning: "))
+                    && w.contains(&format!("`{server}`"))
+                    && w.contains(&format!("`{header}`"))
+                    && w.contains(&format!("`{secret}`"))
+            })
+        };
+        assert!(
+            find(6, "bad_header", "X-Custom", "API_TOKEN"),
+            "{harness}:\n{warnings}"
+        );
+        assert!(
+            find(6, "bad_host", "Authorization", "API_TOKEN"),
+            "{harness}:\n{warnings}"
+        );
+        assert!(
+            find(6, "subdomain", "x-api-key", "API_TOKEN"),
+            "{harness}:\n{warnings}"
+        );
+        assert!(
+            find(6, "gh_wrong", "Authorization", "GITHUB_TOKEN"),
+            "{harness}:\n{warnings}"
+        );
+        assert!(
+            find(7, "plug_bad", "X-Plugin-Key", "API_TOKEN"),
+            "{harness}:\n{warnings}"
+        );
+        assert_eq!(
+            find(6, "goog", "x-goog-api-key", "API_TOKEN"),
+            !allows_goog,
+            "{harness}:\n{warnings}"
+        );
+
+        let strict = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(
+            strict.status.code(),
+            Some(1),
+            "{harness}: {}",
+            stderr(&strict)
+        );
+    }
+
+    // 2. Clean cases: bound host (case-insensitive, trailing dot) + allowlisted header,
+    // visible secret, ENV variable, and variable host with allowlisted header.
+    for (harness, extra_header) in [
+        ("claude", ""),
+        ("antigravity:1.5.30", r#", "X-Goog-Api-Key": "${API_TOKEN}""#),
+        ("opencode:2.5.1", ""),
+    ] {
+        let tag = harness.split(':').next().unwrap();
+        let dir = scratch.project(
+            &format!("clean-{tag}"),
+            &format!(
+                "AGENT {harness}\nOS minimal\n\
+                 NETWORK +\n\
+                 SECRET API_TOKEN @API.Example.com.\n\
+                 SECRET GITHUB_TOKEN\n\
+                 SECRET VIS visible\n\
+                 ENV PLAIN ok\n\
+                 MCP ./servers\n\
+                 PLUGIN ./tools\n"
+            ),
+        );
+        let manifest = format!(
+            r#"{{"mcpServers": {{
+              "ok": {{
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {{"Authorization": "Bearer ${{API_TOKEN}}", "X-Api-Key": "${{API_TOKEN}}"{extra_header}}}
+              }},
+              "gh": {{
+                "type": "http",
+                "url": "https://api.github.com/mcp",
+                "headers": {{"authorization": "Bearer ${{GITHUB_TOKEN}}"}}
+              }},
+              "vis": {{
+                "type": "http",
+                "url": "https://other.example.com/mcp",
+                "headers": {{"X-Custom": "${{VIS}}", "X-Plain": "${{PLAIN}}"}}
+              }},
+              "var_host_ok": {{
+                "type": "http",
+                "url": "https://${{MCP_HOST}}/mcp",
+                "headers": {{"Authorization": "Bearer ${{API_TOKEN}}"}}
+              }}
+            }}}}"#
+        );
+        mcp_source(&dir.join("servers"), ".mcp.json", &manifest);
+        plugin_with_servers(
+            &dir.join("tools"),
+            r#"{"plug_ok": {
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+            }}"#,
+        );
+        let strict = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(
+            strict.status.code(),
+            Some(0),
+            "{harness}: {}",
+            stderr(&strict)
+        );
+        assert_eq!(stderr(&strict), "", "{harness}");
+    }
+
+    // 3. Unregistered server (`sse` / `ws` on Codex, Antigravity, OpenCode)
+    // gets no hidden secret header warning.
+    for harness in ["codex:0.171.0", "antigravity:1.5.30", "opencode:2.5.1"] {
+        let tag = harness.split(':').next().unwrap();
+        let dir = scratch.project(
+            &format!("unreg-sec-{tag}"),
+            &format!(
+                "AGENT {harness}\nOS minimal\n\
+                 NETWORK +\n\
+                 SECRET API_TOKEN @api.example.com\n\
+                 MCP ./servers\n\
+                 PLUGIN ./tools\n"
+            ),
+        );
+        mcp_source(
+            &dir.join("servers"),
+            ".mcp.json",
+            r#"{"mcpServers": {
+              "events": {
+                "type": "sse",
+                "url": "https://other.example.com/sse",
+                "headers": {"X-Custom": "${API_TOKEN}"}
+              }
+            }}"#,
+        );
+        plugin_with_servers(
+            &dir.join("tools"),
+            r#"{"stream": {
+                "type": "ws",
+                "url": "wss://other.example.com/ws",
+                "headers": {"X-Custom": "${API_TOKEN}"}
+            }}"#,
+        );
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{harness}: {}",
+            stderr(&output)
+        );
+        let warnings = stderr(&output);
+        assert!(
+            !warnings.contains("API_TOKEN") && !warnings.contains("X-Custom"),
+            "{harness}: unregistered server got secret header warning: {warnings}"
+        );
+    }
+}

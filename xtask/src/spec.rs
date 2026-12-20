@@ -25,8 +25,8 @@ const MARKERS: [&str; 3] = ["*Proposed*", "*Proposed:*", "**Planned.**"];
 
 /// What a waiver, `<!-- waived: <kind> -->`, can say its sentence is.
 /// HARNESS.md says what each means.
-pub const KINDS: [&str; 9] = [
-    "advice", "example", "intro", "label", "pointer", "summary", "term", "vendor", "why",
+pub const KINDS: [&str; 10] = [
+    "advice", "example", "intro", "label", "pointer", "policy", "summary", "term", "vendor", "why",
 ];
 
 const MISPLACED: &str = "this waiver isn't directly before a sentence. Put it on a line of its own above a paragraph or a list item, to waive its first sentence, or just before a sentence inside a line";

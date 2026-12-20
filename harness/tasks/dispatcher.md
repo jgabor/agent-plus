@@ -137,12 +137,12 @@ quota there.
    Before reusing any returning local branch `refs/heads/<branch>`, sync it
    against `origin/<branch>`:
 
-   - Run `git ls-remote --exit-code --heads origin <branch>`. If it exits 2,
-     `origin/<branch>` doesn't exist, so preserve the local branch as it is.
-     If it exits with any other non-zero status, report the error and skip
-     the entry.
+   - Run `git ls-remote --exit-code --heads origin refs/heads/<branch>`. If it
+     exits 2, `origin/<branch>` doesn't exist, so preserve the local branch as
+     it is. If it exits with any other non-zero status, report the error and
+     skip the entry.
    - If it exits 0, fetch with `git fetch origin --
-     refs/heads/<branch>:refs/remotes/origin/<branch>`. If the fetch fails,
+     +refs/heads/<branch>:refs/remotes/origin/<branch>`. If the fetch fails,
      report the error and skip the entry.
    - Compare tips with `git rev-list --left-right --count
      refs/heads/<branch>...refs/remotes/origin/<branch>`, which prints

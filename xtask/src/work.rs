@@ -383,13 +383,41 @@ fn autonomy(issue: &Issue) -> Option<&'static str> {
     }
 }
 
+/// Whether `View::classify` may read status comments from this open issue.
+/// Used by the REST fallback for `next` so parked, unlabeled non-`in-progress`,
+/// and non-`in-progress` parent issues don't need per-issue comment fetches.
+pub(crate) fn needs_comments(issue: &Issue) -> bool {
+    if is_parked(issue) {
+        return false;
+    }
+    has(issue, IN_PROGRESS) || (!issue.is_parent && autonomy(issue).is_some())
+}
+
 impl<'a> View<'a> {
     fn read(forge: &'a dyn Forge, now: i64, host: Host) -> Result<View<'a>, Problem> {
         let owner = forge.owner()?;
-        let mut issues = forge.issues()?;
-        for issue in &mut issues {
-            if issue.comments.len() >= LISTED_COMMENTS {
-                *issue = forge.issue(issue.number)?;
+        let issues = forge.issues()?;
+        Self::from_parts(forge, owner, issues, false, now, host)
+    }
+
+    fn read_for_next(forge: &'a dyn Forge, now: i64, host: Host) -> Result<View<'a>, Problem> {
+        let (owner, issues, full_comments) = forge.next_snapshot()?;
+        Self::from_parts(forge, owner, issues, full_comments, now, host)
+    }
+
+    fn from_parts(
+        forge: &'a dyn Forge,
+        owner: String,
+        mut issues: Vec<Issue>,
+        full_comments: bool,
+        now: i64,
+        host: Host,
+    ) -> Result<View<'a>, Problem> {
+        if !full_comments {
+            for issue in &mut issues {
+                if issue.comments.len() >= LISTED_COMMENTS {
+                    *issue = forge.issue(issue.number)?;
+                }
             }
         }
         // An issue can close between the list and its full read.
@@ -551,7 +579,7 @@ fn next(
     branches: &[LocalBranch],
     excluded: &HashSet<u64>,
 ) -> Result<Vec<Entry>, Problem> {
-    let view = View::read(forge, now, host)?;
+    let view = View::read_for_next(forge, now, host)?;
     let states = view.states()?;
     let (mut taken, held) = view.held(&states);
     let free = host.worker_slots().saturating_sub(held);
@@ -560,10 +588,14 @@ fn next(
         if entries.len() == free {
             break;
         }
-        if excluded.contains(&issue.number) || !state.claimable() || !host.starts(issue) {
+        if !state.claimable() || !host.starts(issue) {
             continue;
         }
         let paths = touches(&issue.body);
+        if excluded.contains(&issue.number) {
+            taken.extend(paths);
+            continue;
+        }
         if any_overlap(&paths, &taken) {
             continue;
         }

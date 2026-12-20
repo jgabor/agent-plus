@@ -109,6 +109,12 @@ pub trait Forge {
     /// The open issues. Reading the closed ones too takes longer with each
     /// issue that closes.
     fn issues(&self) -> Result<Vec<Issue>, Problem>;
+    /// The owner login and open issues for `cargo xtask next`, which may fall
+    /// back to REST when GraphQL quota is exhausted. The boolean says whether
+    /// each issue already holds all of its comments.
+    fn next_snapshot(&self) -> Result<(String, Vec<Issue>, bool), Problem> {
+        Ok((self.owner()?, self.issues()?, false))
+    }
     fn issue(&self, number: u64) -> Result<Issue, Problem>;
     /// The date of the branch's newest commit, or `None` if there's no branch.
     fn branch_date(&self, branch: &str) -> Result<Option<String>, Problem>;
@@ -630,6 +636,11 @@ impl Gh {
             },
         )
     }
+    fn owner_rest(&self) -> Result<String, Problem> {
+        let value = self.json(&["api", "repos/{owner}/{repo}"])?;
+        accepts::read_owner(&value).ok_or_else(|| unexpected("gh api"))
+    }
+
     fn issues_rest(&self) -> Result<Vec<Issue>, Problem> {
         let path = format!("{ISSUES}?state=open&per_page=100");
         let value = self.json(&["api", "--paginate", "--slurp", &path])?;
@@ -641,23 +652,12 @@ impl Gh {
             }
             let (mut issue, comment_count) =
                 read_rest_issue(item).ok_or_else(|| unexpected("gh api"))?;
-            if comment_count > 0 && needs_comments(&issue.labels, issue.is_parent) {
+            if comment_count > 0 && work::needs_comments(&issue) {
                 issue.comments = self.rest_comments(issue.number)?;
             }
             issues.push(issue);
         }
         Ok(issues)
-    }
-
-    fn issue_rest(&self, number: u64) -> Result<Issue, Problem> {
-        let path = format!("{ISSUES}/{number}");
-        let value = self.json(&["api", &path])?;
-        let (mut issue, comment_count) =
-            read_rest_issue(&value).ok_or_else(|| unexpected("gh api"))?;
-        if comment_count > 0 {
-            issue.comments = self.rest_comments(number)?;
-        }
-        Ok(issue)
     }
 
     fn rest_comments(&self, number: u64) -> Result<Vec<Comment>, Problem> {
@@ -673,33 +673,36 @@ impl Gh {
 
 impl Forge for Gh {
     fn owner(&self) -> Result<String, Problem> {
-        match self.json(&["repo", "view", "--json", accepts::OWNER_FIELDS]) {
-            Ok(value) => accepts::read_owner(&value).ok_or_else(|| unexpected("gh repo view")),
-            Err(problem) if is_rate_limited(&problem) => {
-                let value = self.json(&["api", "repos/{owner}/{repo}"])?;
-                accepts::read_owner(&value).ok_or_else(|| unexpected("gh api"))
-            }
-            Err(problem) => Err(problem),
-        }
+        let value = self.json(&["repo", "view", "--json", accepts::OWNER_FIELDS])?;
+        accepts::read_owner(&value).ok_or_else(|| unexpected("gh repo view"))
     }
 
     fn issues(&self) -> Result<Vec<Issue>, Problem> {
-        match self.listed(FIELDS) {
-            Ok(items) => items
-                .iter()
-                .map(|item| read_issue(item).ok_or_else(|| unexpected("gh issue list")))
-                .collect(),
-            Err(problem) if is_rate_limited(&problem) => self.issues_rest(),
+        self.listed(FIELDS)?
+            .iter()
+            .map(|item| read_issue(item).ok_or_else(|| unexpected("gh issue list")))
+            .collect()
+    }
+
+    fn next_snapshot(&self) -> Result<(String, Vec<Issue>, bool), Problem> {
+        let (owner, rest_only) = match self.owner() {
+            Ok(owner) => (owner, false),
+            Err(problem) if is_rate_limited(&problem) => (self.owner_rest()?, true),
+            Err(problem) => return Err(problem),
+        };
+        if rest_only {
+            return Ok((owner, self.issues_rest()?, true));
+        }
+        match self.issues() {
+            Ok(issues) => Ok((owner, issues, false)),
+            Err(problem) if is_rate_limited(&problem) => Ok((owner, self.issues_rest()?, true)),
             Err(problem) => Err(problem),
         }
     }
 
     fn issue(&self, number: u64) -> Result<Issue, Problem> {
-        match self.json(&["issue", "view", &number.to_string(), "--json", FIELDS]) {
-            Ok(value) => read_issue(&value).ok_or_else(|| unexpected("gh issue view")),
-            Err(problem) if is_rate_limited(&problem) => self.issue_rest(number),
-            Err(problem) => Err(problem),
-        }
+        let value = self.json(&["issue", "view", &number.to_string(), "--json", FIELDS])?;
+        read_issue(&value).ok_or_else(|| unexpected("gh issue view"))
     }
 
     fn branch_date(&self, branch: &str) -> Result<Option<String>, Problem> {
@@ -809,17 +812,6 @@ fn read_closed_issue(value: &Json) -> Option<ClosedIssue> {
 
 fn is_rate_limited(problem: &Problem) -> bool {
     problem.0.contains("failed:") && problem.0.to_ascii_lowercase().contains("rate limit")
-}
-
-/// Whether `work` can read status comments from this open issue when listing
-/// issues over REST. Parked, unlabeled non-`in-progress`, and non-`in-progress`
-/// parent issues never need their comments during queue selection.
-fn needs_comments(labels: &[String], is_parent: bool) -> bool {
-    let has = |name: &str| labels.iter().any(|label| label == name);
-    if work::PARKED.iter().any(|label| has(label)) {
-        return false;
-    }
-    has(work::IN_PROGRESS) || (!is_parent && (has("auto:pr") || has("auto:merge")))
 }
 
 /// Flattens the array of page arrays that `gh api --paginate --slurp` prints.
@@ -1009,10 +1001,10 @@ fn retry_squash<T>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Problem, SQUASH_WAITS, is_rate_limited, needs_comments, read_rest_comment, read_rest_issue,
+        Issue, Problem, SQUASH_WAITS, is_rate_limited, read_rest_comment, read_rest_issue,
         retry_squash, slurped_pages,
     };
-    use crate::json;
+    use crate::{json, work};
     use std::time::Duration;
 
     #[test]
@@ -1066,21 +1058,28 @@ mod tests {
 
     #[test]
     fn rest_comment_filter_skips_parked_unlabeled_and_parent_issues() {
-        let labels = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        assert!(needs_comments(&labels(&["in-progress"]), false));
-        assert!(needs_comments(&labels(&["in-progress"]), true));
-        assert!(needs_comments(&labels(&["auto:merge"]), false));
-        assert!(needs_comments(&labels(&["auto:pr"]), false));
-        assert!(!needs_comments(&labels(&["auto:merge"]), true));
-        assert!(!needs_comments(
-            &labels(&["auto:merge", "land-needed"]),
+        let make = |items: &[&str], is_parent: bool| Issue {
+            number: 1,
+            open: true,
+            body: String::new(),
+            labels: items.iter().map(|s| (*s).to_string()).collect(),
+            comments: Vec::new(),
+            is_parent,
+        };
+        assert!(work::needs_comments(&make(&["in-progress"], false)));
+        assert!(work::needs_comments(&make(&["in-progress"], true)));
+        assert!(work::needs_comments(&make(&["auto:merge"], false)));
+        assert!(work::needs_comments(&make(&["auto:pr"], false)));
+        assert!(!work::needs_comments(&make(&["auto:merge"], true)));
+        assert!(!work::needs_comments(&make(
+            &["auto:merge", "land-needed"],
             false
-        ));
-        assert!(!needs_comments(
-            &labels(&["in-progress", "answer-needed"]),
+        )));
+        assert!(!work::needs_comments(&make(
+            &["in-progress", "answer-needed"],
             false
-        ));
-        assert!(!needs_comments(&labels(&[]), false));
+        )));
+        assert!(!work::needs_comments(&make(&[], false)));
     }
 
     #[test]

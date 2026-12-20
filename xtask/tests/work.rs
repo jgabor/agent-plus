@@ -36,14 +36,17 @@ fn body(touches: &str, extra: &str) -> String {
     format!("## Goal\nx\n\n## Definition of done\ny\n\n## Touches\n{touches}\n\n{extra}")
 }
 
-fn status(id: u64, author: &str, state: &str, branch: &str, lease: &str) -> String {
-    let text = format!(
+fn status_text(state: &str, branch: &str, lease: &str) -> String {
+    format!(
         "<!-- status -->\n**State:** {state}\n**Thread:** t\n**Branch:** `{branch}`\n**Lease until:** {lease}\n**Done:** d\n**Next:** n\n**Decisions:** none\n"
-    );
+    )
+}
+
+fn status(id: u64, author: &str, state: &str, branch: &str, lease: &str) -> String {
     format!(
         "{{\"id\":\"IC_x\",\"author\":{{\"login\":{}}},\"body\":{},\"url\":\"https://github.com/o/r/issues/1#issuecomment-{id}\"}}",
         quoted(author),
-        quoted(&text)
+        quoted(&status_text(state, branch, lease))
     )
 }
 
@@ -155,18 +158,14 @@ case "$1 $2" in
     fi
     echo '{{"owner":{{"login":"{OWNER}"}}}}' ;;
   "issue list")
-    if [ -f '{bin}/graphql-exhausted' ]; then
+    if [ -f '{bin}/graphql-exhausted' ] || [ -f '{bin}/list-rate-limited' ]; then
       echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; exit 1
     fi
     case "$*" in
       *"--state open "*) cat '{bin}/issues.json' ;;
       *) echo "asked for more than the open issues: $*" >&2; exit 3 ;;
     esac ;;
-  "issue view")
-    if [ -f '{bin}/graphql-exhausted' ]; then
-      echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; exit 1
-    fi
-    cat '{bin}/view.json' ;;
+  "issue view") cat '{bin}/view.json' ;;
   "issue edit") ;;
   "issue comment")
     if [ -f '{bin}/comment-refused' ]; then echo 'gh: comment refused' >&2; exit 1; fi
@@ -188,11 +187,6 @@ case "$1 $2" in
         num="${{rest##*/}}"
         if [ -f "{bin}/rest-comments-$num.json" ]; then cat "{bin}/rest-comments-$num.json"; else
           echo '[[]]'
-        fi ;;
-      *"repos/{{owner}}/{{repo}}/issues/"*)
-        num="${{2##*/}}"
-        if [ -f "{bin}/rest-issue-$num.json" ]; then cat "{bin}/rest-issue-$num.json"; else
-          echo 'gh: Issue not found (HTTP 404)' >&2; exit 1
         fi ;;
       *"repos/{{owner}}/{{repo}}/branches/"*)
         name="${{2##*/}}"
@@ -1087,21 +1081,19 @@ fn next_excludes_active_issues_so_limited_slots_are_not_starved() {
     repo.set_host("Darwin");
 
     assert_eq!(repo.numbers(), vec![5]);
-    assert_eq!(repo.numbers_with(&["--exclude", "5"]), vec![6]);
+    // Excluding #5 frees its slot for #7 while still holding `a` against #6.
+    assert_eq!(repo.numbers_with(&["--exclude", "5"]), vec![7]);
     assert_eq!(
-        repo.numbers_with(&["--exclude", "5", "--exclude", "6"]),
-        vec![7]
+        repo.numbers_with(&["--exclude", "5", "--exclude", "7"]),
+        vec![8]
     );
 }
 
 fn rest_comment(id: u64, author: &str, state: &str, branch: &str, lease: &str) -> String {
-    let text = format!(
-        "<!-- status -->\n**State:** {state}\n**Thread:** t\n**Branch:** `{branch}`\n**Lease until:** {lease}\n**Done:** d\n**Next:** n\n**Decisions:** none\n"
-    );
     format!(
         "{{\"id\":{id},\"user\":{{\"login\":{}}},\"body\":{}}}",
         quoted(author),
-        quoted(&text)
+        quoted(&status_text(state, branch, lease))
     )
 }
 
@@ -1172,6 +1164,15 @@ fn next_falls_back_to_rest_when_graphql_quota_is_exhausted() {
     assert!(calls.contains("issues/2/comments"), "{calls}");
     assert!(calls.contains("issues/7/comments"), "{calls}");
     assert!(!calls.contains("issues/4/comments"), "{calls}");
+    assert!(!calls.contains("issue list"), "{calls}");
+
+    // Also test falling back when `repo view` succeeds and only `issue list` hits the limit.
+    fs::remove_file(repo.bin.join("graphql-exhausted")).unwrap();
+    fs::write(repo.bin.join("list-rate-limited"), "").unwrap();
+    assert_eq!(repo.numbers(), vec![7, 9]);
+    let calls = repo.calls();
+    assert!(calls.contains("issue list"), "{calls}");
+    assert!(!calls.contains("issue view"), "{calls}");
 }
 
 #[test]

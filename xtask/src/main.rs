@@ -132,21 +132,14 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
             "`roadmap` takes only `--details`\n\n{USAGE}"
         ))),
         ["next", rest @ ..] => {
+            let usage = || Problem(format!("`next` takes `[--exclude <issue>...]`\n\n{USAGE}"));
             let mut excluded = Vec::new();
             let mut args = rest.iter();
             while let Some(&arg) = args.next() {
-                if arg == "--exclude" {
-                    let Some(&issue) = args.next() else {
-                        return Err(Problem(format!(
-                            "`next` takes `[--exclude <issue>...]`\n\n{USAGE}"
-                        )));
-                    };
-                    excluded.push(issue);
-                } else {
-                    return Err(Problem(format!(
-                        "`next` takes `[--exclude <issue>...]`\n\n{USAGE}"
-                    )));
+                if arg != "--exclude" {
+                    return Err(usage());
                 }
+                excluded.push(*args.next().ok_or_else(usage)?);
             }
             work::run_next(&excluded)
         }

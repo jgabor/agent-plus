@@ -243,6 +243,8 @@ Destination rules:
   - Harness configuration directories, such as `~/.claude` and
     `~/.codex`. <!-- waived: pointer -->Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`,
     and `PERSIST` instead.
+  - The directories of OpenCode's configuration and data: `~/.config/opencode`
+    and `~/.local/share/opencode`
 
 ### Variables
 

@@ -16,6 +16,7 @@ use std::time::Duration;
 use ap::adapter::opencode::{self, PROVIDERS};
 use extensions::json::{self, Layout, Value};
 use t1::client::{Client, at};
+use t1::started::Started;
 
 mod common;
 use common::{
@@ -2147,12 +2148,15 @@ fn option_id(permission: &Value, wanted: &str) -> Option<String> {
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages, unless the harness speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+// spec(ap acp): When a client answers a harness's question with `reject_once`, the harness refuses that one tool call, and the turn goes on, except with Antigravity or OpenCode, whose turn ends there.
 // spec(ap acp): A file that a shell command changes, such as with `sed -i`, is in no `diff`.
 // spec(ap acp under OpenCode): For OpenCode, `ap acp` runs `opencode acp`, which speaks ACP itself, and starts a private OpenCode server for the session.
 // spec(Run under OpenCode): A session starts `opencode acp` (see [ap acp under OpenCode](#ap-acp-under-opencode)).
 // spec(ap acp across harnesses): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
 // spec(ap acp across harnesses): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
 // spec(ap acp across harnesses): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
+// spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |
+// spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 // spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 #[test]
 fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
@@ -2392,14 +2396,16 @@ done"#;
 
     // Turn 6 (`cancelled`): send `session/cancel` deterministically once a
     // permission request arrives, and verify `stopReason` is `cancelled`.
-    let mut child = acp_command(&scratch, &upstream)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
+    let mut child = Started(
+        acp_command(&scratch, &upstream)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let stdout = child.0.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -2467,7 +2473,7 @@ done"#;
         }
     }
     drop(stdin);
-    let status = child.wait().unwrap();
+    let status = child.0.wait().unwrap();
     assert_eq!(status.code(), Some(0), "{status:?}");
 }
 

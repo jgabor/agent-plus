@@ -845,6 +845,7 @@ Its rules:
 - For `trigger-overlap`, a word is a run of letters and digits, in
   lowercase, and each word counts once. The share is the number of words
   that both descriptions have, divided by the number that either has.
+  `trigger-overlap` flags a pair whose share is two thirds or more.
 
 **Cost.** `ap lint --cost` prints no rule's finding. In their place, it
 prints a table on standard output of what each part of the agent adds to

@@ -507,3 +507,147 @@ fn rule_conflict_skips_files_past_max_file_and_orders_with_other_rules() {
         ]
     );
 }
+
+/// A `SKILL.md` for `name` with `description` in its front matter.
+fn described(name: &str, description: &str) -> String {
+    format!("---\nname: {name}\ndescription: {description}\n---\nBody.\n")
+}
+
+#[test]
+fn trigger_overlap_flags_pairs_at_two_thirds_and_skips_near_misses() {
+    // 14 of 17 unique words shared (0.8235 >= 2/3), matching the SPEC.md example.
+    let pdf = described(
+        "pdf",
+        "Read, extract, merge, split, rotate, watermark, sign, fill, inspect, \
+         convert, validate, compress, print PDF files.",
+    );
+    let pdf_forms = described(
+        "pdf-forms",
+        "Read, extract, merge, split, rotate, watermark, sign, fill, inspect, \
+         convert, validate, compress, print PDF interactive forms.",
+    );
+    // Exact boundary: 2 of 3 unique words shared (2/3 -> flagged).
+    let exact_a = described("exact-a", "Alpha beta.");
+    let exact_b = described("exact-b", "Alpha beta gamma.");
+    // Near miss just below 2/3: 13 of 20 unique words shared (0.65 < 2/3 -> not flagged).
+    let near_a = described(
+        "near-a",
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+    );
+    let near_b = described(
+        "near-b",
+        "one two three four five six seven eight nine ten eleven twelve thirteen seventeen eighteen nineteen twenty",
+    );
+    // 1 of 1 shared word uses singular `word`.
+    let one_a = described("one-a", "Deploy!");
+    let one_b = described("one-b", "deploy");
+
+    let skills = [
+        skill(9, "pdf-forms", &pdf_forms),
+        skill(9, "pdf", &pdf),
+        skill(11, "exact-a", &exact_a),
+        skill(12, "exact-b", &exact_b),
+        skill(13, "near-a", &near_a),
+        skill(14, "near-b", &near_b),
+        skill(15, "one-a", &one_a),
+        skill(16, "one-b", &one_b),
+    ];
+    let found = check(&[], b"", &skills);
+    assert_eq!(
+        found,
+        [
+            warning(
+                9,
+                "trigger-overlap: skills pdf and pdf-forms share 14 of 17 words"
+            ),
+            warning(
+                12,
+                "trigger-overlap: skills exact-a and exact-b share 2 of 3 words"
+            ),
+            warning(
+                16,
+                "trigger-overlap: skills one-a and one-b share 1 of 1 word"
+            ),
+        ]
+    );
+    for text in ["extract", "watermark", "interactive", "Alpha", "Deploy"] {
+        assert!(
+            found.iter().all(|f| !f.message.contains(text)),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn trigger_overlap_counts_lowercase_alphanumeric_words_once_and_handles_yaml() {
+    // Punctuation splits words, case folds, duplicates count once, Unicode
+    // letters and digits count, and block scalar YAML descriptions work.
+    let first = "---\nname: first\ndescription: >\n  Café-v2! café, v2, café.\n  Parse JSON2_data.\n---\nBody.\n";
+    let second = "---\nname: second\ndescription: |\n  CAFÉ V2 parse json2 data!\n---\nBody.\n";
+    // Punctuation-only descriptions have 0 words and are never flagged.
+    let punct_a = described("punct-a", "--- !!! ...");
+    let punct_b = described("punct-b", "??? /// ===");
+    // Missing or invalid front matter is ignored rather than crashing.
+    let no_front = "# Just a body\n";
+
+    let skills = [
+        skill(4, "first", first),
+        skill(7, "second", second),
+        skill(8, "punct-a", &punct_a),
+        skill(9, "punct-b", &punct_b),
+        skill(10, "no-front", no_front),
+    ];
+    let found = check(&[], b"", &skills);
+    assert_eq!(
+        found,
+        [warning(
+            7,
+            "trigger-overlap: skills first and second share 5 of 5 words"
+        )]
+    );
+}
+
+#[test]
+fn trigger_overlap_escapes_control_and_bidi_characters_in_both_skill_names() {
+    let a = described("a", "Build and deploy web apps.");
+    let b = described("b", "Build and deploy web apps quickly.");
+    let skills = [
+        skill(3, "pdf\x1b[31m\n", &a),
+        skill(6, "pdf\u{202e}forms\u{2066}\t", &b),
+    ];
+    let found = check(&[], b"", &skills);
+    assert_eq!(
+        found,
+        [warning(
+            6,
+            r"trigger-overlap: skills pdf\u{1b}[31m\u{a} and pdf\u{202e}forms\u{2066}\u{9} share 5 of 6 words"
+        )]
+    );
+}
+
+#[test]
+fn trigger_overlap_skips_skills_past_max_file_and_reports_on_later_line() {
+    let shared = "Inspect database schemas and migrate SQL tables safely.";
+    let big = padded(described("big", shared), MAX_FILE + 1);
+    let at = padded(described("at", shared), MAX_FILE);
+    let earlier = described("zeta", shared);
+    let skills = [
+        skill(4, "big", &big),
+        skill(5, "zeta", &earlier),
+        skill(8, "at", &at),
+    ];
+    let found = check(&[], b"", &skills);
+    assert_eq!(
+        found,
+        [
+            warning(
+                4,
+                "skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads"
+            ),
+            warning(
+                8,
+                "trigger-overlap: skills zeta and at share 8 of 8 words"
+            ),
+        ]
+    );
+}

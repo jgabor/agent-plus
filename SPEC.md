@@ -5079,3 +5079,71 @@ The TLS backend, graviola, sets a CPU floor.
 - **arm64:** AES, SHA2, PMULL, and NEON (the ARMv8 crypto
   extensions). <!-- waived: example -->Apple M1 and newer
   qualify. <!-- waived: example -->A Raspberry Pi 4 does not.
+
+## Compatibility
+
+<!-- waived: intro -->
+This section defines the compatibility contract of the open Agentfile
+specification apart from the contract of the `ap` implementation.
+
+### Agentfile specification
+
+<!-- waived: intro -->
+The Agentfile and lockfile contracts belong to the specification and apply to
+every implementation.
+
+<!-- waived: term -->
+- **Editions.** An unversioned Agentfile permanently belongs to edition 1,
+  the original language edition, including every backward-compatible addition
+  to that edition. <!-- waived: why -->No `SPEC` line ships in v0.1.0,
+  because edition 1 is the permanent default for unversioned files.
+  <!-- waived: term -->
+- **Additive changes.** In edition 1, an additive change preserves existing
+  meaning and introduces new behavior only as a new instruction or an
+  unquoted `--` argument in a position the previous grammar already rejected.
+  <!-- waived: term -->
+- **Future editions.** When an incompatible semantic change becomes
+  unavoidable, `SPEC 2` introduces a new language edition while unversioned
+  files keep edition-1 semantics.
+  <!-- waived: term -->
+- **Lockfile format.** `Agentfile.lock` uses an integer format header
+  (`LOCK <n>`), independent of Agentfile editions and implementation release
+  versions, with `LOCK 1` from v0.1.0 onward and headerless pre-v0.1.0 files
+  as legacy input. <!-- waived: why -->Incompatible schema changes bump
+  `LOCK` so readers never rewrite an unsupported format.
+  <!-- waived: term -->
+- **Security corrections.** A security correction may refuse previously
+  accepted input, and never authorizes wider host access without approval.
+
+### `ap` implementation
+
+<!-- waived: intro -->
+These rules govern releases of the `ap` binary and its CLI and control API.
+
+<!-- waived: term -->
+- **Release contract.** SPEC.md at a release tag is that release's contract,
+  and `main` describes the next release.
+  <!-- waived: term -->
+- **Pre-1.0 releases.** Before 1.0, a patch release (`0.y.z`) breaks nothing
+  covered. <!-- waived: term -->A new `0.y` release may withdraw or change
+  covered behavior, with actionable refusals and documented migration for
+  syntax or input-detectable changes, and documented migration notes for
+  behavior changes that input cannot identify, such as defaults, exit
+  statuses, or API fields.
+  <!-- waived: term -->
+- **1.0 and later.** From 1.0 onward, nothing covered breaks.
+  <!-- waived: term -->
+- **Covered surfaces.** Covered surfaces are documented CLI flags, exit
+  statuses, documented machine-readable output, and
+  `ap api`. <!-- waived: why -->ACP protocol versioning, advertised
+  capabilities, and `_ap/agents` and `_ap/runs` extensions evolve
+  independently of Agentfile editions, because the control API negotiates its
+  version and capabilities through ACP rather than Agentfile
+  editions. <!-- waived: term -->Ordinary human-facing diagnostic prose and
+  internal store layouts are not public interfaces unless SPEC.md specifies
+  them.
+  <!-- waived: term -->
+- **Exceptions.** Exceptions to this contract are security fixes,
+  spec-conformance bug fixes (not changed preferences), errors in SPEC.md,
+  upstream harness changes outside `ap`'s control, and features marked
+  experimental.

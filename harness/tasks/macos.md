@@ -175,9 +175,12 @@ result from that run. Never run them again.
    - From a `Doc-tests <crate>` line, match `<crate>` against each package's
      `[lib].name` or `[package].name` (treating `-` and `_` as equal) to find
      its package directory.
-   - From a `target/debug/build/<pkg>-<hash>/...` path, strip the trailing
-     `-<hash>` and match `<pkg>` against `[package].name` (treating `-` and
-     `_` as equal) to find its package directory.
+   - From a `target/debug/build/` path, take the segment right after
+     `target/debug/build/` (such as `<pkg>` in
+     `target/debug/build/<pkg>/<hash>/out/<target>-<hash>`, or `<pkg>` after
+     stripping the trailing `-<hash>` in `target/debug/build/<pkg>-<hash>/...`)
+     and match it against `[package].name` (treating `-` and `_` as equal) to
+     find its package directory.
    - From a `target/debug/deps/<target>-<hash>` path (such as in a `Running`
      line), strip the trailing `-<hash>` and use the target's `-p <pkg>` rerun
      line if one follows. Otherwise match `<target>` (treating `-` and `_` as

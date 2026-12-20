@@ -358,7 +358,6 @@ fn the_default_layout_is_the_us_keymap_as_libxkbcommon_reads_it() {
     check_layout("the default", &Layout::default(), &us, 0);
 }
 
-<<<<<<< HEAD
 #[test]
 fn each_name_that_vmm_lists_is_libxkbcommon_s() {
     let mut known = 0;
@@ -378,31 +377,57 @@ fn each_name_that_vmm_lists_is_libxkbcommon_s() {
 
 /// What `part`'s events type, as libxkbcommon has it, in a state of
 /// `keymap`. Return types a carriage return.
-fn read(part: &Part, keymap: &str) -> String {
+fn read_with(part: &Part, keymap: &str, takes_text: bool) -> String {
     let mut read = String::new();
     let mut state = xkb::State::new(&common::compiled(keymap));
-    for action in part.actions(false) {
-        let Action::Key(code, pressed) = action else {
-            unreachable!("takes_text is false");
-        };
-        assert!(KEYS.contains(&code), "{code}");
-        let direction = match pressed {
-            KeyState::Pressed => {
-                read += &state.key_get_utf8(keycode(code));
-                KeyDirection::Down
+    for action in part.actions(takes_text) {
+        match action {
+            Action::Key(code, pressed) => {
+                assert!(KEYS.contains(&code), "{code}");
+                let direction = match pressed {
+                    KeyState::Pressed => {
+                        read += &state.key_get_utf8(keycode(code));
+                        KeyDirection::Down
+                    }
+                    KeyState::Released => KeyDirection::Up,
+                };
+                state.update_key(keycode(code), direction);
             }
-            KeyState::Released => KeyDirection::Up,
-        };
-        state.update_key(keycode(code), direction);
+            Action::Text(character) => {
+                assert!(takes_text && character > '\u{ffff}');
+                assert!(!state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
+                read.push(character);
+            }
+        }
     }
     assert!(!state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
     read
 }
 
+/// What `part`'s events type as keys, in a state of `keymap`.
+fn read(part: &Part, keymap: &str) -> String {
+    read_with(part, keymap, false)
+}
+
+/// How many Wayland events `part.actions(takes_text)` sends.
+fn wayland_events(part: &Part, takes_text: bool) -> usize {
+    part.actions(takes_text)
+        .into_iter()
+        .map(|action| match action {
+            Action::Key(..) => 1,
+            Action::Text(_) => 2,
+        })
+        .sum()
+}
+
 /// What `text` types, with each part's keys read by the part's keymap.
 fn typed(text: &str) -> String {
     (typing::parts(text).iter())
-        .inspect(|part| assert!((1..=typing::MOST).contains(&part.events())))
+        .inspect(|part| {
+            let max = wayland_events(part, false).max(wayland_events(part, true));
+            assert_eq!(part.events(), max);
+            assert!((1..=typing::MOST).contains(&max));
+        })
         .map(|part| read(part, &part.keymap))
         .collect()
 }
@@ -418,10 +443,17 @@ fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
         .filter(|character| !character.is_control());
     let text: String = characters.collect();
     assert_eq!(typed(&text), text);
-    // Shift goes on and off the most in a text that fills a part.
+    // Shift goes on and off the most in a text that fills a part, including
+    // when an app takes characters past U+FFFF as text.
     let many: String = ('\u{100}'..'\u{160}').collect();
-    let shifting = many + &"\u{100}\u{15f}".repeat(1000);
+    let shifting = many.clone() + &"\u{100}\u{15f}".repeat(1000);
     assert_eq!(typed(&shifting), shifting);
+    let shifted_emoji = many + &"\u{15f}😀".repeat(1000);
+    assert_eq!(typed(&shifted_emoji), shifted_emoji);
+    let as_text: String = (typing::parts(&shifted_emoji).iter())
+        .map(|part| read_with(part, &part.keymap, true))
+        .collect();
+    assert_eq!(as_text, shifted_emoji);
     // An old character typed again in a full keymap keeps its key there.
     let again: String = (['\u{200}', '\u{101}'].into_iter())
         .chain('\u{201}'..'\u{260}')

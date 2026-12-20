@@ -867,7 +867,11 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
         ],
         "{stderr}"
     );
-    assert_eq!(after, ["key 45 1 x", "key 45 0 x", "click 10 10"], "{stderr}");
+    assert_eq!(
+        after,
+        ["key 45 1 x", "key 45 0 x", "click 10 10"],
+        "{stderr}"
+    );
     // The client read none of the 96 until the call had pressed the last
     // one's key and settled, and still got each character, those that Shift
     // gives too.

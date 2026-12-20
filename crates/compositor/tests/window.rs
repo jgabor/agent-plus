@@ -497,6 +497,15 @@ fn an_app_gets_a_character_past_u_ffff_as_text_while_it_takes_text() {
     window.queue.roundtrip(&mut window.client).unwrap();
     assert_eq!(typed(&mut window, "漢😀a𠀀"), got("漢<😀>a<𠀀>", "2 2"));
 
+    // Past 48 different characters, Shift releases before text input and
+    // resumes for the shifted key after it.
+    let prefix: String = ('\u{100}'..'\u{131}').collect();
+    let mixed = format!("{prefix}😀\u{131}");
+    assert_eq!(
+        typed(&mut window, &mixed),
+        got(&format!("{prefix}<😀>\u{131}"), "2")
+    );
+
     // Another app's window, which has no text input, takes the keyboard.
     // What the first asks for meanwhile counts for nothing, even once it
     // commits it with the keyboard back, so it asks again.

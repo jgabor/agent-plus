@@ -200,7 +200,7 @@ pub fn run() -> Result<Verdict, Problem> {
     } else {
         (Verdict::Pass, PASS)
     };
-    Gh::new(&root).post_status(&commit, STATUS, status, None, None)?;
+    let status_posted = Gh::new(&root).post_status(&commit, STATUS, status, None, None);
     let acted = match two_sandbox_failures {
         Ok(true) => file_sandbox_action(&root),
         Ok(false) => Ok(()),
@@ -212,13 +212,16 @@ pub fn run() -> Result<Verdict, Problem> {
         (Ok(outcomes), Some(score)) => roadmap::write(&root, outcomes, score),
         _ => Ok(()),
     };
+    // Print every check's state before propagating reporting errors, so a
+    // failed GitHub call never hides a failed check from the log.
+    for (name, state) in &checks {
+        println!("{state} {name}");
+    }
+    status_posted?;
     posted?;
     responded?;
     acted?;
     written?;
-    for (name, state) in &checks {
-        println!("{state} {name}");
-    }
     println!("nightly: {word}");
     Ok(verdict)
 }

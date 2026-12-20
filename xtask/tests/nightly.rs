@@ -148,7 +148,10 @@ case "$1 $2" in
       echo '{"statuses":[]}'
     fi ;;
   "api -X")
-    case "$4" in search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;; esac ;;
+    case "$4" in
+      search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;;
+      *statuses/*) if [ -e "$(dirname "$0")/no-status" ]; then echo "statuses are off" >&2; exit 1; fi ;;
+    esac ;;
   "issue pin") ;;
   "issue comment")
     n="$(cat "$(dirname "$0")/comments" 2>/dev/null || echo 0)"
@@ -2396,6 +2399,36 @@ fn a_report_that_cant_be_posted_is_an_error() {
         "{}",
         stderr(&output)
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reporting_error_still_prints_check_summaries() {
+    let assert_summary = |repo: &Repo, error: &str, gate_state: &str| {
+        let output = repo.xtask(&["nightly"]);
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(stderr(&output).contains(error), "{}", stderr(&output));
+        let expected = format!(
+            "pass bench\n{gate_state} gate\nskip t2\nskip release\nskip harnesses\nskip mcp\nskip t3\npass journey\nskip fuzz\nskip mutation\nskip sandbox\n"
+        );
+        assert!(stdout(&output).ends_with(&expected), "{}", stdout(&output));
+    };
+
+    // Report and bisect comment failure (`posted?` / `responded?`).
+    let repo = Repo::with("summary-no-comments", BROKEN, &[]);
+    fs::write(repo.bin.join("no-comments"), "").unwrap();
+    assert_summary(&repo, "comments are off", "fail");
+
+    // Commit status posting failure (`post_status`).
+    let repo = Repo::with("summary-no-status", BROKEN, &[]);
+    fs::write(repo.bin.join("no-status"), "").unwrap();
+    assert_summary(&repo, "statuses are off", "fail");
+
+    // Roadmap edit failure (`written?`).
+    let repo = Repo::new("summary-no-edits");
+    repo.set_roadmap_issue("OPEN", "typed by hand");
+    fs::write(repo.bin.join("no-edits"), "").unwrap();
+    assert_summary(&repo, "edits are off", "pass");
 }
 
 #[test]

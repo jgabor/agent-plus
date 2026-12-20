@@ -6819,7 +6819,7 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
     leaves_out_sse_and_ws(&scratch, &dir, CODEX_MCP);
 
     // Claude Code has both.
-    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\nNETWORK +\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
@@ -7343,7 +7343,7 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     let scratch = Scratch::new("mcp-variable-codex");
     let dir = scratch.project(
         "notes",
-        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\n",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\nNETWORK +\n",
     );
     mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
     let output = scratch.ap(&dir, &["build"]);
@@ -9084,7 +9084,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     let scratch = Scratch::new("plugin-to-antigravity");
     let dir = scratch.project(
         "notes",
-        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\n",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\nNETWORK +\n",
     );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
@@ -10525,7 +10525,7 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
     let scratch = Scratch::new("plugin-to-opencode");
     let dir = scratch.project(
         "notes",
-        "AGENT opencode:2.5.1\nOS minimal\nPLUGIN ./tools\nPLUGIN ./more\nMODE ask\n",
+        "AGENT opencode:2.5.1\nOS minimal\nPLUGIN ./tools\nPLUGIN ./more\nMODE ask\nNETWORK +\n",
     );
     rich_plugin(&dir.join("tools"));
     agent_plugin(&dir.join("more"), "more");
@@ -11696,14 +11696,21 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
             }}}}"#
         );
         mcp_source(&dir.join("servers"), ".mcp.json", &manifest);
-        plugin_with_servers(
-            &dir.join("tools"),
-            r#"{"plug_ok": {
+        fs::create_dir_all(dir.join("tools/.claude-plugin")).unwrap();
+        fs::write(
+            dir.join("tools/.claude-plugin/plugin.json"),
+            "{\"name\": \"tools\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tools/.mcp.json"),
+            r#"{"mcpServers": {"plug_ok": {
                 "type": "http",
                 "url": "https://api.example.com/mcp",
                 "headers": {"Authorization": "Bearer ${API_TOKEN}"}
-            }}"#,
-        );
+            }}}"#,
+        )
+        .unwrap();
         let strict = scratch.ap(&dir, &["build", "--strict"]);
         assert_eq!(
             strict.status.code(),

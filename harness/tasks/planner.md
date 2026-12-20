@@ -188,19 +188,19 @@ Drafter targets, in order:
      reduce .[] as $p ({}; .[$p.heading] += 1))}' target/gaps.json
    ```
 
-   To list the unproven promises for headings that belong to the current
-   milestone, filter `target/gaps.json` by heading:
-
-   ```sh
-   jq -r '.promises[] | select(.heading | IN($ARGS.positional[])) |
-     "\(.heading): \(.sentence)"' target/gaps.json --args '<heading>' ...
-   ```
-
    Take `milestone` from that output. It is the first milestone on the
    roadmap with a step that doesn't pass now. If it is null, every step
    passes: say so and stop. Otherwise do steps 4 to 7 again with it, then go
    on to step 9. A step can pass or fail after the nightly job runs, and the
    counts can change while the scan runs.
+
+   To list the unproven promises for headings that belong to the current
+   milestone, filter `target/gaps.json` by heading:
+
+   ```sh
+   jq -r '.promises[] | select(.heading | IN($ARGS.positional[])) |
+     "\(.heading): \(.sentence)"' target/gaps.json --args -- '<heading>' ...
+   ```
 9. Read the parent's sub-issues, open and closed, with `gh issue view <parent>
    --json subIssues`. Choose the next work, only from gaps within the
    parent's goal and its milestone, and leave out any gap that an open

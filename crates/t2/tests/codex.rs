@@ -26,8 +26,9 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NATIVE_HOOKED, Scratch, UPSTREAM_LINES, extensions, listed,
-    native_hook, pin, plugin, requests, run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
+    UPSTREAM_LINES, extensions, listed, native_hook, pin, plugin, requests, run_with_upstream,
+    start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -265,12 +266,14 @@ enum Directory {
 
 // spec(EFFORT under Codex): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
 // spec(EFFORT under Codex): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 #[test]
 fn what_sets_a_codex_subagents_effort() {
     let scratch = Scratch::new("codex-subagent");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
+    let line = native_hook(&scratch, "codex");
+    let (_run, name) = start_codex(&scratch, &upstream, "full", line);
     let project = "/home/agent/roles";
     let set_up =
         "mkdir -p \"$0/.codex/agents\" && printf %s \"$1\" > \"$0/.codex/agents/default.toml\"";
@@ -334,6 +337,11 @@ fn what_sets_a_codex_subagents_effort() {
             arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Full));
         }
         let shown = exec_codex(&scratch, &name, port, arguments);
+        // The Antigravity plugin's hook on `invoke_subagent` ran, whichever
+        // namespace the model's `spawn_agent` is in. Removing the hook's file
+        // makes each run prove its own.
+        let hooked = scratch.ap(&["exec", &name, "rm", NATIVE_SUBAGENT_HOOKED]);
+        assert_eq!(hooked.status.code(), Some(0), "{case}: {shown}");
         let efforts = subagent_efforts(&upstream);
         let outputs = tool_outputs(&upstream).concat();
         match runs_at {
@@ -655,6 +663,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(PLUGIN under Codex): Such a hook runs outside Codex's sandbox.
 // spec(Run under Codex): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 // spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
@@ -746,6 +755,9 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
         format!("{plugin}\n{plugin}\n{data}\n"),
         "{native:?}"
     );
+    // So did its hook on `run_command`, for the model's commands.
+    let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_TOOL_HOOKED]);
+    assert_eq!(hooked.status.code(), Some(0), "{hooked:?}");
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the

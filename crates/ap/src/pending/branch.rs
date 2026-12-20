@@ -1094,6 +1094,30 @@ impl Import<'_> {
 mod tests {
     use super::*;
 
+    /// Builds a tree `d`, a chain of 40 trees above 4 that each name the one
+    /// below twice, cached on `agent`, and returns its id. It holds 87 paths:
+    /// `d`, 40 directories below it, 30 branching directories, and 16 files.
+    fn deep_head(agent: &Agent) -> Id {
+        let tree = |names: &[&str], mode, id| {
+            let entries = names.iter().map(|name| git::TreeEntry {
+                mode,
+                name: name.as_bytes().to_vec(),
+                id,
+            });
+            let entries: Vec<_> = entries.collect();
+            let id = Object::tree(entries.clone()).id();
+            agent.trees.borrow_mut().insert(id, entries.into());
+            id
+        };
+        let file = Object::tree(Vec::new()).id();
+        let mut head = tree(&["f"], 0o100644, file);
+        for depth in 0..44 {
+            let names: &[&str] = if depth < 4 { &["a", "b"] } else { &["a"] };
+            head = tree(names, TREE, head);
+        }
+        tree(&["d"], TREE, head)
+    }
+
     /// From #819: the agent's `HEAD` holds `d`, a chain of 40 trees above 4
     /// that each name the one below twice. The agent deleted `d/a/.../a`,
     /// the directory 40 below `d`, or made its own in its place. Each walk
@@ -1117,24 +1141,7 @@ mod tests {
                 dir: nowhere,
             };
             let mut agent = Agent::new(&share, &records);
-            let tree = |names: &[&str], mode, id| {
-                let entries = names.iter().map(|name| git::TreeEntry {
-                    mode,
-                    name: name.as_bytes().to_vec(),
-                    id,
-                });
-                let entries: Vec<_> = entries.collect();
-                let id = Object::tree(entries.clone()).id();
-                agent.trees.borrow_mut().insert(id, entries.into());
-                id
-            };
-            let file = Object::tree(Vec::new()).id();
-            let mut head = tree(&["f"], 0o100644, file);
-            for depth in 0..44 {
-                let names: &[&str] = if depth < 4 { &["a", "b"] } else { &["a"] };
-                head = tree(names, TREE, head);
-            }
-            head = tree(&["d"], TREE, head);
+            let head = deep_head(&agent);
             let ignore = Gitignore::default();
             let host = Host {
                 root: None,
@@ -1146,6 +1153,46 @@ mod tests {
 
             assert_eq!(agent.read.get().0, 2 * paths, "{record}");
             assert_eq!(records.looked_up.get(), 2 * looked_up, "{record}");
+        }
+    }
+
+    /// From #820: the agent's `HEAD` holds `d`, a chain of 40 trees above 4
+    /// that each name the one below twice. Your `.gitignore` has patterns that
+    /// match none of those paths. Each walk of `HEAD` matches each path it
+    /// visits against the gitignore once with `is_ignored_below`, and not once
+    /// for each of its parents.
+    #[test]
+    fn a_walk_of_the_agent_s_head_matches_each_path_against_gitignore_once() {
+        let paths = 1 + 40 + 30 + 16;
+        for (record, read, matched) in [
+            ("DELETE \"d\"\n", 2 * paths, 2 * paths),
+            (
+                "DELETE \"d\"\nSYMLINK \"d\" \"target\"\n",
+                paths + 1,
+                paths + 1,
+            ),
+            ("DELETE \"d\"\nDIR \"d\" 755\n", 2 * paths, 2 * paths),
+        ] {
+            let records = Records::read(record.as_bytes()).unwrap();
+            let nowhere = Path::new("/nonexistent");
+            let share = Share {
+                root: nowhere,
+                dir: nowhere,
+            };
+            let mut agent = Agent::new(&share, &records);
+            let head = deep_head(&agent);
+            let mut ignore = Gitignore::default();
+            ignore.add(Path::new(""), b"*.tmp\n/build/\n**/cache/**\n");
+            let host = Host {
+                root: None,
+                journal: None,
+            };
+
+            agent.replacing = agent.replacing_in(&ignore, Some(head)).unwrap();
+            agent.left(&host, &ignore, Some(head)).unwrap();
+
+            assert_eq!(agent.read.get().0, read, "{record}");
+            assert_eq!(ignore.matched(), matched, "{record}");
         }
     }
 

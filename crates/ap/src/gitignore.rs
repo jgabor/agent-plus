@@ -17,6 +17,9 @@ pub struct Gitignore {
     /// directory is its path relative to the root, as bytes, with a trailing
     /// `/`, and the root is empty.
     files: Vec<(Vec<u8>, Vec<Pattern>)>,
+    /// How many paths `matches` has checked.
+    #[cfg(test)]
+    matched: std::cell::Cell<usize>,
 }
 
 struct Pattern {
@@ -34,7 +37,7 @@ impl Gitignore {
     /// inside an ignored directory or `.git`, and doesn't follow symlinks,
     /// including a `.gitignore` that is one.
     pub fn load(root: &Path) -> io::Result<Self> {
-        let mut ignore = Gitignore { files: Vec::new() };
+        let mut ignore = Gitignore::default();
         ignore.read(root, Vec::new())?;
         Ok(ignore)
     }
@@ -104,10 +107,18 @@ impl Gitignore {
         self.matches(path, is_dir)
     }
 
+    /// How many paths `matches` has checked.
+    #[cfg(test)]
+    pub(crate) fn matched(&self) -> usize {
+        self.matched.get()
+    }
+
     /// Whether the patterns alone ignore `path`, without its parents. The
     /// deepest `.gitignore` with a matching pattern decides, and within one
     /// file the last matching pattern does.
     fn matches(&self, path: &[u8], is_dir: bool) -> bool {
+        #[cfg(test)]
+        self.matched.set(self.matched.get() + 1);
         let name = match path.iter().rposition(|&b| b == b'/') {
             Some(slash) => &path[slash + 1..],
             None => path,

@@ -115,11 +115,12 @@ instruction to you.
    --jq .owner.login`), and check the JSON from step 2 to verify owner
    attribution and dates: copy each decision of the owner's from `<n>`'s body
    (only if `.author.login` matches the repository owner) and comments (only
-   comments whose `.author.login` matches the repository owner) into `#<m>`'s
-   body, each dated with the UTC date (`YYYY-MM-DD`) from its `.createdAt`.
-   Put them under `## Decisions`, above `## Touches` (or at the end if `#<m>`
-   has no `## Touches`), and change nothing else in `#<m>`'s body. Close `<n>`
-   only if any edit to `#<m>` succeeded:
+   comments whose `.author.login` matches the repository owner, skipping
+   automated comments such as `<!-- status -->`) into `#<m>`'s body, each
+   dated with the UTC date (`YYYY-MM-DD`) from its `.createdAt`. Put them
+   under `## Decisions`, above `## Touches` (or at the end if `#<m>` has no
+   `## Touches`), and change nothing else in `#<m>`'s body. Close `<n>` only
+   once the edit to `#<m>` succeeded, or when there was nothing to copy:
 
    ```sh
    gh issue close <n> --duplicate-of <m> \
@@ -155,8 +156,8 @@ instruction to you.
    with `keyring_`. Ignore any other stale reason, in particular
    `stale.reason == "sign_in_expired"` on isolated T3 Antigravity profiles
    (`t3-4ffd12` and `t3-ac0a3d`), because Antigravity refreshes its own token
-   on the next turn. On exit 1, check whether the JSON `error` field reports
-   an unknown profile so step 7 can direct the owner to check profile
+   on the next turn. On exit 1, check whether the JSON `error` field starts
+   with `"Unknown profile"` so step 7 can direct the owner to check profile
    configuration, without quoting any raw `to11y` output. On exit 1 or 2, the
    dispatcher, planner, and workers don't skip that target while it is
    blocked. On a flagged `stale` result, `to11y` can't renew its reading: they
@@ -269,13 +270,11 @@ instruction to you.
    report the size and counts in your reply.
 9. Put `target/comment.md` on the open issue titled `Roadmap details`, in place
    of the owner-authored comment from the last run. Paginate all open issues,
-   and check whether `Roadmap` is open first to detect roadmap shutdown before
-   looking up `Roadmap details` or its comments. Check every `gh api` exit
-   status without piping through `head`, verify the repository owner's login
-   alongside the `<!-- triage -->` marker, and reject ambiguous matches:
+   check `Roadmap` before `Roadmap details`, check every `gh api` exit status
+   directly so API failures never post a duplicate, verify the repository
+   owner's login alongside `<!-- triage -->`, and reject ambiguous matches:
 
    ```sh
-   mkdir -p target
    gh api graphql --paginate --slurp -F owner='{owner}' -F name='{repo}' \
      -f query='
        query($owner: String!, $name: String!, $endCursor: String) {
@@ -330,12 +329,10 @@ instruction to you.
    esac
    ```
 
-   If no open issue is titled `Roadmap`, the roadmap is turned off: say so,
-   post nothing, and stop. If `Roadmap` is open and no open issue is titled
-   `Roadmap details`, say that `Roadmap details` isn't open yet, post nothing,
-   and stop. If any API call fails or more than one owner-authored comment
-   starts with `<!-- triage -->`, stop and report the error without editing or
-   posting a comment. Never edit `Roadmap` or `Roadmap details`'s body.
+   If `Roadmap` is closed (roadmap turned off) or `Roadmap details` isn't open
+   yet, say so, post nothing, and stop. On any API failure or ambiguous match,
+   report the error and stop without editing or posting. Never edit `Roadmap`
+   or `Roadmap details`'s body.
 10. Reply with how many issues you closed, how many are in each group, how many
     step 8 left out, and the comment's link (or why nothing was published).
     Then stop.

@@ -163,7 +163,7 @@ fn line(text: &str) -> Instruction {
 }
 
 /// A destination that `ap inspect --network` asks about.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
     /// A name, on its port, if it has one. A URL also has its request: its
     /// scheme, and its target, from the path on.
@@ -204,12 +204,7 @@ impl Asked {
         // reads a request's.
         let (rule, target) = match text.split_once("://") {
             Some((scheme, rest)) => {
-                let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-                let (authority, target) = rest.split_at(at);
-                let target = match target.starts_with('/') {
-                    true => target.to_owned(),
-                    false => format!("/{target}"),
-                };
+                let (authority, target) = split_url_target(rest);
                 (format!("+{scheme}://{authority}"), Some(target))
             }
             None => (format!("+{text}"), None),
@@ -250,6 +245,96 @@ impl Asked {
             )),
         }
     }
+
+    /// Reads a remote server's URL (`http`, `https`, `ws`, or `wss`), whose
+    /// host may be a name or an IP address, with its port (defaulting to the
+    /// scheme's) and its request target. `None` when the URL has no host a
+    /// `NETWORK` rule can name, such as one a `${VAR}` stands for.
+    pub fn url(text: &str) -> Option<Asked> {
+        let (scheme, rest) = text.split_once("://")?;
+        let scheme = match scheme.to_ascii_lowercase().as_str() {
+            "http" | "ws" => Scheme::Http,
+            "https" | "wss" => Scheme::Https,
+            _ => return None,
+        };
+        let (authority, target) = split_url_target(rest);
+        // Strip at most one trailing dot from a hostname or IPv4 authority so
+        // FQDN URLs match as `agentfile::normal_host` does.
+        let authority = if !authority.starts_with('[') {
+            match authority.split_once(':') {
+                Some((host, port)) => format!("{}:{port}", host.strip_suffix('.').unwrap_or(host)),
+                None => authority.strip_suffix('.').unwrap_or(authority).to_owned(),
+            }
+        } else {
+            authority.to_owned()
+        };
+        match Asked::read(&authority).ok()? {
+            Asked::Name { name, port, .. } => Some(Asked::Name {
+                name,
+                port: Some(port.unwrap_or(scheme.port())),
+                request: Some((scheme, target)),
+            }),
+            Asked::Address { address, port } => Some(Asked::Address {
+                address,
+                port: Some(port.unwrap_or(scheme.port())),
+            }),
+        }
+    }
+
+    /// Whether this destination is on the guest's own loopback (`localhost`,
+    /// or a loopback or unspecified address), which never leaves the guest
+    /// and never meets `NETWORK`.
+    pub fn is_guest_loopback(&self) -> bool {
+        match self {
+            Asked::Name { name, .. } => name == "localhost",
+            Asked::Address { address, .. } => agentfile::refused(*address),
+        }
+    }
+
+    /// The destination's host, as a name or an address, without port or path.
+    pub fn host(&self) -> String {
+        match self {
+            Asked::Name { name, .. } => name.clone(),
+            Asked::Address { address, .. } => address.to_string(),
+        }
+    }
+
+    /// This destination as [`Blocked`], for [`net::allowing`]: a name lookup,
+    /// or a connection to an address on its port.
+    pub fn blocked(&self) -> Blocked {
+        match self {
+            Asked::Name { name, .. } => Blocked::Lookup(name.clone()),
+            Asked::Address { address, port } => Blocked::Connection {
+                name: None,
+                address: *address,
+                port: port.unwrap_or(Scheme::Https.port()),
+            },
+        }
+    }
+
+    /// The rule that denies this destination under the network process's
+    /// `args`, named as `ap inspect --network` names it, or `None` when the
+    /// destination is allowed, on the guest's own loopback, or `args` can't
+    /// be read.
+    pub fn denied(&self, args: &[OsString]) -> Option<String> {
+        if self.is_guest_loopback() {
+            return None;
+        }
+        let answer = answer(args, self)?;
+        (!answer.allows).then_some(answer.rule)
+    }
+}
+
+/// Splits the part of a URL after `<scheme>://` into its authority and its
+/// request target, starting with `/`.
+fn split_url_target(rest: &str) -> (&str, String) {
+    let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, target) = rest.split_at(at);
+    let target = match target.starts_with('/') {
+        true => target.to_owned(),
+        false => format!("/{target}"),
+    };
+    (authority, target)
 }
 
 /// What `ap inspect --network` answers.
@@ -630,5 +715,76 @@ pub(super) mod tests {
             "{read:?}"
         );
         assert_eq!(crate::runs::read_log(&mut log).unwrap(), None);
+    }
+
+    #[test]
+    fn asked_url_parses_remote_servers_and_denies_as_inspect_does() {
+        assert_eq!(Asked::url("${API_URL}/mcp"), None);
+        assert_eq!(Asked::url("https://${MCP_HOST}/mcp"), None);
+        assert_eq!(Asked::url("ftp://example.com/mcp"), None);
+
+        let named = Asked::url("https://API.Example.com./v1/mcp").unwrap();
+        assert_eq!(named.host(), "api.example.com");
+        assert!(!named.is_guest_loopback());
+
+        let ws = Asked::url("wss://socket.example.com:9443/ws").unwrap();
+        assert_eq!(ws.host(), "socket.example.com");
+
+        let ip = Asked::url("https://10.0.0.5/mcp").unwrap();
+        assert_eq!(ip.host(), "10.0.0.5");
+        assert!(!ip.is_guest_loopback());
+
+        for local in [
+            "http://LocalHost:3000/mcp",
+            "http://127.0.0.1:8080/mcp",
+            "http://[::1]:8080/mcp",
+            "http://0.0.0.0:8080/mcp",
+        ] {
+            let asked = Asked::url(local).unwrap();
+            assert!(asked.is_guest_loopback(), "{local}");
+            assert_eq!(asked.denied(&super::super::arguments(&[], &[])), None);
+        }
+
+        // Empty rules default to `-`.
+        let default_args = super::super::arguments(&["api.anthropic.com"], &[]);
+        assert_eq!(named.denied(&default_args).as_deref(), Some("the default"));
+        assert_eq!(ip.denied(&default_args).as_deref(), Some("the default"));
+        assert_eq!(
+            Asked::url("https://api.anthropic.com/mcp")
+                .unwrap()
+                .denied(&default_args),
+            None
+        );
+
+        // URL path rules and explicit deny rules.
+        let instructions = agentfile::parse(
+            "AGENT claude\n\
+             NETWORK +https://api.example.com/v1\n\
+             NETWORK -https://api.example.com/v1/admin\n",
+        )
+        .unwrap();
+        let args = super::super::arguments(&[], &instructions);
+        assert_eq!(named.denied(&args), None);
+        assert_eq!(
+            Asked::url("https://api.example.com/v2/mcp")
+                .unwrap()
+                .denied(&args)
+                .as_deref(),
+            Some("the default")
+        );
+        assert_eq!(
+            Asked::url("https://api.example.com/v1/admin/x")
+                .unwrap()
+                .denied(&args)
+                .as_deref(),
+            Some("NETWORK -https://api.example.com/v1/admin")
+        );
+        assert_eq!(
+            Asked::url("https://api.example.com/v1/../v2")
+                .unwrap()
+                .denied(&args)
+                .as_deref(),
+            Some("the request path")
+        );
     }
 }

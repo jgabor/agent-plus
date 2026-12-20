@@ -1336,10 +1336,32 @@ step that doesn't pass, which `cargo xtask gaps` names. `gaps` runs no step
 marked `spend`, nor one that needs such a step, so for each of those it skips,
 it reads the open issue titled `Roadmap details`, which the nightly job last
 wrote. The step passes when that issue ticks it under the same id and name.
-Otherwise it keeps its milestone current. The milestone's parent is the open
-issue that the owner has labeled, and whose body names that milestone in a
-`Milestone:` line. A parent whose milestone passes is never chosen, so leaving
-it open holds nothing up.
+Otherwise it keeps its milestone current. `cargo xtask gaps --json` includes
+`"spend": true` on each step that spends money or needs one that does, and
+`"spend": false` on every other step, so a paid step skipped for nightly stays
+distinct from a free step skipped for a failing prerequisite. The milestone's
+parent is the open issue that the owner has labeled, and whose body names that
+milestone in a `Milestone:` line. A parent whose milestone passes is never
+chosen, so leaving it open holds nothing up.
+
+When a remaining step of the current milestone has `"spend": true` and
+`"state": "skip"`, the planner checks its `script` path in
+`harness/journey.toml` and its line in `Roadmap details`. A missing script is
+an actionable gap, and so is a step that `Roadmap details` marks `(fails)`,
+unless an open issue already covers it or a sub-issue fixing it closed after
+`Roadmap details` was updated. A step whose script already exists and isn't
+marked `(fails)` hasn't been run by the nightly job yet, so the planner files
+no sub-issue for it. When all free steps pass, no other budget or promise in
+the parent's goal needs work, and only such written paid steps keep the
+milestone current, the milestone waits for the nightly job rather than
+advancing to the next milestone, so nightly proves it before the next begins
+(the planner still drafts the next milestone's parent ahead of time). To avoid
+repeating the full `cargo xtask gaps` scan on every run until nightly, the
+planner writes a local cache at `target/gaps-wait.json` keyed by the roadmap
+milestone, `HEAD`, `Roadmap details`'s `updatedAt`, and the parent issue's
+`updatedAt` and sub-issue summary. Later runs skip the scan while those inputs
+match, and any change to `HEAD`, `Roadmap details`, or the parent invalidates
+the cache. Losing `target/gaps-wait.json` costs one scan and nothing else.
 
 A milestone never waits for its parent to be written. When that milestone, or
 the one after it, has no issue that names it in a `Milestone:` line, open or

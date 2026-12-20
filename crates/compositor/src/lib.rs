@@ -163,7 +163,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{iter, mem, slice};
 use text_input::TextInputs;
-use typing::Part;
+use typing::{Action, Part};
 use vmm::gpu::{
     MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
     validate_motion_hint,
@@ -1087,10 +1087,10 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
         }
         ToCompositor::Type(text) => {
-            // How many characters the window may not have read yet.
+            // How many events the window may not have read yet.
             let mut unread = 0;
             for part in typing::parts(&text) {
-                let length = part.keys.len();
+                let length = part.events();
                 if unread + length > typing::MOST {
                     handle.drawn.settled();
                     unread = 0;
@@ -1517,16 +1517,19 @@ impl State {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let time = now.unwrap_or_default().as_millis() as u32;
         let focus = keyboard.current_focus();
-        let surface = focus.as_ref().and_then(|Focus(window)| surface_of(window));
-        for (character, code) in &part.keys {
-            if *character > '\u{ffff}'
-                && let Some(surface) = &surface
-                && (self.text_inputs).give(surface, &character.to_string())
-            {
-                continue;
+        let text_surface = focus
+            .as_ref()
+            .and_then(|Focus(window)| surface_of(window))
+            .filter(|surface| self.text_inputs.takes(surface));
+        for action in part.actions(text_surface.is_some()) {
+            match action {
+                Action::Key(code, state) => self.key(code, state, time),
+                Action::Text(character) => {
+                    if let Some(surface) = &text_surface {
+                        self.text_inputs.give(surface, &character.to_string());
+                    }
+                }
             }
-            self.key(*code, KeyState::Pressed, time);
-            self.key(*code, KeyState::Released, time);
         }
         Ok(focus.is_some_and(|Focus(window)| window.is_x11()))
     }

@@ -11,10 +11,11 @@
 
 mod common;
 
-use compositor::typing;
+use compositor::typing::{self, Action, Part};
+use smithay::backend::input::KeyState;
 use smithay::input::keyboard::xkb::{self, KeyDirection, Keycode, Keysym};
 use std::collections::BTreeSet;
-use vmm::input::{EV_KEY, Event, KEYS, Layout};
+use vmm::input::{EV_KEY, Event, KEY_LEFTSHIFT, KEYS, Layout};
 
 /// Layouts, by their name, variant, and options, that between them put
 /// printable ASCII on each of the first four levels, put some of it on dead
@@ -374,19 +375,68 @@ fn each_name_that_vmm_lists_is_libxkbcommon_s() {
     assert!(known > 2500, "{known}");
 }
 
-/// What `text` types, as libxkbcommon has it, with each part's keys pressed
-/// in a state of the part's keymap. Return types a carriage return.
-fn typed(text: &str) -> String {
-    let mut typed = String::new();
-    for part in typing::parts(text) {
-        assert!((1..=typing::MOST).contains(&part.keys.len()));
-        let state = xkb::State::new(&common::compiled(&part.keymap));
-        for (_, code) in part.keys {
-            assert!(KEYS.contains(&code), "{code}");
-            typed += &state.key_get_utf8(keycode(code));
+/// What `part`'s events type, as libxkbcommon has it, in a state of
+/// `keymap`. Return types a carriage return.
+fn read_with(part: &Part, keymap: &str, takes_text: bool) -> String {
+    let mut read = String::new();
+    let mut state = xkb::State::new(&common::compiled(keymap));
+    for action in part.actions(takes_text) {
+        match action {
+            Action::Key(code, pressed) => {
+                assert!(KEYS.contains(&code), "{code}");
+                let direction = match pressed {
+                    KeyState::Pressed => {
+                        let utf8 = state.key_get_utf8(keycode(code));
+                        if matches!(utf8.as_str(), " " | "\t" | "\r") {
+                            assert!(!state.mod_name_is_active(
+                                xkb::MOD_NAME_SHIFT,
+                                xkb::STATE_MODS_EFFECTIVE
+                            ));
+                        }
+                        read += &utf8;
+                        KeyDirection::Down
+                    }
+                    KeyState::Released => KeyDirection::Up,
+                };
+                state.update_key(keycode(code), direction);
+            }
+            Action::Text(character) => {
+                assert!(takes_text && character > '\u{ffff}');
+                assert!(!state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
+                read.push(character);
+            }
         }
     }
-    typed
+    assert!(!state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
+    read
+}
+
+/// What `part`'s events type as keys, in a state of `keymap`.
+fn read(part: &Part, keymap: &str) -> String {
+    read_with(part, keymap, false)
+}
+
+/// How many Wayland events `part.actions(takes_text)` sends.
+fn wayland_events(part: &Part, takes_text: bool) -> usize {
+    part.actions(takes_text)
+        .into_iter()
+        .map(|action| match action {
+            Action::Key(..) => 1,
+            Action::Text(_) => 2,
+        })
+        .sum()
+}
+
+/// What `text` types, with each part's keys read by the part's keymap.
+fn typed(text: &str) -> String {
+    (typing::parts(text).iter())
+        .inspect(|part| {
+            let max = wayland_events(part, false).max(wayland_events(part, true));
+            assert_eq!(part.events(), max);
+            assert!((1..=typing::MOST).contains(&max));
+        })
+        .map(|part| read(part, &part.keymap))
+        .collect()
 }
 
 // spec(OS): `type` is the exception, because it types any text.
@@ -400,13 +450,68 @@ fn the_keys_that_the_compositor_types_a_text_with_give_its_characters() {
         .filter(|character| !character.is_control());
     let text: String = characters.collect();
     assert_eq!(typed(&text), text);
-    // The same few characters again and again need one keymap, until the
-    // window has to catch up.
-    let text = "Grüße 😀\t\n".repeat(200);
-    assert_eq!(typed(&text), text.replace('\n', "\r"));
-    let parts: Vec<usize> = (typing::parts(&text).iter())
-        .map(|part| part.keys.len())
+    // Shift goes on and off the most in a text that fills a part, including
+    // when an app takes characters past U+FFFF as text.
+    let many: String = ('\u{100}'..'\u{160}').collect();
+    let shifting = many.clone() + &"\u{100}\u{15f}".repeat(1000);
+    assert_eq!(typed(&shifting), shifting);
+    let shifted_emoji = many + &"\u{15f}😀".repeat(1000);
+    assert_eq!(typed(&shifted_emoji), shifted_emoji);
+    let as_text: String = (typing::parts(&shifted_emoji).iter())
+        .map(|part| read_with(part, &part.keymap, true))
         .collect();
-    assert_eq!(parts, [typing::MOST, text.chars().count() - typing::MOST]);
+    assert_eq!(as_text, shifted_emoji);
+    // An old character typed again in a full keymap keeps its key there.
+    let again: String = (['\u{200}', '\u{101}'].into_iter())
+        .chain('\u{201}'..'\u{260}')
+        .collect();
+    let again = ('\u{100}'..'\u{160}').collect::<String>() + &again;
+    assert_eq!(typed(&again), again);
+    let text = "Grüße 😀\t\n".repeat(400);
+    assert_eq!(typed(&text), text.replace('\n', "\r"));
     assert_eq!(typing::parts(""), []);
+}
+
+// spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
+#[test]
+fn a_key_that_is_read_by_a_later_part_s_keymap_still_gives_its_character() {
+    // 96 characters besides those with a key of their own, in several parts.
+    let many: String = ('\u{100}'..'\u{160}').collect();
+    let text = format!("{many} \t\n").repeat(30);
+    let parts = typing::parts(&text);
+    assert!(parts.len() > 2, "{}", parts.len());
+    let last = &parts.last().unwrap().keymap;
+    let late: String = parts.iter().map(|part| read(part, last)).collect();
+    assert_eq!(late, text.replace('\n', "\r"));
+
+    // With more, each part gives away the keys of the 48 typed longest ago,
+    // also when one of those is typed again first.
+    let more: String = ('\u{100}'..'\u{200}').collect();
+    let again = more.replace('\u{160}', "\u{160}\u{101}");
+    for (text, count) in [(more, 5), (again, 5)] {
+        let parts = typing::parts(&text);
+        assert_eq!(parts.len(), count);
+        for [part, next] in parts.array_windows() {
+            let typed: Vec<char> = read(part, &part.keymap).chars().collect();
+            let late: Vec<char> = read(part, &next.keymap).chars().collect();
+            assert!(typed.len() >= 48);
+            assert_eq!(late[late.len() - 48..], typed[typed.len() - 48..]);
+        }
+    }
+}
+
+// spec(OS): Once a text has more than 48 different characters, besides spaces, tabs, and newlines, the compositor's layout gives some keys a second character, with Shift.
+// spec(OS): A space, a tab, or a newline is never pressed with Shift.
+#[test]
+fn a_text_presses_shift_only_past_48_different_characters() {
+    let shifts = |text: &str| {
+        let parts = typing::parts(text);
+        let mut actions = parts.iter().flat_map(|part| part.actions(false));
+        actions.any(|action| matches!(action, Action::Key(KEY_LEFTSHIFT, _)))
+    };
+    let text: String = ('\u{100}'..'\u{130}').chain([' ', '\t', '\n']).collect();
+    assert!(!shifts(&text));
+    let shifted = text + "\u{130} \t\n";
+    assert!(shifts(&shifted));
+    assert_eq!(typed(&shifted), shifted.replace('\n', "\r"));
 }

@@ -1351,14 +1351,18 @@ back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile `t3-4ffd12`,
 scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`, scope `gemini`)
 when a target is confirmed blocked (by the same rule as [Dispatch](#dispatch),
 including a stale reading with `local_activity_since: false`, `"blocked":
-true`, and a future `depleted_until` in `last_known.scopes`) or fails. A draft
-has `answer-needed` and no `auto:*` label, so nothing claims it or plans under
-it, and the roadmap lists it under what waits on the owner. Its decisions
-separate what it chose from what needs the owner's answer. Once the owner
-labels it and removes `answer-needed`, the planner files sub-issues under it.
-Until then, the planner says which milestone waits on the owner, and stops. No
-program closes a parent, because closing it is the owner's acceptance of the
-milestone.
+true`, and a future `depleted_until` in `last_known.scopes`) or fails. It calls
+`orchestrator_capabilities` before its first delegation, and delegates each
+missing draft one at a time with `delegate_task` in `async` mode, because
+`wait` mode is capped at 45 seconds. It then ends its turn without polling to
+wait for the completion wakeup before checking `task_status` and continuing or
+falling back. A draft has `answer-needed` and no `auto:*` label, so nothing
+claims it or plans under it, and the roadmap lists it under what waits on the
+owner. Its decisions separate what it chose from what needs the owner's answer.
+Once the owner labels it and removes `answer-needed`, the planner files
+sub-issues under it. Until then, the planner says which milestone waits on the
+owner, and stops. No program closes a parent, because closing it is the owner's
+acceptance of the milestone.
 
 The order of the milestones in `harness/journey.toml` is the order of the work.
 

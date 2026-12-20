@@ -86,7 +86,15 @@ jobs:
       # whole gate takes up to about 37 minutes on a slow runner, and a hang
       # still fails at 50. A step that runs out of time fails, so the report
       # below runs.
+      #
+      # On a runner's 4 vCPUs, `testrun` defaults to 2 parts of 2 threads,
+      # which leaves the CPUs idle 39 to 43% of `tests` while tests wait.
+      # Running 6 parts of 4 threads keeps the CPUs busy (about 6% idle),
+      # cuts `tests` by 22 to 30%, and leaves `t2` at its 4-CPU cap.
       - id: gate
+        env:
+          XTASK_PACKAGES_AT_ONCE: "6"
+          RUST_TEST_THREADS: "4"
         run: |
           set -o pipefail
           cargo xtask gate | tee "$RUNNER_TEMP/gate.out"

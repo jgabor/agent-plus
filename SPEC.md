@@ -5095,23 +5095,21 @@ every implementation.
 <!-- waived: policy -->
 - **Editions.** An unversioned Agentfile permanently belongs to edition 1, the
   original language edition, including every backward-compatible addition to
-  that edition. <!-- waived: policy -->No `SPEC` line ships in v0.1.0, because
-  edition 1 is the permanent default for unversioned files.
+  that edition. <!-- waived: policy -->Edition 1 has no `SPEC` line.
   <!-- waived: policy -->
-- **Additive changes.** In edition 1, an additive change preserves existing
-  meaning. <!-- waived: policy -->New behavior arrives only as a new
-  instruction or an unquoted `--` argument in a position the previous grammar
-  already rejected.
+- **Additive changes.** A change within edition 1 preserves the meaning of
+  every Agentfile the edition already accepts. <!-- waived: policy -->New
+  behavior arrives only as a new instruction or an unquoted `--` argument in a
+  position the previous grammar already rejected.
   <!-- waived: policy -->
 - **Future editions.** When an incompatible semantic change becomes
-  unavoidable, `SPEC 2` introduces a new language edition while unversioned
-  files keep edition-1 semantics.
+  unavoidable, a future `SPEC 2` line introduces a new language edition while
+  unversioned files keep edition-1 semantics.
   <!-- waived: term -->
 - **Lockfile format.** The `Agentfile.lock` format header is an integer
   version (`LOCK <n>`), independent of Agentfile editions and implementation
-  release versions. <!-- waived: term -->`LOCK 1` defines the lockfile format
-  starting in v0.1.0, and headerless pre-v0.1.0 files are legacy
-  input. <!-- waived: policy -->Incompatible schema changes bump `LOCK` so
+  release versions. <!-- waived: term -->`LOCK 1` is the initial lockfile
+  format. <!-- waived: policy -->Incompatible schema changes bump `LOCK` so
   readers can detect an unsupported format without rewriting it.
   <!-- waived: policy -->
 - **Security corrections.** A security correction may refuse previously
@@ -5126,10 +5124,10 @@ These rules govern releases of the `ap` binary and its CLI and control API.
 - **Release contract.** SPEC.md at a release tag is that release's contract,
   and `main` describes the next release.
   <!-- waived: policy -->
-- **Pre-1.0 releases.** Before 1.0, a patch release (`0.y.z`) breaks nothing
-  covered. <!-- waived: policy -->A new `0.y` release may withdraw or change
-  covered behavior. <!-- waived: policy -->For syntax or input-detectable
-  changes, it provides actionable refusals and documented
+- **Pre-1.0 releases.** Before 1.0, a patch release, which changes only `z` in
+  `0.y.z`, breaks nothing covered. <!-- waived: policy -->A new `0.y` release
+  may withdraw or change covered behavior. <!-- waived: policy -->For syntax
+  or input-detectable changes, it provides actionable refusals and documented
   migration. <!-- waived: policy -->For behavior changes that input cannot
   identify, such as defaults, exit statuses, or API fields, it provides
   documented migration notes.
@@ -5140,9 +5138,9 @@ These rules govern releases of the `ap` binary and its CLI and control API.
   statuses, documented machine-readable output, and
   `ap api`. <!-- waived: policy -->ACP protocol versioning, advertised
   capabilities, and `_ap/agents` and `_ap/runs` extensions evolve
-  independently of Agentfile editions. <!-- waived: policy -->Ordinary
-  human-facing diagnostic prose and internal store layouts are not public
-  interfaces unless SPEC.md specifies them.
+  independently of Agentfile editions, and stay covered as part of
+  `ap api`. <!-- waived: policy -->Ordinary human-facing diagnostic prose and
+  internal store layouts are not covered unless SPEC.md specifies them.
   <!-- waived: policy -->
 - **Exceptions.** Exceptions to this contract are security fixes,
   spec-conformance bug fixes (not changed preferences), errors in SPEC.md,

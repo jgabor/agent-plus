@@ -39,17 +39,52 @@ const EVERY_RUN_ENV: [&str; 2] = ["PATH", "BROWSER"];
 /// `desktop` tier.
 const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
 
-/// The variables SPEC.md's `Guest environment` lists for an agent in tier
-/// `os`.
-pub fn guest_env(os: Os) -> Vec<&'static str> {
-    let mut vars: Vec<&'static str> = RUN
+/// The variables SPEC.md's `Guest environment` (including each harness's own
+/// section) lists for an agent with `settings`, `auth`, `persist`, and its
+/// known `version` (when locked or pinned numerically).
+pub fn guest_env(
+    settings: &agentfile::Settings,
+    auth: Option<Auth>,
+    persist: &[agentfile::Persist],
+    version: Option<&str>,
+) -> Vec<String> {
+    let mut vars: Vec<String> = RUN
         .iter()
         .chain(&EVERY_RUN_ENV)
         .chain(&BUNDLE_VARIABLES)
         .copied()
+        .map(str::to_owned)
         .collect();
-    if os == Os::Desktop {
-        vars.extend(DESKTOP_ENV);
+    if settings.os == Os::Desktop {
+        vars.extend(DESKTOP_ENV.iter().map(|&name| name.to_owned()));
+    }
+    let harness = settings.agent.harness;
+    let numeric_version = version
+        .or(Some(settings.agent.version.as_str()))
+        .filter(|v| !self::version(v).is_empty());
+    let harness_env = match harness {
+        Harness::Claude => {
+            vars.push("DISABLE_AUTOUPDATER".to_owned());
+            claude::environment(
+                numeric_version.unwrap_or(""),
+                numeric_version.and(settings.effort),
+            )
+        }
+        Harness::Codex => codex::environment(),
+        Harness::Antigravity => antigravity::environment(),
+        Harness::OpenCode => opencode::environment(settings.provider()),
+    };
+    vars.extend(harness_env.into_iter().map(|(name, _)| name));
+    let kept = |state: agentfile::State| persist.iter().any(|p| p.state == state);
+    let (_, persisted_env) = persisted(
+        harness,
+        auth == Some(Auth::Login),
+        kept(agentfile::State::Sessions),
+        kept(agentfile::State::Home),
+    );
+    vars.extend(persisted_env.into_iter().map(|(name, _)| name.to_owned()));
+    if let Some(sign_in) = auth.and_then(|auth| sign_in(harness, settings.provider(), auth)) {
+        vars.push(sign_in.variable.to_owned());
     }
     vars
 }
@@ -911,22 +946,30 @@ fn reference(inner: &str) -> Option<(&str, Option<&str>)> {
     agentfile::is_variable_name(name).then_some((name, default))
 }
 
+/// Finds the next valid `${VAR}` or `${VAR:-default}` reference in `rest`,
+/// returning its byte range `(start, end)`, variable name, and default.
+fn next_reference(rest: &str) -> Option<(usize, usize, &str, Option<&str>)> {
+    let mut offset = 0;
+    while let Some(rel) = rest[offset..].find("${") {
+        let start = offset + rel;
+        let from = &rest[start..];
+        let close = from.find('}')?;
+        if let Some((name, default)) = reference(&from[2..close]) {
+            return Some((start, start + close + 1, name, default));
+        }
+        offset = start + 2;
+    }
+    None
+}
+
 /// Each `${VAR}` and `${VAR:-default}` reference in `text`, in order, with its
 /// name and optional default.
 pub fn references(text: &str) -> Vec<(&str, Option<&str>)> {
     let mut found = Vec::new();
     let mut rest = text;
-    while let Some(start) = rest.find("${") {
-        let from = &rest[start..];
-        let Some(close) = from.find('}') else {
-            break;
-        };
-        if let Some(parsed) = reference(&from[2..close]) {
-            found.push(parsed);
-            rest = &from[close + 1..];
-        } else {
-            rest = &from[2..];
-        }
+    while let Some((_, end, name, default)) = next_reference(rest) {
+        found.push((name, default));
+        rest = &rest[end..];
     }
     found
 }
@@ -940,24 +983,17 @@ fn with_references(
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find("${") {
-        let (before, from) = rest.split_at(start);
-        out.push_str(before);
-        let Some(close) = from.find('}') else {
-            rest = from;
-            break;
-        };
-        let (whole, after) = from.split_at(close + 1);
-        let replacement =
-            reference(&whole[2..close]).and_then(|(name, default)| replace(whole, name, default));
-        match replacement {
+    while let Some((start, end, name, default)) = next_reference(rest) {
+        out.push_str(&rest[..start]);
+        let whole = &rest[start..end];
+        match replace(whole, name, default) {
             Some(replacement) => {
                 out.push_str(&replacement);
-                rest = after;
+                rest = &rest[end..];
             }
             None => {
                 out.push_str("${");
-                rest = &from[2..];
+                rest = &rest[start + 2..];
             }
         }
     }
@@ -1848,19 +1884,101 @@ mod tests {
             "GIT_SSL_CAINFO",
         ];
         let desktop_only = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
+        let settings = |harness: Harness, version: &str, os: Os| agentfile::Settings {
+            agent: agentfile::Agent {
+                harness,
+                version: version.to_owned(),
+            },
+            os,
+            model: None,
+            effort: None,
+            mode: Mode::Auto,
+            compression: agentfile::Compression::default(),
+        };
+        let has = |vars: &[String], name: &str| vars.iter().any(|v| v == name);
+
         for os in [Os::Minimal, Os::Standard] {
-            let vars = guest_env(os);
+            let vars = guest_env(&settings(Harness::Claude, "stable", os), None, &[], None);
             for name in base {
-                assert!(vars.contains(&name), "{os:?} missing {name}");
+                assert!(has(&vars, name), "{os:?} missing {name}");
             }
             for name in desktop_only {
-                assert!(!vars.contains(&name), "{os:?} unexpectedly has {name}");
+                assert!(!has(&vars, name), "{os:?} unexpectedly has {name}");
             }
+            assert!(has(&vars, "CLAUDE_CODE_SANDBOXED"));
+            assert!(has(&vars, "DISABLE_AUTOUPDATER"));
+            assert!(!has(&vars, "ANTHROPIC_API_KEY"));
+            assert!(!has(&vars, "CLAUDE_CONFIG_DIR"));
         }
-        let desktop = guest_env(Os::Desktop);
+
+        let desktop = guest_env(
+            &settings(Harness::Claude, "2.1.30", Os::Desktop),
+            Some(Auth::Login),
+            &[],
+            None,
+        );
         for name in base.into_iter().chain(desktop_only) {
-            assert!(desktop.contains(&name), "desktop missing {name}");
+            assert!(has(&desktop, name), "desktop missing {name}");
         }
+        assert!(has(&desktop, "CLAUDE_CONFIG_DIR"));
+        assert!(!has(&desktop, "CLAUDE_CODE_EFFORT_LEVEL"));
+
+        let mut old_claude = settings(Harness::Claude, "2.1.30", Os::Minimal);
+        old_claude.effort = Some(Effort::High);
+        assert!(has(
+            &guest_env(&old_claude, Some(Auth::Key), &[], None),
+            "CLAUDE_CODE_EFFORT_LEVEL"
+        ));
+        assert!(has(
+            &guest_env(&old_claude, Some(Auth::Key), &[], None),
+            "ANTHROPIC_API_KEY"
+        ));
+        assert!(has(
+            &guest_env(&old_claude, Some(Auth::Token), &[], None),
+            "CLAUDE_CODE_OAUTH_TOKEN"
+        ));
+        let mut new_claude = settings(Harness::Claude, "2.1.323", Os::Minimal);
+        new_claude.effort = Some(Effort::High);
+        assert!(!has(
+            &guest_env(&new_claude, None, &[], None),
+            "CLAUDE_CODE_EFFORT_LEVEL"
+        ));
+
+        let sessions = [agentfile::Persist {
+            line: 2,
+            state: agentfile::State::Sessions,
+        }];
+        let home = [
+            agentfile::Persist {
+                line: 2,
+                state: agentfile::State::Sessions,
+            },
+            agentfile::Persist {
+                line: 3,
+                state: agentfile::State::Home,
+            },
+        ];
+        let codex = settings(Harness::Codex, "0.171.0", Os::Minimal);
+        let codex_vars = guest_env(&codex, Some(Auth::Key), &sessions, None);
+        assert!(has(&codex_vars, "CODEX_HOME"));
+        assert!(has(&codex_vars, "CODEX_SQLITE_HOME"));
+        assert!(has(&codex_vars, "CODEX_API_KEY"));
+        assert!(!has(
+            &guest_env(&codex, None, &home, None),
+            "CODEX_SQLITE_HOME"
+        ));
+
+        let mut opencode = settings(Harness::OpenCode, "2.5.1", Os::Minimal);
+        opencode.model = Some("anthropic/claude-haiku-5-5".to_owned());
+        let oc_vars = guest_env(&opencode, Some(Auth::Key), &[], None);
+        assert!(has(&oc_vars, "OPENCODE_DISABLE_AUTOUPDATE"));
+        assert!(has(&oc_vars, "OPENCODE_DISABLE_FREE_MODELS"));
+        assert!(has(&oc_vars, "ANTHROPIC_API_KEY"));
+
+        let agy = settings(Harness::Antigravity, "1.5.30", Os::Minimal);
+        let agy_vars = guest_env(&agy, Some(Auth::Key), &[], None);
+        assert!(has(&agy_vars, "AGY_CLI_DISABLE_AUTO_UPDATE"));
+        assert!(has(&agy_vars, "GEMINI_API_KEY"));
 
         assert_eq!(
             references("${A}-${B:-def}-${C:-}-${bad ${D}}-${1BAD}-${UNCLOSED"),

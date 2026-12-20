@@ -3400,6 +3400,19 @@ pub(super) fn check_permissions(
         }))
         .collect();
     place_rules(rules, directory, false, &mounts)?;
+    // Classifies a mount coverage entry: `Some(true)` for an `ro` share,
+    // `Some(false)` for a path `SHARE` keeps read-only in an `rw` share, and
+    // `None` when the target is writable.
+    let unwritable = |index: usize, rest: &Path| match shares.get(index) {
+        Some(target) if target.mode == ShareMode::ReadOnly => Some(true),
+        Some(target)
+            if target.mode == ShareMode::ReadWrite
+                && share::Root::read_only_in_rw(Some(target.host), target.directory, rest) =>
+        {
+            Some(false)
+        }
+        _ => None,
+    };
     let mut warnings = Vec::new();
     for rule in rules {
         if !(rule.allow && rule.access == agentfile::Access::Write) {
@@ -3408,44 +3421,26 @@ pub(super) fn check_permissions(
         let (_, path) = rule_path(rule, directory);
         let shown = format_rule(rule);
         let message = match serving(&path, &mounts) {
-            Some((index, rest)) => match shares.get(index) {
-                Some(target) if target.mode == ShareMode::ReadOnly => Some(format!(
+            Some((index, rest)) => match unwritable(index, rest) {
+                Some(true) => Some(format!(
                     "{shown}: `{}` is in an `ro` share, so this rule can't make it writable",
                     path.display()
                 )),
-                Some(target)
-                    if target.mode == ShareMode::ReadWrite
-                        && share::Root::read_only_in_rw(
-                            Some(target.host),
-                            target.directory,
-                            rest,
-                        ) =>
-                {
-                    Some(format!(
-                        "{shown}: `SHARE` keeps `{}` read-only in an `rw` share, so this rule can't make it writable",
-                        path.display()
-                    ))
-                }
-                _ => None,
+                Some(false) => Some(format!(
+                    "{shown}: `SHARE` keeps `{}` read-only in an `rw` share, so this rule can't make it writable",
+                    path.display()
+                )),
+                None => None,
             },
             None => {
                 let covered = covering(&path, &mounts);
                 let mut all_ro = !covered.is_empty();
                 let mut all_unwritable = !covered.is_empty();
                 for (index, rest) in covered {
-                    match shares.get(index) {
-                        Some(target) if target.mode == ShareMode::ReadOnly => {}
-                        Some(target)
-                            if target.mode == ShareMode::ReadWrite
-                                && share::Root::read_only_in_rw(
-                                    Some(target.host),
-                                    target.directory,
-                                    rest,
-                                ) =>
-                        {
-                            all_ro = false;
-                        }
-                        _ => {
+                    match unwritable(index, rest) {
+                        Some(true) => {}
+                        Some(false) => all_ro = false,
+                        None => {
                             all_ro = false;
                             all_unwritable = false;
                             break;

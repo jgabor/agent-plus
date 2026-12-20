@@ -244,16 +244,19 @@ impl Place {
     }
 }
 
-/// Whether `dir` on the host is a real directory (not a symlink) holding what
-/// git finds a bare repository by.
-fn is_bare_dir(dir: &Path) -> bool {
-    if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-        return false;
-    }
+/// Whether `dir` (already confirmed to be a real directory) holds what git
+/// finds a bare repository by.
+fn dir_holds_bare(dir: &Path) -> bool {
     bare(|entry| {
         let entry = OsStr::from_bytes(entry.to_bytes());
         dir.join(entry).symlink_metadata().is_ok()
     })
+}
+
+/// Whether `dir` on the host is a real directory (not a symlink) holding what
+/// git finds a bare repository by.
+fn is_bare_dir(dir: &Path) -> bool {
+    dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) && dir_holds_bare(dir)
 }
 
 impl Root {
@@ -287,7 +290,7 @@ impl Root {
             if let Some(dir) = &mut at {
                 dir.push(name);
                 if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                    if place == Place::Plain && is_bare_dir(dir) {
+                    if place == Place::Plain && dir_holds_bare(dir) {
                         place = Place::Bare;
                     }
                 } else {

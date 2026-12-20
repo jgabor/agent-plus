@@ -61,7 +61,7 @@ use std::rc::Rc;
 
 use super::run::ShareTarget;
 use agentfile::{
-    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Os, Policy, Secrets,
+    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
     Settings, ShareMode, Source, Sources, State, Text,
 };
 use ap::add;
@@ -1857,7 +1857,7 @@ fn plan(
                 ),
                 false => {
                     let started = (one.servers.iter())
-                        .filter(|server| ap::adapter::unregistered(harness, server).is_none());
+                        .filter(|server| ap::adapter::plugin::registers(harness, &one, server));
                     registered_servers.extend(
                         started.map(|server| (line, Some(one.name.clone()), server.clone())),
                     );
@@ -2014,13 +2014,21 @@ fn plan(
     let harness_hosts = ap::adapter::reserved(harness, settings.provider()).hosts;
     let network_args = ap::network::arguments(harness_hosts, instructions);
     let mut by_host: BTreeMap<String, Vec<(Asked, bool)>> = BTreeMap::new();
+    let guest_env = secrets.as_ref().map(|secrets| {
+        ap::adapter::guest_env(
+            &settings,
+            secrets.auth,
+            &files.persist,
+            locked.map(|locked| locked.version.as_str()),
+        )
+    });
     for (line, plugin, server) in &registered_servers {
-        if let Some(secrets) = &secrets {
+        if let (Some(secrets), Some(guest_env)) = (&secrets, &guest_env) {
             warnings.extend(unbound_variable_warnings(
                 *line,
                 plugin.as_deref(),
                 server,
-                settings.os,
+                guest_env,
                 secrets,
             ));
         }
@@ -2159,19 +2167,18 @@ const PLUGIN_VARIABLES: [&str; 4] = [
 ];
 
 /// Warnings for each `${VAR}` without a default in `server`'s configuration
-/// that isn't named by an `ENV` key, a `SECRET`, a `SEAL`, SPEC.md's
-/// `Guest environment` for tier `os`, or [`PLUGIN_VARIABLES`].
+/// that isn't named by an `ENV` key, a `SECRET`, a `SEAL`, `guest_env`
+/// (from SPEC.md's `Guest environment`), or [`PLUGIN_VARIABLES`].
 fn unbound_variable_warnings(
     line: usize,
     plugin: Option<&str>,
     server: &Server,
-    os: Os,
+    guest_env: &[String],
     secrets: &Secrets,
 ) -> Vec<Error> {
-    let guest = ap::adapter::guest_env(os);
     let bound = |name: &str| {
         PLUGIN_VARIABLES.contains(&name)
-            || guest.contains(&name)
+            || guest_env.iter().any(|var| var == name)
             || secrets.env.iter().any(|env| env.key == name)
             || secrets.secrets.iter().any(|secret| secret.name == name)
             || secrets.seals.iter().any(|seal| seal.name == name)
@@ -3811,6 +3818,7 @@ SKILL skillful/codex-nested@main
     fn unbound_variable_warnings_cover_seals_guest_env_plugin_vars_and_defaults() {
         let instructions = agentfile::parse(
             "AGENT claude\n\
+             OS minimal\n\
              NETWORK +\n\
              ENV FROM_ENV ok\n\
              SECRET FROM_SECRET @api.example.com\n\
@@ -3842,7 +3850,9 @@ SKILL skillful/codex-nested@main
             },
         };
 
-        let minimal = unbound_variable_warnings(3, None, &server, Os::Minimal, &secrets);
+        let minimal_settings = Settings::read(&instructions).unwrap();
+        let minimal_env = ap::adapter::guest_env(&minimal_settings, secrets.auth, &[], None);
+        let minimal = unbound_variable_warnings(3, None, &server, &minimal_env, &secrets);
         let minimal_msgs: Vec<&str> = minimal.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(minimal_msgs.len(), 6, "{minimal_msgs:?}");
         for var in [
@@ -3861,7 +3871,10 @@ SKILL skillful/codex-nested@main
             );
         }
 
-        let desktop = unbound_variable_warnings(3, Some("tools"), &server, Os::Desktop, &secrets);
+        let mut desktop_settings = minimal_settings;
+        desktop_settings.os = agentfile::Os::Desktop;
+        let desktop_env = ap::adapter::guest_env(&desktop_settings, secrets.auth, &[], None);
+        let desktop = unbound_variable_warnings(3, Some("tools"), &server, &desktop_env, &secrets);
         let desktop_msgs: Vec<&str> = desktop.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(desktop_msgs.len(), 3, "{desktop_msgs:?}");
         for var in ["UNBOUND", "MISSING_ENV", "MISSING_CWD"] {

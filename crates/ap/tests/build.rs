@@ -11885,7 +11885,7 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
             (4, "inline", "INLINE_HOST"),
             (5, "local", "BIN_DIR"),
             (5, "local", "UNSET_ARG"),
-            (5, "local", "DISP"), // check DISPLAY below, not key
+            (5, "local", "DISPLAY"),
             (5, "local", "WAYLAND_DISPLAY"),
             (5, "local", "XDG_RUNTIME_DIR"),
             (5, "local", "UNSET_ENV"),
@@ -11895,13 +11895,8 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
             (6, "plug_stdio", "PLUG_ENV"),
             (6, "plug_http", "PLUG_TOKEN"),
         ];
-        // Fix up expected variable name for DISPLAY (`UNSET_ARG` appears twice but warns once).
-        let expected: Vec<(usize, &str, &str)> = expected
-            .into_iter()
-            .map(|(line, srv, var)| (line, srv, if var == "DISP" { "DISPLAY" } else { var }))
-            .collect();
         assert_eq!(lines.len(), expected.len(), "{tier}:\n{warnings}");
-        for (line, server, var) in &expected {
+        for (line, server, var) in expected {
             assert!(
                 lines.iter().any(|got| {
                     got.starts_with(&format!("Agentfile:{line}: warning: "))
@@ -11975,6 +11970,44 @@ fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
     let strict = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     assert_eq!(stderr(&strict), "");
+
+    // 3. Harness-specific variables from `SPEC.md#guest-environment` -> Harnesses:
+    // `ANTHROPIC_API_KEY` with `AUTH key`, `CLAUDE_CONFIG_DIR` with `AUTH login`,
+    // `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER` get no warning; without
+    // `AUTH key` / `AUTH login`, `ANTHROPIC_API_KEY` / `CLAUDE_CONFIG_DIR` warn.
+    let claude_key = scratch.project(
+        "claude-key",
+        "AGENT claude\nOS minimal\nAUTH key\nMCP ./servers\n",
+    );
+    mcp_source(
+        &claude_key.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {"srv": {
+          "command": "server",
+          "args": ["${ANTHROPIC_API_KEY}", "${CLAUDE_CODE_SANDBOXED}", "${DISABLE_AUTOUPDATER}"]
+        }}}"#,
+    );
+    let strict = scratch.ap(&claude_key, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
+
+    let claude_no_key =
+        scratch.project("claude-no-key", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    mcp_source(
+        &claude_no_key.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {"srv": {
+          "command": "server",
+          "args": ["${ANTHROPIC_API_KEY}", "${CLAUDE_CONFIG_DIR}"]
+        }}}"#,
+    );
+    let output = scratch.ap(&claude_no_key, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    assert!(
+        warnings.contains("ANTHROPIC_API_KEY") && warnings.contains("CLAUDE_CONFIG_DIR"),
+        "{warnings}"
+    );
 }
 
 // spec(MCP): A server that the harness doesn't register, such as an `sse` server on Codex, gets no such warning.
@@ -12057,12 +12090,33 @@ fn unregistered_mcp_server_gets_no_unbound_variable_warning_and_codex_keeps_both
         r#"{"plug_srv": {
             "command": "server",
             "args": ["--dir", "${UNSET_PLUG}"]
+        },
+        "dropped_abs": {
+            "command": "/usr/bin/serve",
+            "args": ["--key", "${UNSET_DROPPED_ABS}"]
+        },
+        "dropped_var": {
+            "command": "${BIN_DIR}/serve",
+            "args": ["--key", "${UNSET_DROPPED_VAR}"]
         }}"#,
     );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let warnings = stderr(&output);
     let lines: Vec<&str> = warnings.lines().collect();
+    for var in ["UNSET_DROPPED_ABS", "UNSET_DROPPED_VAR"] {
+        assert!(
+            !warnings.contains(var),
+            "dropped Codex plugin server got unbound variable warning for {var}:\n{warnings}"
+        );
+    }
+    assert!(
+        !lines.iter().any(
+            |l| (l.contains("`dropped_abs`") || l.contains("`dropped_var`"))
+                && l.contains("isn't set")
+        ),
+        "dropped Codex plugin server got unbound variable warning:\n{warnings}"
+    );
     assert!(
         lines.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
             && l.contains("Codex expands no `${VAR}`")

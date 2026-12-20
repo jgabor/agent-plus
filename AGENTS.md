@@ -423,6 +423,15 @@ it, and never silently pick one.
   changes only the spec and the quotes and waivers that follow from it, and
   park the issue that depends on it. A PR that rewrites a sentence waits for
   the owner, even for a typo, because a program can't tell the difference.
+- Other programs may implement the Agentfile, so write what an Agentfile means
+  apart from `ap`'s commands and diagnostics, and name experiments in SPEC.md,
+  never as features of `ap`.
+- In edition 1, add new behavior only as a new instruction or an unquoted `--`
+  argument in a position where the previous grammar already rejects it, never
+  as a new positional word where an older parser accepts a path, name, host
+  port, value, or freeform text.
+- Bump `LOCK` for incompatible `Agentfile.lock` changes rather than
+  overloading existing record shapes.
 
 ## Crates and our own code
 

@@ -1391,7 +1391,7 @@ Each harness reports the agent's text, a tool call's start, and its result.
   this differs, as [Sessions under OpenCode](#sessions-under-opencode) says.
 - When a client answers a harness's question with `reject_once`, the
   harness refuses that one tool call, and the turn goes on, except with
-  Antigravity, whose turn ends there.
+  Antigravity or OpenCode, whose turn ends there.
 - A harness's question that wants an answer other than yes or no is
   declined, because `ap` asks a client for a yes or a no and nothing else,
   unless the harness writes it as text in the turn.
@@ -3864,8 +3864,8 @@ What else a turn in `ap acp` reports differs by harness:
 | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
 | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
 | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
-| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit`, `write`, and `patch` |
-| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `max_tokens`, `refusal`, or `cancelled` |
+| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |
+| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 
 - Questions that `ap acp` declines because they want an answer other than yes

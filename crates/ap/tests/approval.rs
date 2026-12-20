@@ -644,7 +644,10 @@ fn a_linked_agentfile_is_named_where_it_really_is() {
     // writes it.
     let lockfile = real.join("Agentfile.lock");
     let pinned = fs::read_to_string(&lockfile).unwrap();
-    let harness = pinned.lines().next().unwrap();
+    let harness = pinned
+        .lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .unwrap();
     fs::write(&lockfile, format!("{harness}\n")).unwrap();
 
     let run = scratch.on_terminal(&dir, &["build"], "y\n");

@@ -1619,7 +1619,13 @@ pub(crate) mod tests {
         let legacy_body = base.strip_prefix("LOCK 1\n").unwrap();
         fs::write(&legacy_path, legacy_body).unwrap();
         assert_eq!(
-            record_model(&legacy_path, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap(),
+            record_model(
+                &legacy_path,
+                Harness::Claude,
+                Some("opus"),
+                "claude-opus-5-5"
+            )
+            .unwrap(),
             ModelRecord::Recorded
         );
         assert_eq!(
@@ -1740,7 +1746,10 @@ pub(crate) mod tests {
             assert_eq!(format, expected_format, "{input:?}");
             let printed = lock.text();
             assert!(printed.starts_with("LOCK 1\n"), "{printed:?}");
-            assert_eq!(Lock::read_with_format(&printed).unwrap(), (lock, Format::V1));
+            assert_eq!(
+                Lock::read_with_format(&printed).unwrap(),
+                (lock, Format::V1)
+            );
         }
 
         for (input, expected_line, expected_kind, token, hint_tail) in [

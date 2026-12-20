@@ -12387,7 +12387,10 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
     );
     assert!(built_lock.contains("HARNESS claude 2.1.3 "), "{built_lock}");
     assert!(built_lock.contains("OS minimal "), "{built_lock}");
-    assert!(built_lock.contains(&format!("SOURCE {} ", remote.url)), "{built_lock}");
+    assert!(
+        built_lock.contains(&format!("SOURCE {} ", remote.url)),
+        "{built_lock}"
+    );
 
     // Rebuilding an already-LOCK-1 lockfile with nothing changed does not rewrite it.
     let ino_before = fs::symlink_metadata(&lock_path).unwrap().ino();
@@ -12397,9 +12400,7 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
     // 2. Legacy headerless lockfile with HARNESS, OS, SOURCE, and MODEL pins:
     // a failing build leaves it untouched, and a successful build converts it
     // to `LOCK 1` without re-resolving or discarding any valid pin.
-    let legacy_body = built_lock
-        .strip_prefix("LOCK 1\n")
-        .expect("LOCK 1 prefix");
+    let legacy_body = built_lock.strip_prefix("LOCK 1\n").expect("LOCK 1 prefix");
     let legacy_with_model = format!("{legacy_body}MODEL opus claude-opus-5-5\n");
     fs::write(&lock_path, &legacy_with_model).unwrap();
 
@@ -12436,7 +12437,11 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
     let updated = scratch.ap(&dir, &["update"]);
     assert_eq!(updated.status.code(), Some(0), "{}", stderr(&updated));
     let after_update = fs::read_to_string(&lock_path).unwrap();
-    assert_eq!(after_update.lines().next(), Some("LOCK 1"), "{after_update}");
+    assert_eq!(
+        after_update.lines().next(),
+        Some("LOCK 1"),
+        "{after_update}"
+    );
     assert!(!after_update.contains("MODEL "), "{after_update}");
 
     // 4. `ap build` and `ap update` refuse unsupported `LOCK <n>`, unknown
@@ -12453,13 +12458,17 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
             Some(("FUTURE", "this lockfile record")),
         ),
         ("lock-zero", format!("LOCK 0\n{legacy_body}"), None),
-        ("lock-duplicate", format!("LOCK 1\nLOCK 1\n{legacy_body}"), None),
         (
-            "lock-misplaced",
-            format!("{legacy_body}LOCK 1\n"),
+            "lock-duplicate",
+            format!("LOCK 1\nLOCK 1\n{legacy_body}"),
             None,
         ),
-        ("malformed-source", "LOCK 1\nSOURCE broken\n".to_string(), None),
+        ("lock-misplaced", format!("{legacy_body}LOCK 1\n"), None),
+        (
+            "malformed-source",
+            "LOCK 1\nSOURCE broken\n".to_string(),
+            None,
+        ),
     ];
 
     for (label, contents, hint) in bad_cases {

@@ -913,3 +913,211 @@ fn a_merge_that_goes_on_without_its_command_stops_at_the_timeout() {
         Some((repo.head(), "failure Stopped at the timeout".to_string()))
     );
 }
+
+/// A clock that moves a merge supervisor's timeout in place of real seconds.
+/// The supervisor reads lines of seconds from `tick`, applies them to the
+/// timeout, and writes `<state> <left>\n` back on `ack` (`s`, `w`, `g`, `0`
+/// before any report, or `t` when the timeout stops the merge).
+struct Clock {
+    dir: std::path::PathBuf,
+    io: Option<(fs::File, BufReader<fs::File>)>,
+}
+
+impl Clock {
+    fn new(repo: &Repo) -> Clock {
+        let dir = repo.temp.join("timeout-clock");
+        fs::create_dir_all(&dir).unwrap();
+        common::fifo(&dir.join("tick"));
+        common::fifo(&dir.join("ack"));
+        Clock { dir, io: None }
+    }
+
+    fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    fn connect(&mut self) {
+        let tick_path = self.dir.join("tick");
+        let ack_path = self.dir.join("ack");
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let tick = fs::OpenOptions::new().write(true).open(&tick_path).unwrap();
+            let ack = fs::File::open(&ack_path).unwrap();
+            let _ = tx.send((tick, BufReader::new(ack)));
+        });
+        let io = rx
+            .recv_timeout(common::LIMIT)
+            .expect("the supervisor never opened the timeout clock");
+        self.io = Some(io);
+    }
+
+    /// Moves the clock forward by `seconds` and returns the supervisor's
+    /// state and remaining timeout seconds, or `None` if the supervisor ended.
+    fn advance(&mut self, seconds: u64) -> Option<(char, u64)> {
+        use std::io::Write;
+
+        if self.io.is_none() {
+            self.connect();
+        }
+        let (tick, ack) = self.io.as_mut().unwrap();
+        if let Err(e) = writeln!(tick, "{seconds}").and_then(|()| tick.flush()) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+            return None;
+        }
+        let mut line = String::new();
+        match ack.read_line(&mut line).unwrap() {
+            0 => None,
+            _ => {
+                let (state, left) = line
+                    .trim()
+                    .split_once(' ')
+                    .unwrap_or_else(|| panic!("bad clock reply: {line:?}"));
+                let state = state.chars().next().unwrap();
+                let left = left.parse().unwrap();
+                Some((state, left))
+            }
+        }
+    }
+
+    /// Polls the clock with zero-second ticks until the supervisor reports
+    /// `expected`, and returns the remaining timeout seconds.
+    fn wait_for(&mut self, expected: char) -> u64 {
+        let mut remaining = None;
+        common::wait_until(
+            &format!("the supervisor never reached state {expected:?}"),
+            || match self.advance(0) {
+                Some((state, left)) if state == expected => {
+                    remaining = Some(left);
+                    true
+                }
+                Some(_) => false,
+                None => panic!("the supervisor ended before reaching state {expected:?}"),
+            },
+        );
+        remaining.unwrap()
+    }
+}
+
+/// Kills a spawned merge on drop if the test panics before waiting for it.
+struct Running(Option<Child>);
+
+impl Running {
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+
+    fn end(mut self, repo: &Repo) -> Output {
+        repo.ended(self.0.take().unwrap())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// A merge of the PR whose supervisor counts its timeout on `clock` instead of
+/// real seconds, whose proof stands in for cargo's work, and whose cargo has a
+/// home of its own.
+fn clocked_merge(repo: &Repo, clock: &Clock) -> Command {
+    let mut command = standing_in(repo);
+    command
+        .args(["merge", "9"])
+        .env("XTASK_MERGE_TIMEOUT_CLOCK", clock.path())
+        .env("CARGO_HOME", own_cargo_home(repo));
+    command
+}
+
+/// Moving the supervisor's clock past the timeout while the proof works stops
+/// the merge at the timeout, without waiting for real seconds.
+#[test]
+fn a_merge_stops_when_the_clock_moves_past_its_timeout() {
+    let repo = Repo::new("clock-timeout");
+    let mut clock = Clock::new(&repo);
+    let (ready, go) = (repo.temp.join("ready"), repo.temp.join("go"));
+    common::fifo(&ready);
+    common::fifo(&go);
+    let mut merge = Running(Some(
+        clocked_merge(&repo, &clock)
+            .env("RUN_ON", "cargo fmt")
+            .env(
+                "RUN_COMMAND",
+                format!(
+                    "echo > '{}'; read -r _ < '{}'",
+                    ready.display(),
+                    go.display()
+                ),
+            )
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    common::meet(&ready, false);
+    let whole = clock.wait_for('s');
+    assert_eq!(clock.advance(whole - 1), Some(('s', 1)));
+    assert!(merge.child().try_wait().unwrap().is_none());
+    let timed_out = clock.advance(1);
+    assert!(
+        matches!(timed_out, Some(('t', 0)) | None),
+        "unexpected clock reply at timeout: {timed_out:?}"
+    );
+    let output = merge.end(&repo);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains(&format!("{whole} second timeout")),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!repo.bin.join("merged").exists());
+    assert_eq!(
+        posts(&repo).pop(),
+        Some((repo.head(), "failure Stopped at the timeout".to_string()))
+    );
+}
+
+/// Moving the supervisor's clock past the timeout while the merge waits for a
+/// place counts nothing, so the merge goes on and merges once the place frees.
+#[test]
+fn a_merge_waits_for_a_place_off_the_clock() {
+    let repo = Repo::new("clock-place-wait");
+    let mut clock = Clock::new(&repo);
+    let place = repo.hold("place-0.lock");
+    let mut merge = Running(Some(
+        clocked_merge(&repo, &clock)
+            .env("XTASK_PLACES", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let ahead = repo.root.join(".git/xtask/ahead.lock");
+    common::wait_until("the merge never waited for a place", || {
+        assert!(
+            merge.child().try_wait().unwrap().is_none(),
+            "the merge ended before waiting for a place"
+        );
+        common::locked(&ahead) && last_post(&repo) == "pending Waiting: a place"
+    });
+    let whole = clock.wait_for('w');
+    assert_eq!(clock.advance(whole + 2), Some(('w', whole)));
+    assert!(merge.child().try_wait().unwrap().is_none());
+    place.unlock().unwrap();
+    assert_merged(&repo, &merge.end(&repo));
+    let said: Vec<String> = posts(&repo).into_iter().map(|(_, said)| said).collect();
+    assert_eq!(
+        said,
+        [
+            "pending Proving: lint",
+            "pending Waiting: a place",
+            "pending Proving: lint",
+            "pending Proving: tests",
+            "pending Proving: journey",
+            "success spec 0 of 2, journey 1 of 1",
+        ]
+    );
+}

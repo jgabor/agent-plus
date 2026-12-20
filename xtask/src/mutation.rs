@@ -206,7 +206,8 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let root = env::temp_dir().join(format!("xtask-mutation-{}-{name}", std::process::id()));
+            let root =
+                env::temp_dir().join(format!("xtask-mutation-{}-{name}", std::process::id()));
             crate::remove::open(&root);
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();

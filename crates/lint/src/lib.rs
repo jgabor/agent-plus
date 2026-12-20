@@ -372,8 +372,12 @@ fn negative_rest(line: &str) -> Option<&str> {
 }
 
 /// `line` without a leading `always`, `must`, or `do`, if it starts with one
-/// and has text after it.
+/// and has text after it, excluding bare negative phrases `do not` and
+/// `must not`.
 fn positive_rest(line: &str) -> Option<&str> {
+    if matches!(line, "do not" | "must not") {
+        return None;
+    }
     ["always ", "must ", "do "]
         .into_iter()
         .find_map(|prefix| line.strip_prefix(prefix))

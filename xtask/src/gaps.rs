@@ -2,84 +2,46 @@
 //! order the planner should take it.
 
 use crate::json::quoted;
+use crate::merge::{self, Clock};
 use crate::{
     Problem, Verdict, accepts, bench, journey, ledger, lock, roadmap, score, testrun, workspace,
 };
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Enables per-phase timing lines on stderr when set to a non-empty value
 /// other than `0`.
 const TIMING_VAR: &str = "XTASK_GAPS_TIMING";
-/// How many slowest test programs to include in the timing breakdown, matching
-/// ledger records.
-const SLOWEST_PROGRAMS: usize = 10;
+/// Phase and lock-wait keys reported by `XTASK_GAPS_TIMING`, in the order
+/// documented in HARNESS.md.
+const PHASES: [&str; 11] = [
+    "github_lookup",
+    merge::LOCK_WAITS[0],
+    merge::LOCK_WAITS[1],
+    "test_compile",
+    "test_run",
+    "tests",
+    "scoring",
+    "journey_setup",
+    "journey",
+    "ledger",
+    "total",
+];
 
 /// Whether `value` turns phase timing on.
 fn timing_enabled(value: Option<&OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WaitKind {
-    Place,
-    ActivityLock,
-}
-
-/// Tracks cumulative lock wait durations heard from `lock::watch`.
-#[derive(Default)]
-struct WaitState {
-    active: Option<(WaitKind, Instant)>,
-    place: Duration,
-    activity_lock: Duration,
-}
-
-impl WaitState {
-    fn credit(&mut self, kind: WaitKind, elapsed: Duration) {
-        match kind {
-            WaitKind::Place => self.place += elapsed,
-            WaitKind::ActivityLock => self.activity_lock += elapsed,
-        }
-    }
-
-    fn on_event(&mut self, wait: Option<lock::Wait>, now: Instant) {
-        if let Some((kind, started)) = self.active.take() {
-            self.credit(kind, now.saturating_duration_since(started));
-        }
-        if let Some(wait) = wait {
-            let kind = match wait {
-                // Waiting on the target directory is part of waiting for a place.
-                lock::Wait::Target | lock::Wait::Place => WaitKind::Place,
-                lock::Wait::Activity => WaitKind::ActivityLock,
-            };
-            self.active = Some((kind, now));
-        }
-    }
-
-    fn totals(&mut self, now: Instant) -> (Duration, Duration) {
-        if let Some((kind, started)) = self.active {
-            self.credit(kind, now.saturating_duration_since(started));
-            self.active = Some((kind, now));
-        }
-        (self.place, self.activity_lock)
-    }
-}
-
-fn wait_delta(before: (Duration, Duration), after: (Duration, Duration)) -> Duration {
-    after.0.saturating_sub(before.0) + after.1.saturating_sub(before.1)
-}
-
-fn snapshot_waits(waits: &Option<Arc<Mutex<WaitState>>>) -> (Duration, Duration) {
-    match waits {
-        Some(waits) => waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .totals(Instant::now()),
-        None => (Duration::ZERO, Duration::ZERO),
-    }
+/// Cumulative seconds spent waiting on locks so far at `at`.
+fn lock_wait_total(clock: &mut Clock, at: Instant) -> f64 {
+    merge::LOCK_WAITS
+        .iter()
+        .map(|name| clock.seconds_at(name, at))
+        .sum()
 }
 
 /// Formats `seconds` via `ledger::Seconds::show`, replacing its proof header
@@ -104,19 +66,17 @@ fn format_timings(seconds: &ledger::Seconds) -> String {
 pub fn run(json: bool) -> Result<Verdict, Problem> {
     let total_start = Instant::now();
     let timing = timing_enabled(env::var_os(TIMING_VAR).as_deref());
-    let waits = if timing {
-        let state = Arc::new(Mutex::new(WaitState::default()));
-        let watcher = Arc::clone(&state);
+    let clock = timing.then(|| {
+        let clock = Arc::new(Mutex::new(Clock::new(&PHASES)));
+        let watcher = Arc::downgrade(&clock);
         lock::watch(Box::new(move |wait| {
-            watcher
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .on_event(wait, Instant::now());
+            if let Some(clock) = watcher.upgrade() {
+                merge::locked(&clock).on_wait(wait);
+            }
         }));
-        Some(state)
-    } else {
-        None
-    };
+        clock
+    });
+    let lock_clock = || clock.as_ref().map(|clock| merge::locked(clock));
 
     let root = workspace::root()?;
     // `gaps` runs no step that spends, nor one that needs such a step, so the
@@ -124,32 +84,43 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     // need GitHub, and it asks first, so a run that can't reach it stops early.
     // `github_lookup` covers checking `journey::left_out` and, when paid steps
     // exist, reading `Roadmap details` from GitHub.
-    let github_start = Instant::now();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(Some("github_lookup"));
+    }
     let details = match journey::left_out(&root)? {
         0 => String::new(),
         _ => roadmap::last_details(&root)?,
     };
-    let github_lookup = github_start.elapsed();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(None);
+    }
 
     let mut hold = lock::testing(&root)?;
 
-    let before_tests = snapshot_waits(&waits);
+    let before_tests =
+        lock_clock().map_or(0.0, |mut clock| lock_wait_total(&mut clock, Instant::now()));
     let before_phases = timing.then(testrun::phases);
     let measured = score::measure(&root, &mut hold)?;
     let test_phases = before_phases
         .map(|before| testrun::phases().saturating_sub(before))
         .unwrap_or_default();
-    let after_tests = snapshot_waits(&waits);
-    let tests = measured
-        .tests
-        .saturating_sub(wait_delta(before_tests, after_tests));
+    if let Some(mut clock) = lock_clock() {
+        let waited = (lock_wait_total(&mut clock, Instant::now()) - before_tests).max(0.0);
+        let tests = (measured.tests.as_secs_f64() - waited).max(0.0);
+        clock.add("test_compile", test_phases.compile.as_secs_f64());
+        clock.add("test_run", test_phases.run.as_secs_f64());
+        clock.add("tests", tests);
+        clock.add("scoring", measured.scoring.as_secs_f64());
+    }
     let programs = if timing {
-        testrun::slowest(SLOWEST_PROGRAMS)
+        testrun::slowest(merge::SLOWEST)
     } else {
         Vec::new()
     };
 
-    let report_start = Instant::now();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(Some("scoring"));
+    }
     let score = measured.score;
     score::report_findings(&score);
     let verdict = if score.findings.is_empty() {
@@ -157,26 +128,34 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     } else {
         Verdict::Fail
     };
-    let scoring = measured.scoring + report_start.elapsed();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(None);
+    }
 
-    let before_journey = snapshot_waits(&waits);
-    let journey_start = Instant::now();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(Some("journey"));
+    }
     let outcomes = journey::outcomes(&root, &journey::Keys::new())?;
-    let journey_wall = journey_start.elapsed();
     drop(hold);
-    let after_journey = snapshot_waits(&waits);
-    let (place_wait, activity_lock_wait) = after_journey;
-    let journey = journey_wall.saturating_sub(wait_delta(before_journey, after_journey));
-    let walked_steps = if timing {
-        journey::walked().map_or_else(Vec::new, |(steps, _)| steps)
+    let walked_steps = if let Some(mut clock) = lock_clock() {
+        clock.phase(None);
+        let steps = journey::walked().map_or_else(Vec::new, |(steps, _)| steps);
+        let steps_sum: f64 = steps.iter().map(|(_, s)| *s).sum();
+        let journey_setup = (clock.seconds("journey") - steps_sum).max(0.0);
+        clock.add("journey_setup", journey_setup);
+        steps
     } else {
         Vec::new()
     };
 
-    let ledger_start = Instant::now();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(Some("ledger"));
+    }
     let values = ledger::at_head(&root)?.map_or_else(BTreeMap::new, |record| record.budgets);
     let budgets = bench::read_budgets(&root)?;
-    let ledger = ledger_start.elapsed();
+    if let Some(mut clock) = lock_clock() {
+        clock.phase(None);
+    }
 
     let passed =
         |o: &journey::Outcome| o.state == "pass" || (o.spends && roadmap::passed_in(&details, o));
@@ -257,30 +236,10 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
         }
     }
 
-    if timing {
-        let journey_s = journey.as_secs_f64();
-        let steps_sum: f64 = walked_steps.iter().map(|(_, s)| *s).sum();
-        let journey_setup = (journey_s - steps_sum).max(0.0);
+    if let Some(mut clock) = lock_clock() {
+        clock.add("total", total_start.elapsed().as_secs_f64());
         let seconds = ledger::Seconds {
-            spent: vec![
-                ("github_lookup".to_string(), github_lookup.as_secs_f64()),
-                ("place".to_string(), place_wait.as_secs_f64()),
-                (
-                    "activity_lock".to_string(),
-                    activity_lock_wait.as_secs_f64(),
-                ),
-                (
-                    "test_compile".to_string(),
-                    test_phases.compile.as_secs_f64(),
-                ),
-                ("test_run".to_string(), test_phases.run.as_secs_f64()),
-                ("tests".to_string(), tests.as_secs_f64()),
-                ("scoring".to_string(), scoring.as_secs_f64()),
-                ("journey_setup".to_string(), journey_setup),
-                ("journey".to_string(), journey_s),
-                ("ledger".to_string(), ledger.as_secs_f64()),
-                ("total".to_string(), total_start.elapsed().as_secs_f64()),
-            ],
+            spent: clock.finish(),
             steps: walked_steps,
             programs,
         };
@@ -292,9 +251,10 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WaitState, format_timings, timing_enabled};
+    use super::{format_timings, lock_wait_total, timing_enabled};
     use crate::ledger::{Program, Seconds};
     use crate::lock::Wait;
+    use crate::merge::{Clock, LOCK_WAITS};
     use std::ffi::OsStr;
     use std::time::{Duration, Instant};
 
@@ -309,24 +269,19 @@ mod tests {
     }
 
     #[test]
-    fn wait_state_tracks_place_target_and_activity_lock_waits() {
+    fn lock_wait_total_sums_place_target_and_activity_lock_waits() {
         let start = Instant::now();
-        let mut state = WaitState::default();
-        assert_eq!(state.totals(start), (Duration::ZERO, Duration::ZERO));
+        let ms = |n| start + Duration::from_millis(n);
+        let mut clock = Clock::new(&LOCK_WAITS);
+        assert_eq!(lock_wait_total(&mut clock, start), 0.0);
 
-        state.on_event(Some(Wait::Target), start + Duration::from_millis(10));
-        state.on_event(Some(Wait::Place), start + Duration::from_millis(35));
-        state.on_event(None, start + Duration::from_millis(85));
-        state.on_event(Some(Wait::Activity), start + Duration::from_millis(100));
-        assert_eq!(
-            state.totals(start + Duration::from_millis(160)),
-            (Duration::from_millis(75), Duration::from_millis(60))
-        );
-        state.on_event(None, start + Duration::from_millis(200));
-        assert_eq!(
-            state.totals(start + Duration::from_millis(250)),
-            (Duration::from_millis(75), Duration::from_millis(100))
-        );
+        clock.on_wait_at(Some(Wait::Target), ms(125));
+        clock.on_wait_at(Some(Wait::Place), ms(250));
+        clock.on_wait_at(None, ms(500));
+        clock.on_wait_at(Some(Wait::Activity), ms(625));
+        assert_eq!(lock_wait_total(&mut clock, ms(875)), 0.625);
+        clock.on_wait_at(None, ms(1000));
+        assert_eq!(lock_wait_total(&mut clock, ms(1125)), 0.75);
     }
 
     #[test]

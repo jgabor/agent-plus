@@ -2110,6 +2110,27 @@ fn hints(
     by_host.into_iter().map(line).collect()
 }
 
+/// Each configuration text value of `transport`, in field order.
+fn transport_values(transport: &Transport) -> Vec<&str> {
+    match transport {
+        Transport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => std::iter::once(command.as_str())
+            .chain(args.iter().map(String::as_str))
+            .chain(env.values().map(String::as_str))
+            .chain(cwd.as_deref())
+            .collect(),
+        Transport::Http { url, headers }
+        | Transport::Sse { url, headers }
+        | Transport::WebSocket { url, headers } => std::iter::once(url.as_str())
+            .chain(headers.values().map(String::as_str))
+            .collect(),
+    }
+}
+
 /// The URL and headers of a remote server's `transport`, or `None` for stdio.
 fn remote_transport(transport: &Transport) -> Option<(&str, &BTreeMap<String, String>)> {
     match transport {
@@ -2158,7 +2179,7 @@ fn unbound_variable_warnings(
     let of = of_plugin(plugin);
     let mut seen = Vec::new();
     let mut warnings = Vec::new();
-    for value in server.transport.values() {
+    for value in transport_values(&server.transport) {
         for (var, default) in ap::adapter::references(value) {
             if default.is_some() || bound(var) || seen.contains(&var) {
                 continue;

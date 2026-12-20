@@ -60,9 +60,55 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
-/// The file of [`first_prompt`] or [`resume_prompt`]. A plugin in [`CONFIG`] is
-/// a directory, whose `index.js` OpenCode loads.
+/// The file of [`keep_alive`], [`first_prompt`], or [`resume_prompt`]. A plugin
+/// in [`CONFIG`] is a directory, whose `index.js` OpenCode loads.
 pub const PLUGIN: &str = "/etc/opencode/index.js";
+
+/// Disables the idle keep-alive timeout on OpenCode's private `node:http`
+/// server. OpenCode 2.5.1's Bun `fetch` client pools keep-alive sockets past
+/// `node:http`'s 5-second `keepAliveTimeout` (+ 1-second buffer) and doesn't
+/// retry `POST` requests when the server destroys a pooled socket, which fails
+/// session setup (`session.switchModel`) with `Transport: ECONNRESET` under
+/// load.
+///
+/// Running at module evaluation catches the first response even while other
+/// plugins' `setup` hooks are still pending, and attaching a no-op `timeout`
+/// listener on the server keeps any timer armed before plugins loaded (such as
+/// for `/api/fs/list`) from destroying its socket.
+const KEEP_ALIVE: &str = r#"import http from "node:http"
+if (!globalThis.apKeepAlive) {
+  globalThis.apKeepAlive = true
+  let disabled = false
+  const disable = (res) => {
+    if (disabled) return
+    const server = res.socket?.server
+    if (!server) return
+    disabled = true
+    server.keepAliveTimeout = 0
+    server.on("timeout", () => {})
+  }
+  for (const method of ["writeHead", "end"]) {
+    const original = http.ServerResponse.prototype[method]
+    http.ServerResponse.prototype[method] = function (...args) {
+      disable(this)
+      return original.apply(this, args)
+    }
+  }
+}
+"#;
+
+/// What [`PLUGIN`] holds after [`KEEP_ALIVE`] when a run needs no prompt hook.
+const KEEP_ALIVE_PLUGIN: &str = r#"export default {
+  id: "ap.keep-alive",
+  setup: () => {},
+}
+"#;
+
+/// The plugin that disables idle keep-alive timeouts on OpenCode's private
+/// server for runs that need neither [`first_prompt`] nor [`resume_prompt`].
+pub fn keep_alive() -> Vec<u8> {
+    format!("{KEEP_ALIVE}{KEEP_ALIVE_PLUGIN}").into_bytes()
+}
 
 /// Where [`resume`] writes the resumed session's ID for [`resume_prompt`],
 /// right before it starts interactive OpenCode with a prompt.
@@ -143,7 +189,7 @@ export default {
 pub fn resume_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     let file = json::string(RESUME_SESSION);
-    format!("const given = {given}\nconst file = {file}\n{RESUME_PROMPT}").into_bytes()
+    format!("const given = {given}\nconst file = {file}\n{KEEP_ALIVE}{RESUME_PROMPT}").into_bytes()
 }
 
 /// What [`PLUGIN`] holds after the prompt that it waits for, which is `given`.
@@ -182,7 +228,7 @@ const SWITCH: &str = r#"export default {
 /// OpenCode remembers.
 pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
-    format!("const given = {given}\n{SWITCH}").into_bytes()
+    format!("const given = {given}\n{KEEP_ALIVE}{SWITCH}").into_bytes()
 }
 
 /// Where OpenCode reads your user skills, each in a directory named after it.
@@ -822,10 +868,11 @@ pub(super) fn resume_arguments(_id: &str) -> Vec<String> {
     unreachable!("`latest_session` finds none of OpenCode's")
 }
 
-/// Prepares OpenCode's per-run [`CONFIG`] (and [`PLUGIN`] for an interactive
-/// run's prompt, when resuming or when `MODEL` is set), and takes over an
-/// interactive run's prompt so the guest doesn't append it as a positional
-/// argument.
+/// Prepares OpenCode's per-run [`CONFIG`] and [`PLUGIN`] ([`resume_prompt`]
+/// when resuming an interactive run with a prompt, [`first_prompt`] for a new
+/// interactive run with `MODEL` and a prompt, or [`keep_alive`] otherwise), and
+/// takes over an interactive run's prompt so the guest doesn't append it as a
+/// positional argument.
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,
@@ -841,28 +888,26 @@ pub(super) fn prepare_run(
         option = option.filter(|prompt| !prompt.is_empty());
         prompt = Some(Vec::new());
     }
-    let plugin = option.as_deref().and_then(|prompt| {
-        if context.resume {
-            Some(resume_prompt(prompt))
-        } else if context.settings.model.is_some() {
-            Some(first_prompt(prompt))
-        } else {
-            None
-        }
-    });
+    let plugin = match option.as_deref() {
+        Some(prompt) if context.resume => resume_prompt(prompt),
+        Some(prompt) if context.settings.model.is_some() => first_prompt(prompt),
+        _ => keep_alive(),
+    };
     let image = (context.configured)(CONFIG)?;
-    let mut files = vec![(
-        CONFIG.to_owned(),
-        config(
-            context.settings.model.as_deref(),
-            context.settings.effort,
-            context.settings.mode,
-            context.workspace,
-            plugin.is_some(),
-            image.as_deref(),
+    let files = vec![
+        (
+            CONFIG.to_owned(),
+            config(
+                context.settings.model.as_deref(),
+                context.settings.effort,
+                context.settings.mode,
+                context.workspace,
+                true,
+                image.as_deref(),
+            ),
         ),
-    )];
-    files.extend(plugin.map(|plugin| (PLUGIN.to_owned(), plugin)));
+        (PLUGIN.to_owned(), plugin),
+    ];
     Ok(PreparedRun {
         files,
         prompt,

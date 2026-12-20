@@ -30,27 +30,43 @@ Drafter targets, in order:
     "options": {"thought_level": "xhigh"}}
    ```
 
-1. Adopt the issues that hold up labeled work. Skip this step unless #840 is
-   open with an `auto:*` label. List each open issue that has no parent and
-   no label, that the owner's account filed, and that an open issue with an
-   `auto:*` label names in its `Blocked by` line:
+1. Adopt the issues that hold up labeled work. List each open issue that has
+   no parent and no label, that the owner's account filed, and that an open
+   issue with `auto:pr` or `auto:merge` names in its `Blocked by` line, along
+   with the narrowest `auto:*` label among the open labeled issues that name
+   it (`auto:pr` if any of them has `auto:pr`, otherwise `auto:merge`):
 
    ```sh
    mkdir -p target
    gh issue list --state open --limit 1000 \
      --json number,title,body,labels,author,parent > target/open.json
    jq -r --arg owner "$(gh repo view --json owner --jq .owner.login)" '
-     [.[] | select(any(.labels[].name; startswith("auto:"))) | .body
-       | splits("\r?\n") | sub("^\\s+"; "") | select(startswith("Blocked by"))
-       | scan("#([0-9]+)") | .[0] | tonumber] as $named
+     [.[] | ([.labels[].name] | if index("auto:pr") then "auto:pr"
+       elif index("auto:merge") then "auto:merge" else empty end) as $label
+       | (.body // "") | splits("\r?\n") | sub("^\\s+"; "")
+       | select(startswith("Blocked by"))
+       | scan("#([0-9]+)") | .[0] | tonumber | {blocker: ., label: $label}]
+       as $refs
      | .[] | select(.parent == null and .labels == [] and
-       .author.login == $owner and IN(.number; $named[]))
-     | "\(.number) \(.title)"' target/open.json
+       .author.login == $owner)
+     | .number as $n
+     | [$refs[] | select(.blocker == $n) | .label] as $labels
+     | select(($labels | length) > 0)
+     | (if ($labels | index("auto:pr")) then "auto:pr" else "auto:merge" end)
+       as $label
+     | "\(.number) \($label) \(.title)"' target/open.json
    ```
 
-   Adopt each one under #840 as step 10 says, with the same checks, except
-   that it needs no gap and may be outside the milestone: fix its body first,
-   make it a sub-issue, and add #840's label only if that worked. It is apart
+   Adopt each one with the same checks as step 10, except that it needs no
+   gap and may be outside the milestone: its `Definition of done` names
+   checks, not a decision of the owner's, `gh issue view <n> --json
+   subIssues` shows no sub-issues, its body has no `Milestone:` line, and no
+   comment from the owner defers it for something that hasn't happened yet.
+   Edit its body first where it is out of date, so that `Touches` names real
+   paths and `Blocked by` names what it needs first. Then add the inherited
+   label with `gh issue edit <n> --add-label <label>`, and leave the blocker
+   without a parent: never attach it under a blocked issue, because any issue
+   with a sub-issue is a parent that `cargo xtask next` skips. It is apart
    from the milestone's limits, so the counts in steps 7 and 11 leave it out.
    Name each one you adopt when you stop, at whatever step.
 2. Take the milestone from the roadmap, #158, which the nightly job writes.

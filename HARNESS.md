@@ -1329,11 +1329,18 @@ waiting for the owner doesn't count.
 
 Every run starts by adopting the issues that hold up labeled work: each open
 issue with no parent and no label, filed by the owner's account, that an open
-issue with an `auto:*` label names in its `Blocked by` line. The planner
-adopts it under #840, with the same checks and #840's label, while #840 is
-open and labeled. It needs no gap, and it is apart from the milestone's limits,
-because the work it blocks is already planned. It still takes a worker slot.
-An issue that someone else filed waits for the owner.
+issue with `auto:pr` or `auto:merge` names in its `Blocked by` line. The
+planner applies the same checks as for a gap adoption, confirms that the
+issue has no `Milestone:` line, updates `Touches` and `Blocked by` where they
+are out of date, and adds the narrowest `auto:*` label among the open labeled
+issues that name it: `auto:pr` if any of them has `auto:pr`, and `auto:merge`
+only when all of them have `auto:merge`. So an adopted blocker never gets a
+wider `auto:*` label than any issue it blocks. The planner leaves the blocker
+without a parent, and never makes it a sub-issue of a blocked issue, because
+any issue with a sub-issue is a parent that `cargo xtask next` skips. It
+needs no gap, and it is apart from the milestone's limits, because the work
+it blocks is already planned. It still takes a worker slot. An issue that
+someone else filed waits for the owner.
 
 The planner works on one milestone at a time: the first on the roadmap with a
 step that doesn't pass, which `cargo xtask gaps` names. `gaps` runs no step

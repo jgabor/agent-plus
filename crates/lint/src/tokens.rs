@@ -13,6 +13,6 @@ pub const BYTES_PER_TOKEN: usize = 4;
 /// length divided by [`BYTES_PER_TOKEN`], rounded up. The count depends only
 /// on `text`, so the same text gets the same count under every `AGENT` and
 /// `MODEL`.
-pub fn tokens(_text: &[u8]) -> usize {
-    0
+pub fn tokens(text: &[u8]) -> usize {
+    text.len().div_ceil(BYTES_PER_TOKEN)
 }

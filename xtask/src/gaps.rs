@@ -134,7 +134,11 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     let mut hold = lock::testing(&root)?;
 
     let before_tests = snapshot_waits(&waits);
+    let before_phases = timing.then(testrun::phases);
     let measured = score::measure(&root, &mut hold)?;
+    let test_phases = before_phases
+        .map(|before| testrun::phases().saturating_sub(before))
+        .unwrap_or_default();
     let after_tests = snapshot_waits(&waits);
     let tests = measured
         .tests
@@ -265,6 +269,11 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
                     "activity_lock".to_string(),
                     activity_lock_wait.as_secs_f64(),
                 ),
+                (
+                    "test_compile".to_string(),
+                    test_phases.compile.as_secs_f64(),
+                ),
+                ("test_run".to_string(), test_phases.run.as_secs_f64()),
                 ("tests".to_string(), tests.as_secs_f64()),
                 ("scoring".to_string(), scoring.as_secs_f64()),
                 ("journey_setup".to_string(), journey_setup),
@@ -327,6 +336,8 @@ mod tests {
                 ("github_lookup".to_string(), 0.12),
                 ("place".to_string(), 0.25),
                 ("activity_lock".to_string(), 0.05),
+                ("test_compile".to_string(), 2.1),
+                ("test_run".to_string(), 3.1),
                 ("tests".to_string(), 5.2),
                 ("scoring".to_string(), 0.04),
                 ("journey_setup".to_string(), 0.3),
@@ -348,6 +359,8 @@ mod tests {
              gaps timing:   github lookup 0.1\n\
              gaps timing:   place 0.2\n\
              gaps timing:   activity lock 0.1\n\
+             gaps timing:   test compile 2.1\n\
+             gaps timing:   test run 3.1\n\
              gaps timing:   tests 5.2\n\
              gaps timing:   scoring 0.0\n\
              gaps timing:   journey setup 0.3\n\

@@ -1738,10 +1738,11 @@ the first ran a bench, which gives the place up. A PR that changes a file xtask
 reads together with the code that reads it, or how `prove` is called, still has
 to be staged: teach the reader first, and change the file in a later PR.
 
-1. `merge` refuses a PR unless its issue has `auto:merge`. All three commands
-   refuse a PR that comes from a fork, doesn't close exactly one issue, doesn't
-   target `main`, or has changes requested. `merge` and `prepare` refuse a
-   thread that doesn't hold the issue's live claim.
+1. `merge` refuses a PR whose issue has `auto:pr` or lacks `auto:merge`
+   (`auto:pr` takes precedence). All three commands refuse a PR that comes from
+   a fork, doesn't close exactly one issue, doesn't target `main`, or has
+   changes requested. `merge` and `prepare` refuse a thread that doesn't hold
+   the issue's live claim.
    `merge` and `prepare` then fetch `main` and the branch into refs of their
    own, with no tags and no maintenance, so that the fetch takes no lock the
    merge in the slot needs. They compare `main` with the tree that merging the

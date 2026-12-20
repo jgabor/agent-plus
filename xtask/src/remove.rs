@@ -94,7 +94,7 @@ fn exists(path: &Path) -> bool {
 /// Gives the owner read, write, and search permission on the directory `dir`
 /// and each one beneath it that lacks one, so `fs::remove_dir_all` can empty
 /// them. It follows no symlink, and leaves any failure for that to report.
-fn open(dir: &Path) {
+pub(crate) fn open(dir: &Path) {
     let Ok(metadata) = fs::symlink_metadata(dir) else {
         return;
     };

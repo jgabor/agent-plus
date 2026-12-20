@@ -1820,7 +1820,7 @@ mod tests {
         comments.push(comment(500, OWNER, &status_of("parked", NOW - 60, "old")));
         let mut forge = Fake::new(vec![issue(comments)]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
     }
 
@@ -1854,7 +1854,7 @@ mod tests {
             comment(41, OWNER, &loser),
         ])]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
         assert_eq!(update(&forge, "won", &winner), Ok(40));
     }
@@ -1866,7 +1866,7 @@ mod tests {
             OWNER,
             &status_of("parked", NOW - 3600, "old"),
         )])]);
-        let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
         assert_eq!(entries[0].branch, None);
         assert!(matches!(try_claim_on(&forge, "7-x"), Claim::Won { .. }));
     }

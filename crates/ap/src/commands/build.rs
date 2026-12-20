@@ -1859,8 +1859,9 @@ fn plan(
                     let started = (one.servers.iter())
                         .filter(|server| ap::adapter::unregistered(harness, server).is_none())
                         .filter(|server| remote_transport(&server.transport).is_some());
-                    remote_servers
-                        .extend(started.map(|server| (line, Some(one.name.clone()), server.clone())));
+                    remote_servers.extend(
+                        started.map(|server| (line, Some(one.name.clone()), server.clone())),
+                    );
                 }
             }
             let hidden = names.iter().filter(|skill| {
@@ -2076,7 +2077,9 @@ fn hints(
         let suggestion = net::allowing(network, harness, &denied[0].blocked()).filter(|rule| {
             let mut with_rule = network_args.to_vec();
             with_rule.push(OsString::from(rule));
-            denied.iter().all(|asked| asked.denied(&with_rule).is_none())
+            denied
+                .iter()
+                .all(|asked| asked.denied(&with_rule).is_none())
         });
         match suggestion {
             Some(rule) => {
@@ -3667,7 +3670,10 @@ SKILL skillful/codex-nested@main
         .unwrap();
         let secrets = Secrets::read(&instructions).unwrap();
         let headers = BTreeMap::from([
-            ("Authorization".to_owned(), "Bearer ${SEALED_KEY}".to_owned()),
+            (
+                "Authorization".to_owned(),
+                "Bearer ${SEALED_KEY}".to_owned(),
+            ),
             ("X-Custom".to_owned(), "${SEALED_KEY}".to_owned()),
             ("X-Vis".to_owned(), "${VISIBLE_SEAL}".to_owned()),
         ]);
@@ -3717,15 +3723,8 @@ SKILL skillful/codex-nested@main
 
         // Unknown host (e.g., variable in host): disallowed header still warns,
         // allowlisted header does not.
-        let unknown = secret_header_warnings(
-            5,
-            None,
-            "docs",
-            None,
-            &headers,
-            Harness::Claude,
-            &secrets,
-        );
+        let unknown =
+            secret_header_warnings(5, None, "docs", None, &headers, Harness::Claude, &secrets);
         assert_eq!(unknown.len(), 1, "{unknown:?}");
         assert!(unknown[0].message.contains("`X-Custom`"), "{unknown:?}");
     }

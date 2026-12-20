@@ -997,7 +997,10 @@ fn check_warns_on_denied_remote_mcp_and_hidden_secret_headers_like_build() {
             }}
 "#,
         ),
-        ("tools/.claude-plugin/plugin.json", "{\"name\": \"tools\"}\n"),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}\n",
+        ),
         (
             "tools/.mcp.json",
             r#"{"mcpServers": {
@@ -1024,21 +1027,33 @@ fn check_warns_on_denied_remote_mcp_and_hidden_secret_headers_like_build() {
         built.len() >= 5,
         "expected network and secret warnings from ap build: {built:?}"
     );
-    assert!(built.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
-        && l.contains("`denied`")
-        && l.contains("the default")), "{built:?}");
-    assert!(built.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
-        && l.contains("`bad_header`")
-        && l.contains("`X-Custom`")
-        && l.contains("`API_TOKEN`")), "{built:?}");
-    assert!(built.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
-        && l.contains("`bad_host`")
-        && l.contains("`Authorization`")
-        && l.contains("`API_TOKEN`")), "{built:?}");
-    assert!(built.iter().any(|l| l.starts_with("Agentfile:6: warning: ")
-        && l.contains("`plug_bad`")
-        && l.contains("`X-Plug`")
-        && l.contains("`API_TOKEN`")), "{built:?}");
+    assert!(
+        built.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
+            && l.contains("`denied`")
+            && l.contains("the default")),
+        "{built:?}"
+    );
+    assert!(
+        built.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+            && l.contains("`bad_header`")
+            && l.contains("`X-Custom`")
+            && l.contains("`API_TOKEN`")),
+        "{built:?}"
+    );
+    assert!(
+        built.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+            && l.contains("`bad_host`")
+            && l.contains("`Authorization`")
+            && l.contains("`API_TOKEN`")),
+        "{built:?}"
+    );
+    assert!(
+        built.iter().any(|l| l.starts_with("Agentfile:6: warning: ")
+            && l.contains("`plug_bad`")
+            && l.contains("`X-Plug`")
+            && l.contains("`API_TOKEN`")),
+        "{built:?}"
+    );
 
     let checked = printed(&scratch.ap(&["check"]), 0);
     assert_eq!(checked, built);

@@ -11654,7 +11654,10 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
     // visible secret, ENV variable, and variable host with allowlisted header.
     for (harness, extra_header) in [
         ("claude", ""),
-        ("antigravity:1.5.30", r#", "X-Goog-Api-Key": "${API_TOKEN}""#),
+        (
+            "antigravity:1.5.30",
+            r#", "X-Goog-Api-Key": "${API_TOKEN}""#,
+        ),
         ("opencode:2.5.1", ""),
     ] {
         let tag = harness.split(':').next().unwrap();

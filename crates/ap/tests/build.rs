@@ -7132,7 +7132,10 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
 #[test]
 fn a_variable_in_a_cwd_is_a_warning_on_codex() {
     let scratch = Scratch::new("mcp-cwd-variable");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nENV NOTES_DIR dir\n",
+    );
     let manifest = NOTES_PLUGINS_MCP.replace("${NOTES_ROOT}", "notes").replace(
         "\"type\": \"stdio\",",
         "\"type\": \"stdio\",\n      \"cwd\": \"./${NOTES_DIR}\",",
@@ -7343,7 +7346,7 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     let scratch = Scratch::new("mcp-variable-codex");
     let dir = scratch.project(
         "notes",
-        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\nNETWORK +\n",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\nNETWORK +\nENV NOTES_ROOT /notes\n",
     );
     mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
     let output = scratch.ap(&dir, &["build"]);
@@ -7364,7 +7367,10 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     );
 
     // Claude Code expands it.
-    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nMCP ./servers\nENV NOTES_ROOT /notes\n",
+    );
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
@@ -8508,7 +8514,10 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
 #[test]
 fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     let scratch = Scratch::new("plugin-servers");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nENV KEY val\n",
+    );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::write(
@@ -8593,7 +8602,10 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
 #[test]
 fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     let scratch = Scratch::new("plugin-codex-variables");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nENV KEY val\n",
+    );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::remove_dir_all(tools.join("commands")).unwrap();
@@ -9084,7 +9096,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     let scratch = Scratch::new("plugin-to-antigravity");
     let dir = scratch.project(
         "notes",
-        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\nNETWORK +\n",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\nNETWORK +\nENV KEY val\n",
     );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
@@ -10329,7 +10341,9 @@ fn claude_code_shows_a_plugin_s_components_after_its_plugin() {
          SKILL ./helper\n\
          PLUGIN ./tools\n\
          PLUGIN ./more\n\
-         MCP ./servers\n",
+         MCP ./servers\n\
+         ENV NOTES_ROOT /notes\n\
+         ENV NOTES_TOKEN tok\n",
     );
     skill(&dir.join("hello"));
     skill(&dir.join("helper"));
@@ -11472,6 +11486,9 @@ fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
     let dir = scratch.project(
         "exempt",
         "AGENT claude\nOS minimal\nNETWORK -\n\
+         ENV API_URL https://api.example.com\n\
+         ENV MCP_HOST mcp.example.com\n\
+         ENV PLUG_HOST plug.example.com\n\
          MCP four http://127.0.0.1:8080/mcp\n\
          MCP six http://[::1]:8080/mcp\n\
          MCP any http://0.0.0.0:8080/mcp\n\
@@ -11670,6 +11687,7 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
                  SECRET GITHUB_TOKEN\n\
                  SECRET VIS visible\n\
                  ENV PLAIN ok\n\
+                 ENV MCP_HOST api.example.com\n\
                  MCP ./servers\n\
                  PLUGIN ./tools\n"
             ),
@@ -11802,4 +11820,507 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
             "{harness}: unregistered server got secret header warning: {warnings}"
         );
     }
+}
+
+// spec(MCP): A `${VAR}` without a default, in a server's configuration, gets a build warning that names the server and the variable, unless an `ENV` key, a `SECRET`, or a `SEAL` names it, or [Guest environment](#guest-environment) lists it for this agent.
+// spec(MCP): The plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
+#[test]
+fn unbound_mcp_variables_warn_unless_bound_or_in_guest_env() {
+    let scratch = Scratch::new("mcp-unbound-vars");
+
+    // 1. Breaking tree: unbound `${VAR}` in stdio (`command`, `args`, `env`, `cwd`),
+    // remote (`url`, `headers`), inline remote `MCP`, and `PLUGIN` servers; plus
+    // desktop-only variables (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DISPLAY`) in
+    // `OS minimal` and `OS standard`.
+    for tier in ["minimal", "standard"] {
+        let dir = scratch.project(
+            &format!("breaking-{tier}"),
+            &format!(
+                "AGENT claude\nOS {tier}\nNETWORK +\n\
+                 MCP inline https://${{INLINE_HOST}}/mcp\n\
+                 MCP ./servers\n\
+                 PLUGIN ./tools\n"
+            ),
+        );
+        mcp_source(
+            &dir.join("servers"),
+            ".mcp.json",
+            r#"{"mcpServers": {
+              "local": {
+                "command": "${BIN_DIR}/srv",
+                "args": ["--root", "${UNSET_ARG}", "${UNSET_ARG}"],
+                "env": {
+                  "TOKEN": "${UNSET_ENV}",
+                  "DISP": "${DISPLAY}",
+                  "WAY": "${WAYLAND_DISPLAY}",
+                  "XDG": "${XDG_RUNTIME_DIR}"
+                }
+              },
+              "remote": {
+                "type": "http",
+                "url": "https://${REMOTE_HOST}/mcp",
+                "headers": {"X-Key": "Bearer ${REMOTE_KEY}"}
+              }
+            }}"#,
+        );
+        plugin_with_servers(
+            &dir.join("tools"),
+            r#"{"plug_stdio": {
+                "command": "server",
+                "args": ["--cfg", "${PLUG_ARG}"],
+                "env": {"K": "${PLUG_ENV}"}
+            },
+            "plug_http": {
+                "type": "http",
+                "url": "https://plug.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${PLUG_TOKEN}"}
+            }}"#,
+        );
+
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{tier}: {}", stderr(&output));
+        let warnings = stderr(&output);
+        let lines: Vec<&str> = warnings.lines().collect();
+        let expected = [
+            (4, "inline", "INLINE_HOST"),
+            (5, "local", "BIN_DIR"),
+            (5, "local", "UNSET_ARG"),
+            (5, "local", "DISPLAY"),
+            (5, "local", "WAYLAND_DISPLAY"),
+            (5, "local", "XDG_RUNTIME_DIR"),
+            (5, "local", "UNSET_ENV"),
+            (5, "remote", "REMOTE_HOST"),
+            (5, "remote", "REMOTE_KEY"),
+            (6, "plug_stdio", "PLUG_ARG"),
+            (6, "plug_stdio", "PLUG_ENV"),
+            (6, "plug_http", "PLUG_TOKEN"),
+        ];
+        assert_eq!(lines.len(), expected.len(), "{tier}:\n{warnings}");
+        for (line, server, var) in expected {
+            assert!(
+                lines.iter().any(|got| {
+                    got.starts_with(&format!("Agentfile:{line}: warning: "))
+                        && got.contains(&format!("`{server}`"))
+                        && got.contains(var)
+                }),
+                "{tier}: missing warning for line {line} server `{server}` var `{var}` in:\n{warnings}"
+            );
+        }
+
+        let strict = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(strict.status.code(), Some(1), "{tier}: {}", stderr(&strict));
+        assert!(
+            stderr(&strict).contains("Agentfile:4: "),
+            "{tier}: {}",
+            stderr(&strict)
+        );
+    }
+
+    // 2. Clean tree: `ENV`, hidden/visible `SECRET`, every-run guest environment
+    // variables, desktop-only variables in `OS desktop`, plugin variables, and
+    // `${VAR:-default}` / `${VAR:-}` references produce zero warnings.
+    let dir = scratch.project(
+        "clean-desktop",
+        "AGENT claude\nOS desktop\nNETWORK +\n\
+         ENV CUSTOM_ENV ok\n\
+         SECRET API_KEY @api.example.com\n\
+         SECRET VIS_KEY visible\n\
+         MCP inline https://${CUSTOM_ENV}/mcp\n\
+         MCP ./servers\n\
+         PLUGIN ./tools\n",
+    );
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {
+          "all_bound": {
+            "command": "${CLAUDE_PLUGIN_ROOT}/server.sh",
+            "args": [
+              "${CLAUDE_PLUGIN_DATA}/state",
+              "${PLUGIN_ROOT}/a",
+              "${PLUGIN_DATA}/b",
+              "${UNSET_WITH_DEFAULT:-fallback}",
+              "${UNSET_EMPTY_DEFAULT:-}",
+              "${HOME}", "${USER}", "${LOGNAME}", "${PATH}", "${BROWSER}",
+              "${NODE_EXTRA_CA_CERTS}", "${SSL_CERT_FILE}",
+              "${REQUESTS_CA_BUNDLE}", "${CURL_CA_BUNDLE}", "${GIT_SSL_CAINFO}",
+              "${WAYLAND_DISPLAY}", "${XDG_RUNTIME_DIR}", "${DISPLAY}",
+              "${CUSTOM_ENV}", "${VIS_KEY}"
+            ],
+            "env": {"DATA": "${PLUGIN_DATA}"}
+          },
+          "remote_ok": {
+            "type": "http",
+            "url": "https://api.example.com/mcp",
+            "headers": {
+              "Authorization": "Bearer ${API_KEY}",
+              "X-Opt": "${OPT_HDR:-none}"
+            }
+          }
+        }}"#,
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"plug_ok": {
+            "command": "${CLAUDE_PLUGIN_ROOT}/run.sh",
+            "args": ["${CLAUDE_PLUGIN_DATA}", "${PLUGIN_ROOT}", "${PLUGIN_DATA}", "${CUSTOM_ENV}", "${FALLBACK:-x}"],
+            "env": {"DISP": "${DISPLAY}", "HOME_DIR": "${HOME}"}
+        }}"#,
+    );
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
+
+    // 3. Harness-specific variables from `SPEC.md#guest-environment` -> Harnesses:
+    // `ANTHROPIC_API_KEY` with `AUTH key`, `CLAUDE_CONFIG_DIR` with `AUTH login`,
+    // `CLAUDE_CODE_SANDBOXED`, `DISABLE_AUTOUPDATER` get no warning; without
+    // `AUTH key` / `AUTH login`, `ANTHROPIC_API_KEY` / `CLAUDE_CONFIG_DIR` warn.
+    let claude_key = scratch.project(
+        "claude-key",
+        "AGENT claude\nOS minimal\nAUTH key\nMCP ./servers\n",
+    );
+    mcp_source(
+        &claude_key.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {"srv": {
+          "command": "server",
+          "args": ["${ANTHROPIC_API_KEY}", "${CLAUDE_CODE_SANDBOXED}", "${DISABLE_AUTOUPDATER}"]
+        }}}"#,
+    );
+    let strict = scratch.ap(&claude_key, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
+
+    let claude_no_key =
+        scratch.project("claude-no-key", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    mcp_source(
+        &claude_no_key.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {"srv": {
+          "command": "server",
+          "args": ["${ANTHROPIC_API_KEY}", "${CLAUDE_CONFIG_DIR}"]
+        }}}"#,
+    );
+    let output = scratch.ap(&claude_no_key, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    assert!(
+        warnings.contains("ANTHROPIC_API_KEY") && warnings.contains("CLAUDE_CONFIG_DIR"),
+        "{warnings}"
+    );
+}
+
+// spec(MCP): A server that the harness doesn't register, such as an `sse` server on Codex, gets no such warning.
+// spec(MCP): That warning comes beside any other warning for a server with that `${VAR}`, such as the one that [MCP under Codex](#mcp-under-codex) specifies.
+#[test]
+fn unregistered_mcp_server_gets_no_unbound_variable_warning_and_codex_keeps_both() {
+    let scratch = Scratch::new("mcp-unbound-codex");
+
+    // 1. Unregistered transports (`sse`, `ws`) on Codex, Antigravity, and OpenCode
+    // get no unbound-variable warning.
+    for harness in ["codex:0.171.0", "antigravity:1.5.30", "opencode:2.5.1"] {
+        let tag = harness.split(':').next().unwrap();
+        let dir = scratch.project(
+            &format!("unreg-{tag}"),
+            &format!("AGENT {harness}\nOS minimal\nNETWORK +\nMCP ./servers\nPLUGIN ./tools\n"),
+        );
+        mcp_source(
+            &dir.join("servers"),
+            ".mcp.json",
+            r#"{"mcpServers": {
+              "events": {
+                "type": "sse",
+                "url": "https://${UNSET_SSE_HOST}/sse",
+                "headers": {"Authorization": "Bearer ${UNSET_SSE_KEY}"}
+              }
+            }}"#,
+        );
+        plugin_with_servers(
+            &dir.join("tools"),
+            r#"{"stream": {
+                "type": "ws",
+                "url": "wss://${UNSET_WS_HOST}/ws",
+                "headers": {"Authorization": "Bearer ${UNSET_WS_KEY}"}
+            }}"#,
+        );
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{harness}: {}",
+            stderr(&output)
+        );
+        let warnings = stderr(&output);
+        for var in [
+            "UNSET_SSE_HOST",
+            "UNSET_SSE_KEY",
+            "UNSET_WS_HOST",
+            "UNSET_WS_KEY",
+        ] {
+            assert!(
+                !warnings.contains(var),
+                "{harness}: unregistered server got unbound variable warning for {var}:\n{warnings}"
+            );
+        }
+    }
+
+    // 2. On Codex, a registered server with an unbound `${VAR}` gets BOTH
+    // Codex's expansion warning and the unbound-variable warning.
+    let dir = scratch.project(
+        "codex-both",
+        "AGENT codex:0.171.0\nOS minimal\nNETWORK +\nMCP ./servers\nPLUGIN ./tools\n",
+    );
+    mcp_source(
+        &dir.join("servers"),
+        "mcp.json",
+        r#"{
+          "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+          "mcpServers": {
+            "notes": {
+              "type": "stdio",
+              "command": "server",
+              "args": ["--root", "${UNSET_CODEX}"],
+              "env": {"NOTES_TOKEN": "${UNSET_TOKEN}"}
+            }
+          }
+        }"#,
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"plug_srv": {
+            "command": "server",
+            "args": ["--dir", "${UNSET_PLUG}"]
+        },
+        "dropped_abs": {
+            "command": "/usr/bin/serve",
+            "args": ["--key", "${UNSET_DROPPED_ABS}"]
+        },
+        "dropped_var": {
+            "command": "${BIN_DIR}/serve",
+            "args": ["--key", "${UNSET_DROPPED_VAR}"]
+        }}"#,
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    let lines: Vec<&str> = warnings.lines().collect();
+    for var in ["UNSET_DROPPED_ABS", "UNSET_DROPPED_VAR"] {
+        assert!(
+            !warnings.contains(var),
+            "dropped Codex plugin server got unbound variable warning for {var}:\n{warnings}"
+        );
+    }
+    assert!(
+        !lines.iter().any(
+            |l| (l.contains("`dropped_abs`") || l.contains("`dropped_var`"))
+                && l.contains("isn't set")
+        ),
+        "dropped Codex plugin server got unbound variable warning:\n{warnings}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
+            && l.contains("Codex expands no `${VAR}`")
+            && l.contains("`notes`")),
+        "missing Codex expansion warning:\n{warnings}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
+            && l.contains("`notes`")
+            && l.contains("UNSET_CODEX")),
+        "missing unbound warning for UNSET_CODEX:\n{warnings}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:4: warning: ")
+            && l.contains("`notes`")
+            && l.contains("UNSET_TOKEN")),
+        "missing unbound warning for UNSET_TOKEN:\n{warnings}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+            && l.contains("`plug_srv`")
+            && l.contains("UNSET_PLUG")
+            && l.contains("isn't set")),
+        "missing unbound warning for plugin server UNSET_PLUG:\n{warnings}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+            && l.contains("`plug_srv`")
+            && l.contains("UNSET_PLUG")
+            && !l.contains("isn't set")),
+        "missing plugin unexpanded warning alongside unbound warning:\n{warnings}"
+    );
+}
+
+// spec(PERMISSIONS): A `+write` rule for a path in an `ro` share, or for one of the files that `SHARE` keeps read-only in an `rw` share, gets a build warning that names the rule, because it can't make them writable.
+// spec(PERMISSIONS): The build judges a relative rule's path against the working directory of a run without `--share`.
+#[test]
+fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
+    let scratch = Scratch::new("perm-write-warn");
+
+    // 1. Breaking tree: `ro` directory and file shares, plus `rw` share protected
+    // paths (`Agentfile`, `Agentfile.lock`, `.git`, git directory entries, nested
+    // submodules/worktrees, bare repository, case-insensitive and trailing dots),
+    // and relative rules resolved against working directory (`WORKDIR`, single
+    // directory share, or default `~` with multiple directory shares).
+    let dir = scratch.project(
+        "breaking",
+        "AGENT claude\nOS minimal\n\
+         SHARE ./ro-dir /srv/ro ro\n\
+         SHARE ./ro-file.txt /srv/ro-file.txt ro\n\
+         SHARE ./work /srv/work rw\n\
+         SHARE ./Agentfile /srv/af rw\n\
+         WORKDIR /srv/work\n\
+         PERMISSIONS +write:/srv/ro\n\
+         PERMISSIONS +write:/srv/ro/sub/file.txt\n\
+         PERMISSIONS +write:/srv/ro-file.txt\n\
+         PERMISSIONS +write:Agentfile\n\
+         PERMISSIONS +write:sub/AGENTFILE.\n\
+         PERMISSIONS +write:Agentfile.lock..\n\
+         PERMISSIONS +write:.git\n\
+         PERMISSIONS +write:sub/.GIT.\n\
+         PERMISSIONS +write:.git/config\n\
+         PERMISSIONS +write:.git/CONFIG.\n\
+         PERMISSIONS +write:.git/config.worktree\n\
+         PERMISSIONS +write:.git/commondir\n\
+         PERMISSIONS +write:.git/gitdir\n\
+         PERMISSIONS +write:.git/hooks\n\
+         PERMISSIONS +write:.git/hooks/pre-commit\n\
+         PERMISSIONS +write:.git/modules/sub/config\n\
+         PERMISSIONS +write:.git/modules/a/b/hooks/post-merge\n\
+         PERMISSIONS +write:.git/worktrees/wt/gitdir\n\
+         PERMISSIONS +write:bare.git/config\n\
+         PERMISSIONS +write:bare.git/hooks/pre-receive\n\
+         PERMISSIONS +write:/srv/af\n",
+    );
+    fs::create_dir_all(dir.join("ro-dir/sub")).unwrap();
+    fs::write(dir.join("ro-file.txt"), "read-only\n").unwrap();
+    fs::create_dir_all(dir.join("work/bare.git/objects")).unwrap();
+    fs::create_dir_all(dir.join("work/bare.git/refs")).unwrap();
+    fs::write(dir.join("work/bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    let lines: Vec<&str> = warnings.lines().collect();
+    let expected = [
+        (8, "+write:/srv/ro"),
+        (9, "+write:/srv/ro/sub/file.txt"),
+        (10, "+write:/srv/ro-file.txt"),
+        (11, "+write:Agentfile"),
+        (12, "+write:sub/AGENTFILE."),
+        (13, "+write:Agentfile.lock.."),
+        (14, "+write:.git"),
+        (15, "+write:sub/.GIT."),
+        (16, "+write:.git/config"),
+        (17, "+write:.git/CONFIG."),
+        (18, "+write:.git/config.worktree"),
+        (19, "+write:.git/commondir"),
+        (20, "+write:.git/gitdir"),
+        (21, "+write:.git/hooks"),
+        (22, "+write:.git/hooks/pre-commit"),
+        (23, "+write:.git/modules/sub/config"),
+        (24, "+write:.git/modules/a/b/hooks/post-merge"),
+        (25, "+write:.git/worktrees/wt/gitdir"),
+        (26, "+write:bare.git/config"),
+        (27, "+write:bare.git/hooks/pre-receive"),
+        (28, "+write:/srv/af"),
+    ];
+    assert_eq!(lines.len(), expected.len(), "{warnings}");
+    for (got, (line, rule)) in lines.iter().zip(expected) {
+        assert!(
+            got.starts_with(&format!("Agentfile:{line}: warning: ")),
+            "got={got} expected line {line}"
+        );
+        assert!(got.contains(rule), "got={got} expected rule {rule}");
+    }
+
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "{}", stderr(&strict));
+    assert!(
+        stderr(&strict).contains("Agentfile:8: "),
+        "{}",
+        stderr(&strict)
+    );
+
+    // 2. Relative rules with no `WORKDIR`:
+    // (a) Single directory share -> workdir is that share.
+    let single = scratch.project(
+        "rel-single",
+        "AGENT claude\nOS minimal\n\
+         SHARE ./ro-only ro\n\
+         PERMISSIONS +write:notes.txt\n",
+    );
+    fs::create_dir_all(single.join("ro-only")).unwrap();
+    let output = scratch.ap(&single, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Agentfile:4: warning: ")
+            && stderr(&output).contains("+write:notes.txt"),
+        "{}",
+        stderr(&output)
+    );
+
+    // (b) Two directory shares -> workdir is `/home/agent`.
+    let multi = scratch.project(
+        "rel-multi",
+        "AGENT claude\nOS minimal\n\
+         SHARE ./docs ro\n\
+         SHARE ./code rw\n\
+         PERMISSIONS +write:docs/readme.md\n\
+         PERMISSIONS +write:code/src\n\
+         PERMISSIONS +write:code/Agentfile\n",
+    );
+    fs::create_dir_all(multi.join("docs")).unwrap();
+    fs::create_dir_all(multi.join("code")).unwrap();
+    let output = scratch.ap(&multi, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    let lines: Vec<&str> = warnings.lines().collect();
+    assert_eq!(lines.len(), 2, "{warnings}");
+    assert!(
+        lines[0].starts_with("Agentfile:5: warning: ")
+            && lines[0].contains("+write:docs/readme.md"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("Agentfile:7: warning: ")
+            && lines[1].contains("+write:code/Agentfile"),
+        "{lines:?}"
+    );
+
+    // 3. Clean tree: writable paths in `rw` (including `.git/index`, `.git/objects`,
+    // `.git/refs`, `.git/modules/sub/index`, `bare.git/HEAD`, `config` outside `.git`),
+    // `cow` share (`Agentfile`, `.git/config`), and `-write` / `+read` on `ro` and
+    // `rw` protected paths produce zero warnings.
+    let clean = scratch.project(
+        "clean",
+        "AGENT claude\nOS minimal\n\
+         SHARE ./ro-dir /srv/ro ro\n\
+         SHARE ./work /srv/work rw\n\
+         SHARE ./cow /srv/cow\n\
+         WORKDIR /srv/work\n\
+         PERMISSIONS -write:/srv/ro/sub\n\
+         PERMISSIONS +read:/srv/ro/sub\n\
+         PERMISSIONS -write:Agentfile\n\
+         PERMISSIONS +read:.git/config\n\
+         PERMISSIONS +write:src/lib.rs\n\
+         PERMISSIONS +write:config\n\
+         PERMISSIONS +write:.git/index\n\
+         PERMISSIONS +write:.git/objects\n\
+         PERMISSIONS +write:.git/refs/heads/main\n\
+         PERMISSIONS +write:.git/modules/sub/index\n\
+         PERMISSIONS +write:bare.git/HEAD\n\
+         PERMISSIONS +write:bare.git/objects\n\
+         PERMISSIONS +write:/srv/cow/Agentfile\n\
+         PERMISSIONS +write:/srv/cow/Agentfile.lock\n\
+         PERMISSIONS +write:/srv/cow/.git/config\n",
+    );
+    fs::create_dir_all(clean.join("ro-dir")).unwrap();
+    fs::create_dir_all(clean.join("work/bare.git/objects")).unwrap();
+    fs::create_dir_all(clean.join("work/bare.git/refs")).unwrap();
+    fs::write(clean.join("work/bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::create_dir_all(clean.join("cow")).unwrap();
+    let strict = scratch.ap(&clean, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
 }

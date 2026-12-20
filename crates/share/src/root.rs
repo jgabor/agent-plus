@@ -2,9 +2,11 @@
 //! also holds how the names git finds a repository by match, for the server
 //! and for `ap apply`.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
 
 /// What a share allows. A copy-on-write share keeps the agent's changes
 /// in a directory of its own, `P`. A share of kept state shows only what
@@ -171,6 +173,134 @@ impl<F: AsFd> Root<F> {
 pub(crate) const DOT_GIT: &str = ".git";
 /// The entries git finds a bare repository by, folded.
 const BARE: [&str; 4] = ["head", "objects", "refs", "commondir"];
+/// The entries of a git directory that git reads to run hooks and
+/// configured commands, folded.
+const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir", "hooks"];
+const AGENTFILES: [&str; 2] = ["agentfile", "agentfile.lock"];
+
+/// Where a file sits, for what an `rw` share protects. It follows from the
+/// place of the directory above, and the file's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Plain,
+    /// A git directory. A `nested` one is beneath `modules` or `worktrees`,
+    /// where git keeps other git directories, possibly under names with
+    /// several parts, so every directory beneath it counts as one too.
+    Git {
+        nested: bool,
+    },
+    /// A git directory by what it holds, as git finds a bare repository.
+    Bare,
+    /// `modules` or `worktrees` in a git directory.
+    Holder,
+    /// Read-only, with everything beneath it.
+    Fixed,
+}
+
+impl Place {
+    /// The place of `name` in a directory at this place.
+    pub(crate) fn of(self, name: &[u8]) -> Place {
+        let folded = fold(name);
+        match (self, folded.as_deref()) {
+            (Place::Fixed, _) => Place::Fixed,
+            (_, Some(name)) if AGENTFILES.contains(&name) => Place::Fixed,
+            (_, Some(DOT_GIT)) => Place::Git { nested: false },
+            (Place::Git { .. } | Place::Bare, Some(name)) if GIT_FILES.contains(&name) => {
+                Place::Fixed
+            }
+            (Place::Git { .. } | Place::Bare, Some("modules" | "worktrees")) => Place::Holder,
+            (Place::Holder | Place::Git { nested: true }, _) => Place::Git { nested: true },
+            _ => Place::Plain,
+        }
+    }
+
+    /// Whether the entry `name` in a directory at this place can't be made,
+    /// removed, or renamed.
+    pub(crate) fn fixes(self, name: &[u8]) -> bool {
+        self.of(name) == Place::Fixed || is_dot_git(name)
+    }
+
+    /// The place of a directory at the host `path`, from the names along it,
+    /// so that a directory inside a git directory, a bare repository, or a
+    /// protected path keeps its place.
+    pub(crate) fn at_path(path: &Path) -> Place {
+        let mut at = if path.is_absolute() {
+            PathBuf::from("/")
+        } else {
+            PathBuf::new()
+        };
+        path.components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .fold(Place::Plain, |place, name| {
+                at.push(name);
+                match place.of(name.as_bytes()) {
+                    Place::Plain if is_bare_dir(&at) => Place::Bare,
+                    place => place,
+                }
+            })
+    }
+}
+
+/// Whether `dir` (already confirmed to be a real directory) holds what git
+/// finds a bare repository by.
+fn dir_holds_bare(dir: &Path) -> bool {
+    bare(|entry| {
+        let entry = OsStr::from_bytes(entry.to_bytes());
+        dir.join(entry).symlink_metadata().is_ok()
+    })
+}
+
+/// Whether `dir` on the host is a real directory (not a symlink) holding what
+/// git finds a bare repository by.
+fn is_bare_dir(dir: &Path) -> bool {
+    dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) && dir_holds_bare(dir)
+}
+
+impl Root {
+    /// Whether `SHARE` keeps `relative` (a path beneath an `rw` share at
+    /// `host`, which is a directory when `directory` is true) read-only, by
+    /// the same rules the `rw` share server enforces.
+    pub fn read_only_in_rw(host: Option<&Path>, directory: bool, relative: &Path) -> bool {
+        if !directory {
+            let Some(host) = host else {
+                return false;
+            };
+            let parent = host.parent().map_or(Place::Plain, Place::at_path);
+            return host
+                .file_name()
+                .is_some_and(|name| parent.fixes(name.as_bytes()));
+        }
+        let mut place = host.map_or(Place::Plain, Place::at_path);
+        let names: Vec<&OsStr> = relative
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let Some((last, parents)) = names.split_last() else {
+            return place == Place::Fixed;
+        };
+        let mut at = host.map(Path::to_path_buf);
+        for name in parents {
+            place = place.of(name.as_bytes());
+            if let Some(dir) = &mut at {
+                dir.push(name);
+                if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                    if place == Place::Plain && dir_holds_bare(dir) {
+                        place = Place::Bare;
+                    }
+                } else {
+                    at = None;
+                }
+            }
+        }
+        place.fixes(last.as_bytes())
+    }
+}
 
 /// Whether `name` is `.git`, folded.
 pub fn is_dot_git(name: &[u8]) -> bool {
@@ -248,4 +378,106 @@ pub(crate) fn fold(name: &[u8]) -> Option<String> {
         out.pop();
     }
     String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_in_rw_matches_protected_paths_and_allows_writable_ones() {
+        let dir = std::env::temp_dir().join(format!("share-root-rw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bare.git/objects")).unwrap();
+        std::fs::create_dir_all(dir.join("bare.git/refs")).unwrap();
+        std::fs::write(dir.join("bare.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        std::fs::write(dir.join("Agentfile"), "AGENT claude\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "ok\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("bare.git"), dir.join("link-bare")).unwrap();
+
+        for protected in [
+            "Agentfile",
+            "Agentfile.lock",
+            "sub/AGENTFILE.",
+            "sub/agentfile.lock..",
+            "agent\u{fb01}le",
+            ".git",
+            "sub/.GIT.",
+            ".git/config",
+            ".git/CONFIG.",
+            ".git/config.worktree",
+            ".git/commondir",
+            ".git/gitdir",
+            ".git/hooks",
+            ".git/hooks/pre-commit",
+            ".git/modules/sub/config",
+            ".git/modules/a/b/hooks/post-checkout",
+            ".git/worktrees/wt/gitdir",
+            "bare.git/config",
+            "bare.git/hooks/pre-receive",
+            "bare.git/commondir",
+        ] {
+            assert!(
+                Root::read_only_in_rw(Some(&dir), true, Path::new(protected)),
+                "expected protected: {protected}"
+            );
+        }
+
+        for writable in [
+            "",
+            "src/lib.rs",
+            "config",
+            "hooks/pre-commit",
+            ".git/index",
+            ".git/objects",
+            ".git/refs/heads/main",
+            ".git/modules/sub/index",
+            "bare.git/HEAD",
+            "bare.git/objects",
+            // Symlink to bare repo is not followed.
+            "link-bare/config",
+        ] {
+            assert!(
+                !Root::read_only_in_rw(Some(&dir), true, Path::new(writable)),
+                "expected writable: {writable}"
+            );
+        }
+
+        // File shares: protected file vs writable file.
+        assert!(Root::read_only_in_rw(
+            Some(&dir.join("Agentfile")),
+            false,
+            Path::new("")
+        ));
+        assert!(!Root::read_only_in_rw(
+            Some(&dir.join("notes.txt")),
+            false,
+            Path::new("")
+        ));
+        // Directory share rooted directly inside `.git/hooks` protects its root.
+        assert!(Root::read_only_in_rw(
+            Some(&dir.join(".git/hooks")),
+            true,
+            Path::new("")
+        ));
+        // Directory share rooted at `.git` protects `config` but not its root or `index`.
+        assert!(!Root::read_only_in_rw(
+            Some(&dir.join(".git")),
+            true,
+            Path::new("")
+        ));
+        assert!(Root::read_only_in_rw(
+            Some(&dir.join(".git")),
+            true,
+            Path::new("config")
+        ));
+        assert!(!Root::read_only_in_rw(
+            Some(&dir.join(".git")),
+            true,
+            Path::new("index")
+        ));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

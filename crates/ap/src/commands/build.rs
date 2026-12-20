@@ -59,10 +59,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::run::Mount;
+use super::run::ShareTarget;
 use agentfile::{
     Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
-    Settings, Source, Sources, State, Text,
+    Settings, ShareMode, Source, Sources, State, Text,
 };
 use ap::add;
 use ap::fetch::{self, Client, Pin};
@@ -1226,18 +1226,18 @@ impl Resolved {
 }
 
 /// Checks each `PERMISSIONS` rule against the guest paths of `shares`,
-/// each with whether it is a directory, and of the persisted state, as a
-/// run places it, by SPEC.md's PERMISSIONS. A build can't know a run's
-/// `--share`, so a relative rule resolves against the working directory
-/// the Agentfile gives.
+/// each with whether it is a directory, its mode, and its canonical host path,
+/// and of the persisted state, as a run places it, by SPEC.md's PERMISSIONS.
+/// A build can't know a run's `--share`, so a relative rule resolves against
+/// the working directory the Agentfile gives.
 fn check_rules(
     instructions: &[Instruction],
     settings: &Settings,
     files: &Files,
-    shares: &[(String, bool)],
-) -> Vec<Error> {
+    shares: &[(String, bool, ShareMode, PathBuf)],
+) -> Result<Vec<Error>, Vec<Error>> {
     if files.permissions.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
     let login = Secrets::read(instructions).is_ok_and(|secrets| secrets.auth == Some(Auth::Login));
@@ -1245,26 +1245,26 @@ fn check_rules(
     let (persisted, _) =
         ap::adapter::persisted(harness, login, kept(State::Sessions), kept(State::Home));
     let directory_shares: Vec<&String> = (shares.iter())
-        .filter(|(_, directory)| *directory)
-        .map(|(path, _)| path)
+        .filter(|(_, directory, _, _)| *directory)
+        .map(|(path, _, _, _)| path)
         .collect();
     let directory = super::run::working_directory(None, files.workdir.as_ref(), &directory_shares);
-    let shares = shares.iter().map(|(path, directory)| Mount {
-        path,
-        directory: *directory,
-        kept: false,
-        host: None,
-    });
-    let persisted = persisted.iter().map(|kept| Mount {
-        path: kept.path,
-        directory: true,
-        kept: true,
-        host: None,
-    });
-    let mounts: Vec<Mount> = shares.chain(persisted).collect();
-    super::run::place_rules(&files.permissions, &directory, false, &mounts)
-        .err()
-        .unwrap_or_default()
+    let share_targets: Vec<ShareTarget> = shares
+        .iter()
+        .map(|(path, directory, mode, host)| ShareTarget {
+            path,
+            directory: *directory,
+            mode: *mode,
+            host,
+        })
+        .collect();
+    let persisted_paths: Vec<&str> = persisted.iter().map(|kept| kept.path).collect();
+    super::run::check_permissions(
+        &files.permissions,
+        &directory,
+        &share_targets,
+        &persisted_paths,
+    )
 }
 
 /// What the lockfile pins, and the download cache that holds it.
@@ -1774,9 +1774,9 @@ fn plan(
     }
     // Each plugin, in order.
     let mut plugins = Vec::new();
-    // Each registered remote server, from `MCP` or `PLUGIN`, with its line
+    // Each registered MCP server, from `MCP` or `PLUGIN`, with its line
     // and optional plugin name.
-    let mut remote_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
+    let mut registered_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
     for plugin in &sources.plugin {
         let line = plugin.line;
         let path = match &plugin.source {
@@ -1857,9 +1857,8 @@ fn plan(
                 ),
                 false => {
                     let started = (one.servers.iter())
-                        .filter(|server| ap::adapter::unregistered(harness, server).is_none())
-                        .filter(|server| remote_transport(&server.transport).is_some());
-                    remote_servers.extend(
+                        .filter(|server| ap::adapter::plugin::registers(harness, &one, server));
+                    registered_servers.extend(
                         started.map(|server| (line, Some(one.name.clone()), server.clone())),
                     );
                 }
@@ -1912,9 +1911,7 @@ fn plan(
         if let Some(warning) = ap::adapter::unexpanded(harness, &server) {
             warnings.push(fail(line, warning));
         }
-        if remote_transport(&server.transport).is_some() {
-            remote_servers.push((line, plugin, server.clone()));
-        }
+        registered_servers.push((line, plugin, server.clone()));
         registered.push(server);
     }
     // The first of two components with one name is the one on the earlier
@@ -1948,7 +1945,8 @@ fn plan(
     }
     placed.sort_by_key(|layer| layer.line);
     planned.extend(placed);
-    // Each share's guest path, and whether it is a directory.
+    // Each share's guest path, whether it is a directory, its mode, and its
+    // canonical host path.
     let mut shares = Vec::new();
     // Whether a share wasn't read, so that where the `PERMISSIONS` rules
     // land isn't known. Its `not checked` warning stands for them.
@@ -1958,7 +1956,14 @@ fn plan(
             unread = true;
             continue;
         };
-        let directory = match host.and_then(|host| host.is_dir()) {
+        let host = match host {
+            Ok(host) => host,
+            Err(error) => {
+                errors.push(fail(share.line, error.to_string()));
+                continue;
+            }
+        };
+        let directory = match host.is_dir() {
             Ok(directory) => directory,
             Err(error) => {
                 errors.push(fail(share.line, error.to_string()));
@@ -1966,11 +1971,19 @@ fn plan(
             }
         };
         if let Some(guest) = guest.iter().find(|path| path.line == share.line) {
-            shares.push((guest.path.clone(), directory));
+            shares.push((
+                guest.path.clone(),
+                directory,
+                share.mode,
+                host.path().to_path_buf(),
+            ));
         }
     }
     if !unread {
-        errors.extend(check_rules(instructions, &settings, &files, &shares));
+        match check_rules(instructions, &settings, &files, &shares) {
+            Ok(rule_warnings) => warnings.extend(rule_warnings),
+            Err(rule_errors) => errors.extend(rule_errors),
+        }
     }
     if !errors.is_empty() {
         errors.sort_by_key(|error| error.line);
@@ -2001,7 +2014,24 @@ fn plan(
     let harness_hosts = ap::adapter::reserved(harness, settings.provider()).hosts;
     let network_args = ap::network::arguments(harness_hosts, instructions);
     let mut by_host: BTreeMap<String, Vec<(Asked, bool)>> = BTreeMap::new();
-    for (line, plugin, server) in &remote_servers {
+    let guest_env = secrets.as_ref().map(|secrets| {
+        ap::adapter::guest_env(
+            &settings,
+            secrets.auth,
+            &files.persist,
+            locked.map(|locked| locked.version.as_str()),
+        )
+    });
+    for (line, plugin, server) in &registered_servers {
+        if let (Some(secrets), Some(guest_env)) = (&secrets, &guest_env) {
+            warnings.extend(unbound_variable_warnings(
+                *line,
+                plugin.as_deref(),
+                server,
+                guest_env,
+                secrets,
+            ));
+        }
         let Some((url, headers)) = remote_transport(&server.transport) else {
             continue;
         };
@@ -2088,6 +2118,27 @@ fn hints(
     by_host.into_iter().map(line).collect()
 }
 
+/// Each configuration text value of `transport`, in field order.
+fn transport_values(transport: &Transport) -> Vec<&str> {
+    match transport {
+        Transport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => std::iter::once(command.as_str())
+            .chain(args.iter().map(String::as_str))
+            .chain(env.values().map(String::as_str))
+            .chain(cwd.as_deref())
+            .collect(),
+        Transport::Http { url, headers }
+        | Transport::Sse { url, headers }
+        | Transport::WebSocket { url, headers } => std::iter::once(url.as_str())
+            .chain(headers.values().map(String::as_str))
+            .collect(),
+    }
+}
+
 /// The URL and headers of a remote server's `transport`, or `None` for stdio.
 fn remote_transport(transport: &Transport) -> Option<(&str, &BTreeMap<String, String>)> {
     match transport {
@@ -2106,28 +2157,51 @@ fn of_plugin(plugin: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
-/// Each variable name referenced as `${NAME}` or `${NAME:-default}` in `text`,
-/// in order, without duplicates.
-fn header_variables(text: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("${") {
-        let from = &rest[start..];
-        let Some(close) = from.find('}') else {
-            break;
-        };
-        let inner = &from[2..close];
-        let name = inner.split_once(":-").map_or(inner, |(name, _)| name);
-        if agentfile::is_variable_name(name) {
-            if !found.contains(&name) {
-                found.push(name);
+/// The plugin variables that never get an unbound-variable warning, from
+/// SPEC.md's `MCP` section.
+const PLUGIN_VARIABLES: [&str; 4] = [
+    "CLAUDE_PLUGIN_ROOT",
+    "CLAUDE_PLUGIN_DATA",
+    "PLUGIN_ROOT",
+    "PLUGIN_DATA",
+];
+
+/// Warnings for each `${VAR}` without a default in `server`'s configuration
+/// that isn't named by an `ENV` key, a `SECRET`, a `SEAL`, `guest_env`
+/// (from SPEC.md's `Guest environment`), or [`PLUGIN_VARIABLES`].
+fn unbound_variable_warnings(
+    line: usize,
+    plugin: Option<&str>,
+    server: &Server,
+    guest_env: &[String],
+    secrets: &Secrets,
+) -> Vec<Error> {
+    let bound = |name: &str| {
+        PLUGIN_VARIABLES.contains(&name)
+            || guest_env.iter().any(|var| var == name)
+            || secrets.env.iter().any(|env| env.key == name)
+            || secrets.secrets.iter().any(|secret| secret.name == name)
+            || secrets.seals.iter().any(|seal| seal.name == name)
+    };
+    let of = of_plugin(plugin);
+    let mut seen = Vec::new();
+    let mut warnings = Vec::new();
+    for value in transport_values(&server.transport) {
+        for (var, default) in ap::adapter::references(value) {
+            if default.is_some() || bound(var) || seen.contains(&var) {
+                continue;
             }
-            rest = &from[close + 1..];
-        } else {
-            rest = &from[2..];
+            seen.push(var);
+            warnings.push(Error {
+                line,
+                message: format!(
+                    "the MCP server `{}`{of} uses `${{{var}}}`, which isn't set for this agent",
+                    server.name
+                ),
+            });
         }
     }
-    found
+    warnings
 }
 
 /// Warnings for a registered remote MCP server whose headers reference a
@@ -2163,7 +2237,12 @@ fn secret_header_warnings(
         let header_allowed = allowlist
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(header));
-        for var in header_variables(value) {
+        let mut seen = Vec::new();
+        for (var, _) in ap::adapter::references(value) {
+            if seen.contains(&var) {
+                continue;
+            }
+            seen.push(var);
             let Some((what, secret)) = hidden.iter().find(|(_, secret)| secret.name == var) else {
                 continue;
             };
@@ -3658,8 +3737,13 @@ SKILL skillful/codex-nested@main
     #[test]
     fn secret_header_warnings_cover_hidden_seals_and_variable_parsing() {
         assert_eq!(
-            header_variables("Bearer ${A} ${B:-fallback} ${A} ${bad ${C}} ${UNCLOSED $D"),
-            vec!["A", "B", "C"]
+            ap::adapter::references("Bearer ${A} ${B:-fallback} ${A} ${bad ${C}} ${UNCLOSED $D"),
+            vec![
+                ("A", None),
+                ("B", Some("fallback")),
+                ("A", None),
+                ("C", None)
+            ]
         );
 
         let instructions = agentfile::parse(
@@ -3728,5 +3812,78 @@ SKILL skillful/codex-nested@main
             secret_header_warnings(5, None, "docs", None, &headers, Harness::Claude, &secrets);
         assert_eq!(unknown.len(), 1, "{unknown:?}");
         assert!(unknown[0].message.contains("`X-Custom`"), "{unknown:?}");
+    }
+
+    #[test]
+    fn unbound_variable_warnings_cover_seals_guest_env_plugin_vars_and_defaults() {
+        let instructions = agentfile::parse(
+            "AGENT claude\n\
+             OS minimal\n\
+             NETWORK +\n\
+             ENV FROM_ENV ok\n\
+             SECRET FROM_SECRET @api.example.com\n\
+             SEAL FROM_SEAL @api.example.com\n",
+        )
+        .unwrap();
+        let secrets = Secrets::read(&instructions).unwrap();
+        let server = Server {
+            name: "srv".to_owned(),
+            transport: Transport::Stdio {
+                command: "${CLAUDE_PLUGIN_ROOT}/bin".to_owned(),
+                args: vec![
+                    "${FROM_ENV}".to_owned(),
+                    "${FROM_SECRET}".to_owned(),
+                    "${FROM_SEAL}".to_owned(),
+                    "${CLAUDE_PLUGIN_DATA}".to_owned(),
+                    "${PLUGIN_ROOT}".to_owned(),
+                    "${PLUGIN_DATA}".to_owned(),
+                    "${HOME}".to_owned(),
+                    "${DISPLAY}".to_owned(),
+                    "${WAYLAND_DISPLAY}".to_owned(),
+                    "${XDG_RUNTIME_DIR}".to_owned(),
+                    "${MISSING:-default}".to_owned(),
+                    "${UNBOUND}".to_owned(),
+                    "${UNBOUND}".to_owned(),
+                ],
+                env: BTreeMap::from([("A".to_owned(), "${MISSING_ENV}".to_owned())]),
+                cwd: Some("${MISSING_CWD}".to_owned()),
+            },
+        };
+
+        let minimal_settings = Settings::read(&instructions).unwrap();
+        let minimal_env = ap::adapter::guest_env(&minimal_settings, secrets.auth, &[], None);
+        let minimal = unbound_variable_warnings(3, None, &server, &minimal_env, &secrets);
+        let minimal_msgs: Vec<&str> = minimal.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(minimal_msgs.len(), 6, "{minimal_msgs:?}");
+        for var in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "UNBOUND",
+            "MISSING_ENV",
+            "MISSING_CWD",
+        ] {
+            assert!(
+                minimal_msgs
+                    .iter()
+                    .any(|m| m.contains("`srv`") && m.contains(&format!("`${{{var}}}`"))),
+                "missing {var} in {minimal_msgs:?}"
+            );
+        }
+
+        let mut desktop_settings = minimal_settings;
+        desktop_settings.os = agentfile::Os::Desktop;
+        let desktop_env = ap::adapter::guest_env(&desktop_settings, secrets.auth, &[], None);
+        let desktop = unbound_variable_warnings(3, Some("tools"), &server, &desktop_env, &secrets);
+        let desktop_msgs: Vec<&str> = desktop.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(desktop_msgs.len(), 3, "{desktop_msgs:?}");
+        for var in ["UNBOUND", "MISSING_ENV", "MISSING_CWD"] {
+            assert!(
+                desktop_msgs.iter().any(|m| m.contains("`srv`")
+                    && m.contains("in the plugin `tools`")
+                    && m.contains(&format!("`${{{var}}}`"))),
+                "missing {var} in {desktop_msgs:?}"
+            );
+        }
     }
 }

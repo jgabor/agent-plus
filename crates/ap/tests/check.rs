@@ -1068,6 +1068,7 @@ fn check_warns_on_denied_remote_mcp_and_hidden_secret_headers_like_build() {
              NETWORK +https://scoped.example.com/v1\n\
              SECRET API_TOKEN @scoped.example.com\n\
              SECRET VIS visible\n\
+             ENV MCP_HOST scoped.example.com\n\
              MCP ok https://scoped.example.com/v1/mcp\n\
              MCP local http://127.0.0.1:8080/mcp\n\
              MCP ./servers\n\
@@ -1105,6 +1106,152 @@ fn check_warns_on_denied_remote_mcp_and_hidden_secret_headers_like_build() {
             }}
 "#,
         ),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["check"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["check", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn check_warns_on_unbound_mcp_variables_and_read_only_write_rules() {
+    let scratch = Scratch::new("unbound-and-perm");
+
+    // 1. Breaking tree: unbound `${VAR}` in `MCP` local, `MCP` remote, and `PLUGIN`,
+    // plus `PERMISSIONS +write` on an `ro` share and on `rw` protected paths.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS minimal\n\
+             NETWORK +\n\
+             MCP remote https://${UNSET_HOST}/mcp\n\
+             MCP ./servers\n\
+             PLUGIN ./tools\n\
+             SHARE ./docs ro\n\
+             SHARE ./work rw\n\
+             WORKDIR ~/work\n\
+             PERMISSIONS +write:~/docs/readme.md\n\
+             PERMISSIONS +write:Agentfile\n\
+             PERMISSIONS +write:.git/config\n\
+             PERMISSIONS +write:.git/hooks/pre-commit\n",
+        ),
+        (
+            "servers/.mcp.json",
+            r#"{"mcpServers": {
+              "notes": {
+                "command": "server",
+                "args": ["--root", "${UNSET_ROOT}"],
+                "env": {"DISP": "${DISPLAY}"}
+              }
+            }}
+"#,
+        ),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}\n",
+        ),
+        (
+            "tools/.mcp.json",
+            r#"{"mcpServers": {
+              "plug": {
+                "type": "http",
+                "url": "https://plug.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${UNSET_PLUG}"}
+              }
+            }}
+"#,
+        ),
+        ("docs/readme.md", "hi\n"),
+        ("work/lib.rs", "// ok\n"),
+    ]);
+
+    // Compare `ap check` output directly with `ap build` warnings on the same tree.
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let mut built: Vec<String> = lines(&build)
+        .into_iter()
+        .filter(|line| line.starts_with("Agentfile:"))
+        .collect();
+    // `ap check` sorts findings by line then message.
+    built.sort_by(|a, b| {
+        let key = |s: &str| {
+            let rest = s.strip_prefix("Agentfile:").unwrap();
+            let (line, msg) = rest.split_once(": ").unwrap();
+            (line.parse::<usize>().unwrap(), msg.to_owned())
+        };
+        key(a).cmp(&key(b))
+    });
+    assert_eq!(built.len(), 8, "{built:?}");
+    for (line, needle) in [
+        (4, "UNSET_HOST"),
+        (5, "UNSET_ROOT"),
+        (5, "DISPLAY"),
+        (6, "UNSET_PLUG"),
+        (10, "+write:~/docs/readme.md"),
+        (11, "+write:Agentfile"),
+        (12, "+write:.git/config"),
+        (13, "+write:.git/hooks/pre-commit"),
+    ] {
+        assert!(
+            built
+                .iter()
+                .any(|l| l.starts_with(&format!("Agentfile:{line}: warning: "))
+                    && l.contains(needle)),
+            "missing line {line} ({needle}) in {built:?}"
+        );
+    }
+
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(checked, built);
+    assert_eq!(printed(&scratch.ap(&["check", "--strict"]), 1), built);
+
+    // 2. Clean tree: bound variables, guest environment, plugin variables,
+    // defaults, writable `rw` paths, and `cow` `Agentfile` produce no warnings.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS desktop\n\
+             NETWORK +\n\
+             ENV BOUND_HOST mcp.example.com\n\
+             SECRET API_TOKEN @plug.example.com\n\
+             MCP remote https://${BOUND_HOST}/mcp\n\
+             MCP ./servers\n\
+             PLUGIN ./tools\n\
+             SHARE ./docs ro\n\
+             SHARE ./work rw\n\
+             SHARE ./cow\n\
+             WORKDIR ~/work\n\
+             PERMISSIONS +read:~/docs/readme.md\n\
+             PERMISSIONS +write:src/lib.rs\n\
+             PERMISSIONS +write:.git/index\n\
+             PERMISSIONS +write:~/cow/Agentfile\n",
+        ),
+        (
+            "servers/.mcp.json",
+            r#"{"mcpServers": {
+              "notes": {
+                "command": "${CLAUDE_PLUGIN_ROOT}/server",
+                "args": ["--root", "${UNSET:-default}", "${HOME}", "${DISPLAY}"],
+                "env": {"DATA": "${PLUGIN_DATA}"}
+              }
+            }}
+"#,
+        ),
+        (
+            "tools/.mcp.json",
+            r#"{"mcpServers": {
+              "plug": {
+                "type": "http",
+                "url": "https://plug.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+              }
+            }}
+"#,
+        ),
+        ("cow/keep.txt", "ok\n"),
     ]);
     assert_eq!(printed(&scratch.ap(&["check"]), 0), Vec::<String>::new());
     assert_eq!(

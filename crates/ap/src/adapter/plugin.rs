@@ -766,6 +766,19 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     Ok(rendering)
 }
 
+/// Whether `harness` registers `server` from `plugin`: false when `harness`
+/// lacks its transport or when Codex's plugin translation leaves it out (such
+/// as a stdio server whose command is neither bare nor inside the plugin).
+pub fn registers(harness: Harness, plugin: &Plugin, server: &Server) -> bool {
+    if super::missing_transport(harness, &server.transport).is_some() {
+        return false;
+    }
+    match harness {
+        Harness::Codex if !own(harness, plugin.format) => for_codex(server, None).is_ok(),
+        _ => true,
+    }
+}
+
 /// The names that `harness` shows for the subagents of `plugin`, after the
 /// plugin's own where it shows that. Antigravity and OpenCode show none for one
 /// that they don't load.

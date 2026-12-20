@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use store::{Agent, Agents, Declared, Kind, Layer, Layers, valid_name};
+use store::{Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, valid_name};
 
 /// A fresh directory for one test, with `HOME` and the store root inside it.
 fn store_root(test: &str) -> PathBuf {
@@ -45,6 +45,7 @@ fn layers(root: &Path, contents: &[&str]) -> Vec<Layer> {
 fn agent(name: &str, directory: &str, layers: Vec<Layer>) -> Agent {
     Agent {
         name: name.to_string(),
+        edition: DEFAULT_EDITION,
         directory: directory.to_string(),
         agentfile: format!("{directory}/Agentfile"),
         layers,
@@ -98,7 +99,7 @@ fn recording_an_agent_with_a_bad_name_is_refused() {
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidInput, "{name:?}");
     }
-    assert!(agents.list().unwrap().is_empty());
+    assert!(agents.list().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -131,7 +132,7 @@ fn a_recorded_agent_reads_back_the_same() {
     agents.record(&recorded, false).unwrap();
 
     assert_eq!(agents.get("notes").unwrap(), Some(recorded.clone()));
-    assert_eq!(agents.list().unwrap(), vec![recorded]);
+    assert_eq!(agents.list().unwrap().agents, vec![recorded]);
     assert_eq!(agents.get("other").unwrap(), None);
 }
 
@@ -161,7 +162,8 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
     assert_eq!(
         fs::read_to_string(root.join("agents/notes")).unwrap(),
         format!(
-            "DIRECTORY \"/home/me/my notes\"\n\
+            "EDITION 1\n\
+             DIRECTORY \"/home/me/my notes\"\n\
              AGENTFILE \"/home/me/my notes/Agentfile\"\n\
              LAYER \"key src\" {digest} \"ADD ./src /work\"\n\
              KIND ./out directory\n\
@@ -209,7 +211,10 @@ fn a_record_that_is_not_in_the_syntax_is_an_error() {
         let error = agents.get("notes").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{text:?}");
         assert!(error.to_string().contains("notes"), "{error}");
-        assert_eq!(agents.list().unwrap_err().kind(), ErrorKind::InvalidData);
+        let listed = agents.list().unwrap();
+        assert!(listed.agents.is_empty(), "{text:?}");
+        assert_eq!(listed.unreadable.len(), 1, "{text:?}");
+        assert_eq!(listed.unreadable[0].name, "notes", "{text:?}");
     }
 }
 
@@ -218,6 +223,7 @@ fn recording_a_declaration_that_is_not_an_instruction_is_refused() {
     let root = store_root("bad-declaration");
     let agents = Agents::new(&root);
     for name in [
+        "EDITION",
         "DIRECTORY",
         "LAYER",
         "share",
@@ -347,14 +353,20 @@ fn asking_to_replace_takes_over_the_name() {
 fn agents_are_listed_by_name() {
     let root = store_root("list");
     let agents = Agents::new(&root);
-    assert!(agents.list().unwrap().is_empty());
+    assert!(agents.list().unwrap().agents.is_empty());
     for name in ["zeta", "alpha", "mid-1"] {
         agents
             .record(&agent(name, &format!("/work/{name}"), Vec::new()), false)
             .unwrap();
     }
 
-    let names: Vec<String> = agents.list().unwrap().into_iter().map(|a| a.name).collect();
+    let names: Vec<String> = agents
+        .list()
+        .unwrap()
+        .agents
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
 
     assert_eq!(names, ["alpha", "mid-1", "zeta"]);
 }
@@ -383,7 +395,7 @@ fn removing_an_agent_frees_only_the_layers_no_other_agent_uses() {
 
     assert!(!has_layer(&root, &b[0].digest));
     assert!(!has_layer(&root, &b[1].digest));
-    assert!(agents.list().unwrap().is_empty());
+    assert!(agents.list().unwrap().agents.is_empty());
 }
 
 // spec(Build): A layer's copy is freed with the layer.
@@ -599,10 +611,10 @@ fn an_unfinished_record_is_never_taken_for_an_agent() {
         fs::write(path, "DIRECTORY /wo").unwrap();
     }
 
-    assert!(agents.list().unwrap().is_empty());
+    assert!(agents.list().unwrap().agents.is_empty());
     let recorded = agent("notes", "/work/notes", Vec::new());
     agents.record(&recorded, false).unwrap();
-    assert_eq!(agents.list().unwrap(), vec![recorded]);
+    assert_eq!(agents.list().unwrap().agents, vec![recorded]);
     assert!(stale.iter().all(|path| path.exists()));
 }
 
@@ -687,7 +699,7 @@ fn concurrent_builds_and_removals_never_record_a_freed_layer() {
         writer.join().unwrap();
     }
 
-    let agents = Agents::new(&root).list().unwrap();
+    let agents = Agents::new(&root).list().unwrap().agents;
     assert_eq!(agents.len(), 8);
     for agent in agents {
         for layer in agent.layers {
@@ -698,4 +710,122 @@ fn concurrent_builds_and_removals_never_record_a_freed_layer() {
             );
         }
     }
+}
+
+#[test]
+fn edition_defaults_to_1_on_legacy_records_parses_future_editions_and_rejects_malformed() {
+    let root = store_root("edition");
+    let agents = Agents::new(&root);
+    let dir = root.join("agents");
+    fs::create_dir_all(&dir).unwrap();
+
+    // Legacy pre-v0.1.0 record without `EDITION` defaults to edition 1.
+    fs::write(
+        dir.join("legacy"),
+        "DIRECTORY /work/legacy\nAGENTFILE /work/legacy/Agentfile\nAGENT claude\n",
+    )
+    .unwrap();
+    let legacy = agents.get("legacy").unwrap().unwrap();
+    assert_eq!(legacy.edition, 1);
+
+    // Future edition record parses its edition and preserves future
+    // declaration lines without failing syntax validation.
+    fs::write(
+        dir.join("future"),
+        "EDITION 2\nDIRECTORY /work/future\nAGENTFILE /work/future/Agentfile\nAGENT claude\nFUTURE_LINE foo bar\n",
+    )
+    .unwrap();
+    let future = agents.get("future").unwrap().unwrap();
+    assert_eq!(future.edition, 2);
+    assert_eq!(future.declared.last().unwrap().name, "FUTURE_LINE");
+
+    // Recording edition 0 is refused.
+    let mut zero = agent("zero", "/work/zero", Vec::new());
+    zero.edition = 0;
+    assert_eq!(
+        agents.record(&zero, false).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+
+    // Malformed or duplicate `EDITION` lines are `InvalidData`.
+    let head = "DIRECTORY /work/bad\nAGENTFILE /work/bad/Agentfile\nAGENT claude\n";
+    for bad in [
+        format!("EDITION\n{head}"),
+        format!("EDITION 0\n{head}"),
+        format!("EDITION 01\n{head}"),
+        format!("EDITION abc\n{head}"),
+        format!("EDITION 1 2\n{head}"),
+        format!("EDITION 1\nEDITION 1\n{head}"),
+        format!("EDITION 99999999999999999999999999\n{head}"),
+    ] {
+        fs::write(dir.join("bad"), &bad).unwrap();
+        assert_eq!(
+            agents.get("bad").unwrap_err().kind(),
+            ErrorKind::InvalidData,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn listing_isolates_unreadable_records_and_invalid_names() {
+    let root = store_root("list-isolate");
+    let agents = Agents::new(&root);
+    let alpha = agent("alpha", "/work/alpha", Vec::new());
+    let zeta = agent("zeta", "/work/zeta", Vec::new());
+    agents.record(&alpha, false).unwrap();
+    agents.record(&zeta, false).unwrap();
+
+    let dir = root.join("agents");
+    fs::write(dir.join("broken"), "DIRECTORY /work/broken\nBOGUS\n").unwrap();
+    fs::write(dir.join("Bad_Name"), "DIRECTORY /work/bad\n").unwrap();
+
+    let listed = agents.list().unwrap();
+    assert_eq!(listed.agents, vec![alpha, zeta]);
+    let bad_names: Vec<&str> = listed
+        .unreadable
+        .iter()
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(bad_names, vec!["Bad_Name", "broken"]);
+}
+
+#[test]
+fn removing_an_agent_keeps_layers_of_future_edition_and_skips_freeing_when_unreadable_exists() {
+    let root = store_root("free-safety");
+    let agents = Agents::new(&root);
+    let shared = layers(&root, &["shared", "only-a"]);
+    agents
+        .record(&agent("a", "/work/a", shared.clone()), false)
+        .unwrap();
+    let mut future = agent("future", "/work/future", vec![shared[0].clone()]);
+    future.edition = 2;
+    agents.record(&future, false).unwrap();
+
+    // Removing `a` frees `only-a` and keeps `shared` used by edition-2 `future`.
+    assert!(agents.remove("a").unwrap());
+    assert!(has_layer(&root, &shared[0].digest));
+    assert!(!has_layer(&root, &shared[1].digest));
+
+    // A stray file with an invalid agent name doesn't block freeing layers.
+    let stray_only = layers(&root, &["stray-only"]);
+    agents
+        .record(&agent("stray", "/work/stray", stray_only.clone()), false)
+        .unwrap();
+    fs::write(root.join("agents/README"), "not an agent\n").unwrap();
+    assert!(agents.remove("stray").unwrap());
+    assert!(!has_layer(&root, &stray_only[0].digest));
+    fs::remove_file(root.join("agents/README")).unwrap();
+
+    // When an unreadable valid-named sibling record exists, removing another
+    // agent still succeeds and conservatively skips freeing layers.
+    let kept = layers(&root, &["kept"]);
+    agents
+        .record(&agent("b", "/work/b", kept.clone()), false)
+        .unwrap();
+    fs::write(root.join("agents/broken"), "BOGUS\n").unwrap();
+
+    assert!(agents.remove("b").unwrap());
+    assert_eq!(agents.get("b").unwrap(), None);
+    assert!(has_layer(&root, &kept[0].digest));
 }

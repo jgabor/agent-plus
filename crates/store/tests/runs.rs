@@ -154,6 +154,7 @@ fn a_run_never_takes_an_agent_s_name() {
         .record(
             &store::Agent {
                 name: "k3x9q2mf".to_owned(),
+                edition: store::DEFAULT_EDITION,
                 directory: "/work/k3x9q2mf".to_owned(),
                 agentfile: "/work/k3x9q2mf/Agentfile".to_owned(),
                 layers: Vec::new(),

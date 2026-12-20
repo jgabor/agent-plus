@@ -124,3 +124,52 @@ fn usage_lists_ls() {
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("ap ls\n"), "{}", stderr(&output));
 }
+
+// spec(ap ls): If a stored agent record is unreadable or uses an unsupported Agentfile edition, `ap ls` skips it, warns on standard error, and still lists the remaining readable agents.
+#[test]
+fn ls_isolates_unreadable_and_unsupported_records() {
+    let scratch = Scratch::new("isolate");
+    let alpha = scratch.build("alpha");
+    let legacy = scratch.build("legacy");
+    let zeta = scratch.build("zeta");
+
+    let agents_dir = scratch.home.join(".local/share/ap/agents");
+    // Simulate a legacy pre-v0.1.0 record without `EDITION`.
+    let legacy_path = agents_dir.join("legacy");
+    let legacy_text = fs::read_to_string(&legacy_path).unwrap();
+    let stripped = legacy_text
+        .strip_prefix("EDITION 1\n")
+        .expect("built record starts with EDITION 1");
+    fs::write(&legacy_path, stripped).unwrap();
+
+    // Add a corrupt record, an invalid filename, and an unsupported edition.
+    fs::write(agents_dir.join("broken"), "DIRECTORY /work/broken\nBOGUS\n").unwrap();
+    fs::write(agents_dir.join("Bad_Name"), "DIRECTORY /work/bad\n").unwrap();
+    fs::write(
+        agents_dir.join("future"),
+        "EDITION 2\nDIRECTORY /work/future\nAGENTFILE /work/future/Agentfile\nAGENT claude\nFUTURE_LINE x\n",
+    )
+    .unwrap();
+
+    let output = scratch.ap(&["ls"]);
+    let err = stderr(&output);
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert_eq!(
+        out,
+        format!(
+            "alpha {}\nlegacy {}\nzeta {}\n",
+            alpha.display(),
+            legacy.display(),
+            zeta.display()
+        )
+    );
+    let warnings: Vec<&str> = err.lines().collect();
+    assert_eq!(warnings.len(), 3, "{err}");
+    assert!(warnings[0].contains("Bad_Name"), "{err}");
+    assert!(warnings[1].contains("broken"), "{err}");
+    assert!(
+        warnings[2].contains("future") && warnings[2].contains("Agentfile edition 2"),
+        "{err}"
+    );
+}

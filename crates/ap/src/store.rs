@@ -19,11 +19,28 @@ pub fn default_root(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Opti
     }
 }
 
+/// The Agentfile edition this `ap` builds and runs.
+pub const SUPPORTED_EDITION: u32 = ::store::DEFAULT_EDITION;
+
+/// Formats a warning about a stored agent record, escaping any untrusted
+/// characters from disk.
+pub fn warning(message: impl std::fmt::Display) -> String {
+    format!("warning: {}", crate::output::chosen(message))
+}
+
 /// The instructions that `agent`'s Agentfile declared, in order, numbered
-/// from line 1. A record holds only what a build accepted, so its lines
-/// read cleanly.
-pub fn declared(agent: &::store::Agent) -> Vec<agentfile::Instruction> {
-    (1..)
+/// from line 1, interpreted under the Agentfile edition `agent` was built
+/// with. Refuses an unsupported edition.
+pub fn declared(agent: &::store::Agent) -> Result<Vec<agentfile::Instruction>, String> {
+    if agent.edition != SUPPORTED_EDITION {
+        return Err(format!(
+            "agent {} was built with Agentfile edition {}, which {} doesn't support. Rebuild it with `ap build` or use a compatible `ap`",
+            agent.name,
+            agent.edition,
+            crate::VERSION
+        ));
+    }
+    Ok((1..)
         .zip(&agent.declared)
         .map(|(line, declared)| agentfile::Instruction {
             line,
@@ -31,7 +48,53 @@ pub fn declared(agent: &::store::Agent) -> Vec<agentfile::Instruction> {
             arguments: declared.arguments.clone(),
             text: None,
         })
-        .collect()
+        .collect())
+}
+
+/// A readable, supported agent record with its interpreted Agentfile
+/// declarations.
+pub struct ListedAgent {
+    /// The stored agent record.
+    pub agent: ::store::Agent,
+    /// Its declarations, interpreted under its recorded edition.
+    pub instructions: Vec<agentfile::Instruction>,
+}
+
+/// The result of [`list_agents`]: readable, supported agents and warnings for
+/// skipped records, each in name order.
+pub struct ListedAgents {
+    /// Readable agents built with a supported edition, sorted by name.
+    pub agents: Vec<ListedAgent>,
+    /// Warnings for unreadable or unsupported entries, sorted by name.
+    pub warnings: Vec<String>,
+}
+
+/// Lists the readable, supported agents in the store at `root` with their
+/// interpreted declarations, in name order, together with a warning for each
+/// unreadable or unsupported stored record, in name order.
+pub fn list_agents(root: &Path) -> io::Result<ListedAgents> {
+    let listed = ::store::Agents::new(root).list()?;
+    let mut agents = Vec::with_capacity(listed.agents.len());
+    let mut warnings: Vec<(String, String)> = listed
+        .unreadable
+        .into_iter()
+        .map(|item| (item.name, item.error))
+        .collect();
+    for agent in listed.agents {
+        match declared(&agent) {
+            Ok(instructions) => agents.push(ListedAgent {
+                agent,
+                instructions,
+            }),
+            Err(error) => warnings.push((agent.name, error)),
+        }
+    }
+    warnings.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let warnings = warnings
+        .into_iter()
+        .map(|(_, error)| warning(error))
+        .collect();
+    Ok(ListedAgents { agents, warnings })
 }
 
 /// Where the store at `root` keeps `agent`'s persisted state, from SPEC.md's

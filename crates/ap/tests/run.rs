@@ -1753,3 +1753,82 @@ fn a_run_whose_share_overlaps_a_destination_fails() {
     );
     past_checks(&share("other"));
 }
+
+// spec(Run): **Agentfile edition.** A built agent records the Agentfile edition it was built with, defaulting to edition 1 for records built before editions were recorded.
+// spec(Run): `ap run` interprets stored declarations under that edition and refuses an unsupported edition with status 125 before resolving secrets or starting a VM, naming the agent and `ap`'s version and telling you to rebuild or use a compatible `ap`.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_agent_records_edition_defaults_legacy_and_refuses_unsupported_before_secrets_or_vm() {
+    let scratch = Scratch::new("agentfile-edition");
+    let version_out = scratch.ap(&["--version"], &[]);
+    assert_eq!(version_out.status.code(), Some(0));
+    let version = String::from_utf8(version_out.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    let agentfile = format!("{RUNNABLE}SECRET REQUIRED_TOKEN visible\n");
+    scratch.build("notes", &agentfile);
+
+    let record_path = scratch.home.join(".local/share/ap/agents/notes");
+    let recorded = fs::read_to_string(&record_path).unwrap();
+    assert!(
+        recorded.starts_with("EDITION 1\n"),
+        "expected EDITION 1 header in:\n{recorded}"
+    );
+
+    // Strip `EDITION 1` to simulate a legacy pre-v0.1.0 stored agent record.
+    let legacy = recorded.strip_prefix("EDITION 1\n").unwrap().to_owned();
+    fs::write(&record_path, &legacy).unwrap();
+    // Legacy record defaults to edition 1: missing secret is checked, and with
+    // the secret set it gets past checks.
+    refused(
+        &scratch.ap(&["run", "notes", "-p", "hi"], &[]),
+        "REQUIRED_TOKEN",
+    );
+    past_checks(&scratch.ap(&["run", "notes", "-p", "hi"], &[("REQUIRED_TOKEN", "ok")]));
+
+    // Configure a secret command that would leave a marker if resolved.
+    let marker = scratch.root.join("secret-ran");
+    let set_cmd = format!("touch {} && echo secret", marker.display());
+    let set = scratch.ap(
+        &["secret", "set", "REQUIRED_TOKEN", "--command", &set_cmd],
+        &[],
+    );
+    assert_eq!(
+        set.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+
+    // Rewrite the record to an unsupported future edition (with an unknown
+    // future declaration line as well).
+    let future = format!("EDITION 2\n{legacy}FUTURE_OPTION enabled\n");
+    fs::write(&record_path, &future).unwrap();
+
+    let output = scratch.ap(&["run", "notes", "-p", "hi"], &[]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    refused(&output, "notes");
+    assert!(err.contains("Agentfile edition 2"), "{err}");
+    assert!(err.contains(&version), "{err}");
+    assert!(
+        err.contains("Rebuild it with `ap build` or use a compatible `ap`"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("REQUIRED_TOKEN"),
+        "secret check ran before edition check: {err}"
+    );
+    assert!(
+        !marker.exists(),
+        "secret command executed before edition check"
+    );
+
+    // Rebuilding from the same directory replaces the unsupported record with
+    // edition 1 so the agent runs again.
+    scratch.build_locked(&scratch.root.join("notes"), &agentfile);
+    let rebuilt = fs::read_to_string(&record_path).unwrap();
+    assert!(rebuilt.starts_with("EDITION 1\n"), "{rebuilt}");
+    past_checks(&scratch.ap(&["run", "notes", "-p", "hi"], &[("REQUIRED_TOKEN", "ok")]));
+}

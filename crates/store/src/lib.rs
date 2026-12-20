@@ -17,7 +17,9 @@ mod approvals;
 mod layers;
 mod runs;
 
-pub use agents::{Agent, Agents, Declared, Kind, Layer, valid_name};
+pub use agents::{
+    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Unreadable, valid_name,
+};
 pub use approvals::Approvals;
 pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, sha256};
 pub use runs::{

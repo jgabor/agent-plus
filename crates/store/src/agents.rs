@@ -6,6 +6,7 @@
 //! text form use them:
 //!
 //! ```text
+//! EDITION 1
 //! DIRECTORY /home/me/notes
 //! AGENTFILE /home/me/notes/Agentfile
 //! LAYER 0b1f63c4… 9829b1f2… "ADD ./src /work"
@@ -14,7 +15,9 @@
 //! SHARE ./out /work/out rw
 //! ```
 //!
-//! `DIRECTORY` is the directory the agent was built from, and `AGENTFILE` is
+//! `EDITION` is the Agentfile edition the agent was built with; records from
+//! before editions were recorded have no `EDITION` line and default to edition
+//! `1`. `DIRECTORY` is the directory the agent was built from, and `AGENTFILE` is
 //! the canonical path of the Agentfile that the build read, which keys its
 //! approval. Each `KIND` holds a `SHARE` source, as written, and whether it
 //! was a `file` or a `directory` at build time. Each `LAYER` holds
@@ -42,11 +45,17 @@ use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 use crate::Layers;
 use crate::layers::{create_partial, is_digest, sync_up_from};
 
+/// The default Agentfile edition for records written before editions were
+/// recorded, and the initial Agentfile language edition.
+pub const DEFAULT_EDITION: u32 = 1;
+
 /// A built agent, as the store keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
     /// A name, as [`valid_name`] says.
     pub name: String,
+    /// The Agentfile edition the agent was built with.
+    pub edition: u32,
     /// The canonical directory the agent was built from.
     pub directory: String,
     /// The canonical path of the Agentfile the build read. Its approval is
@@ -58,6 +67,27 @@ pub struct Agent {
     pub kinds: Vec<Kind>,
     /// The instructions the Agentfile declared, in order.
     pub declared: Vec<Declared>,
+}
+
+/// An entry in the store's agents directory that [`Agents::list`] couldn't
+/// read as an agent record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The entry's name in the agents directory.
+    pub name: String,
+    /// Why it couldn't be read.
+    pub error: String,
+}
+
+/// The result of [`Agents::list`]: the readable agents and any unreadable
+/// entries, each sorted by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    /// Every readable agent record, sorted by name.
+    pub agents: Vec<Agent>,
+    /// Every entry in the agents directory that couldn't be read, sorted by
+    /// name.
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// One of an agent's layers.
@@ -175,14 +205,16 @@ impl Agents {
         self.dir.join(name).try_exists()
     }
 
-    /// Every agent in the store, by name.
-    pub fn list(&self) -> io::Result<Vec<Agent>> {
+    /// Every agent in the store, by name, isolating entries that can't be
+    /// read so one unreadable record doesn't hide the rest.
+    pub fn list(&self) -> io::Result<Listed> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Listed::default()),
             Err(error) => return Err(error),
         };
         let mut names = Vec::new();
+        let mut unreadable = Vec::new();
         for entry in entries {
             let name = entry?.file_name();
             let Some(name) = name.to_str().filter(|name| valid_name(name)) else {
@@ -190,10 +222,12 @@ impl Agents {
                 if name.as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{} isn't an agent's name", name.display()),
-                ));
+                let shown = name.to_string_lossy().into_owned();
+                unreadable.push(Unreadable {
+                    error: format!("{shown} isn't an agent's name"),
+                    name: shown,
+                });
+                continue;
             };
             names.push(name.to_string());
         }
@@ -201,9 +235,17 @@ impl Agents {
         let mut agents = Vec::new();
         for name in names {
             // Another writer may have removed it since.
-            agents.extend(self.read(&name)?);
+            match self.read(&name) {
+                Ok(Some(agent)) => agents.push(agent),
+                Ok(None) => {}
+                Err(error) => unreadable.push(Unreadable {
+                    name,
+                    error: error.to_string(),
+                }),
+            }
         }
-        Ok(agents)
+        unreadable.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Listed { agents, unreadable })
     }
 
     /// Removes the agent with this name, and frees the layers no other agent
@@ -275,6 +317,7 @@ impl Agents {
     pub fn layer(&self, key: &str) -> io::Result<Option<String>> {
         Ok(self
             .list()?
+            .agents
             .into_iter()
             .flat_map(|agent| agent.layers)
             .find(|layer| layer.key == key)
@@ -282,10 +325,17 @@ impl Agents {
     }
 
     /// Removes each of these layers that no record names. The caller holds
-    /// the lock.
+    /// the lock. When any valid-named agent record in the store is
+    /// unreadable, freeing is skipped so no layer it may still use is
+    /// removed; stray files with invalid names can't be agent records and
+    /// don't block freeing.
     fn free(&self, layers: Vec<Layer>) -> io::Result<()> {
-        let used: HashSet<String> = self
-            .list()?
+        let listed = self.list()?;
+        if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
+            return Ok(());
+        }
+        let used: HashSet<String> = listed
+            .agents
             .into_iter()
             .flat_map(|agent| agent.layers)
             .map(|layer| layer.digest)
@@ -368,6 +418,9 @@ fn declarable(name: &str, arguments: &[String]) -> bool {
 fn record_text(agent: &Agent) -> io::Result<String> {
     let invalid = |message: String| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     check_name(&agent.name)?;
+    if agent.edition == 0 {
+        return invalid("an agent's edition must be a positive integer".to_string());
+    }
     if !agent.directory.starts_with('/') {
         return invalid(format!(
             "an agent's directory is a canonical path, but found {:?}",
@@ -389,6 +442,8 @@ fn record_text(agent: &Agent) -> io::Result<String> {
         }
         text.push('\n');
     };
+    let edition = agent.edition.to_string();
+    line("EDITION", &[&edition]);
     line("DIRECTORY", &[&agent.directory]);
     line("AGENTFILE", &[&agent.agentfile]);
     for layer in &agent.layers {
@@ -415,13 +470,15 @@ fn record_text(agent: &Agent) -> io::Result<String> {
 
 /// Reads the text of the record named `name`.
 fn read_record(name: &str, text: &str) -> Result<Agent, String> {
+    let mut edition = None;
     let mut directory = None;
     let mut agentfile = None;
     let mut layers = Vec::new();
     let mut kinds = Vec::new();
-    let mut declared = Vec::new();
+    let mut raw_declared = Vec::new();
     for (index, content) in text.split('\n').enumerate() {
-        let fail = |message: String| format!("line {}: {message}", index + 1);
+        let line_number = index + 1;
+        let fail = |message: String| format!("line {line_number}: {message}");
         let content = content.trim();
         if content.is_empty() || content.starts_with('#') {
             continue;
@@ -432,6 +489,16 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
         let word = word.to_ascii_uppercase();
         let mut arguments = read_arguments(rest).map_err(fail)?;
         match word.as_str() {
+            "EDITION" => match arguments.as_slice() {
+                _ if edition.is_some() => return Err(fail("a second `EDITION`".to_string())),
+                [value] if is_positive_integer(value) => {
+                    let parsed = value
+                        .parse::<u32>()
+                        .map_err(|_| fail(format!("unsupported Agentfile edition `{value}`")))?;
+                    edition = Some(parsed);
+                }
+                _ => return Err(fail("`EDITION` takes a positive integer".to_string())),
+            },
             "DIRECTORY" => match arguments.as_slice() {
                 _ if directory.is_some() => return Err(fail("a second `DIRECTORY`".to_string())),
                 [path] if path.starts_with('/') => directory = arguments.pop(),
@@ -473,12 +540,22 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
                     ));
                 }
             },
-            _ if declarable(&word, &arguments) => declared.push(Declared {
-                name: word,
-                arguments,
-            }),
-            _ => return Err(fail(format!("unknown line `{word}`"))),
+            _ => raw_declared.push((
+                line_number,
+                Declared {
+                    name: word,
+                    arguments,
+                },
+            )),
         }
+    }
+    let edition = edition.unwrap_or(DEFAULT_EDITION);
+    let mut declared = Vec::with_capacity(raw_declared.len());
+    for (line_number, item) in raw_declared {
+        if edition == DEFAULT_EDITION && !declarable(&item.name, &item.arguments) {
+            return Err(format!("line {line_number}: unknown line `{}`", item.name));
+        }
+        declared.push(item);
     }
     let Some(directory) = directory else {
         return Err("the record has no `DIRECTORY`".to_string());
@@ -488,12 +565,18 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
     };
     Ok(Agent {
         name: name.to_string(),
+        edition,
         directory,
         agentfile,
         layers,
         kinds,
         declared,
     })
+}
+
+/// Whether `value` is a positive base-10 integer without leading zeros.
+fn is_positive_integer(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The word a record uses for a `SHARE` source's kind.

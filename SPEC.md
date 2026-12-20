@@ -544,6 +544,12 @@ directory) and writes an image into the local store.
   forces interactive and submits the prompt as the first message.
 - **Exit status.** If `ap` fails before the harness starts, for example on
   a missing secret or a refused approval, it exits with status 125.
+- **Agentfile edition.** A built agent records the Agentfile edition it was
+  built with, defaulting to edition 1 for records built before editions were
+  recorded. `ap run` interprets stored declarations under that edition and
+  refuses an unsupported edition with status 125 before resolving secrets or
+  starting a VM, naming the agent and `ap`'s version and telling you to
+  rebuild or use a compatible `ap`.
 - **Working directory.** The harness starts in the first of these that
   applies.
   1. the share from `ap run --share`
@@ -963,7 +969,9 @@ It runs three parts, in this order:
 
 ### ap ls
 
-`ap ls` lists the built agents.
+`ap ls` lists the built agents. If a stored agent record is unreadable or uses
+an unsupported Agentfile edition, `ap ls` skips it, warns on standard error,
+and still lists the remaining readable agents.
 
 ### ap inspect
 
@@ -1482,7 +1490,9 @@ it, and stay commands.
   dropped.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
-  harness that its `AGENT` names.
+  harness that its `AGENT` names. If a stored agent record is unreadable or
+  uses an unsupported Agentfile edition, `_ap/agents` skips it, warns on
+  standard error, and still returns the remaining readable agents.
 - `_ap/runs` answers with `runs`, an array with an object for each active
   run, newest first, as `ap ps` lists them. Its fields are `run`, the run's
   name, `agent`, its agent's name, `started`, the time it started in RFC 3339

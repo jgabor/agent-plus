@@ -452,3 +452,60 @@ fn ap_api_lists_the_agents_in_your_store_and_the_active_runs() {
         )
     );
 }
+
+// spec(Messages): If a stored agent record is unreadable or uses an unsupported Agentfile edition, `_ap/agents` skips it, warns on standard error, and still returns the remaining readable agents.
+#[test]
+fn ap_api_isolates_unreadable_and_unsupported_records() {
+    let scratch = Scratch::new("isolate-agents", true);
+    scratch.build("alpha", "AGENT claude:2.1.0\nOS minimal\n");
+    scratch.build("legacy", "AGENT claude:2.1.0\nOS minimal\n");
+    scratch.build("zeta", "AGENT codex:0.169.0\nOS minimal\n");
+
+    let agents_dir = scratch.store.join("agents");
+    let legacy_path = agents_dir.join("legacy");
+    let legacy_text = fs::read_to_string(&legacy_path).unwrap();
+    let stripped = legacy_text
+        .strip_prefix("EDITION 1\n")
+        .expect("built record starts with EDITION 1");
+    fs::write(&legacy_path, stripped).unwrap();
+
+    fs::write(agents_dir.join("broken"), "DIRECTORY /work/broken\nBOGUS\n").unwrap();
+    fs::write(agents_dir.join("Bad_Name"), "DIRECTORY /work/bad\n").unwrap();
+    fs::write(
+        agents_dir.join("future"),
+        "EDITION 2\nDIRECTORY /work/future\nAGENTFILE /work/future/Agentfile\nAGENT claude\nFUTURE_LINE x\n",
+    )
+    .unwrap();
+    // A syntactically valid edition-1 record whose declarations lack `AGENT`.
+    fs::write(
+        agents_dir.join("no-agent"),
+        "EDITION 1\nDIRECTORY /work/no-agent\nAGENTFILE /work/no-agent/Agentfile\n",
+    )
+    .unwrap();
+
+    let mut api = Api::start(&scratch);
+    let mut client = api.connect();
+    assert_eq!(
+        line(&client.result("_ap/agents")),
+        r#"{"agents":[{"name":"alpha","harness":"claude"},{"name":"legacy","harness":"claude"},{"name":"zeta","harness":"codex"}]}"#
+    );
+    drop(client);
+    guest::linux::terminate(api.process.id()).unwrap();
+    let _ = api.process.wait().unwrap();
+    let mut err = String::new();
+    api.process
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    let warnings: Vec<&str> = err.lines().collect();
+    assert_eq!(warnings.len(), 4, "{err}");
+    assert!(warnings[0].contains("Bad_Name"), "{err}");
+    assert!(warnings[1].contains("broken"), "{err}");
+    assert!(
+        warnings[2].contains("future") && warnings[2].contains("Agentfile edition 2"),
+        "{err}"
+    );
+    assert!(warnings[3].contains("no-agent"), "{err}");
+}

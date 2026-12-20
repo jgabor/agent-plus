@@ -2277,7 +2277,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .map_err(|error| fail(error.to_string()))?
         .ok_or_else(missing)?;
 
-    let instructions = ap::store::declared(&record);
+    let instructions = ap::store::declared(&record).map_err(fail)?;
     let unreadable = |errors: Vec<agentfile::Error>| {
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
         fail(format!("agent {name} can't run: {}", messages.join("; ")))

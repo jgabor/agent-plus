@@ -887,6 +887,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         let agent = ::store::Agent {
             name: name.clone(),
+            edition: ap::store::SUPPORTED_EDITION,
             directory: directory.to_string(),
             agentfile: agentfile_path.clone(),
             layers: built,

@@ -15,7 +15,10 @@ pub fn parse(args: &[OsString]) -> Option<()> {
 /// Lists the agents, and returns the exit status.
 pub fn run() -> u8 {
     match list() {
-        Ok(lines) => {
+        Ok((lines, warnings)) => {
+            for warning in warnings {
+                output::eprintln(format_args!("ap: {warning}"));
+            }
             output::print(lines);
             0
         }
@@ -26,21 +29,21 @@ pub fn run() -> u8 {
     }
 }
 
-fn list() -> Result<String, String> {
+fn list() -> Result<(String, Vec<String>), String> {
     let home = std::env::var_os("HOME");
     let root = ap::store::default_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         home.as_deref(),
     )
     .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
-    let agents = ::store::Agents::new(root)
-        .list()
-        .map_err(|error| format!("ap: {error}"))?;
-    Ok(agents
+    let (agents, warnings) =
+        ap::store::list_agents(&root).map_err(|error| format!("ap: {error}"))?;
+    let lines = agents
         .iter()
         .map(|agent| {
             let directory = agentfile::print_argument(&agent.directory);
             format!("{} {directory}\n", agent.name)
         })
-        .collect())
+        .collect();
+    Ok((lines, warnings))
 }

@@ -36,7 +36,7 @@ use ap::output;
 use ap::runs;
 use ap::session::Session;
 use control::{Host, Start, Started};
-use store::{Agents, Runs};
+use store::Runs;
 
 use super::ps;
 use super::run::{end_by, taken_signals};
@@ -247,13 +247,41 @@ impl Host for Api {
     type Run = Session;
 
     fn agents(&self) -> Vec<AgentInfo> {
-        let agents = Agents::new(&self.root).list().unwrap_or_else(|error| {
-            self.warn(&format!("can't list the agents: {error}"));
-            Vec::new()
-        });
-        (agents.iter())
+        let (agents, warnings) = match ap::store::list_agents(&self.root) {
+            Ok(listed) => listed,
+            Err(error) => {
+                self.warn(&format!("can't list the agents: {error}"));
+                return Vec::new();
+            }
+        };
+        for warning in warnings {
+            self.warn(&warning);
+        }
+        agents
+            .iter()
             .filter_map(|agent| {
-                let settings = Settings::read(&ap::store::declared(agent)).ok()?;
+                let instructions = match ap::store::declared(agent) {
+                    Ok(instructions) => instructions,
+                    Err(error) => {
+                        self.warn(&format!("warning: {}", output::chosen(error)));
+                        return None;
+                    }
+                };
+                let settings = match Settings::read(&instructions) {
+                    Ok(settings) => settings,
+                    Err(errors) => {
+                        let reason = errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        self.warn(&format!(
+                            "warning: {}",
+                            output::chosen(format!("agent {}: {reason}", agent.name))
+                        ));
+                        return None;
+                    }
+                };
                 Some(AgentInfo {
                     name: agent.name.clone(),
                     harness: settings.agent.harness.name().to_owned(),

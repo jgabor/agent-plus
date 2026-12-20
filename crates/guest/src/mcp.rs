@@ -230,7 +230,10 @@ pub fn serve(stream: &mut (impl Read + Write), offered: Offered, host: Host) {
     let mut held = Vec::new();
     loop {
         let (answer, close) = match read_request(stream, &mut held) {
-            Ok(Some(request)) => (respond(&request.body, offered, host), request.close),
+            Ok(Some(request)) => (
+                respond(&request.body, request.headers.as_headers(), offered, host),
+                request.close,
+            ),
             Ok(None) | Err(Refused::Ended) => return,
             Err(Refused::Status(status)) => (refusal(status), true),
         };
@@ -245,6 +248,75 @@ struct Request {
     body: Vec<u8>,
     /// Whether the client asked to close the connection after it.
     close: bool,
+    /// The MCP HTTP headers carried by this request.
+    headers: OwnedHeaders,
+}
+
+#[derive(Default)]
+enum OwnedHeader {
+    #[default]
+    Missing,
+    Present(String),
+    Malformed,
+}
+
+impl OwnedHeader {
+    fn record(&mut self, raw: &[u8]) {
+        let trimmed = trim_ows(raw);
+        let Ok(value) = std::str::from_utf8(trimmed) else {
+            *self = OwnedHeader::Malformed;
+            return;
+        };
+        match self {
+            OwnedHeader::Missing => *self = OwnedHeader::Present(value.to_owned()),
+            OwnedHeader::Present(before) if before == value => {}
+            OwnedHeader::Present(_) | OwnedHeader::Malformed => *self = OwnedHeader::Malformed,
+        }
+    }
+
+    fn as_header(&self) -> mcp::Header<'_> {
+        match self {
+            OwnedHeader::Missing => mcp::Header::Missing,
+            OwnedHeader::Present(value) => mcp::Header::Present(value),
+            OwnedHeader::Malformed => mcp::Header::Malformed,
+        }
+    }
+}
+
+#[derive(Default)]
+struct OwnedHeaders {
+    protocol_version: OwnedHeader,
+    method: OwnedHeader,
+    name: OwnedHeader,
+}
+
+impl OwnedHeaders {
+    fn as_headers(&self) -> mcp::HttpHeaders<'_> {
+        mcp::HttpHeaders {
+            protocol_version: self.protocol_version.as_header(),
+            method: self.method.as_header(),
+            name: self.name.as_header(),
+        }
+    }
+}
+
+/// Trims RFC 9110 optional whitespace (`SP` and `HTAB`) from both ends.
+fn trim_ows(mut value: &[u8]) -> &[u8] {
+    while let Some(&first) = value.first() {
+        if matches!(first, b' ' | b'\t') {
+            value = &value[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = value.last() {
+        if matches!(last, b' ' | b'\t') {
+            value = &value[..value.len() - 1];
+        } else {
+            break;
+        }
+    }
+    value
 }
 
 /// Why a request isn't taken.
@@ -325,14 +397,14 @@ fn refusal(status: Status) -> Vec<u8> {
 /// in `held`, or `None` if the client hung up between requests. What `held`
 /// keeps after it belongs to the next request.
 fn read_request(stream: &mut impl Read, held: &mut Vec<u8>) -> Result<Option<Request>, Refused> {
-    let (taken, length, close) = loop {
+    let (taken, length, close, headers) = loop {
         if !held.is_empty() {
             let mut fields = [httparse::EMPTY_HEADER; HEADERS];
             let mut parsed = httparse::Request::new(&mut fields);
             match parsed.parse(held) {
                 Ok(httparse::Status::Complete(taken)) if taken <= MAX_HEAD => {
-                    let (length, close) = head(&parsed)?;
-                    break (taken, length, close);
+                    let (length, close, headers) = head(&parsed)?;
+                    break (taken, length, close, headers);
                 }
                 Ok(httparse::Status::Partial) if held.len() <= MAX_HEAD => {}
                 Ok(_) | Err(httparse::Error::TooManyHeaders) => {
@@ -355,7 +427,11 @@ fn read_request(stream: &mut impl Read, held: &mut Vec<u8>) -> Result<Option<Req
         }
     }
     let body = held.drain(..length).collect();
-    Ok(Some(Request { body, close }))
+    Ok(Some(Request {
+        body,
+        close,
+        headers,
+    }))
 }
 
 /// Reads what `stream` has next onto `held`. Returns `false` once the
@@ -375,14 +451,15 @@ fn fill(stream: &mut impl Read, held: &mut Vec<u8>) -> Result<bool, Refused> {
     }
 }
 
-/// The body's length, and whether to close after it, from a request's
-/// head, or why the request is refused.
-fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
+/// The body's length, whether to close after it, and the MCP HTTP headers,
+/// from a request's head, or why the request is refused.
+fn head(request: &httparse::Request) -> Result<(usize, bool, OwnedHeaders), Refused> {
     let refuse = |status| Err(Refused::Status(status));
     if request.version != Some(1) {
         return refuse(Status::VersionNotSupported);
     }
     let (mut length, mut close, mut json) = (None, false, false);
+    let mut headers = OwnedHeaders::default();
     for field in request.headers.iter() {
         let value = field.value;
         match field.name.to_ascii_lowercase().as_str() {
@@ -408,6 +485,9 @@ fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
                 close |= (value.split(|byte| *byte == b','))
                     .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"));
             }
+            "mcp-protocol-version" => headers.protocol_version.record(value),
+            "mcp-method" => headers.method.record(value),
+            "mcp-name" => headers.name.record(value),
             _ => {}
         }
     }
@@ -421,17 +501,18 @@ fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
         None => refuse(Status::LengthRequired),
         Some(length) if length > MAX_BODY => refuse(Status::TooLarge),
         Some(_) if !json => refuse(Status::UnsupportedType),
-        Some(length) => Ok((length, close)),
+        Some(length) => Ok((length, close, headers)),
     }
 }
 
 /// The HTTP answer to a JSON-RPC message.
-fn respond(body: &[u8], offered: Offered, host: Host) -> Vec<u8> {
+fn respond(body: &[u8], headers: mcp::HttpHeaders<'_>, offered: Offered, host: Host) -> Vec<u8> {
     let carry = |tool: &mcp::Tool| host(&guest_tool(tool)).map(mcp_carried);
-    let (status, json) = match mcp::answer(body, offered, &carry) {
+    let (status, json) = match mcp::answer_http(body, headers, offered, &carry) {
         None => return b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_vec(),
         Some(mcp::Answer::Result(json)) => ("200 OK", json),
         Some(mcp::Answer::Refused(json)) => ("400 Bad Request", json),
+        Some(mcp::Answer::NotFound(json)) => ("404 Not Found", json),
     };
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",

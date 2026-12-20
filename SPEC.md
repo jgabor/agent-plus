@@ -1873,9 +1873,10 @@ next key that isn't the text's is pressed in the desktop's layout again.
 newline each, and refuses a text with any other control character but a tab.
 Once a text has more than 48 different characters, besides spaces, tabs, and
 newlines, the compositor's layout gives some keys a second character, with
-Shift. An X11 app that reads a text's keys late, but before the next input or
-change of layout, still gets each character of a text with at most 96
-different characters, besides spaces, tabs, and newlines.
+Shift. A space, a tab, or a newline is never pressed with Shift. An X11 app
+that reads a text's keys late, but before the next input or change of layout,
+still gets each character of a text with at most 96 different characters,
+besides spaces, tabs, and newlines.
 
 The compositor knows more than pixels, so it adds tools that replace the
 usual loop of screenshot, guess, click, and sleep.

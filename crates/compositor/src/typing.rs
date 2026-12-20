@@ -19,8 +19,9 @@ const OWN: [(char, u16, &str); 3] = [
     (' ', KEY_SPACE, "space"),
 ];
 /// The most events to send before the window must catch up. Each takes 24
-/// bytes, and Shift's 28 more, and a client's socket has room for that many.
-/// A client that the compositor can't write to is dropped.
+/// bytes, and Shift's 28 more, at most about 68 KiB per part, well inside
+/// Linux's default 212 KiB AF_UNIX socket buffer. A client that the
+/// compositor can't write to is dropped.
 pub const MOST: usize = 2048;
 
 /// The keys that a keymap can give characters, by their evdev codes: those
@@ -52,6 +53,12 @@ pub struct Part {
     events: usize,
 }
 
+/// Whether typing `character` in `takes_text` mode holds Shift: a character
+/// sent as text releases Shift first.
+fn needs_shift(character: char, shift: bool, takes_text: bool) -> bool {
+    shift && !(takes_text && character > '\u{ffff}')
+}
+
 impl Part {
     /// The actions that type this part, in order. When `takes_text` is true,
     /// each character past U+FFFF is given as [`Action::Text`], with Shift
@@ -70,14 +77,13 @@ impl Part {
             }
         };
         for &(character, code, shift) in &self.keys {
+            set_shift(needs_shift(character, shift, takes_text), &mut actions);
             if takes_text && character > '\u{ffff}' {
-                set_shift(false, &mut actions);
                 actions.push(Action::Text(character));
-                continue;
+            } else {
+                actions.push(Action::Key(code, KeyState::Pressed));
+                actions.push(Action::Key(code, KeyState::Released));
             }
-            set_shift(shift, &mut actions);
-            actions.push(Action::Key(code, KeyState::Pressed));
-            actions.push(Action::Key(code, KeyState::Released));
         }
         set_shift(false, &mut actions);
         actions
@@ -112,10 +118,13 @@ pub fn parts(text: &str) -> Vec<Part> {
             false => 0,
         };
         let mut keys = Vec::new();
-        let (mut key_events, mut key_held) = (0, false);
-        let (mut text_events, mut text_held) = (0, false);
+        let (mut as_keys, mut as_text) = ((0usize, false), (0usize, false));
+        let count = |(events, held): &mut (usize, bool), want: bool| {
+            *events += 2 + usize::from(want != *held);
+            *held = want;
+        };
         // A character takes up to four events, with Shift's.
-        while key_events.max(text_events) + 4 <= MOST {
+        while as_keys.0.max(as_text.0) + 4 <= MOST {
             let Some(&character) = rest.peek() else {
                 break;
             };
@@ -140,14 +149,12 @@ pub fn parts(text: &str) -> Vec<Part> {
                 place
             };
             keys.push((character, code, shift));
-            key_events += 2 + usize::from(shift != key_held);
-            key_held = shift;
-            let next_text_held = if character > '\u{ffff}' { false } else { shift };
-            text_events += 2 + usize::from(next_text_held != text_held);
-            text_held = next_text_held;
+            count(&mut as_keys, needs_shift(character, shift, false));
+            count(&mut as_text, needs_shift(character, shift, true));
             rest.next();
         }
-        let events = (key_events + usize::from(key_held)).max(text_events + usize::from(text_held));
+        let finish = |(events, held): (usize, bool)| events + usize::from(held);
+        let events = finish(as_keys).max(finish(as_text));
         parts.push(Part {
             keymap: keymap(&given),
             keys,

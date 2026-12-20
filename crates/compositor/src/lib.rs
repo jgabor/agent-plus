@@ -1517,16 +1517,17 @@ impl State {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let time = now.unwrap_or_default().as_millis() as u32;
         let focus = keyboard.current_focus();
-        let surface = focus.as_ref().and_then(|Focus(window)| surface_of(window));
-        let takes_text = (surface.as_ref()).is_some_and(|surface| self.text_inputs.takes(surface));
-        for action in part.actions(takes_text) {
+        let text_surface = focus
+            .as_ref()
+            .and_then(|Focus(window)| surface_of(window))
+            .filter(|surface| self.text_inputs.takes(surface));
+        for action in part.actions(text_surface.is_some()) {
             match action {
                 Action::Key(code, state) => self.key(code, state, time),
                 Action::Text(character) => {
-                    let Some(surface) = &surface else {
-                        continue;
-                    };
-                    self.text_inputs.give(surface, &character.to_string());
+                    if let Some(surface) = &text_surface {
+                        self.text_inputs.give(surface, &character.to_string());
+                    }
                 }
             }
         }

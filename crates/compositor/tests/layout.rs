@@ -386,7 +386,14 @@ fn read_with(part: &Part, keymap: &str, takes_text: bool) -> String {
                 assert!(KEYS.contains(&code), "{code}");
                 let direction = match pressed {
                     KeyState::Pressed => {
-                        read += &state.key_get_utf8(keycode(code));
+                        let utf8 = state.key_get_utf8(keycode(code));
+                        if matches!(utf8.as_str(), " " | "\t" | "\r") {
+                            assert!(!state.mod_name_is_active(
+                                xkb::MOD_NAME_SHIFT,
+                                xkb::STATE_MODS_EFFECTIVE
+                            ));
+                        }
+                        read += &utf8;
                         KeyDirection::Down
                     }
                     KeyState::Released => KeyDirection::Up,
@@ -494,6 +501,7 @@ fn a_key_that_is_read_by_a_later_part_s_keymap_still_gives_its_character() {
 }
 
 // spec(OS): Once a text has more than 48 different characters, besides spaces, tabs, and newlines, the compositor's layout gives some keys a second character, with Shift.
+// spec(OS): A space, a tab, or a newline is never pressed with Shift.
 #[test]
 fn a_text_presses_shift_only_past_48_different_characters() {
     let shifts = |text: &str| {
@@ -503,5 +511,7 @@ fn a_text_presses_shift_only_past_48_different_characters() {
     };
     let text: String = ('\u{100}'..'\u{130}').chain([' ', '\t', '\n']).collect();
     assert!(!shifts(&text));
-    assert!(shifts(&(text + "\u{130}")));
+    let shifted = text + "\u{130} \t\n";
+    assert!(shifts(&shifted));
+    assert_eq!(typed(&shifted), shifted.replace('\n', "\r"));
 }

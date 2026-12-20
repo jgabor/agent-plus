@@ -64,20 +64,18 @@ impl TextInputs {
     }
 
     /// Whether the app whose surface is `surface` takes text now.
-    pub fn takes(&self, surface: &WlSurface) -> bool {
-        let surface = surface.id();
-        (self.0.iter()).any(|input| input.enabled && input.object.id().same_client_as(&surface))
+    pub fn takes(&mut self, surface: &WlSurface) -> bool {
+        self.of(surface).any(|input| input.enabled)
     }
 
     /// Gives `text` to the app whose surface is `surface`, which has the
-    /// keyboard, and returns whether the app takes text now.
-    pub fn give(&mut self, surface: &WlSurface, text: &str) -> bool {
+    /// keyboard, if it takes text now.
+    pub fn give(&mut self, surface: &WlSurface, text: &str) {
         let Some(input) = self.of(surface).find(|input| input.enabled) else {
-            return false;
+            return;
         };
         input.object.commit_string(Some(text.to_owned()));
         input.object.done(input.commits);
-        true
     }
 }
 

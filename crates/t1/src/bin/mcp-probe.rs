@@ -74,10 +74,10 @@
 //! 10, on window 2. It stops `/x11-client` during each call that presses
 //! keys for window 1, so the client reads the first only once the screen has
 //! settled after the last, and then waits until the client has printed
-//! them. It prints each answer as above, then `x11`, its length, a newline, and what
-//! `/x11-client` printed after its window's ID, until it exited, then
-//! `wayland`, its length, a newline, and what `/window-client` printed after
-//! it showed, until it closed its stdout.
+//! them. It prints each answer as above, then `x11`, its length, a newline,
+//! and what `/x11-client` printed after its window's ID, until it exited,
+//! then `wayland`, its length, a newline, and what `/window-client` printed
+//! after it showed, until it closed its stdout.
 //!
 //! With `x11-menu` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -388,10 +388,12 @@ fn x11_keys() -> Vec<u8> {
     let mut printed = String::new();
     let mut typed = |tool: &str, arguments: &str, count: usize| {
         signal(libc::SIGSTOP);
-        // SAFETY: a null status is allowed, and a client that stopped isn't
-        // reaped.
-        let stopped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WUNTRACED) };
+        let mut status = 0;
+        // SAFETY: `status` is valid for writes, and checking `WIFSTOPPED`
+        // confirms the client stopped and wasn't reaped.
+        let stopped = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
         assert_eq!(stopped, pid, "{}", std::io::Error::last_os_error());
+        assert!(libc::WIFSTOPPED(status), "x11-client exited: {status}");
         let answer = ask(&call(tool, arguments));
         signal(libc::SIGCONT);
         if !String::from_utf8_lossy(&answer).contains("isError") {

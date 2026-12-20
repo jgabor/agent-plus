@@ -230,7 +230,10 @@ pub fn serve(stream: &mut (impl Read + Write), offered: Offered, host: Host) {
     let mut held = Vec::new();
     loop {
         let (answer, close) = match read_request(stream, &mut held) {
-            Ok(Some(request)) => (respond(&request.body, offered, host), request.close),
+            Ok(Some(request)) => (
+                respond(&request.body, request.headers.as_headers(), offered, host),
+                request.close,
+            ),
             Ok(None) | Err(Refused::Ended) => return,
             Err(Refused::Status(status)) => (refusal(status), true),
         };
@@ -245,6 +248,74 @@ struct Request {
     body: Vec<u8>,
     /// Whether the client asked to close the connection after it.
     close: bool,
+    /// The MCP HTTP headers carried by this request.
+    headers: OwnedHeaders,
+}
+
+#[derive(Default)]
+enum OwnedHeader {
+    #[default]
+    Missing,
+    Present(String),
+    Malformed,
+}
+
+impl OwnedHeader {
+    fn record(&mut self, raw: &[u8]) {
+        let trimmed = trim_ows(raw);
+        let Ok(value) = std::str::from_utf8(trimmed) else {
+            *self = OwnedHeader::Malformed;
+            return;
+        };
+        match self {
+            OwnedHeader::Missing => *self = OwnedHeader::Present(value.to_owned()),
+            OwnedHeader::Present(_) | OwnedHeader::Malformed => *self = OwnedHeader::Malformed,
+        }
+    }
+
+    fn as_header(&self) -> mcp::Header<'_> {
+        match self {
+            OwnedHeader::Missing => mcp::Header::Missing,
+            OwnedHeader::Present(value) => mcp::Header::Present(value),
+            OwnedHeader::Malformed => mcp::Header::Malformed,
+        }
+    }
+}
+
+#[derive(Default)]
+struct OwnedHeaders {
+    protocol_version: OwnedHeader,
+    method: OwnedHeader,
+    name: OwnedHeader,
+}
+
+impl OwnedHeaders {
+    fn as_headers(&self) -> mcp::HttpHeaders<'_> {
+        mcp::HttpHeaders {
+            protocol_version: self.protocol_version.as_header(),
+            method: self.method.as_header(),
+            name: self.name.as_header(),
+        }
+    }
+}
+
+/// Trims RFC 9110 optional whitespace (`SP` and `HTAB`) from both ends.
+fn trim_ows(mut value: &[u8]) -> &[u8] {
+    while let Some(&first) = value.first() {
+        if matches!(first, b' ' | b'\t') {
+            value = &value[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = value.last() {
+        if matches!(last, b' ' | b'\t') {
+            value = &value[..value.len() - 1];
+        } else {
+            break;
+        }
+    }
+    value
 }
 
 /// Why a request isn't taken.
@@ -325,14 +396,14 @@ fn refusal(status: Status) -> Vec<u8> {
 /// in `held`, or `None` if the client hung up between requests. What `held`
 /// keeps after it belongs to the next request.
 fn read_request(stream: &mut impl Read, held: &mut Vec<u8>) -> Result<Option<Request>, Refused> {
-    let (taken, length, close) = loop {
+    let (taken, length, close, headers) = loop {
         if !held.is_empty() {
             let mut fields = [httparse::EMPTY_HEADER; HEADERS];
             let mut parsed = httparse::Request::new(&mut fields);
             match parsed.parse(held) {
                 Ok(httparse::Status::Complete(taken)) if taken <= MAX_HEAD => {
-                    let (length, close) = head(&parsed)?;
-                    break (taken, length, close);
+                    let (length, close, headers) = head(&parsed)?;
+                    break (taken, length, close, headers);
                 }
                 Ok(httparse::Status::Partial) if held.len() <= MAX_HEAD => {}
                 Ok(_) | Err(httparse::Error::TooManyHeaders) => {
@@ -355,7 +426,11 @@ fn read_request(stream: &mut impl Read, held: &mut Vec<u8>) -> Result<Option<Req
         }
     }
     let body = held.drain(..length).collect();
-    Ok(Some(Request { body, close }))
+    Ok(Some(Request {
+        body,
+        close,
+        headers,
+    }))
 }
 
 /// Reads what `stream` has next onto `held`. Returns `false` once the
@@ -375,14 +450,15 @@ fn fill(stream: &mut impl Read, held: &mut Vec<u8>) -> Result<bool, Refused> {
     }
 }
 
-/// The body's length, and whether to close after it, from a request's
-/// head, or why the request is refused.
-fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
+/// The body's length, whether to close after it, and the MCP HTTP headers,
+/// from a request's head, or why the request is refused.
+fn head(request: &httparse::Request) -> Result<(usize, bool, OwnedHeaders), Refused> {
     let refuse = |status| Err(Refused::Status(status));
     if request.version != Some(1) {
         return refuse(Status::VersionNotSupported);
     }
     let (mut length, mut close, mut json) = (None, false, false);
+    let mut headers = OwnedHeaders::default();
     for field in request.headers.iter() {
         let value = field.value;
         match field.name.to_ascii_lowercase().as_str() {
@@ -408,6 +484,9 @@ fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
                 close |= (value.split(|byte| *byte == b','))
                     .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"));
             }
+            "mcp-protocol-version" => headers.protocol_version.record(value),
+            "mcp-method" => headers.method.record(value),
+            "mcp-name" => headers.name.record(value),
             _ => {}
         }
     }
@@ -421,17 +500,18 @@ fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
         None => refuse(Status::LengthRequired),
         Some(length) if length > MAX_BODY => refuse(Status::TooLarge),
         Some(_) if !json => refuse(Status::UnsupportedType),
-        Some(length) => Ok((length, close)),
+        Some(length) => Ok((length, close, headers)),
     }
 }
 
 /// The HTTP answer to a JSON-RPC message.
-fn respond(body: &[u8], offered: Offered, host: Host) -> Vec<u8> {
+fn respond(body: &[u8], headers: mcp::HttpHeaders<'_>, offered: Offered, host: Host) -> Vec<u8> {
     let carry = |tool: &mcp::Tool| host(&guest_tool(tool)).map(mcp_carried);
-    let (status, json) = match mcp::answer(body, offered, &carry) {
+    let (status, json) = match mcp::answer_http(body, headers, offered, &carry) {
         None => return b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_vec(),
         Some(mcp::Answer::Result(json)) => ("200 OK", json),
         Some(mcp::Answer::Refused(json)) => ("400 Bad Request", json),
+        Some(mcp::Answer::NotFound(json)) => ("404 Not Found", json),
     };
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -879,9 +959,17 @@ mod tests {
     }
 
     fn post(body: &str) -> String {
+        post_with(&[], body)
+    }
+
+    fn post_with(headers: &[(&str, &str)], body: &str) -> String {
+        let extra: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
         format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\n\r\n{body}",
+             {extra}Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
     }
@@ -1604,5 +1692,281 @@ mod tests {
             let request = ping.replacen("Host:", &format!("Origin: {origin}\r\nHost:"), 1);
             assert_eq!(refused(&request), 403, "{origin}");
         }
+    }
+
+    // spec(Agents calling agents): It speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`, and picks one for each request as [ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header names `2026-07-28`.
+    // spec(Agents calling agents): Such a request is served or refused as that version says, whatever its `_meta` names.
+    // spec(Agents calling agents): A request whose header names a version that the server doesn't speak is refused with HTTP status 400.
+    // spec(Agents calling agents): In each version, the server advertises MCP's `tools` capability, and no other capability or extension.
+    #[test]
+    fn http_protocol_version_dispatch_and_header_validation() {
+        let host = FakeHost::default();
+        let meta = concat!(
+            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+        );
+        let h_2026 = |method| {
+            [
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", method),
+            ]
+        };
+
+        // 2026-07-28 server/discover, tools/list, tools/call with valid headers.
+        let discover = post_with(
+            &h_2026("server/discover"),
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta}}}}}"#
+            ),
+        );
+        let [(status, body)] = &exchange(&discover, &host)[..] else {
+            panic!("expected one answer");
+        };
+        assert_eq!(*status, 200, "{body}");
+        let parsed = json::parse(body).unwrap();
+        assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+        assert_eq!(
+            parsed.get("result").unwrap().get("supportedVersions"),
+            Some(&Value::Array(vec![Value::String("2026-07-28".to_owned())]))
+        );
+        assert_eq!(
+            parsed.get("result").unwrap().get("capabilities"),
+            Some(&Value::Object(vec![(
+                "tools".to_owned(),
+                Value::Object(Vec::new())
+            )]))
+        );
+
+        // Case-insensitive header names, OWS trimming, and base64-encoded Mcp-Name.
+        let call_body = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"screenshot","arguments":{{}},{meta}}}}}"#
+        );
+        for headers in [
+            vec![
+                ("mcp-protocol-version", "2026-07-28"),
+                ("mcp-method", "tools/call"),
+                ("mcp-name", "  screenshot  "),
+            ],
+            vec![
+                ("MCP-PROTOCOL-VERSION", "2026-07-28"),
+                ("MCP-METHOD", "tools/call"),
+                ("MCP-NAME", "=?base64?c2NyZWVuc2hvdA==?="),
+            ],
+        ] {
+            let answers = exchange(&post_with(&headers, &call_body), &host);
+            assert_eq!(answers[0].0, 200, "{headers:?}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+            assert_eq!(text(&parsed, &["result", "content", "0", "type"]), "image");
+        }
+
+        // MCP-Protocol-Version: 2026-07-28 refuses missing _meta / protocolVersion /
+        // clientCapabilities with HTTP 400 and -32602, whatever _meta says.
+        for body in [
+            r#"{"jsonrpc":"2.0","id":10,"method":"server/discover","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
+        ] {
+            let method = if body.contains("initialize") {
+                "initialize"
+            } else {
+                "server/discover"
+            };
+            let answers = exchange(&post_with(&h_2026(method), body), &host);
+            assert_eq!(answers[0].0, 400, "{body}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["error", "code"]), "-32602", "{body}");
+        }
+
+        // Header/body mismatches (version, method, name, bad base64) return HTTP 400 and -32020.
+        let mismatch_version = post_with(
+            &h_2026("server/discover"),
+            r#"{"jsonrpc":"2.0","id":20,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"v999.0.0","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+        );
+        let missing_method = post_with(
+            &[("MCP-Protocol-Version", "2026-07-28")],
+            &format!(r#"{{"jsonrpc":"2.0","id":21,"method":"tools/list","params":{{{meta}}}}}"#),
+        );
+        let wrong_method = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "TOOLS/LIST"),
+            ],
+            &format!(r#"{{"jsonrpc":"2.0","id":22,"method":"tools/list","params":{{{meta}}}}}"#),
+        );
+        let missing_name = post_with(&h_2026("tools/call"), &call_body);
+        let wrong_name = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "wrong_tool"),
+            ],
+            &call_body,
+        );
+        let bad_base64_name = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "=?base64?not!!valid?="),
+            ],
+            &call_body,
+        );
+        for req in [
+            mismatch_version,
+            missing_method,
+            wrong_method,
+            missing_name,
+            wrong_name,
+            bad_base64_name,
+        ] {
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 400, "{req}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["error", "code"]), "-32020", "{req}");
+        }
+
+        // Removed and unknown methods under 2026-07-28 return HTTP 404 and -32601.
+        for removed in ["initialize", "ping", "logging/setLevel", "unknown/method"] {
+            let req = post_with(
+                &h_2026(removed),
+                &format!(r#"{{"jsonrpc":"2.0","id":30,"method":"{removed}","params":{{{meta}}}}}"#),
+            );
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 404, "{removed}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "30", "{removed}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32601", "{removed}");
+        }
+
+        // Header naming an unsupported version returns HTTP 400 with -32022.
+        for unsupported in ["2025-03-26", "v999.0.0", "2024-11-05"] {
+            let req = post_with(
+                &[
+                    ("MCP-Protocol-Version", unsupported),
+                    ("Mcp-Method", "server/discover"),
+                ],
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":40,"method":"server/discover","params":{{"_meta":{{"io.modelcontextprotocol/protocolVersion":"{unsupported}","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+                ),
+            );
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 400, "{unsupported}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "40", "{unsupported}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32022", "{unsupported}");
+            assert_eq!(
+                text(&parsed, &["error", "data", "requested"]),
+                unsupported,
+                "{unsupported}"
+            );
+        }
+        // Even a notification with an unsupported MCP-Protocol-Version header gets HTTP 400.
+        let notif = post_with(
+            &[("MCP-Protocol-Version", "2025-03-26")],
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert_eq!(exchange(&notif, &host)[0].0, 400);
+
+        // Legacy versions (2025-11-25 and 2025-06-18) work with their header or no header,
+        // and advertise only the tools capability.
+        for version in ["2025-11-25", "2025-06-18"] {
+            let init = post(&format!(
+                r#"{{"jsonrpc":"2.0","id":50,"method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
+            ));
+            let answers = exchange(&init, &host);
+            assert_eq!(answers[0].0, 200);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["result", "protocolVersion"]), version);
+            assert_eq!(
+                parsed.get("result").unwrap().get("capabilities"),
+                Some(&Value::Object(vec![(
+                    "tools".to_owned(),
+                    Value::Object(Vec::new())
+                )]))
+            );
+
+            let list = post_with(
+                &[("MCP-Protocol-Version", version)],
+                r#"{"jsonrpc":"2.0","id":51,"method":"tools/list"}"#,
+            );
+            let answers = exchange(&list, &host);
+            assert_eq!(answers[0].0, 200);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert!(parsed.get("result").unwrap().get("tools").is_some());
+            assert_eq!(parsed.get("result").unwrap().get("resultType"), None);
+        }
+
+        // Without MCP-Protocol-Version header, _meta picks 2026-07-28 just as ap mcp does.
+        let bare_discover = post(&format!(
+            r#"{{"jsonrpc":"2.0","id":60,"method":"server/discover","params":{{{meta}}}}}"#
+        ));
+        let answers = exchange(&bare_discover, &host);
+        assert_eq!(answers[0].0, 200, "{}", answers[0].1);
+        let parsed = json::parse(&answers[0].1).unwrap();
+        assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+
+        // Legacy MCP-Protocol-Version header paired with 2026-07-28 _meta is a header mismatch.
+        let legacy_header_modern_meta = post_with(
+            &[("MCP-Protocol-Version", "2025-11-25")],
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":61,"method":"server/discover","params":{{{meta}}}}}"#
+            ),
+        );
+        let answers = exchange(&legacy_header_modern_meta, &host);
+        assert_eq!(answers[0].0, 400, "{}", answers[0].1);
+        assert_eq!(
+            text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+            "-32020"
+        );
+
+        // Repeated singleton MCP headers (differing or identical) are rejected with 400 / -32020.
+        for dup_headers in [
+            vec![
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("MCP-Protocol-Version", "2025-11-25"),
+                ("Mcp-Method", "server/discover"),
+            ],
+            vec![
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "server/discover"),
+            ],
+            vec![
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "server/discover"),
+                ("Mcp-Method", "server/discover"),
+            ],
+        ] {
+            let req = post_with(
+                &dup_headers,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":62,"method":"server/discover","params":{{{meta}}}}}"#
+                ),
+            );
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 400, "{dup_headers:?}: {}", answers[0].1);
+            assert_eq!(
+                text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+                "-32020",
+                "{dup_headers:?}"
+            );
+        }
+
+        // 2026-07-28 notifications must also carry a matching Mcp-Method header.
+        let notif_body = r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#;
+        for bad_notif in [
+            post_with(&[("MCP-Protocol-Version", "2026-07-28")], notif_body),
+            post_with(&h_2026("tools/call"), notif_body),
+        ] {
+            let answers = exchange(&bad_notif, &host);
+            assert_eq!(answers[0].0, 400, "{bad_notif}: {}", answers[0].1);
+            assert_eq!(
+                text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+                "-32020"
+            );
+        }
+        let good_notif = post_with(&h_2026("notifications/cancelled"), notif_body);
+        assert_eq!(exchange(&good_notif, &host), [(202, String::new())]);
     }
 }

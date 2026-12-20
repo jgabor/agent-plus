@@ -3,11 +3,12 @@
 //!
 //! Its tests read `SPEC.md`.
 //!
-//! [`answer`] reads one JSON-RPC 2.0 message, negotiates the protocol version
-//! from [`VERSIONS`], lists the tools that [`Offered`] enables, validates tool
-//! arguments, runs `batch` steps in order, and formats each tool's [`Carried`]
-//! result or error as JSON. Transport framing (HTTP in the guest, stdio in
-//! `ap mcp`) and tool execution live in the callers, which supply [`Host`].
+//! [`answer`] and [`answer_http`] read one JSON-RPC 2.0 message, pick the
+//! protocol version from [`VERSIONS`] per request, list the tools that
+//! [`Offered`] enables, validate tool arguments, run `batch` steps in order,
+//! and format each tool's [`Carried`] result or error as JSON. Transport
+//! framing (HTTP in the guest, stdio in `ap mcp`) and tool execution live in
+//! the callers, which supply [`Host`].
 
 #![forbid(unsafe_code)]
 
@@ -26,9 +27,18 @@ pub const MAX_TEXT: usize = 4096;
 pub const MAX_PROMPT: usize = 32 * 1024;
 /// The most steps a batch takes.
 pub const MAX_STEPS: usize = 32;
-/// The versions of MCP the server speaks, newest first. A client that asks
-/// for another gets the newest.
-pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+/// The versions of MCP the server speaks, newest first.
+pub const VERSIONS: [&str; 3] = ["2026-07-28", "2025-11-25", "2025-06-18"];
+/// The stateless MCP version carried in per-request `_meta`.
+const MODERN: &str = VERSIONS[0];
+/// The handshake MCP versions negotiated through `initialize`, newest first.
+const LEGACY_VERSIONS: [&str; 2] = ["2025-11-25", "2025-06-18"];
+/// JSON-RPC error code when MCP HTTP headers don't match the request body or
+/// required headers are missing or malformed (`HeaderMismatch`).
+pub const HEADER_MISMATCH: i32 = -32020;
+/// JSON-RPC error code when a request names a protocol version the server
+/// doesn't speak (`UnsupportedProtocolVersion`).
+pub const UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022;
 
 /// Each tool that calls an agent, from SPEC.md's `Agents calling agents`,
 /// with its arguments, as `tools/list` lists them.
@@ -319,19 +329,109 @@ pub enum Carried {
 /// Carries out a tool, or says why it wasn't.
 pub type Host<'a> = &'a dyn Fn(&Tool) -> Result<Carried, String>;
 
+/// One HTTP request header that MCP's streamable HTTP transport carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Header<'a> {
+    /// The header wasn't sent.
+    #[default]
+    Missing,
+    /// The header was sent with this value, with HTTP optional whitespace
+    /// trimmed.
+    Present(&'a str),
+    /// The header was sent more than once, or wasn't valid UTF-8.
+    Malformed,
+}
+
+/// The MCP HTTP headers of one streamable HTTP `POST` request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HttpHeaders<'a> {
+    /// `MCP-Protocol-Version`
+    pub protocol_version: Header<'a>,
+    /// `Mcp-Method`
+    pub method: Header<'a>,
+    /// `Mcp-Name`
+    pub name: Header<'a>,
+}
+
 /// A JSON-RPC answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// A result or an error, for a request the server read.
+    /// A result or a legacy-era error, for a request the server read.
+    /// Over HTTP, answered with `200 OK`.
     Result(String),
-    /// An error for a message that isn't a request, with a `null` ID, as
-    /// JSON-RPC 2.0 answers one.
+    /// An error that refuses the request: a malformed message (with a `null`
+    /// ID), an unsupported protocol version, a header mismatch, or a
+    /// `2026-07-28` request missing required `_meta`. Over HTTP, answered
+    /// with `400 Bad Request`.
     Refused(String),
+    /// A `2026-07-28` request for a method the server doesn't implement
+    /// (`-32601`). Over HTTP, answered with `404 Not Found`.
+    NotFound(String),
+}
+
+impl Answer {
+    /// The JSON-RPC message as JSON, for transports without HTTP statuses.
+    pub fn json(&self) -> &str {
+        match self {
+            Answer::Result(json) | Answer::Refused(json) | Answer::NotFound(json) => json,
+        }
+    }
 }
 
 /// The answer to the JSON-RPC message in `body`, or `None` for one that
-/// takes none: a notification, or a client's answer.
+/// takes none: a notification, or a client's answer. Used by transports
+/// without HTTP headers, such as stdio (`ap mcp`).
 pub fn answer(body: &[u8], offered: Offered, host: Host) -> Option<Answer> {
+    respond(body, None, offered, host)
+}
+
+/// The answer to the JSON-RPC message in `body` from an HTTP `POST` carrying
+/// `headers`, or `None` for a notification or client answer that takes none.
+pub fn answer_http(
+    body: &[u8],
+    headers: HttpHeaders<'_>,
+    offered: Offered,
+    host: Host,
+) -> Option<Answer> {
+    respond(body, Some(headers), offered, host)
+}
+
+/// What `_meta` in `params` says about `io.modelcontextprotocol/protocolVersion`.
+enum MetaVersion<'a> {
+    /// No `_meta`, or `_meta` has no `io.modelcontextprotocol/protocolVersion`.
+    Absent,
+    /// `_meta` is present, and isn't a JSON object.
+    NotObject,
+    /// `_meta` names this protocol version.
+    Named(&'a str),
+    /// `_meta` is malformed (repeated key or non-string version).
+    Invalid(&'static str),
+}
+
+fn read_meta_version(params: Option<&Value>) -> MetaVersion<'_> {
+    let Some(meta) = params.and_then(|params| params.get("_meta")) else {
+        return MetaVersion::Absent;
+    };
+    let Value::Object(members) = meta else {
+        return MetaVersion::NotObject;
+    };
+    if json::repeated(members).is_some() {
+        return MetaVersion::Invalid("params._meta has a repeated key");
+    }
+    match meta.get("io.modelcontextprotocol/protocolVersion") {
+        None => MetaVersion::Absent,
+        Some(Value::String(version)) => MetaVersion::Named(version),
+        Some(_) => MetaVersion::Invalid("io.modelcontextprotocol/protocolVersion is text"),
+    }
+}
+
+fn respond(
+    body: &[u8],
+    http: Option<HttpHeaders<'_>>,
+    offered: Offered,
+    host: Host,
+) -> Option<Answer> {
+    let http_version = http.map(|h| h.protocol_version).unwrap_or(Header::Missing);
     let message = std::str::from_utf8(body).ok().and_then(json::parse);
     let Some(message) = message else {
         let error = error(&Id::Null, Error::PARSE, "the body isn't JSON");
@@ -340,8 +440,22 @@ pub fn answer(body: &[u8], offered: Offered, host: Host) -> Option<Answer> {
     // MCP's IDs are never null.
     let (id, method, params) = match Envelope::read(message) {
         Ok(Envelope::Request { id, method, params }) if id != Id::Null => (id, method, params),
-        Ok(Envelope::Notification { .. }) => return None,
-        Ok(Envelope::Response { id, .. }) if id != Id::Null => return None,
+        Ok(Envelope::Notification { method, params }) => {
+            if let Some(refusal) = refuse_bad_http_version(&Id::Null, http_version) {
+                return Some(refusal);
+            }
+            if http_version == Header::Present(MODERN)
+                && let Some(headers) = http
+                && let Err(reason) =
+                    validate_modern_headers(headers, &method, params.as_ref(), true)
+            {
+                return Some(Answer::Refused(error(&Id::Null, HEADER_MISMATCH, &reason)));
+            }
+            return None;
+        }
+        Ok(Envelope::Response { id, .. }) if id != Id::Null => {
+            return refuse_bad_http_version(&Id::Null, http_version);
+        }
         _ => {
             let message = "the body isn't a JSON-RPC 2.0 message";
             return Some(Answer::Refused(error(
@@ -351,29 +465,224 @@ pub fn answer(body: &[u8], offered: Offered, host: Host) -> Option<Answer> {
             )));
         }
     };
+    if let Some(refusal) = refuse_bad_http_version(&id, http_version) {
+        return Some(refusal);
+    }
+    let http_modern = http_version == Header::Present(MODERN);
     match &params {
         None => {}
         Some(Value::Object(members)) if json::repeated(members).is_none() => {}
         Some(_) => {
-            let error = error(&id, Error::INVALID_PARAMS, "params is an object");
-            return Some(Answer::Result(error));
+            let err = error(&id, Error::INVALID_PARAMS, "params is an object");
+            return Some(if http_modern {
+                Answer::Refused(err)
+            } else {
+                Answer::Result(err)
+            });
         }
     }
     let params = params.as_ref();
-    let result = match method.as_str() {
-        "initialize" => Ok(initialize(params)),
-        "ping" => Ok("{}".to_owned()),
-        "tools/list" => Ok(tools(offered)),
-        "tools/call" => call(params, offered, host),
-        _ => Err((
-            Error::METHOD_NOT_FOUND,
-            format!("no method is named {method:?}"),
-        )),
+    let version_mismatch = |header: &str, body: &str| {
+        Answer::Refused(error(
+            &id,
+            HEADER_MISMATCH,
+            &format!(
+                "Header mismatch: MCP-Protocol-Version header '{header}' does not match body value '{body}'"
+            ),
+        ))
     };
-    Some(Answer::Result(match result {
-        Ok(result) => format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#),
-        Err((code, message)) => error(&id, code, &message),
-    }))
+    let modern = match (http_version, read_meta_version(params)) {
+        (Header::Present(MODERN), MetaVersion::Named(MODERN)) => true,
+        (Header::Present(MODERN), MetaVersion::Named(other)) => {
+            return Some(version_mismatch(MODERN, other));
+        }
+        (Header::Present(MODERN), MetaVersion::Absent | MetaVersion::NotObject) => {
+            return Some(Answer::Refused(error(
+                &id,
+                Error::INVALID_PARAMS,
+                "params._meta needs io.modelcontextprotocol/protocolVersion",
+            )));
+        }
+        (_, MetaVersion::Invalid(reason)) => {
+            return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
+        }
+        (Header::Present(legacy), MetaVersion::Named(MODERN)) => {
+            return Some(version_mismatch(legacy, MODERN));
+        }
+        (Header::Missing, MetaVersion::Named(MODERN)) => true,
+        (_, MetaVersion::Named(other)) => {
+            return Some(Answer::Refused(unsupported_version(&id, other)));
+        }
+        (_, MetaVersion::Absent | MetaVersion::NotObject) => false,
+    };
+
+    if modern {
+        if let Err(reason) = validate_client_capabilities(params) {
+            return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
+        }
+        if let Some(headers) = http
+            && let Err(reason) = validate_modern_headers(headers, &method, params, http_modern)
+        {
+            return Some(Answer::Refused(error(&id, HEADER_MISMATCH, &reason)));
+        }
+        Some(match method.as_str() {
+            "server/discover" => Answer::Result(ok(&id, &discover())),
+            "tools/list" => Answer::Result(ok(&id, &tools(offered, true))),
+            "tools/call" => match call(params, offered, host, true) {
+                Ok(result) => Answer::Result(ok(&id, &result)),
+                Err((code, message)) => Answer::Result(error(&id, code, &message)),
+            },
+            _ => Answer::NotFound(error(
+                &id,
+                Error::METHOD_NOT_FOUND,
+                &format!("no method is named {method:?}"),
+            )),
+        })
+    } else {
+        let result = match method.as_str() {
+            "initialize" => Ok(initialize(params)),
+            "ping" => Ok("{}".to_owned()),
+            "tools/list" => Ok(tools(offered, false)),
+            "tools/call" => call(params, offered, host, false),
+            _ => Err((
+                Error::METHOD_NOT_FOUND,
+                format!("no method is named {method:?}"),
+            )),
+        };
+        Some(Answer::Result(match result {
+            Ok(result) => ok(&id, &result),
+            Err((code, message)) => error(&id, code, &message),
+        }))
+    }
+}
+
+/// Refuses an HTTP request whose `MCP-Protocol-Version` header is malformed
+/// or names a version the server doesn't speak.
+fn refuse_bad_http_version(id: &Id, version: Header<'_>) -> Option<Answer> {
+    match version {
+        Header::Missing => None,
+        Header::Malformed => Some(Answer::Refused(error(
+            id,
+            HEADER_MISMATCH,
+            "Header mismatch: malformed MCP-Protocol-Version header",
+        ))),
+        Header::Present(version) if !valid_header_value(version) => Some(Answer::Refused(error(
+            id,
+            HEADER_MISMATCH,
+            "Header mismatch: MCP-Protocol-Version contains invalid characters",
+        ))),
+        Header::Present(version) if VERSIONS.contains(&version) => None,
+        Header::Present(version) => Some(Answer::Refused(unsupported_version(id, version))),
+    }
+}
+
+/// Checks that `params._meta["io.modelcontextprotocol/clientCapabilities"]` is
+/// a JSON object with no repeated keys, as `2026-07-28` requires.
+fn validate_client_capabilities(params: Option<&Value>) -> Result<(), &'static str> {
+    let caps = params
+        .and_then(|params| params.get("_meta"))
+        .and_then(|meta| meta.get("io.modelcontextprotocol/clientCapabilities"));
+    match caps {
+        Some(Value::Object(members)) if json::repeated(members).is_none() => Ok(()),
+        Some(Value::Object(_)) => {
+            Err("io.modelcontextprotocol/clientCapabilities has a repeated key")
+        }
+        Some(_) => Err("io.modelcontextprotocol/clientCapabilities is an object"),
+        None => Err("params._meta needs io.modelcontextprotocol/clientCapabilities"),
+    }
+}
+
+/// Checks that every byte in an HTTP header value is RFC 9110 field-value
+/// visible ASCII (`0x21..=0x7E`), space (`0x20`), or tab (`0x09`).
+fn valid_header_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b'\t' | b' '..=b'~'))
+}
+
+/// Decodes an `Mcp-Name` header value, handling the `=?base64?...?=` sentinel.
+fn decode_header_name(raw: &str) -> Result<String, &'static str> {
+    if !valid_header_value(raw) {
+        return Err("Header mismatch: Mcp-Name contains invalid characters");
+    }
+    if let Some(encoded) = raw
+        .strip_prefix("=?base64?")
+        .and_then(|rest| rest.strip_suffix("?="))
+    {
+        let decoded = STANDARD
+            .decode(encoded)
+            .map_err(|_| "Header mismatch: Mcp-Name has invalid base64 encoding")?;
+        String::from_utf8(decoded)
+            .map_err(|_| "Header mismatch: Mcp-Name decoded bytes aren't UTF-8")
+    } else {
+        Ok(raw.to_owned())
+    }
+}
+
+/// Validates `Mcp-Method` and `Mcp-Name` against the JSON-RPC body. When
+/// `required` is true (an HTTP request whose `MCP-Protocol-Version` header
+/// names `2026-07-28`), missing standard headers are rejected; otherwise only
+/// headers that were sent are validated.
+fn validate_modern_headers(
+    headers: HttpHeaders<'_>,
+    method: &str,
+    params: Option<&Value>,
+    required: bool,
+) -> Result<(), String> {
+    match headers.method {
+        Header::Missing if required => {
+            return Err("Header mismatch: missing Mcp-Method header".to_owned());
+        }
+        Header::Missing => {}
+        Header::Malformed => {
+            return Err("Header mismatch: malformed Mcp-Method header".to_owned());
+        }
+        Header::Present(header_method) => {
+            if !valid_header_value(header_method) {
+                return Err("Header mismatch: Mcp-Method contains invalid characters".to_owned());
+            }
+            if header_method != method {
+                return Err(format!(
+                    "Header mismatch: Mcp-Method header value '{header_method}' does not match body value '{method}'"
+                ));
+            }
+        }
+    }
+    let expected_name = match method {
+        "tools/call" | "prompts/get" => params
+            .and_then(|params| params.get("name"))
+            .and_then(Value::as_str),
+        "resources/read" => params
+            .and_then(|params| params.get("uri"))
+            .and_then(Value::as_str),
+        _ => None,
+    };
+    match (expected_name, headers.name) {
+        (_, Header::Malformed) => Err("Header mismatch: malformed Mcp-Name header".to_owned()),
+        (Some(_), Header::Missing) if required => {
+            Err("Header mismatch: missing Mcp-Name header".to_owned())
+        }
+        (Some(expected), Header::Present(raw)) => {
+            let decoded = decode_header_name(raw).map_err(str::to_owned)?;
+            if decoded != expected {
+                return Err(format!(
+                    "Header mismatch: Mcp-Name header value '{decoded}' does not match body value '{expected}'"
+                ));
+            }
+            Ok(())
+        }
+        (None, Header::Present(_))
+            if matches!(method, "tools/call" | "prompts/get" | "resources/read") =>
+        {
+            Err("Header mismatch: Mcp-Name header does not match body".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A JSON-RPC result response, for the request `id`, as JSON.
+fn ok(id: &Id, result: &str) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#)
 }
 
 /// A JSON-RPC error, for the request `id`, as JSON.
@@ -382,14 +691,39 @@ fn error(id: &Id, code: i32, message: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":{message}}}}}"#)
 }
 
-/// What `initialize` answers: the version the client asked for, if the
-/// server speaks it, or else the newest it speaks.
+/// MCP's `UnsupportedProtocolVersionError` (`-32022`), listing `2026-07-28`
+/// alone and echoing `requested`.
+fn unsupported_version(id: &Id, requested: &str) -> String {
+    let requested = json::string(requested);
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{UNSUPPORTED_PROTOCOL_VERSION},"message":"Unsupported protocol version","data":{{"supported":["{MODERN}"],"requested":{requested}}}}}}}"#
+    )
+}
+
+/// Per-response `_meta` identifying the server in `2026-07-28` results.
+fn server_info_meta() -> String {
+    format!(
+        r#"{{"io.modelcontextprotocol/serverInfo":{{"name":"{NAME}","version":"{}"}}}}"#,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// What `server/discover` answers in `2026-07-28`.
+fn discover() -> String {
+    format!(
+        r#"{{"resultType":"complete","supportedVersions":["{MODERN}"],"capabilities":{{"tools":{{}}}},"ttlMs":0,"cacheScope":"private","_meta":{}}}"#,
+        server_info_meta()
+    )
+}
+
+/// What `initialize` answers in the legacy form: the version the client asked
+/// for if that is `2025-11-25` or `2025-06-18`, or else `2025-11-25`.
 fn initialize(params: Option<&Value>) -> String {
     let asked = params.and_then(|params| params.get("protocolVersion"));
     let asked = asked.and_then(Value::as_str);
-    let version = (VERSIONS.iter())
+    let version = (LEGACY_VERSIONS.iter())
         .find(|version| Some(**version) == asked)
-        .unwrap_or(&VERSIONS[0]);
+        .unwrap_or(&LEGACY_VERSIONS[0]);
     format!(
         r#"{{"protocolVersion":"{version}","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"{NAME}","version":"{}"}}}}"#,
         env!("CARGO_PKG_VERSION")
@@ -398,7 +732,7 @@ fn initialize(params: Option<&Value>) -> String {
 
 /// What `tools/list` answers: the tools `offered`, those that call an agent
 /// first.
-fn tools(offered: Offered) -> String {
+fn tools(offered: Offered, modern: bool) -> String {
     let lists = [
         (offered.agents, AGENT_TOOLS),
         (offered.computer, COMPUTER_TOOLS),
@@ -407,12 +741,25 @@ fn tools(offered: Offered) -> String {
         .filter(|(offered, tools)| *offered && !tools.is_empty())
         .map(|(_, tools)| tools)
         .collect();
-    format!(r#"{{"tools":[{}]}}"#, listed.join(","))
+    if modern {
+        format!(
+            r#"{{"resultType":"complete","tools":[{}],"ttlMs":0,"cacheScope":"private","_meta":{}}}"#,
+            listed.join(","),
+            server_info_meta()
+        )
+    } else {
+        format!(r#"{{"tools":[{}]}}"#, listed.join(","))
+    }
 }
 
 /// What `tools/call` answers: the tool's result, a tool error, or a
 /// JSON-RPC error for a call that names no tool the server offers.
-fn call(params: Option<&Value>, offered: Offered, host: Host) -> Result<String, (i32, String)> {
+fn call(
+    params: Option<&Value>,
+    offered: Offered,
+    host: Host,
+    modern: bool,
+) -> Result<String, (i32, String)> {
     let name = params.and_then(|params| params.get("name"));
     let Some(name) = name.and_then(Value::as_str) else {
         return Err((
@@ -426,7 +773,7 @@ fn call(params: Option<&Value>, offered: Offered, host: Host) -> Result<String, 
         _ => carried(name, arguments, offered, host)
             .map_err(|reason| (Error::INVALID_PARAMS, reason))?,
     };
-    Ok(result.json())
+    Ok(result.json(modern))
 }
 
 /// What a tool's call returns: the items of its content, as JSON, and
@@ -446,14 +793,23 @@ impl Outcome {
         }
     }
 
-    /// The result as JSON, with `isError` when it failed.
-    fn json(&self) -> String {
+    /// The result as JSON, with `isError` when it failed, and `resultType`
+    /// plus server metadata in `2026-07-28`.
+    fn json(&self, modern: bool) -> String {
         let failed = if self.failed {
             r#","isError":true"#
         } else {
             ""
         };
-        format!(r#"{{"content":[{}]{failed}}}"#, self.content)
+        if modern {
+            format!(
+                r#"{{"resultType":"complete","content":[{}]{failed},"_meta":{}}}"#,
+                self.content,
+                server_info_meta()
+            )
+        } else {
+            format!(r#"{{"content":[{}]{failed}}}"#, self.content)
+        }
     }
 }
 
@@ -1033,6 +1389,8 @@ mod tests {
         }
     }
 
+    // spec(ap mcp): A request whose `_meta` names no version is served in the form that `2025-11-25` and `2025-06-18` share, whether or not `initialize` came before it.
+    // spec(ap mcp): In that form, `initialize` is answered with the version that it asks for if that is `2025-11-25` or `2025-06-18`, and with `2025-11-25` if it asks for any other, such as `2025-03-26`.
     #[test]
     fn initialize_names_the_server_and_the_version_the_client_asked_for() {
         let asked = |version: &str| {
@@ -1040,14 +1398,198 @@ mod tests {
                 r#"{{"jsonrpc":"2.0","id":"a","method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
             ))
         };
+        assert_eq!(
+            text(&asked("2025-11-25"), &["protocolVersion"]),
+            "2025-11-25"
+        );
         let answer = asked("2025-06-18");
         assert_eq!(text(&answer, &["protocolVersion"]), "2025-06-18");
         assert_eq!(text(&answer, &["serverInfo", "name"]), "ap");
-        assert!(answer.get("capabilities").unwrap().get("tools").is_some());
         assert_eq!(
-            text(&asked("1999-01-01"), &["protocolVersion"]),
-            VERSIONS[0]
+            answer.get("capabilities"),
+            Some(&Value::Object(vec![(
+                "tools".to_owned(),
+                Value::Object(Vec::new())
+            )]))
         );
+        for other in ["2025-03-26", "2026-07-28", "1999-01-01"] {
+            assert_eq!(
+                text(&asked(other), &["protocolVersion"]),
+                "2025-11-25",
+                "{other}"
+            );
+        }
+        // Without initialize, a request whose _meta names no version (even with
+        // another _meta key such as progressToken) is served in the legacy form.
+        let list = result(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"progressToken":1}}}"#,
+        );
+        assert!(list.get("tools").is_some());
+        assert_eq!(list.get("resultType"), None);
+        assert_eq!(list.get("ttlMs"), None);
+        assert_eq!(list.get("cacheScope"), None);
+        assert_eq!(list.get("_meta"), None);
+        // server/discover is not a legacy method.
+        let host = FakeHost::default();
+        let Answer::Result(body) = answer_offering(
+            r#"{"jsonrpc":"2.0","id":2,"method":"server/discover"}"#,
+            DESKTOP,
+            &|tool| host.carry_out(tool),
+        ) else {
+            panic!("expected legacy method-not-found result");
+        };
+        let parsed = json::parse(&body).unwrap();
+        assert_eq!(text(&parsed, &["error", "code"]), "-32601");
+    }
+
+    // spec(ap mcp): A request whose `_meta` names `2026-07-28` is served as that version says, whatever came before it.
+    // spec(ap mcp): A request whose `_meta` names any other version is answered with MCP's `Unsupported protocol version` error.
+    // spec(ap mcp): That error and the answer to `server/discover` list `2026-07-28` alone, because a client asks for the other two with `initialize`.
+    #[test]
+    fn meta_version_picks_2026_07_28_or_returns_unsupported_protocol_version() {
+        assert_eq!(VERSIONS, ["2026-07-28", "2025-11-25", "2025-06-18"]);
+        let meta_2026 = concat!(
+            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+        );
+        let discover = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&discover, &["resultType"]), "complete");
+        assert_eq!(
+            discover.get("supportedVersions"),
+            Some(&Value::Array(vec![Value::String("2026-07-28".to_owned())]))
+        );
+        assert_eq!(
+            discover.get("capabilities"),
+            Some(&Value::Object(vec![(
+                "tools".to_owned(),
+                Value::Object(Vec::new())
+            )]))
+        );
+        assert_eq!(discover.get("serverInfo"), None);
+        assert_eq!(text(&discover, &["ttlMs"]), "0");
+        assert_eq!(text(&discover, &["cacheScope"]), "private");
+        assert_eq!(
+            text(
+                &discover,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+        assert_eq!(
+            text(
+                &discover,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "version"]
+            ),
+            env!("CARGO_PKG_VERSION")
+        );
+
+        // tools/list and tools/call in 2026-07-28 carry resultType, caching hints (for
+        // tools/list), and serverInfo in _meta, and work without clientInfo.
+        let list = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&list, &["resultType"]), "complete");
+        assert_eq!(text(&list, &["ttlMs"]), "0");
+        assert_eq!(text(&list, &["cacheScope"]), "private");
+        assert!(list.get("tools").and_then(Value::as_array).is_some());
+        assert_eq!(
+            text(
+                &list,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+
+        let called = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"screenshot","arguments":{{}},{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&called, &["resultType"]), "complete");
+        assert_eq!(text(&called, &["content", "0", "type"]), "image");
+        assert_eq!(
+            text(
+                &called,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+
+        let failed = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pointer_move","arguments":{{"x":1280,"y":0}},{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&failed, &["resultType"]), "complete");
+        assert_eq!(text(&failed, &["isError"]), "true");
+        assert_eq!(
+            text(
+                &failed,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+
+        // Missing clientCapabilities in 2026-07-28 is -32602.
+        let host = FakeHost::default();
+        let missing_caps = r#"{"jsonrpc":"2.0","id":5,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#;
+        let Answer::Refused(body) = answer_offering(missing_caps, DESKTOP, &|t| host.carry_out(t))
+        else {
+            panic!("expected refused for missing clientCapabilities");
+        };
+        let parsed = json::parse(&body).unwrap();
+        assert_eq!(text(&parsed, &["id"]), "5");
+        assert_eq!(text(&parsed, &["error", "code"]), "-32602");
+
+        // Any other version in _meta returns UnsupportedProtocolVersionError (-32022)
+        // listing 2026-07-28 alone and echoing the requested version.
+        for other in ["2025-11-25", "2025-06-18", "2025-03-26", "v999.0.0"] {
+            let sent = format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"server/discover","params":{{"_meta":{{"io.modelcontextprotocol/protocolVersion":"{other}","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+            );
+            let Answer::Refused(body) = answer_offering(&sent, DESKTOP, &|t| host.carry_out(t))
+            else {
+                panic!("expected refused for {other}");
+            };
+            let parsed = json::parse(&body).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "6", "{other}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32022", "{other}");
+            assert_eq!(
+                text(&parsed, &["error", "message"]),
+                "Unsupported protocol version",
+                "{other}"
+            );
+            assert_eq!(
+                parsed.get("error").unwrap().get("data"),
+                Some(&Value::Object(vec![
+                    (
+                        "supported".to_owned(),
+                        Value::Array(vec![Value::String("2026-07-28".to_owned())])
+                    ),
+                    ("requested".to_owned(), Value::String(other.to_owned())),
+                ])),
+                "{other}"
+            );
+        }
+
+        // Removed legacy methods (initialize, ping, etc.) are unknown in 2026-07-28.
+        for removed in [
+            "initialize",
+            "ping",
+            "logging/setLevel",
+            "resources/subscribe",
+            "resources/unsubscribe",
+            "unknown/method",
+        ] {
+            let sent = format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"{removed}","params":{{{meta_2026}}}}}"#
+            );
+            let Answer::NotFound(body) = answer_offering(&sent, DESKTOP, &|t| host.carry_out(t))
+            else {
+                panic!("expected not found for {removed}");
+            };
+            let parsed = json::parse(&body).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "7", "{removed}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32601", "{removed}");
+        }
     }
 
     /// The tool names in each of the tool tables under SPEC.md's `OS`, in

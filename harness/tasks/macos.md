@@ -26,7 +26,7 @@ result from that run. Never run them again.
 
 2. Run `mkdir -p target`. Then start this as a background command, with an
    outer command timeout of at least 3660000 milliseconds (at least 60 seconds
-   past Perl's 3600-second alarm, or no shorter limit) if the harness takes a
+   past Perl's 3600-second alarm), or no timeout, if the harness takes a
    command timeout. The `perl` wrapper enforces the 60-minute Mac check limit
    on every harness by putting the test run in its own process group, stopping
    that group with `SIGTERM`, a 5-second wait, `SIGKILL`, and `waitpid` on
@@ -105,20 +105,21 @@ result from that run. Never run them again.
    - If no target failed, no test failed, and the run didn't reach its limit,
      check whether the failure happened in setup or the runner rather than a
      Cargo build. It is a setup or runner failure when step 4 printed `exit 2`
-     (which `xtask` returns for bad usage or an environment error), when the
-     exit status is outside `1` and `101` (such as a missing command, a `perl`
-     wrapper error in `fork`, `setpgrp`, or `exec`, or a signal exit like
-     `143`), or when the log shows no Cargo or `rustc` build, manifest, or
-     lockfile error (no `error:` or `error[E` line from Cargo or `rustc`).
-     Preserve the exit status (especially `exit 2` from `xtask`), and keep at
-     most 40 lines in all: the lines showing the setup or runner error and
-     their context, or the last 40 lines if none stand out.
+     (which `xtask` returns for bad usage or an environment error, and `perl`
+     may return on `exec` `ENOENT`), when the exit status is other than `1` or
+     `101` (such as a missing command, a `perl` wrapper error, or a signal
+     exit like `143`), or when the log shows no Cargo or `rustc` build,
+     manifest, or lockfile error (no `error:` or `error[E` line from Cargo or
+     `rustc`, which also catches a `perl` error that exits `1`). Preserve the
+     exit status (especially `exit 2` from `xtask`), and keep at most 40 lines
+     in all: the lines showing the setup or runner error and their context, or
+     the last 40 lines if none stand out.
    - Otherwise, when no target failed, no test failed, the run didn't reach
      its limit, and it wasn't a setup or runner failure, the build failed (for
      example, `exit 1` from `xtask` wrapping a failed `cargo test` build, or
      `exit 101` from `cargo` failing to build `xtask`). Keep at most 40 lines
      in all: those that start with `error`, and the lines after each that
-     explain it. If none start with `error`, keep the last 40 lines.
+     explain it.
 
    Take out anything that looks like a secret. Write `~` in place of the
    home directory, the value of `$HOME`, wherever a kept line names it.
@@ -176,36 +177,39 @@ result from that run. Never run them again.
      `[lib].name` or `[package].name` (treating `-` and `_` as equal) to find
      its package directory.
    - From a `target/debug/build/` path, take the segment right after
-     `target/debug/build/` (such as `<pkg>` in
-     `target/debug/build/<pkg>/<hash>/out/<target>-<hash>`, or `<pkg>` after
-     stripping the trailing `-<hash>` in `target/debug/build/<pkg>-<hash>/...`)
-     and match it against `[package].name` (treating `-` and `_` as equal) to
-     find its package directory.
+     `target/debug/build/`. Match the whole segment against `[package].name`
+     first (as in `target/debug/build/<pkg>/<hash>/out/<target>-<hash>`, so a
+     hyphenated name like `fake-harness` stays intact); otherwise strip a
+     trailing `-` and hex hash suffix (as in
+     `target/debug/build/<pkg>-<hash>/...`) and match against `[package].name`
+     (treating `-` and `_` as equal) to find its package directory.
    - From a `target/debug/deps/<target>-<hash>` path (such as in a `Running`
-     line), strip the trailing `-<hash>` and use the target's `-p <pkg>` rerun
-     line if one follows. Otherwise match `<target>` (treating `-` and `_` as
-     equal) and the relative path on the `Running` line against workspace
-     manifests and targets (`[package].name`, `[lib].name`, `[[bin]].name`, or
-     `tests/<name>.rs` and `tests/<name>/main.rs`). If more than one package
-     matches, disambiguate using the failing or hung test name in the log, or
-     keep the matching package directories.
+     line), strip the trailing `-` and hex hash suffix and use the target's
+     `-p <pkg>` rerun line if one follows. Otherwise match `<target>`
+     (treating `-` and `_` as equal) and the relative path on the `Running`
+     line against workspace manifests and targets (`[package].name`,
+     `[lib].name`, `[[bin]].name`, or `tests/<name>.rs` and
+     `tests/<name>/main.rs`). If more than one package matches, disambiguate
+     using the failing or hung test name in the log, or keep the matching
+     package directories.
 
    If the kept lines name no file, use the deduplicated package directory of
    each failing or hung target (ending in `/`), `harness/tasks/macos.md` if
-   the `perl` wrapper itself failed, or `xtask/` if no test started.
+   the `perl` wrapper itself failed, or `xtask/` otherwise.
 
    GitHub refuses a body over 65,536 characters, so keep the file at 60,000
    bytes or fewer, as `wc -c` counts them. Keep `Touches` deduplicated. While
    the body is longer than 60,000 bytes, leave out the last block of lines
    that is left. When no block is left and it is still longer, leave out the
-   last item in the same way. When no item is left and it is still longer,
-   collapse file paths in `Touches` to their deduplicated package directories
-   (such as `crates/ap/` or `xtask/`) so the body always stays at 60,000
-   bytes or fewer. If you left out or collapsed anything, end the body with a
-   line that says what, and count that line too. Examples are `Left out: the
-   lines of 391 items.`, `Left out: the lines of 411 items, and 20 items.`,
-   and `Left out: the lines of 411 items, and 20 items; collapsed Touches to
-   package directories.`
+   last item in the same way. `Touches` stays as it is until no item is left.
+   When no item is left and the body is still longer, collapse file paths
+   inside workspace packages in `Touches` to their deduplicated package
+   directories (such as `crates/ap/` or `xtask/`), keeping any path outside a
+   package as it is, so the body always stays at 60,000 bytes or fewer. If you
+   left out or collapsed anything, end the body with a line that says what,
+   and count that line too. Examples are `Left out: the lines of 391 items.`,
+   `Left out: the lines of 411 items, and 20 items.`, and `Left out: the lines
+   of 411 items, and 20 items; collapsed Touches to package directories.`
 
 8. File the issue, with no other label:
 

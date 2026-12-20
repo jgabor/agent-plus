@@ -2090,30 +2090,29 @@ by the morning after the commit that brought it, and it blocks no PR.
   `.claude/settings.local.json`. The task stops before the tests when `gh`
   can't reach GitHub. It starts the tests once, and takes its result from that
   run.
-- The run has the Mac check limit. A `perl` wrapper puts it in its own
-  process group (checking that `setpgrp` succeeds), enforces the 60-minute
-  alarm, and runs the same `SIGTERM`, 5-second wait, `SIGKILL`, and
-  `waitpid` cleanup on both `ALRM` and `TERM`. The outer command timeout
-  keeps at least 60 seconds of headroom past that alarm. The task waits with
+- The run has the Mac check limit. Its `perl` wrapper checks `setpgrp`, gives
+  the outer command timeout at least 60 seconds of headroom past the 60-minute
+  alarm, and runs the same `SIGTERM`, 5-second wait, `SIGKILL`, and `waitpid`
+  reaping sequence on both `ALRM` and `TERM`. The task waits with
   `t3_background_wait` when available and falls back to the harness's native
   background completion notification otherwise. A run that reaches the limit
   fails.
 - When the run fails, the task checks for an open issue titled `` The tests
   fail on macOS at `main` `` by paginating open issues and matching the title
-  locally (never GitHub search), so search lag can't file a duplicate. While
-  that issue is open, a later failure adds nothing. Otherwise it files one
-  with `host:macos` and no `auto:*` label, naming the commit, each failing or
-  hung test or crashed target (or classifying a setup or runner failure,
-  preserving `xtask` exit 2, separately from a build failure), and the lines
-  that show how it failed.
+  locally instead of using GitHub search. While that issue is open, a later
+  failure adds nothing. Otherwise it files one with `host:macos` and no
+  `auto:*` label, naming the commit, the failure kind (timeout, failing or
+  hung tests and crashed targets, setup or runner failure preserving `xtask`
+  exit 2, or build failure), and the lines that show how it failed.
 - `Touches` resolves package paths from rerun arguments, `Doc-tests`, and
   both `target/debug/build/` and `target/debug/deps/` layouts against
-  workspace manifests, and deduplicates them. The body stays at 60,000 bytes
-  or fewer, under GitHub's limit of 65,536 characters. When it would be
+  workspace manifests, and keeps them deduplicated. The body stays at 60,000
+  bytes or fewer, under GitHub's limit of 65,536 characters. When it would be
   longer, the task leaves out the last blocks of lines, then the last items,
-  and as a final fallback collapses `Touches` to deduplicated package
-  directories, and says what it left out or collapsed. It writes `~` in place
-  of the home directory, and takes out anything that looks like a secret.
+  and as a final fallback collapses package file paths in `Touches` to
+  deduplicated package directories, and says what it left out or collapsed. It
+  writes `~` in place of the home directory, and takes out anything that looks
+  like a secret.
 - The task merges nothing, reverts nothing, comments nothing, and adds no
   other label.
 

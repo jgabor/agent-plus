@@ -831,6 +831,90 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
     });
 }
 
+/// Where [`TIMEOUT_PLUGIN`] records that it triggered a socket timeout on
+/// `session.switchModel`.
+const TIMEOUT_FIRED: &str = "/tmp/timeout-fired";
+
+/// Triggers `socket._onTimeout()` once when OpenCode's server handles
+/// `POST /api/session/:id/model`, forcing the same `node:http` keep-alive
+/// socket timeout callback that races with Bun's `fetch` pool under load.
+const TIMEOUT_PLUGIN: &str = r#"import { writeFileSync } from "node:fs"
+import http from "node:http"
+let fired = false
+for (const method of ["writeHead", "end"]) {
+  const original = http.ServerResponse.prototype[method]
+  http.ServerResponse.prototype[method] = function (...args) {
+    if (!fired && this.req?.method === "POST" && this.req?.url?.endsWith("/model")) {
+      fired = true
+      writeFileSync(marker, "1")
+      this.socket?._onTimeout?.()
+    }
+    return original.apply(this, args)
+  }
+}
+export default { id: "timeout", setup: () => {} }
+"#;
+
+/// Reads only the HTTP/1.1 response status and headers for `GET /api/info`
+/// over a keep-alive connection, so the test can check whether the server
+/// advertises a `Keep-Alive: timeout=` limit.
+const ASK_KEEP_ALIVE_HEADERS: &str = r#"
+exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
+password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
+printf 'GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nConnection: keep-alive\r\n\r\n' "$password" >&3
+while IFS= read -r line <&3; do
+  line=${line%$'\r'}
+  [ -z "$line" ] && break
+  printf '%s\n' "$line"
+done
+exec 3<&- 3>&-
+"#;
+
+#[test]
+fn an_interactive_opencode_run_sets_up_its_session_across_a_socket_timeout() {
+    let scratch = Scratch::new("opencode-keepalive");
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let plugin = format!("const marker = \"{TIMEOUT_FIRED}\"\n{TIMEOUT_PLUGIN}");
+    fs::write(dir.join("timeout.js"), plugin).unwrap();
+    build(
+        &scratch,
+        "ADD ./timeout.js ~/.opencode/plugins/timeout.js\nNETWORK -\n",
+    );
+    let mut command = scratch.run("opencode");
+    command.args(["-i", "-p", "hello there"]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's server", WITHIN, |_| {
+        try_api_list(&scratch, &name, SESSIONS).is_ok()
+    });
+    run.wait_until("OpenCode to send the prompt without ECONNRESET", WITHIN, |shown| {
+        let text = plain_text(shown);
+        assert!(
+            !text.contains("Failed to set up session")
+                && !text.contains("Failed to switch model"),
+            "session setup failed: {text}"
+        );
+        first_of(&scratch, &name, SESSIONS).is_some_and(|session| {
+            let id = field(&session, "id");
+            let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
+            first_of(&scratch, &name, &turns).is_some_and(|turn| retries_at(&turn).is_some())
+        })
+    });
+    let fired = scratch.ap(&["exec", &name, "test", "-f", TIMEOUT_FIRED]);
+    assert_eq!(fired.status.code(), Some(0), "{fired:?}");
+
+    let script = format!("{FIND_SERVER}{ASK_KEEP_ALIVE_HEADERS}");
+    let headers = scratch.ap(&["exec", &name, "bash", "-c", &script]);
+    assert_eq!(headers.status.code(), Some(0), "{headers:?}");
+    let head = String::from_utf8_lossy(&headers.stdout);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        !head.to_ascii_lowercase().contains("keep-alive: timeout="),
+        "server still advertises a keep-alive timeout: {head}"
+    );
+}
+
 // spec(Run under OpenCode): OpenCode loads a project's configuration, agents, commands, and skills from its working directory and every directory above it.
 // spec(MODEL under OpenCode): `MODEL` wins over the model that a project's `opencode.json` names, at its top level or for `build`, the agent that OpenCode starts with.
 // spec(MODEL under OpenCode): With a `MODEL`, a project can't turn `build` off.

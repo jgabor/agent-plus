@@ -118,7 +118,7 @@ fn main() -> ExitCode {
         return ExitCode::from(commands::run::session(&args));
     }
     if args.len() == 1 && args[0] == "--version" {
-        output::println(concat!("ap ", env!("CARGO_PKG_VERSION")));
+        output::println(ap::VERSION);
         return ExitCode::SUCCESS;
     }
     if args.first().is_some_and(|command| command == "init")

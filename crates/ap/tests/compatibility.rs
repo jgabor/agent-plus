@@ -76,10 +76,18 @@ fn agentfile_compatibility_errors_name_ap_version_consistently_across_commands()
     let version = ap_version(&scratch);
 
     let cases = [
-        ("unknown-instruction", "AGENT claude\nFUTURE value\n", "FUTURE"),
+        (
+            "unknown-instruction",
+            "AGENT claude\nFUTURE value\n",
+            "FUTURE",
+        ),
         ("future-edition", "SPEC 2\nAGENT claude\n", "SPEC"),
         ("reserved-flag", "AGENT claude\nSHARE --force\n", "--force"),
-        ("rejected-env-key", "AGENT claude\nENV --flag value\n", "--flag"),
+        (
+            "rejected-env-key",
+            "AGENT claude\nENV --flag value\n",
+            "--flag",
+        ),
     ];
     let commands: &[&[&str]] = &[
         &["build"],
@@ -170,6 +178,8 @@ fn non_compatibility_agentfile_errors_omit_upgrade_hint() {
     }
 }
 
+// spec(`ap` implementation): **Compatibility diagnostics.** When `ap` refuses an unknown instruction, an unquoted `--` argument (including an `ENV` key), or an unknown lockfile format or record, the error names `ap`'s version as `ap --version` prints it and says that a later `ap` may support it.
+// spec(`ap` implementation): This holds across `ap build`, `ap update`, `ap fmt`, `ap lint`, `ap check`, and running sessions that read `Agentfile.lock`; a running session still reports the error on standard error and continues without modifying the lockfile.
 #[test]
 fn lockfile_compatibility_errors_name_ap_version_across_commands_and_sessions() {
     let scratch = Scratch::new("lockfile");
@@ -254,7 +264,12 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
     scratch.write("Agentfile", "AGENT claude\n");
     scratch.write("Agentfile.lock", "MODEL opus\n");
 
-    for args in [&["build"][..], &["update"][..], &["lint"][..], &["check"][..]] {
+    for args in [
+        &["build"][..],
+        &["update"][..],
+        &["lint"][..],
+        &["check"][..],
+    ] {
         let output = scratch.ap(args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         let message = stderr(&output);

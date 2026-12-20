@@ -1079,12 +1079,11 @@ fn opencode_errors(lines: &str) -> Vec<Error> {
 fn auth_key_needs_a_model_where_the_provider_decides_the_key() {
     assert_eq!(
         opencode_errors("AUTH key\n"),
-        [Error {
-            line: 4,
-            message:
-                "`AUTH key` needs `MODEL` under OpenCode, to know the provider whose key it reads"
-                    .to_string(),
-        }]
+        [Error::new(
+            4,
+            "`AUTH key` needs `MODEL` under OpenCode, to know the provider whose key it reads"
+                .to_string(),
+        )]
     );
     for lines in ["AUTH key\nMODEL known/a\n", "AUTH login\n", ""] {
         assert_eq!(opencode_errors(lines), [], "{lines:?}");
@@ -1300,5 +1299,41 @@ fn a_variable_name_is_a_letter_or_underscore_then_letters_digits_and_underscores
     }
     for name in ["", "1A", "A-B", "A B", "${A}", "$A", "Ä", "A.B", "A\n"] {
         assert!(!is_variable_name(name), "{name:?}");
+    }
+}
+
+#[test]
+fn env_flag_keys_return_reserved_flag_kind_without_ap_version() {
+    for line in [
+        "ENV --flag value\n",
+        "ENV --flag\n",
+        "ENV --\"flag\" value\n",
+    ] {
+        let error = error_of(line);
+        assert_eq!(error.kind, agentfile::ErrorKind::ReservedFlag, "{line:?}");
+        assert!(error.may_need_newer(), "{line:?}");
+        assert!(
+            !error.message.contains("ap "),
+            "{line:?}: {}",
+            error.message
+        );
+    }
+
+    // `Secrets::read` preserves `ReservedFlag` as well.
+    let direct = vec![agentfile::Instruction {
+        line: 2,
+        name: "ENV".to_string(),
+        arguments: vec!["--flag value".to_string()],
+        text: None,
+    }];
+    let errors = agentfile::Secrets::read(&direct).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].kind, agentfile::ErrorKind::ReservedFlag);
+
+    // Other `ENV` errors use `ErrorKind::Other`.
+    for line in ["ENV\n", "ENV KEY=VAL\n", "ENV KEY\n"] {
+        let error = error_of(line);
+        assert_eq!(error.kind, agentfile::ErrorKind::Other, "{line:?}");
+        assert!(!error.may_need_newer(), "{line:?}");
     }
 }

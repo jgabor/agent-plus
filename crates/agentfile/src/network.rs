@@ -480,10 +480,7 @@ pub(crate) fn decrypting(
                 )
             }
         };
-        errors.push(Error {
-            line: written[at].line,
-            message,
-        });
+        errors.push(Error::new(written[at].line, message));
     }
     errors
 }
@@ -581,12 +578,7 @@ pub fn with_typed_network(
     let mut replaced = Vec::new();
     for instruction in &typed {
         let shown = instruction.arguments[0].as_str();
-        let mut fail = |message: String| {
-            errors.push(Error {
-                line: instruction.line,
-                message,
-            })
-        };
+        let mut fail = |message: String| errors.push(Error::new(instruction.line, message));
         match line(instruction, rule) {
             Err(message) => fail(format!("`--network={shown}`: {message}")),
             Ok(Line::Bare(sign)) => match bare {
@@ -715,10 +707,7 @@ fn read_lines<'a, T>(
     let mut rules = Vec::new();
     for instruction in instructions.iter().filter(|i| i.name == name) {
         match line(instruction, read) {
-            Err(message) => errors.push(Error {
-                line: instruction.line,
-                message,
-            }),
+            Err(message) => errors.push(Error::new(instruction.line, message)),
             Ok(Line::Rule(rule)) => {
                 written.push(instruction);
                 rules.push(rule);
@@ -738,11 +727,12 @@ fn read_lines<'a, T>(
     }
 }
 
-pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
-    match instruction.name.as_str() {
+pub(crate) fn check(instruction: &Instruction) -> Result<(), Error> {
+    let result = match instruction.name.as_str() {
         "NETWORK" => line(instruction, rule).map(drop),
         _ => line(instruction, agent_rule).map(drop),
-    }
+    };
+    result.map_err(|message| Error::new(instruction.line, message))
 }
 
 /// The errors between instructions: bare rules that disagree.
@@ -761,10 +751,10 @@ fn disagreements(instructions: &[Instruction], name: &str) -> Vec<Error> {
             continue;
         };
         match first {
-            Some((line, other)) if other != sign => errors.push(Error {
-                line: instruction.line,
-                message: format!("this bare `{name}` rule disagrees with the one on line {line}"),
-            }),
+            Some((line, other)) if other != sign => errors.push(Error::new(
+                instruction.line,
+                format!("this bare `{name}` rule disagrees with the one on line {line}"),
+            )),
             Some(_) => {}
             None => first = Some((instruction.line, sign)),
         }

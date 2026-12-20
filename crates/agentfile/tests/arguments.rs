@@ -136,4 +136,19 @@ fn an_unterminated_quote_is_an_error() {
 fn an_error_prints_its_line_and_message() {
     let error = error_of("\nSHARE \"./out\n");
     assert_eq!(error.to_string(), "line 3: a quote is never closed");
+    assert_eq!(error.kind, agentfile::ErrorKind::Other);
+    assert!(!error.may_need_newer());
+}
+
+#[test]
+fn unquoted_double_dash_arguments_return_reserved_flag_kind_without_ap_version() {
+    let flag = error_of("SHARE --force\n");
+    assert_eq!(flag.kind, agentfile::ErrorKind::ReservedFlag);
+    assert!(flag.may_need_newer());
+    assert!(!flag.message.contains("ap "), "{}", flag.message);
+
+    let mixed = parse("AGENT claude\nSHARE --a \"x --b\n").unwrap_err();
+    assert_eq!(mixed.len(), 2, "{mixed:?}");
+    assert_eq!(mixed[0].kind, agentfile::ErrorKind::ReservedFlag);
+    assert_eq!(mixed[1].kind, agentfile::ErrorKind::Other);
 }

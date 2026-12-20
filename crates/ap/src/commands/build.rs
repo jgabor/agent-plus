@@ -513,7 +513,7 @@ pub fn read(
         (errors.into_iter()).map(move |error| Finding {
             line: error.line,
             level,
-            message: error.message,
+            message: ap::agentfile_message(&error),
         })
     };
     let instructions = match agentfile::parse_for(&located.source, ap::adapter::reserved) {
@@ -681,10 +681,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         (reading.findings.into_iter()).partition(|finding| finding.level == Level::Error);
     let found = |findings: Vec<Finding>| -> Vec<Error> {
         (findings.into_iter())
-            .map(|finding| Error {
-                line: finding.line,
-                message: finding.message,
-            })
+            .map(|finding| Error::new(finding.line, finding.message))
             .collect()
     };
     let Some(checked) = reading.checked else {
@@ -1055,10 +1052,7 @@ fn store_layers(
                     made.push((key, label, Made::Written(written)));
                 }
             }
-            Err(error) => errors.push(Error {
-                line,
-                message: error.to_string(),
-            }),
+            Err(error) => errors.push(Error::new(line, error.to_string())),
         }
     }
     if !errors.is_empty() {
@@ -1166,7 +1160,7 @@ impl Resolved {
         }
         match self.unread.iter_mut().find(|kept| kept.message == message) {
             Some(kept) => kept.line = kept.line.min(line),
-            None => self.unread.push(Error { line, message }),
+            None => self.unread.push(Error::new(line, message)),
         }
     }
 
@@ -1316,10 +1310,9 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
         )));
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Lock::read(&text).map(ReadLock::Read).map_err(|error| {
-        let message = agentfile::printable(&error.message);
-        format!("{shown}:{}: {message}", error.line)
-    })
+    Lock::read(&text)
+        .map(ReadLock::Read)
+        .map_err(|error| error.format_at(shown))
 }
 
 /// Checks the Agentfile against the host, and plans its layers: the OS
@@ -1367,7 +1360,7 @@ fn plan(
     let mut text_line = None;
     let mut system = Vec::new();
     let mut prompt = None;
-    let fail = |line: usize, message: String| Error { line, message };
+    let fail = Error::new;
     for instruction in instructions {
         let line = instruction.line;
         if NOT_BUILT.contains(&instruction.name.as_str()) {
@@ -2192,13 +2185,13 @@ fn unbound_variable_warnings(
                 continue;
             }
             seen.push(var);
-            warnings.push(Error {
+            warnings.push(Error::new(
                 line,
-                message: format!(
+                format!(
                     "the MCP server `{}`{of} uses `${{{var}}}`, which isn't set for this agent",
                     server.name
                 ),
-            });
+            ));
         }
     }
     warnings
@@ -2271,7 +2264,7 @@ fn secret_header_warnings(
                 ),
                 (None, false) => continue,
             };
-            warnings.push(Error { line, message });
+            warnings.push(Error::new(line, message));
         }
     }
     warnings
@@ -2444,15 +2437,15 @@ fn level_conflict(instructions: &[Instruction], settings: &Settings) -> Option<E
     let level = ap::adapter::other_level(settings.agent.harness, model, effort)?;
     let model_line = line_of(instructions, "MODEL")?;
     let line = line_of(instructions, "EFFORT")?;
-    Some(Error {
+    Some(Error::new(
         line,
-        message: format!(
+        format!(
             "`{}` on line {model_line} ends in the level `{level}`, so it conflicts with `{}`. \
              Remove this `EFFORT` line, or the level from the model's name",
             label(instructions, model_line),
             label(instructions, line),
         ),
-    })
+    ))
 }
 
 /// The warning for an `EFFORT` that the locked harness doesn't take, on the
@@ -2463,10 +2456,7 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let locked = lock.harness.as_ref()?;
     let effort = settings.effort?;
     let warning = ap::adapter::effort_warning(settings.agent.harness, &locked.version, effort);
-    Some(Error {
-        line: line_of(instructions, "EFFORT")?,
-        message: warning?,
-    })
+    Some(Error::new(line_of(instructions, "EFFORT")?, warning?))
 }
 
 /// The warning for a `MODE` that the locked harness doesn't support with the
@@ -2485,10 +2475,7 @@ fn mode_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
     let line = line_of(instructions, "MODE")
         .or_else(|| line_of(instructions, "AUTH"))
         .unwrap_or_else(|| agent_line(instructions));
-    Some(Error {
-        line,
-        message: warning?,
-    })
+    Some(Error::new(line, warning?))
 }
 
 /// What `ap build` calls the layer of the instruction on `line`: the

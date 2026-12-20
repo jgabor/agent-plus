@@ -57,14 +57,14 @@ pub struct Definition {
     pub name: &'static str,
     pub phase: Phase,
     pub repeatable: bool,
-    check: fn(&Instruction) -> Result<(), String>,
+    check: fn(&Instruction) -> Result<(), Error>,
 }
 
 const fn define(
     name: &'static str,
     phase: Phase,
     repeatable: bool,
-    check: fn(&Instruction) -> Result<(), String>,
+    check: fn(&Instruction) -> Result<(), Error>,
 ) -> Definition {
     Definition {
         name,
@@ -125,10 +125,57 @@ pub enum Text {
     Path(String),
 }
 
+/// What kind of problem an [`Error`] reports.
+///
+/// Compatibility kinds mark syntax that a later release may define, so a
+/// caller such as `ap` can append its own version and upgrade hint without
+/// coupling this crate to a release version.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// Any other syntax or validation error.
+    #[default]
+    Other,
+    /// An instruction name this parser doesn't know.
+    UnknownInstruction,
+    /// An unquoted argument starting with `--`, reserved for flags in later
+    /// versions.
+    ReservedFlag,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub line: usize,
+    pub kind: ErrorKind,
     pub message: String,
+}
+
+impl Error {
+    /// An error of kind [`ErrorKind::Other`].
+    pub fn new(line: usize, message: String) -> Error {
+        Error {
+            line,
+            kind: ErrorKind::Other,
+            message,
+        }
+    }
+
+    /// An error with an explicit [`ErrorKind`].
+    pub fn with_kind(line: usize, kind: ErrorKind, message: String) -> Error {
+        Error {
+            line,
+            kind,
+            message,
+        }
+    }
+
+    /// Whether a later release of the language may accept what this error
+    /// refused.
+    pub fn may_need_newer(&self) -> bool {
+        matches!(
+            self.kind,
+            ErrorKind::UnknownInstruction | ErrorKind::ReservedFlag
+        )
+    }
 }
 
 impl fmt::Display for Error {
@@ -170,11 +217,15 @@ pub fn parse_for<'a>(
         }
         let line = index + 1;
         first_line.get_or_insert(line);
-        let mut fail = |message: String| errors.push(Error { line, message });
+        let mut fail = |message: String| errors.push(Error::new(line, message));
         let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let name = word.to_ascii_uppercase();
         let Some(definition) = INSTRUCTIONS.iter().find(|d| d.name == name) else {
-            fail(format!("unknown instruction `{word}`"));
+            errors.push(Error::with_kind(
+                line,
+                ErrorKind::UnknownInstruction,
+                format!("unknown instruction `{word}`"),
+            ));
             continue;
         };
         if name == "AGENT" && first_line != Some(line) && !seen.contains_key("AGENT") {
@@ -208,8 +259,10 @@ pub fn parse_for<'a>(
         } else {
             match split_arguments(rest) {
                 Ok(arguments) => arguments,
-                Err(messages) => {
-                    messages.into_iter().for_each(fail);
+                Err(found) => {
+                    for (kind, message) in found {
+                        errors.push(Error::with_kind(line, kind, message));
+                    }
                     continue;
                 }
             }
@@ -220,8 +273,8 @@ pub fn parse_for<'a>(
             arguments,
             text: value,
         };
-        if let Err(message) = (definition.check)(&instruction) {
-            fail(message);
+        if let Err(error) = (definition.check)(&instruction) {
+            errors.push(error);
         }
         instructions.push(instruction);
     }
@@ -231,10 +284,10 @@ pub fn parse_for<'a>(
         errors.extend(reserved(&instructions, &adapter(harness, provider)));
     }
     if !seen.contains_key("AGENT") {
-        errors.push(Error {
-            line: first_line.unwrap_or(1),
-            message: "an Agentfile must start with `AGENT`".to_string(),
-        });
+        errors.push(Error::new(
+            first_line.unwrap_or(1),
+            "an Agentfile must start with `AGENT`".to_string(),
+        ));
     }
     if errors.is_empty() {
         Ok(instructions)
@@ -246,7 +299,7 @@ pub fn parse_for<'a>(
 
 /// Splits a line's arguments, or returns every error in them. An unclosed
 /// quote is the last error, since nothing after it can be split.
-fn split_arguments(text: &str) -> Result<Vec<String>, Vec<String>> {
+fn split_arguments(text: &str) -> Result<Vec<String>, Vec<(ErrorKind, String)>> {
     let mut arguments = Vec::new();
     let mut errors = Vec::new();
     let mut rest = text.trim_start();
@@ -254,13 +307,16 @@ fn split_arguments(text: &str) -> Result<Vec<String>, Vec<String>> {
         let (value, after) = match read_argument(rest) {
             Ok(read) => read,
             Err(message) => {
-                errors.push(message);
+                errors.push((ErrorKind::Other, message));
                 break;
             }
         };
         if rest.starts_with("--") {
-            errors.push(format!(
-                "an Agentfile has no flags, but found `{value}`. Quote it to use it as a value"
+            errors.push((
+                ErrorKind::ReservedFlag,
+                format!(
+                    "an Agentfile has no flags, but found `{value}`. Quote it to use it as a value"
+                ),
             ));
         }
         arguments.push(value);

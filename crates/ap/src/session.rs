@@ -1161,6 +1161,31 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), conflict);
 
+        // Unsupported format and unknown record -> reports versioned hint on stderr,
+        // leaves file untouched, and continues.
+        for (contents, token) in [("LOCK 2\n", "LOCK 2"), ("FUTURE foo bar\n", "FUTURE")] {
+            std::fs::write(&lockfile, contents).unwrap();
+            let mut rec = ModelRecorder::new(
+                "coder-compat".to_owned(),
+                &broken.0,
+                Harness::Claude,
+                Some("opus".to_owned()),
+            );
+            let err = rec.report(b"claude-opus-5-5").unwrap();
+            assert!(!err.contains('\n'), "{contents:?}: {err:?}");
+            assert!(
+                err.contains("coder-compat")
+                    && err.contains("Agentfile.lock")
+                    && err.contains(token)
+                    && err.contains(crate::VERSION)
+                    && err.contains("later `ap` may support it"),
+                "{contents:?}: {err}"
+            );
+            assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), contents);
+            assert_eq!(rec.report(b"claude-opus-5-6"), None);
+            assert_eq!(std::fs::read_to_string(&lockfile).unwrap(), contents);
+        }
+
         // Read-only directory (can read lockfile, can't write temp file) -> says so on stderr.
         let ro = Scratch::new("readonly");
         let lockfile = ro.0.join("Agentfile.lock");

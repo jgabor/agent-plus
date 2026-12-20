@@ -61,8 +61,8 @@ pub fn run(args: &Args) -> u8 {
     let formatted = match agentfile::format(&located.source) {
         Ok(formatted) => formatted,
         Err(errors) => {
-            for error in errors {
-                output::eprintln(format_args!("{shown}:{}: {}", error.line, error.message));
+            for error in &errors {
+                output::eprintln(ap::format_agentfile_error(&shown, error));
             }
             return 1;
         }

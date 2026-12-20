@@ -108,7 +108,7 @@ impl GuestPath {
                     });
                     placed.push((line, parts));
                 }
-                Err(message) => errors.push(Error { line, message }),
+                Err(message) => errors.push(Error::new(line, message)),
             }
         }
         if errors.is_empty() {

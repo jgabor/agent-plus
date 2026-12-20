@@ -6,7 +6,7 @@ use crate::{Error, Instruction, Text, read_argument};
 const PATH_STARTS: [&str; 4] = ["./", "../", "/", "~/"];
 
 /// Accepts every value, because `read` already applied the rules for text.
-pub(crate) fn check(_instruction: &Instruction) -> Result<(), String> {
+pub(crate) fn check(_instruction: &Instruction) -> Result<(), Error> {
     Ok(())
 }
 
@@ -29,10 +29,10 @@ pub(crate) fn read(
         *next += 1;
         return read_block(line + 1, fence, lines, next).map_err(|error| vec![error]);
     }
-    let mut errors = vec![Error {
+    let mut errors = vec![Error::new(
         line,
-        message: "a fenced block must open on the next line, in the first column".to_string(),
-    }];
+        "a fenced block must open on the next line, in the first column".to_string(),
+    )];
     // Read a block that opens after blank lines or indented, so its lines
     // aren't read as instructions.
     let mut at = *next;
@@ -114,16 +114,16 @@ fn read_block(
         if closes(text, fence) {
             let content = &lines[start..*next - 1];
             if content.is_empty() {
-                return Err(Error {
-                    line: fence_line,
-                    message: "a fenced block is empty".to_string(),
-                });
+                return Err(Error::new(
+                    fence_line,
+                    "a fenced block is empty".to_string(),
+                ));
             }
             return Ok(Text::Literal(content.join("\n") + "\n"));
         }
     }
-    Err(Error {
-        line: fence_line,
-        message: "a fenced block is never closed".to_string(),
-    })
+    Err(Error::new(
+        fence_line,
+        "a fenced block is never closed".to_string(),
+    ))
 }

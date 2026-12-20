@@ -148,7 +148,7 @@ impl Grants {
         let mut paths = Vec::new();
         for (text, line, write) in written {
             match resolve(text) {
-                Err(message) => errors.push(Error { line, message }),
+                Err(message) => errors.push(Error::new(line, message)),
                 Ok(location) if location.outside || write => paths.push(PathGrant {
                     path: location.path,
                     write,
@@ -611,15 +611,15 @@ impl FromStr for Grants {
                 grants.read_line(&instruction, &mut network_default, &mut policy_default)
             });
             if let Err(message) = read {
-                errors.push(Error { line, message });
+                errors.push(Error::new(line, message));
             }
         }
         for (name, default) in [("NETWORK", network_default), ("POLICY", policy_default)] {
             if default.is_none() {
-                errors.push(Error {
-                    line: last,
-                    message: format!("the grants need a bare `{name} +` or `{name} -`"),
-                });
+                errors.push(Error::new(
+                    last,
+                    format!("the grants need a bare `{name} +` or `{name} -`"),
+                ));
             }
         }
         if !errors.is_empty() {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::settings::{named, names, word, word_list};
 use crate::text::one_quoted_string;
-use crate::{Error, Harness, Instruction, Network, read_argument};
+use crate::{Error, ErrorKind, Harness, Instruction, Network, read_argument};
 
 /// One `ENV` line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,10 +68,7 @@ impl Secrets {
         for instruction in instructions {
             match item(instruction) {
                 None => {}
-                Some(Err(message)) => errors.push(Error {
-                    line: instruction.line,
-                    message,
-                }),
+                Some(Err(error)) => errors.push(error),
                 Some(Ok(item)) => items.push((instruction.line, item)),
             }
         }
@@ -175,10 +172,7 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
             }
             _ => continue,
         };
-        errors.push(Error {
-            line: instruction.line,
-            message,
-        });
+        errors.push(Error::new(instruction.line, message));
     }
     errors.extend(crate::network::decrypting(
         instructions,
@@ -187,7 +181,7 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
     ));
     if let Some(line) = auth_key {
         let message = unknown_key(instructions, reserved);
-        errors.extend(message.map(|message| Error { line, message }));
+        errors.extend(message.map(|message| Error::new(line, message)));
     }
     errors.sort_by_key(|error| error.line);
     errors
@@ -235,9 +229,9 @@ impl Item {
     }
 }
 
-pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
+pub(crate) fn check(instruction: &Instruction) -> Result<(), Error> {
     match item(instruction) {
-        Some(Err(message)) => Err(message),
+        Some(Err(error)) => Err(error),
         _ => Ok(()),
     }
 }
@@ -265,12 +259,7 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
     // `NETWORK` reports its own errors, and denies nothing until it has none.
     let network = Network::read(instructions).ok();
     for (line, item) in items {
-        let mut fail = |message: String| {
-            errors.push(Error {
-                line: *line,
-                message,
-            })
-        };
+        let mut fail = |message: String| errors.push(Error::new(*line, message));
         match item {
             Item::Env(Env { key, .. }) => {
                 if let Some(first) = env.get(key.as_str()) {
@@ -359,12 +348,12 @@ fn reads_hidden(items: &[(usize, Item)]) -> Vec<Error> {
                 && !named.contains(&name)
             {
                 named.push(name);
-                errors.push(Error {
-                    line: *line,
-                    message: format!(
+                errors.push(Error::new(
+                    *line,
+                    format!(
                         "`ENV {key}` reads `${name}`, which line {first} makes a hidden `{what}`, so the agent would see its value. Remove this `ENV` line, or mark `{name}` `visible`"
                     ),
-                });
+                ));
             }
         }
     }
@@ -373,46 +362,56 @@ fn reads_hidden(items: &[(usize, Item)]) -> Vec<Error> {
 
 /// Reads one instruction, or returns `None` for one this module doesn't
 /// read.
-fn item(instruction: &Instruction) -> Option<Result<Item, String>> {
+fn item(instruction: &Instruction) -> Option<Result<Item, Error>> {
+    let line = instruction.line;
     let arguments = instruction.arguments.as_slice();
     Some(match instruction.name.as_str() {
-        "ENV" => env(arguments.first().map_or("", String::as_str)).map(Item::Env),
-        "SECRET" => secret("SECRET", arguments).map(Item::Secret),
-        "SEAL" => secret("SEAL", arguments).map(Item::Seal),
-        "AUTH" => auth(arguments).map(Item::Auth),
+        "ENV" => env(line, arguments.first().map_or("", String::as_str)).map(Item::Env),
+        "SECRET" => secret("SECRET", arguments)
+            .map(Item::Secret)
+            .map_err(|message| Error::new(line, message)),
+        "SEAL" => secret("SEAL", arguments)
+            .map(Item::Seal)
+            .map_err(|message| Error::new(line, message)),
+        "AUTH" => auth(arguments)
+            .map(Item::Auth)
+            .map_err(|message| Error::new(line, message)),
         _ => return None,
     })
 }
 
 /// Reads `<key> <value>`, where `rest` is the rest of the line.
-fn env(rest: &str) -> Result<Env, String> {
+fn env(line: usize, rest: &str) -> Result<Env, Error> {
+    let fail = |message: String| Error::new(line, message);
     if rest.is_empty() {
-        return Err("`ENV` needs a key and a value".to_string());
+        return Err(fail("`ENV` needs a key and a value".to_string()));
     }
-    let (key, after) = read_argument(rest)?;
+    let (key, after) = read_argument(rest).map_err(fail)?;
     if rest.starts_with("--") {
-        return Err(format!(
-            "an Agentfile has no flags, but found `{key}`. Quote it to use it as a key"
+        return Err(Error::with_kind(
+            line,
+            ErrorKind::ReservedFlag,
+            format!("an Agentfile has no flags, but found `{key}`. Quote it to use it as a key"),
         ));
     }
     if key.is_empty() {
-        return Err("`ENV` needs a key before its value".to_string());
+        return Err(fail("`ENV` needs a key before its value".to_string()));
     }
     if key.contains('=') {
-        return Err(format!(
+        return Err(fail(format!(
             "an `ENV` key can't hold `=`, but found `{key}`. Put a space between the key and the value"
-        ));
+        )));
     }
     let text = after.trim();
     if text.is_empty() {
-        return Err(format!(
+        return Err(fail(format!(
             "`ENV` needs a value after `{key}`. Write `\"\"` for an empty one"
-        ));
+        )));
     }
     let text = one_quoted_string(text).unwrap_or_else(|| text.to_string());
     Ok(Env {
         key,
-        value: parts(&text)?,
+        value: parts(&text).map_err(fail)?,
     })
 }
 

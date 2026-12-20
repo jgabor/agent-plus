@@ -34,6 +34,33 @@ pub mod unified;
 #[cfg(target_os = "linux")]
 pub mod window;
 
+/// The version string that `ap --version` prints and compatibility diagnostics
+/// name.
+pub const VERSION: &str = concat!("ap ", env!("CARGO_PKG_VERSION"));
+
+/// Formats an [`agentfile::Error`] message for `ap`, appending a versioned
+/// hint when a later `ap` may support what was refused.
+pub fn agentfile_message(error: &agentfile::Error) -> String {
+    match error.may_need_newer() {
+        true => with_newer_hint(&error.message),
+        false => error.message.clone(),
+    }
+}
+
+/// Formats an [`agentfile::Error`] at `shown` (`<path>:<line>: <message>`),
+/// escaping what the source chose and appending the versioned hint when a
+/// later `ap` may support it.
+pub fn format_agentfile_error(shown: impl std::fmt::Display, error: &agentfile::Error) -> String {
+    let message = agentfile::printable(&agentfile_message(error));
+    format!("{shown}:{}: {message}", error.line)
+}
+
+/// Appends `ap`'s version and upgrade hint to a compatibility error message.
+pub(crate) fn with_newer_hint(message: &str) -> String {
+    let message = message.trim_end_matches('.');
+    format!("{message}. This is {VERSION}; a later `ap` may support it")
+}
+
 /// Binds `port` on your host's `127.0.0.1` and listens on it, for a `PORT`
 /// line or a sign-in callback. A port that another program holds there, or
 /// on every address, fails with [`io::ErrorKind::AddrInUse`].

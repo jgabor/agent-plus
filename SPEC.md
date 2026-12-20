@@ -3983,7 +3983,7 @@ Each component of a `PLUGIN` goes where this table says:
   part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is
   left out with a build warning that names it too, and so is a group whose
   matcher has nothing else.
-- A hook on `Glob` or `Grep`, which Claude Code has only in an agent or
+- Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or
   subagent without `Bash`, or on `webrun`, which Codex has only with some
   models, runs only there, and gets a build warning that says so.
 

@@ -426,7 +426,7 @@ fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
 // a call of Claude Code's `Bash` tool, and then the message `done`. The real
 // Claude Code reads what the fake writes, so this is the fake's oracle.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
-// spec(PLUGIN across harnesses): A hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
+// spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_runs_a_tool_in_the_guest() {
@@ -479,6 +479,7 @@ fn claude_code_runs_a_tool_in_the_guest() {
             .status
             .code()
     };
+    assert_eq!(hooked(NATIVE_TOOL_HOOKED), Some(1));
     let (init, shown) = run("Run the tool.", &[]);
     // The tool ran in the guest, in Claude Code's working directory.
     let wrote = scratch.ap(&["exec", &name, "cat", "tool-ran"]);

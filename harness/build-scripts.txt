@@ -28,3 +28,5 @@ zerocopy 0.8.66 Reads its own Cargo.toml, runs only `rustc --version`, and sets 
 crc32fast 1.5.6 Runs only `rustc --version`, and sets cfgs for intrinsics from it. Compiles nothing.
 serde 1.0.229 Writes a module that re-exports serde_core's private items into OUT_DIR, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
 anyhow 1.0.105 Runs rustc on its own Rust probe for a nightly feature, runs `rustc --version`, and sets cfgs from both. Compiles no C. Only the ACP project's crates that crates/acp tests against need it.
+rmcp 3.15.0 Checks for `.githooks` and `.git` two levels above `CARGO_MANIFEST_DIR` and sets `core.hooksPath` only in its own checkout, never as a dependency. Compiles nothing. Only crates/mcp dev-dependencies need it.
+unicode-general-category 1.1.0 Compiles `src/tables.rs` into a Rust lookup table in `OUT_DIR/category.rs`. Runs and compiles nothing else. Only rmcp under crates/mcp dev-dependencies needs it.

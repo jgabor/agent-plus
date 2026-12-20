@@ -1,14 +1,20 @@
 //! `cargo xtask gate`: the checks a change must pass.
 
 use crate::lock::Hold;
+use crate::rust::{
+    self, Token, TokenKind, collect_outer_attrs, has_file_linux_cfg, has_file_test_cfg,
+    matching_delim, parse_attr, skip_fn_qualifiers, skip_item_or_stmt, skip_visibility, tokenize,
+};
 use crate::workspace::{self, Package, no_cargo};
 use crate::{
     Problem, Verdict, accepts, base, bench, floors, ledger, lock, mutation, nightly, score, spec,
     testrun,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::convert::Infallible;
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::rc::Rc;
 use std::{env, fs, io};
 
 struct Check {
@@ -625,7 +631,7 @@ fn package_reads(root: &Path, packages: &[Package], package: &Package) -> Result
         });
         let directories = [root, &package.directory, file.parent().unwrap_or(root)];
         for token in tokenize(&source) {
-            let TokenKind::String(string) = token.kind else {
+            let Some(string) = token.as_text() else {
                 continue;
             };
             if string.is_empty() || string.contains(char::is_whitespace) {
@@ -1043,11 +1049,11 @@ fn collect_line_spans(tokens: &[Token], out: &mut LineSpans) {
         let item_test = flags.is_test || flags.is_test_cfg;
         let after_vis = skip_visibility(tokens, item_start);
         if !item_test
-            && tokens.get(after_vis).is_some_and(|t| t.is_ident("mod"))
-            && matches!(
-                tokens.get(after_vis + 1).map(|t| &t.kind),
-                Some(TokenKind::Ident(_))
-            )
+            && tokens.get(after_vis).is_some_and(|t| t.is_keyword("mod"))
+            && tokens
+                .get(after_vis + 1)
+                .and_then(Token::ident_name)
+                .is_some()
             && tokens.get(after_vis + 2).is_some_and(|t| t.is_punct('{'))
         {
             let close = matching_delim(tokens, after_vis + 2, '{', '}');
@@ -1828,582 +1834,13 @@ fn macos_tests(root: &Path) -> Result<Vec<String>, Problem> {
     Ok(findings)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum TokenKind {
-    Ident(String),
-    String(String),
-    Punct(char),
-}
-
-#[derive(Clone, Debug)]
-struct Token {
-    kind: TokenKind,
-    line: usize,
-}
-
-impl Token {
-    fn is_ident(&self, word: &str) -> bool {
-        matches!(&self.kind, TokenKind::Ident(s) if s == word)
-    }
-
-    fn is_punct(&self, ch: char) -> bool {
-        self.kind == TokenKind::Punct(ch)
-    }
-}
-
-/// Tokenizes Rust source enough to skip comments, char literals, and raw/plain
-/// string delimiters while tracking line numbers and braces accurately.
-fn tokenize(source: &str) -> Vec<Token> {
-    let bytes = source.as_bytes();
-    let mut tokens = Vec::new();
-    let mut at = 0;
-    let mut line = 1usize;
-    while at < bytes.len() {
-        let b = bytes[at];
-        if b.is_ascii_whitespace() {
-            if b == b'\n' {
-                line += 1;
-            }
-            at += 1;
-            continue;
-        }
-        if b == b'/' && bytes.get(at + 1) == Some(&b'/') {
-            at += 2;
-            while at < bytes.len() && bytes[at] != b'\n' {
-                at += 1;
-            }
-            continue;
-        }
-        if b == b'/' && bytes.get(at + 1) == Some(&b'*') {
-            at += 2;
-            let mut depth = 1usize;
-            while at < bytes.len() && depth > 0 {
-                if bytes[at] == b'\n' {
-                    line += 1;
-                    at += 1;
-                } else if bytes[at] == b'/' && bytes.get(at + 1) == Some(&b'*') {
-                    depth += 1;
-                    at += 2;
-                } else if bytes[at] == b'*' && bytes.get(at + 1) == Some(&b'/') {
-                    depth -= 1;
-                    at += 2;
-                } else {
-                    at += 1;
-                }
-            }
-            continue;
-        }
-        // Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#.
-        if let Some((start, hashes)) = raw_string_prefix(bytes, at) {
-            let start_line = line;
-            at = start;
-            let content_start = at;
-            while at < bytes.len() {
-                if bytes[at] == b'\n' {
-                    line += 1;
-                    at += 1;
-                    continue;
-                }
-                if bytes[at] == b'"'
-                    && at + 1 + hashes <= bytes.len()
-                    && bytes[at + 1..at + 1 + hashes].iter().all(|&c| c == b'#')
-                {
-                    let text = source[content_start..at].to_string();
-                    tokens.push(Token {
-                        kind: TokenKind::String(text),
-                        line: start_line,
-                    });
-                    at += 1 + hashes;
-                    break;
-                }
-                at += 1;
-            }
-            continue;
-        }
-        // Plain, byte, and C strings: "...", b"...", c"...".
-        let plain_string_start = if b == b'"' {
-            Some(at + 1)
-        } else if matches!(b, b'b' | b'c') && bytes.get(at + 1) == Some(&b'"') {
-            Some(at + 2)
-        } else {
-            None
-        };
-        if let Some(start) = plain_string_start {
-            let start_line = line;
-            at = start;
-            let mut text = String::new();
-            while at < bytes.len() {
-                let c = bytes[at];
-                if c == b'\\' {
-                    if let Some(next) = source[at + 1..].chars().next() {
-                        if next == '\n' {
-                            line += 1;
-                        } else {
-                            text.push(next);
-                        }
-                        at += 1 + next.len_utf8();
-                        continue;
-                    }
-                    at += 1;
-                    break;
-                }
-                if c == b'"' {
-                    at += 1;
-                    break;
-                }
-                if c == b'\n' {
-                    line += 1;
-                }
-                let ch = source[at..].chars().next().unwrap();
-                text.push(ch);
-                at += ch.len_utf8();
-            }
-            tokens.push(Token {
-                kind: TokenKind::String(text),
-                line: start_line,
-            });
-            continue;
-        }
-        // Byte char literal: b'...'
-        if b == b'b' && bytes.get(at + 1) == Some(&b'\'') {
-            at = skip_char_literal(source, at + 1, &mut line);
-            continue;
-        }
-        // Char literal vs lifetime.
-        if b == b'\'' {
-            if is_char_literal(source, at) {
-                at = skip_char_literal(source, at, &mut line);
-            } else {
-                at += 1;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                    at += 1;
-                }
-            }
-            continue;
-        }
-        // Raw identifier: r#ident.
-        if b == b'r'
-            && bytes.get(at + 1) == Some(&b'#')
-            && bytes
-                .get(at + 2)
-                .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_')
-        {
-            let start = at + 2;
-            at = start;
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                at += 1;
-            }
-            tokens.push(Token {
-                kind: TokenKind::Ident(source[start..at].to_string()),
-                line,
-            });
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = at;
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                at += 1;
-            }
-            tokens.push(Token {
-                kind: TokenKind::Ident(source[start..at].to_string()),
-                line,
-            });
-            continue;
-        }
-        if b.is_ascii_digit() {
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                at += 1;
-            }
-            continue;
-        }
-        let ch = source[at..].chars().next().unwrap();
-        if ch.is_ascii_punctuation() {
-            tokens.push(Token {
-                kind: TokenKind::Punct(ch),
-                line,
-            });
-        }
-        at += ch.len_utf8();
-    }
-    tokens
-}
-
-fn raw_string_prefix(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
-    let mut pos = at;
-    if matches!(bytes[pos], b'b' | b'c') && bytes.get(pos + 1) == Some(&b'r') {
-        pos += 2;
-    } else if bytes[pos] == b'r' {
-        pos += 1;
-    } else {
-        return None;
-    }
-    let hash_start = pos;
-    while bytes.get(pos) == Some(&b'#') {
-        pos += 1;
-    }
-    (bytes.get(pos) == Some(&b'"')).then_some((pos + 1, pos - hash_start))
-}
-
-fn is_char_literal(source: &str, at: usize) -> bool {
-    let rest = &source[at + 1..];
-    if rest.starts_with('\\') {
-        return true;
-    }
-    let mut chars = rest.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first != '\n' && chars.next() == Some('\'')
-}
-
-fn skip_char_literal(source: &str, at: usize, line: &mut usize) -> usize {
-    let bytes = source.as_bytes();
-    let mut pos = at + 1;
-    while pos < bytes.len() {
-        if bytes[pos] == b'\\' {
-            pos = (pos + 2).min(bytes.len());
-            continue;
-        }
-        if bytes[pos] == b'\n' {
-            *line += 1;
-        }
-        if bytes[pos] == b'\'' {
-            return pos + 1;
-        }
-        pos += 1;
-    }
-    pos
-}
-
-/// Finds the index of the closing delimiter matching the opening delimiter at
-/// `open`, or `tokens.len()` if unbalanced.
-fn matching_delim(tokens: &[Token], open: usize, left: char, right: char) -> usize {
-    let mut depth = 0usize;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        if token.kind == TokenKind::Punct(left) {
-            depth += 1;
-        } else if token.kind == TokenKind::Punct(right) {
-            depth -= 1;
-            if depth == 0 {
-                return index;
-            }
-        }
-    }
-    tokens.len()
-}
-
-/// Parses an inner (`#![...]`) or outer (`#[...]`) attribute starting at `at`.
-/// Returns `(is_inner, inside_slice, next_index)`.
-fn parse_attr(tokens: &[Token], at: usize) -> Option<(bool, &[Token], usize)> {
-    if !tokens.get(at)?.is_punct('#') {
-        return None;
-    }
-    let (is_inner, bracket) = if tokens.get(at + 1).is_some_and(|t| t.is_punct('!')) {
-        (true, at + 2)
-    } else {
-        (false, at + 1)
-    };
-    if !tokens.get(bracket)?.is_punct('[') {
-        return None;
-    }
-    let close = matching_delim(tokens, bracket, '[', ']');
-    if close >= tokens.len() {
-        return None;
-    }
-    Some((is_inner, &tokens[bracket + 1..close], close + 1))
-}
-
-#[derive(Default)]
-struct AttrFlags {
-    is_test: bool,
-    is_test_cfg: bool,
-    is_linux_only: bool,
-    path: Option<String>,
-}
-
-fn collect_outer_attrs(tokens: &[Token], mut at: usize) -> (AttrFlags, usize) {
-    let mut flags = AttrFlags::default();
-    while let Some((is_inner, inside, next)) = parse_attr(tokens, at) {
-        if is_inner {
-            break;
-        }
-        if is_test_attr(inside) {
-            flags.is_test = true;
-        }
-        if let Some(expr) = cfg_args(inside) {
-            flags.is_linux_only |= is_linux_only_cfg(expr);
-            flags.is_test_cfg |= is_test_cfg(expr);
-        }
-        if let Some(path) = path_attr(inside) {
-            flags.path = Some(path.to_string());
-        }
-        at = next;
-    }
-    (flags, at)
-}
-
-fn has_file_cfg(tokens: &[Token], pred: fn(&[Token]) -> bool) -> bool {
-    let mut at = 0;
-    while let Some((is_inner, inside, next)) = parse_attr(tokens, at) {
-        if !is_inner {
-            break;
-        }
-        if cfg_args(inside).is_some_and(pred) {
-            return true;
-        }
-        at = next;
-    }
-    false
-}
-
-fn has_file_linux_cfg(tokens: &[Token]) -> bool {
-    has_file_cfg(tokens, is_linux_only_cfg)
-}
-
-fn has_file_test_cfg(tokens: &[Token]) -> bool {
-    has_file_cfg(tokens, is_test_cfg)
-}
-
-fn is_test_attr(inside: &[Token]) -> bool {
-    let Some(last) = inside.last() else {
-        return false;
-    };
-    if !last.is_ident("test") {
-        return false;
-    }
-    inside.len() == 1
-        || inside[..inside.len() - 1]
-            .iter()
-            .all(|t| matches!(t.kind, TokenKind::Ident(_) | TokenKind::Punct(':')))
-}
-
-fn cfg_args(inside: &[Token]) -> Option<&[Token]> {
-    if !inside.first()?.is_ident("cfg") || !inside.get(1)?.is_punct('(') {
-        return None;
-    }
-    let close = matching_delim(inside, 1, '(', ')');
-    (close + 1 == inside.len()).then_some(&inside[2..close])
-}
-
-fn path_attr(inside: &[Token]) -> Option<&str> {
-    if inside.len() != 3 || !inside[0].is_ident("path") || !inside[1].is_punct('=') {
-        return None;
-    }
-    match &inside[2].kind {
-        TokenKind::String(path) => Some(path.as_str()),
-        _ => None,
-    }
-}
-
-fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
-    let mut parts = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0;
-    for (index, token) in tokens.iter().enumerate() {
-        match token.kind {
-            TokenKind::Punct('(' | '[' | '{') => depth += 1,
-            TokenKind::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
-            TokenKind::Punct(',') if depth == 0 => {
-                if start < index {
-                    parts.push(&tokens[start..index]);
-                }
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if start < tokens.len() {
-        parts.push(&tokens[start..]);
-    }
-    parts
-}
-
-/// Whether a `cfg(...)` predicate compiles only when `target_os = "linux"`.
-fn is_linux_only_cfg(expr: &[Token]) -> bool {
-    match expr {
-        [
-            Token {
-                kind: TokenKind::Ident(key),
-                ..
-            },
-            Token {
-                kind: TokenKind::Punct('='),
-                ..
-            },
-            Token {
-                kind: TokenKind::String(value),
-                ..
-            },
-        ] => key == "target_os" && value == "linux",
-        [
-            Token {
-                kind: TokenKind::Ident(op),
-                ..
-            },
-            Token {
-                kind: TokenKind::Punct('('),
-                ..
-            },
-            ..,
-        ] => {
-            let close = matching_delim(expr, 1, '(', ')');
-            if close + 1 != expr.len() {
-                return false;
-            }
-            let items = split_top_level_commas(&expr[2..close]);
-            match op.as_str() {
-                "all" => items.iter().any(|item| is_linux_only_cfg(item)),
-                "any" => !items.is_empty() && items.iter().all(|item| is_linux_only_cfg(item)),
-                _ => false,
-            }
-        }
-        _ => false,
-    }
-}
-
-/// Whether a `cfg(...)` predicate requires `test` (such as `#[cfg(test)]` or
-/// `#[cfg(all(test, ...))]`).
-fn is_test_cfg(expr: &[Token]) -> bool {
-    match expr {
-        [
-            Token {
-                kind: TokenKind::Ident(name),
-                ..
-            },
-        ] => name == "test",
-        [
-            Token {
-                kind: TokenKind::Ident(op),
-                ..
-            },
-            Token {
-                kind: TokenKind::Punct('('),
-                ..
-            },
-            ..,
-        ] if op == "all" => {
-            let close = matching_delim(expr, 1, '(', ')');
-            close + 1 == expr.len()
-                && split_top_level_commas(&expr[2..close])
-                    .iter()
-                    .any(|item| is_test_cfg(item))
-        }
-        _ => false,
-    }
-}
-
-/// Skips optional visibility (`pub`, `pub(...)`).
-fn skip_visibility(tokens: &[Token], mut at: usize) -> usize {
-    if tokens.get(at).is_some_and(|t| t.is_ident("pub")) {
-        at += 1;
-        if tokens.get(at).is_some_and(|t| t.is_punct('(')) {
-            let close = matching_delim(tokens, at, '(', ')');
-            if close < tokens.len() {
-                at = close + 1;
-            }
-        }
-    }
-    at
-}
-
-/// Skips optional function qualifiers (`default`, `const`, `async`, `unsafe`,
-/// `extern "..."`).
-fn skip_fn_qualifiers(tokens: &[Token], mut at: usize) -> usize {
-    loop {
-        match tokens.get(at).map(|t| &t.kind) {
-            Some(TokenKind::Ident(word))
-                if matches!(word.as_str(), "default" | "const" | "async" | "unsafe") =>
-            {
-                at += 1;
-            }
-            Some(TokenKind::Ident(word)) if word == "extern" => {
-                at += 1;
-                if matches!(tokens.get(at).map(|t| &t.kind), Some(TokenKind::String(_))) {
-                    at += 1;
-                }
-            }
-            _ => return at,
-        }
-    }
-}
-
-/// Advances past one statement, expression element, or item starting at `at`,
-/// used to skip `#[cfg(target_os = "linux")]`-gated code.
-fn skip_item_or_stmt(tokens: &[Token], mut at: usize) -> usize {
-    let (_, next) = collect_outer_attrs(tokens, at);
-    at = next;
-    if at >= tokens.len() {
-        return at;
-    }
-    if tokens[at].is_punct('{') {
-        let close = matching_delim(tokens, at, '{', '}');
-        return (close + 1).min(tokens.len());
-    }
-    let after_vis = skip_visibility(tokens, at);
-    let first_word = match tokens.get(after_vis).map(|t| &t.kind) {
-        Some(TokenKind::Ident(word)) => Some(word.as_str()),
-        _ => None,
-    };
-    let is_fn_item = tokens
-        .get(skip_fn_qualifiers(tokens, after_vis))
-        .is_some_and(|t| t.is_ident("fn"));
-    let is_const_item = first_word == Some("const")
-        && !is_fn_item
-        && !tokens.get(after_vis + 1).is_some_and(|t| t.is_punct('{'));
-    let needs_semi = is_const_item || matches!(first_word, Some("let" | "static" | "use" | "type"));
-    let is_item = after_vis > at
-        || is_fn_item
-        || matches!(
-            first_word,
-            Some("struct" | "enum" | "trait" | "impl" | "mod" | "union")
-        );
-    let mut depth = 0usize;
-    while at < tokens.len() {
-        match tokens[at].kind {
-            TokenKind::Punct('(' | '[') => {
-                depth += 1;
-                at += 1;
-            }
-            TokenKind::Punct(')' | ']') => {
-                if depth == 0 {
-                    return at;
-                }
-                depth -= 1;
-                at += 1;
-            }
-            TokenKind::Punct('}') if depth == 0 => {
-                return at;
-            }
-            TokenKind::Punct('{') => {
-                let close = matching_delim(tokens, at, '{', '}');
-                at = (close + 1).min(tokens.len());
-                if depth == 0 && !needs_semi {
-                    if tokens.get(at).is_some_and(|t| t.is_ident("else")) {
-                        at += 1;
-                        continue;
-                    }
-                    return at;
-                }
-            }
-            TokenKind::Punct(';') if depth == 0 => {
-                return at + 1;
-            }
-            TokenKind::Punct(',') if depth == 0 && !needs_semi && !is_item => {
-                return at + 1;
-            }
-            _ => at += 1,
-        }
-    }
-    at
-}
-
 /// Collects the ungated tokens of a block or expression slice, skipping any
 /// statement, block, or item guarded by `#[cfg(target_os = "linux")]`.
 fn ungated_tokens(tokens: &[Token]) -> Vec<Token> {
     let mut kept = Vec::new();
     let mut at = 0;
     while at < tokens.len() {
-        if tokens[at].kind == TokenKind::Punct('#') {
+        if tokens[at].is_punct('#') {
             let (flags, next) = collect_outer_attrs(tokens, at);
             if next > at {
                 if flags.is_linux_only {
@@ -2449,145 +1886,108 @@ struct ExternalMods {
     linux: HashSet<PathBuf>,
     cross: HashSet<PathBuf>,
     test: HashSet<PathBuf>,
-}
-
-/// Finds external `mod <name>;` declarations in `tokens` and records any paths
-/// they point to as Linux-only, cross-platform, or `#[cfg(test)]`.
-fn collect_external_mods(
-    child_dir: &Path,
-    file_dir: &Path,
-    tokens: &[Token],
-    in_linux_only: bool,
-    in_test: bool,
-    mods: &mut ExternalMods,
-) {
-    let in_linux_only = in_linux_only || has_file_linux_cfg(tokens);
-    let in_test = in_test || has_file_test_cfg(tokens);
-    let mut at = 0;
-    while at < tokens.len() {
-        if let Some((true, _, next)) = parse_attr(tokens, at) {
-            at = next;
-            continue;
-        }
-        let (flags, item_start) = collect_outer_attrs(tokens, at);
-        let item_linux = in_linux_only || flags.is_linux_only;
-        let item_test = in_test || flags.is_test_cfg;
-        let after_vis = skip_visibility(tokens, item_start);
-        if tokens.get(after_vis).is_some_and(|t| t.is_ident("mod"))
-            && let Some(TokenKind::Ident(name)) = tokens.get(after_vis + 1).map(|t| &t.kind)
-        {
-            match tokens.get(after_vis + 2).map(|t| &t.kind) {
-                Some(TokenKind::Punct(';')) => {
-                    let targets = if let Some(rel) = flags.path {
-                        vec![file_dir.join(rel)]
-                    } else {
-                        vec![
-                            child_dir.join(format!("{name}.rs")),
-                            child_dir.join(name).join("mod.rs"),
-                        ]
-                    };
-                    for target in targets {
-                        if item_linux {
-                            mods.linux.insert(target.clone());
-                        } else {
-                            mods.cross.insert(target.clone());
-                        }
-                        if item_test {
-                            mods.test.insert(target);
-                        }
-                    }
-                    at = after_vis + 3;
-                    continue;
-                }
-                Some(TokenKind::Punct('{')) => {
-                    let close = matching_delim(tokens, after_vis + 2, '{', '}');
-                    let body = &tokens[after_vis + 3..close.min(tokens.len())];
-                    let nested_dir = match flags.path {
-                        Some(rel) => file_dir.join(rel),
-                        None => child_dir.join(name),
-                    };
-                    collect_external_mods(&nested_dir, file_dir, body, item_linux, item_test, mods);
-                    at = (close + 1).min(tokens.len());
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        at = skip_item_or_stmt(tokens, item_start).max(at + 1);
-    }
-}
-
-fn module_child_dir(package_dir: &Path, file: &Path) -> PathBuf {
-    let dir = file.parent().unwrap_or(file);
-    let is_crate_root_dir = file
-        .strip_prefix(package_dir)
-        .ok()
-        .and_then(|rel| rel.parent())
-        .is_some_and(|parent| {
-            matches!(
-                parent.to_str(),
-                Some("tests" | "src/bin" | "examples" | "benches")
-            )
-        });
-    if is_crate_root_dir {
-        return dir.to_path_buf();
-    }
-    match file.file_name().and_then(|n| n.to_str()) {
-        Some("lib.rs" | "main.rs" | "mod.rs") => dir.to_path_buf(),
-        _ => match file.file_stem() {
-            Some(stem) => dir.join(stem),
-            None => dir.to_path_buf(),
-        },
-    }
+    owns_dir: HashSet<PathBuf>,
 }
 
 /// Classifies a package's files into `(linux_files, test_files)` by iterating
-/// external `mod` edges to a fixed point. Rebuilds `ExternalMods` each round
-/// so modules discovered to be Linux-only don't leave stale cross-platform
-/// edges behind, and uses exact file paths so a cross-platform parent module
-/// doesn't shadow a nested `#[cfg(target_os = "linux")]` submodule.
+/// resolved `mod` and `include!` edges to a fixed point. Rebuilds
+/// `ExternalMods` each round so modules discovered to be Linux-only don't leave
+/// stale cross-platform edges behind, and uses exact normalized file paths so a
+/// cross-platform parent module doesn't shadow a nested
+/// `#[cfg(target_os = "linux")]` submodule.
 fn classify_files(
     package_dir: &Path,
     tokenized: &[(PathBuf, Vec<Token>)],
 ) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+    let package_dir = rust::normalize_path(package_dir);
     let tests_dir = package_dir.join("tests");
-    let mut linux_files = HashSet::new();
-    let mut test_files = HashSet::new();
-    for (file, tokens) in tokenized {
+    let parsed_files: Vec<(&PathBuf, PathBuf, Rc<[rust::ModItem]>)> = tokenized
+        .iter()
+        .map(|(file, tokens)| {
+            (
+                file,
+                rust::normalize_path(file),
+                Rc::from(rust::parse_mod_items(tokens)),
+            )
+        })
+        .collect();
+    let items_by_path: HashMap<PathBuf, Rc<[rust::ModItem]>> = parsed_files
+        .iter()
+        .map(|(_, norm, items)| (norm.clone(), Rc::clone(items)))
+        .collect();
+    let mut linux_norm = HashSet::new();
+    let mut test_norm = HashSet::new();
+    let mut owns_dir = HashSet::new();
+    for ((_, tokens), (_, norm, _)) in tokenized.iter().zip(&parsed_files) {
         if has_file_linux_cfg(tokens) {
-            linux_files.insert(file.clone());
+            linux_norm.insert(norm.clone());
         }
-        if file.starts_with(&tests_dir) || has_file_test_cfg(tokens) {
-            test_files.insert(file.clone());
+        if norm.starts_with(&tests_dir) || has_file_test_cfg(tokens) {
+            test_norm.insert(norm.clone());
+        }
+        if rust::is_crate_root(&package_dir, norm) {
+            owns_dir.insert(norm.clone());
         }
     }
     loop {
-        let before = (linux_files.len(), test_files.len());
+        let before = (linux_norm.len(), test_norm.len(), owns_dir.len());
         let mut mods = ExternalMods::default();
-        for (file, tokens) in tokenized {
-            let child_dir = module_child_dir(package_dir, file);
-            let file_dir = file.parent().unwrap_or(file);
-            collect_external_mods(
-                &child_dir,
-                file_dir,
-                tokens,
-                linux_files.contains(file),
-                test_files.contains(file),
-                &mut mods,
+        for (_, norm, items) in &parsed_files {
+            let scope = rust::ModScope::for_file(
+                norm,
+                owns_dir.contains(norm),
+                linux_norm.contains(norm),
+                test_norm.contains(norm),
             );
+            let _ = rust::resolve_mod_items::<(), Infallible>(norm, items, &scope, &mut |edge| {
+                if edge.is_linux_only {
+                    mods.linux.insert(edge.path.clone());
+                } else {
+                    mods.cross.insert(edge.path.clone());
+                }
+                if edge.is_test_cfg {
+                    mods.test.insert(edge.path.clone());
+                }
+                match edge.kind {
+                    rust::ModEdgeKind::Module { owns_dir: true } => {
+                        mods.owns_dir.insert(edge.path);
+                        Ok(rust::ResolveAction::Continue)
+                    }
+                    rust::ModEdgeKind::Module { owns_dir: false } => {
+                        Ok(rust::ResolveAction::Continue)
+                    }
+                    rust::ModEdgeKind::Include => Ok(match items_by_path.get(&edge.path) {
+                        Some(inc_items) => rust::ResolveAction::Expand(Rc::clone(inc_items)),
+                        None => rust::ResolveAction::Continue,
+                    }),
+                }
+            });
         }
-        for (file, _) in tokenized {
-            if mods.linux.contains(file) && !mods.cross.contains(file) {
-                linux_files.insert(file.clone());
+        for (_, norm, _) in &parsed_files {
+            if mods.linux.contains(norm) && !mods.cross.contains(norm) {
+                linux_norm.insert(norm.clone());
             }
-            if mods.test.contains(file) {
-                test_files.insert(file.clone());
+            if mods.test.contains(norm) {
+                test_norm.insert(norm.clone());
+            }
+            if mods.owns_dir.contains(norm) {
+                owns_dir.insert(norm.clone());
             }
         }
-        if (linux_files.len(), test_files.len()) == before {
+        if (linux_norm.len(), test_norm.len(), owns_dir.len()) == before {
             break;
         }
     }
+    let linux_files = parsed_files
+        .iter()
+        .filter(|(_, norm, _)| linux_norm.contains(norm))
+        .map(|(file, _, _)| (*file).clone())
+        .collect();
+    let test_files = parsed_files
+        .iter()
+        .filter(|(_, norm, _)| test_norm.contains(norm))
+        .map(|(file, _, _)| (*file).clone())
+        .collect();
     (linux_files, test_files)
 }
 
@@ -2610,11 +2010,11 @@ fn parse_test_items(tokens: &[Token], in_test_code: bool, out: &mut ParsedFile) 
         let item_in_test = in_test_code || flags.is_test_cfg;
         let after_vis = skip_visibility(tokens, item_start);
         // Inline module: recurse.
-        if tokens.get(after_vis).is_some_and(|t| t.is_ident("mod"))
-            && matches!(
-                tokens.get(after_vis + 1).map(|t| &t.kind),
-                Some(TokenKind::Ident(_))
-            )
+        if tokens.get(after_vis).is_some_and(|t| t.is_keyword("mod"))
+            && tokens
+                .get(after_vis + 1)
+                .and_then(Token::ident_name)
+                .is_some()
             && tokens.get(after_vis + 2).is_some_and(|t| t.is_punct('{'))
         {
             let close = matching_delim(tokens, after_vis + 2, '{', '}');
@@ -2625,22 +2025,20 @@ fn parse_test_items(tokens: &[Token], in_test_code: bool, out: &mut ParsedFile) 
         }
         // Function item.
         let fn_pos = skip_fn_qualifiers(tokens, after_vis);
-        if tokens.get(fn_pos).is_some_and(|t| t.is_ident("fn"))
-            && let Some(Token {
-                kind: TokenKind::Ident(name),
-                line,
-            }) = tokens.get(fn_pos + 1)
+        if tokens.get(fn_pos).is_some_and(|t| t.is_keyword("fn"))
+            && let Some(name_tok) = tokens.get(fn_pos + 1)
+            && let Some(name) = name_tok.ident_name()
             && let Some((open, close)) = find_item_body(tokens, fn_pos + 2)
         {
             if flags.is_test {
                 out.tests.push(UngatedTest {
-                    name: name.clone(),
-                    line: *line,
+                    name: name.to_string(),
+                    line: name_tok.line,
                     tokens: ungated_tokens(&tokens[open + 1..close]),
                 });
             } else if item_in_test {
                 out.helpers.push(Helper {
-                    name: name.clone(),
+                    name: name.to_string(),
                     kind: HelperKind::Fn,
                     tokens: ungated_tokens(&tokens[open + 1..close]),
                 });
@@ -2652,17 +2050,17 @@ fn parse_test_items(tokens: &[Token], in_test_code: bool, out: &mut ParsedFile) 
         if item_in_test
             && tokens
                 .get(after_vis)
-                .is_some_and(|t| t.is_ident("const") || t.is_ident("static"))
+                .is_some_and(|t| t.is_keyword("const") || t.is_keyword("static"))
         {
             let mut name_pos = after_vis + 1;
-            if tokens.get(name_pos).is_some_and(|t| t.is_ident("mut")) {
+            if tokens.get(name_pos).is_some_and(|t| t.is_keyword("mut")) {
                 name_pos += 1;
             }
-            if let Some(TokenKind::Ident(name)) = tokens.get(name_pos).map(|t| &t.kind) {
+            if let Some(name) = tokens.get(name_pos).and_then(Token::ident_name) {
                 let end = skip_item_or_stmt(tokens, item_start);
                 if name != "_" {
                     out.helpers.push(Helper {
-                        name: name.clone(),
+                        name: name.to_string(),
                         kind: HelperKind::Const,
                         tokens: ungated_tokens(&tokens[name_pos + 1..end]),
                     });
@@ -2723,7 +2121,7 @@ impl HelperTraits {
 
 fn references_helper(tokens: &[Token], name: &str, kind: HelperKind) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
-        if !token.is_ident(name) {
+        if token.ident_name() != Some(name) {
             return false;
         }
         if index > 0 && tokens[index - 1].is_punct('.') {
@@ -2742,28 +2140,30 @@ fn references_helper(tokens: &[Token], name: &str, kind: HelperKind) -> bool {
 }
 
 fn uses_proc(tokens: &[Token]) -> Option<usize> {
-    tokens.iter().find_map(|token| match &token.kind {
-        TokenKind::String(text) if text == "/proc" || text.contains("/proc/") => Some(token.line),
-        _ => None,
+    tokens.iter().find_map(|token| {
+        token
+            .as_text()
+            .filter(|text| *text == "/proc" || text.contains("/proc/"))
+            .map(|_| token.line)
     })
 }
 
 fn uses_systemd_run(tokens: &[Token]) -> Option<usize> {
-    tokens.iter().find_map(|token| match &token.kind {
-        TokenKind::String(text) if text.contains("systemd-run") => Some(token.line),
-        _ => None,
+    tokens.iter().find_map(|token| {
+        token
+            .as_text()
+            .filter(|text| text.contains("systemd-run"))
+            .map(|_| token.line)
     })
 }
 
 fn uses_musl_triple(tokens: &[Token]) -> Option<usize> {
     tokens.iter().find_map(|token| {
-        let TokenKind::String(text) = &token.kind else {
-            return None;
-        };
+        let text = token.as_text()?;
         MUSL_TRIPLES
             .iter()
             .any(|triple| {
-                text == triple
+                text == *triple
                     || text.contains(&format!("--target={triple}"))
                     || text.contains(&format!("--target {triple}"))
                     || text.starts_with(&format!("target/{triple}/"))
@@ -2775,25 +2175,21 @@ fn uses_musl_triple(tokens: &[Token]) -> Option<usize> {
 
 fn calls_merge_full_proof(tokens: &[Token]) -> Option<(usize, &'static str)> {
     tokens.iter().enumerate().find_map(|(index, token)| {
-        let TokenKind::Ident(name) = &token.kind else {
-            return None;
-        };
+        let name = token.ident_name()?;
         let helper = MERGE_FULL_PROOF_HELPERS
             .iter()
             .copied()
             .find(|&h| h == name)?;
         tokens
             .get(index + 1)
-            .is_some_and(|next| next.kind == TokenKind::Punct('('))
+            .is_some_and(|next| next.is_punct('('))
             .then_some((token.line, helper))
     })
 }
 
 fn uses_stand_in_proof(tokens: &[Token]) -> bool {
-    tokens.iter().any(|token| match &token.kind {
-        TokenKind::Ident(name) => name == "standing_in",
-        TokenKind::String(text) => text == "STAND_IN_PROOF",
-        _ => false,
+    tokens.iter().any(|token| {
+        token.ident_name() == Some("standing_in") || token.as_text() == Some("STAND_IN_PROOF")
     })
 }
 
@@ -2847,7 +2243,9 @@ fn propagate_helpers(
 
 fn declares_mod(tokens: &[Token], name: &str) -> bool {
     tokens.windows(3).any(|window| {
-        window[0].is_ident("mod") && window[1].is_ident(name) && window[2].is_punct(';')
+        window[0].is_keyword("mod")
+            && window[1].ident_name() == Some(name)
+            && window[2].is_punct(';')
     })
 }
 
@@ -3195,7 +2593,7 @@ CODE5 in a fence, [no](x4.md).
 
     #[test]
     fn linux_only_cfg_predicates_are_distinguished_from_cross_platform_ones() {
-        let linux = |expr: &str| is_linux_only_cfg(&tokenize(expr));
+        let linux = |expr: &str| rust::is_linux_only_cfg(&tokenize(expr));
         assert!(linux("target_os = \"linux\""));
         assert!(linux("all(test, target_os = \"linux\")"));
         assert!(linux(
@@ -3291,15 +2689,7 @@ CODE5 in a fence, [no](x4.md).
     #[test]
     fn stray_closing_delimiters_do_not_hang_the_scanner() {
         let tokens = tokenize("} ) ] #[test] fn after() {}\n");
-        let mut mods = ExternalMods::default();
-        collect_external_mods(
-            Path::new("/pkg/src"),
-            Path::new("/pkg/src"),
-            &tokens,
-            false,
-            false,
-            &mut mods,
-        );
+        let _ = rust::parse_mod_items(&tokens);
         let mut parsed = ParsedFile::default();
         parse_test_items(&tokens, true, &mut parsed);
         assert_eq!(parsed.tests.len(), 1);
@@ -3355,6 +2745,94 @@ CODE5 in a fence, [no](x4.md).
         assert!(test_files.contains(Path::new("/pkg/src/extra.rs")));
         assert!(test_files.contains(Path::new("/pkg/src/file_test.rs")));
         assert!(test_files.contains(Path::new("/pkg/src/file_test/helper.rs")));
+    }
+
+    #[test]
+    fn classify_files_follows_inline_paths_cfg_attr_fallback_raw_mod_and_include() {
+        let pkg = Path::new("/pkg");
+        let tokenized = vec![
+            (
+                PathBuf::from("/pkg/src/lib.rs"),
+                tokenize(
+                    "\
+                    mod devices;\n\
+                    #[cfg_attr(target_os = \"linux\", path = \"linux_imp.rs\")]\n\
+                    mod imp;\n\
+                    #[cfg(target_os = \"linux\")]\n\
+                    #[cfg_attr(unix, path = \"unix_only.rs\")]\n\
+                    mod gated;\n\
+                    #[cfg(target_os = \"linux\")]\n\
+                    mod r#type;\n\
+                    #[cfg(target_os = \"linux\")]\n\
+                    include!(\"linux_inc.rs\");\n\
+                    #[cfg(test)]\n\
+                    include!(\"test_inc.rs\");\n\
+                    ",
+                ),
+            ),
+            // Non-mod.rs file: `#[path]` on an inline module resolves from `src/`
+            // and nested `#[path]` inside that inline module resolves from that
+            // inline module's directory.
+            (
+                PathBuf::from("/pkg/src/devices.rs"),
+                tokenize(
+                    "\
+                    #[cfg(target_os = \"linux\")]\n\
+                    #[path = \"custom_dir\"]\n\
+                    mod inline_linux {\n\
+                        #[path = \"leaf.rs\"]\n\
+                        mod nested;\n\
+                    }\n\
+                    #[cfg(target_os = \"linux\")]\n\
+                    #[path = \"../extra/linked.rs\"]\n\
+                    mod linked;\n\
+                    ",
+                ),
+            ),
+            (PathBuf::from("/pkg/src/custom_dir/leaf.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/leaf.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/extra/linked.rs"),
+                tokenize("mod sub;\n"),
+            ),
+            (PathBuf::from("/pkg/extra/sub.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/linux_imp.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/imp.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/unix_only.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/gated.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/type.rs"), tokenize("")),
+            (
+                PathBuf::from("/pkg/src/linux_inc.rs"),
+                tokenize("mod inc_child;\n"),
+            ),
+            (PathBuf::from("/pkg/src/inc_child.rs"), tokenize("")),
+            (PathBuf::from("/pkg/src/test_inc.rs"), tokenize("")),
+            // `r#mod` is an identifier, not the `mod` keyword, so it must not
+            // classify `fake_mod.rs` as Linux-only.
+            (
+                PathBuf::from("/pkg/src/raw.rs"),
+                tokenize(
+                    "#[cfg(target_os = \"linux\")]\nmacro_rules! m { () => { r#mod fake_mod; }; }\n",
+                ),
+            ),
+            (PathBuf::from("/pkg/src/raw/fake_mod.rs"), tokenize("")),
+        ];
+        let (linux_files, test_files) = classify_files(pkg, &tokenized);
+        assert!(linux_files.contains(Path::new("/pkg/src/custom_dir/leaf.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/leaf.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/extra/linked.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/extra/sub.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/linux_imp.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/imp.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/unix_only.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/gated.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/type.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/linux_inc.rs")));
+        assert!(linux_files.contains(Path::new("/pkg/src/inc_child.rs")));
+        assert!(test_files.contains(Path::new("/pkg/src/test_inc.rs")));
+        assert!(!linux_files.contains(Path::new("/pkg/src/raw/fake_mod.rs")));
+        assert!(!declares_mod(&tokenize("r#mod common;"), "common"));
+        assert!(declares_mod(&tokenize("mod r#common;"), "common"));
     }
 
     #[test]

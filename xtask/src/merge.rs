@@ -15,7 +15,7 @@ use crate::{Problem, Verdict, base, bench, group, journey, ledger, testrun, wait
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -41,6 +41,10 @@ pub const MAIN: &str = "refs/remotes/origin/main";
 const TIMEOUT_SECONDS: u64 = 30 * 60;
 /// Replaces the timeout, so that a test doesn't wait for it.
 const TIMEOUT_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";
+/// Names a directory holding `tick` and `ack` FIFOs whose lines of seconds
+/// move the merge timeout in place of real time, so that a test can move
+/// the clock.
+const TIMEOUT_CLOCK: &str = "XTASK_MERGE_TIMEOUT_CLOCK";
 /// What the worker tells its supervisor: it holds the slot, which starts the
 /// timeout again, it waits for other work to free the slot, a place, or the
 /// activity lock, which stops it, or its bench's wait is over, which lets the
@@ -48,6 +52,10 @@ const TIMEOUT_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";
 pub const SLOT: u8 = b's';
 pub const WAITING: u8 = b'w';
 pub const GOING: u8 = b'g';
+/// Written to the supervisor's own report pipe by the test clock reader so the
+/// kernel orders each tick strictly after every report the worker has already
+/// written.
+const TICK: u8 = b't';
 /// Set in the worker that a merge runs in, to the id of the worker's parent,
 /// or of the xtask of `main` that the worker runs, which names itself.
 const WORKER_OF: &str = "XTASK_MERGE_WORKER_OF";
@@ -1260,12 +1268,30 @@ fn supervised(
 ) -> Result<process::ExitStatus, Problem> {
     let couldnt = |what: &str, e: io::Error| Problem(format!("couldn't {what}: {e}"));
     let (reports, report) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
+    let clock = match timeout_clock() {
+        Some(dir) => {
+            for name in ["tick", "ack"] {
+                if !dir.join(name).exists() {
+                    return Err(Problem(format!(
+                        "{TIMEOUT_CLOCK} is missing {}",
+                        dir.join(name).display()
+                    )));
+                }
+            }
+            let mark = report
+                .try_clone()
+                .map_err(|e| couldnt("clone the report pipe", e))?;
+            Some((dir, mark))
+        }
+        None => None,
+    };
     let program = env::current_exe().map_err(|e| couldnt("find this program", e))?;
     let mut command = process::Command::new(program);
     command
         .args(env::args_os().skip(1))
         .env(WORKER_OF, process::id().to_string())
         .env_remove(SUPERVISOR)
+        .env_remove(TIMEOUT_CLOCK)
         .stdin(report);
     let (told, teed) = mpsc::channel();
     if let Some(run) = &run {
@@ -1295,7 +1321,7 @@ fn supervised(
     let (mut worker, watcher) = started.map_err(|e| couldnt("start the merge", e))?;
     let group = watcher.group();
     let seconds = timeout_seconds();
-    let watch = time_out(reports, group, seconds, run.clone());
+    let watch = time_out(reports, group, seconds, run.clone(), clock);
     if run.is_some() {
         stop_before_the_slot(Arc::clone(&watch), group);
     }
@@ -1331,6 +1357,13 @@ fn timeout_seconds() -> u64 {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(TIMEOUT_SECONDS)
+}
+
+/// The directory of the test-moved timeout clock, if one is set.
+fn timeout_clock() -> Option<PathBuf> {
+    env::var_os(TIMEOUT_CLOCK)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 pub fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1588,6 +1621,12 @@ struct State {
     ended: bool,
 }
 
+enum TimeoutEvent {
+    Report(u8),
+    Tick(u64, mpsc::Sender<String>),
+    ClockClosed,
+}
+
 /// Stops the worker's group once the worker has held the slot for the timeout,
 /// because a stuck merge would hold it for every other merge. A wait for the
 /// slot or a place doesn't count, because other work holds them, and neither
@@ -1595,17 +1634,25 @@ struct State {
 /// whether it did. Only the caller exits, once the worker is reaped, because
 /// this thread can be slow to go on after the kill lands, and the caller would
 /// then see a killed worker and die as it did. When the worker first holds the
-/// slot, the `run` claims it.
+/// slot, the `run` claims it. When `clock` is set, seconds come from that
+/// clock instead of real time, ordered through the same report pipe.
 fn time_out(
     reports: io::PipeReader,
     group: u32,
     seconds: u64,
     run: Option<Arc<Run>>,
+    clock: Option<(PathBuf, io::PipeWriter)>,
 ) -> Arc<Watch> {
     let watch = Arc::new(Watch::default());
     let heard = Arc::clone(&watch);
     let said = Arc::clone(&watch);
-    let (slot_taken, taken) = mpsc::channel();
+    let (events_tx, events_rx) = mpsc::channel();
+    let clocked = clock.is_some();
+    let ticks_rx = clock.map(|(dir, mark)| {
+        let (ticks_tx, ticks_rx) = mpsc::channel();
+        spawn_clock_reader(dir, mark, ticks_tx, events_tx.clone());
+        ticks_rx
+    });
     thread::spawn(move || {
         let mut reports = reports;
         let mut report = [0; 1];
@@ -1616,6 +1663,15 @@ fn time_out(
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
+            }
+            if report[0] == TICK {
+                if let Some(ticks) = &ticks_rx
+                    && let Ok((seconds, reply)) = ticks.try_recv()
+                    && events_tx.send(TimeoutEvent::Tick(seconds, reply)).is_err()
+                {
+                    break;
+                }
+                continue;
             }
             if report[0] == SLOT && !claimed {
                 claimed = true;
@@ -1632,41 +1688,131 @@ fn time_out(
                     });
                 }
             }
-            if slot_taken.send(report[0]).is_err() {
+            if events_tx.send(TimeoutEvent::Report(report[0])).is_err() {
                 break;
             }
         }
     });
     thread::spawn(move || {
-        let Ok(mut last) = taken.recv() else {
-            return;
-        };
-        let whole = Duration::from_secs(seconds);
-        let mut left = whole;
-        loop {
-            let since = Instant::now();
-            let next = match last {
-                WAITING => taken
-                    .recv()
-                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                _ => taken.recv_timeout(left),
-            };
-            match next {
-                Ok(report) => {
-                    left = left_after(last, report, left, since.elapsed(), whole);
-                    last = report;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
+        run_timeout(events_rx, seconds, clocked, || {
+            let state = locked(&said.state);
+            if !state.ended {
+                said.timed_out.store(true, Ordering::SeqCst);
+                group::stop(group);
             }
-        }
-        let state = locked(&said.state);
-        if !state.ended {
-            said.timed_out.store(true, Ordering::SeqCst);
-            group::stop(group);
-        }
+        });
     });
     watch
+}
+
+/// Reads lines of seconds from `clock/tick`, queues each tick beside a `TICK`
+/// marker written to the report pipe so the kernel orders it after prior
+/// worker reports, and writes each `<state> <left>\n` reply to `clock/ack`.
+/// Closing `clock/tick` ends the merge at the timeout so a failed test leaves
+/// no detached merge running.
+fn spawn_clock_reader(
+    clock: PathBuf,
+    mut mark: io::PipeWriter,
+    ticks: mpsc::Sender<(u64, mpsc::Sender<String>)>,
+    events: mpsc::Sender<TimeoutEvent>,
+) {
+    thread::spawn(move || {
+        let Ok(tick) = fs::File::open(clock.join("tick")) else {
+            let _ = events.send(TimeoutEvent::ClockClosed);
+            return;
+        };
+        let Ok(mut ack) = fs::OpenOptions::new().write(true).open(clock.join("ack")) else {
+            let _ = events.send(TimeoutEvent::ClockClosed);
+            return;
+        };
+        let mut lines = io::BufReader::new(tick);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match lines.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+            let Ok(seconds) = line.trim().parse::<u64>() else {
+                break;
+            };
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if ticks.send((seconds, reply_tx)).is_err() || mark.write_all(&[TICK]).is_err() {
+                break;
+            }
+            let Ok(reply) = reply_rx.recv() else {
+                break;
+            };
+            if ack.write_all(reply.as_bytes()).is_err() || ack.flush().is_err() {
+                break;
+            }
+        }
+        let _ = events.send(TimeoutEvent::ClockClosed);
+    });
+}
+
+/// Tracks remaining timeout seconds from worker reports and either real time
+/// (`clocked == false`) or `TimeoutEvent::Tick` (`clocked == true`), calling
+/// `on_timeout` once the timeout expires or the test clock closes.
+fn run_timeout(
+    events: mpsc::Receiver<TimeoutEvent>,
+    seconds: u64,
+    clocked: bool,
+    on_timeout: impl FnOnce(),
+) {
+    let whole = Duration::from_secs(seconds);
+    let mut last: Option<u8> = None;
+    let mut left = whole;
+    loop {
+        let since = Instant::now();
+        let next = match (clocked, last) {
+            (false, Some(state)) if state != WAITING => events.recv_timeout(left),
+            _ => events
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match next {
+            Ok(TimeoutEvent::Report(report)) => {
+                let spent = if clocked {
+                    Duration::ZERO
+                } else {
+                    since.elapsed()
+                };
+                left = match last {
+                    Some(prev) => left_after(prev, report, left, spent, whole),
+                    None => whole,
+                };
+                last = Some(report);
+                if clocked && report != WAITING && left.is_zero() {
+                    break;
+                }
+            }
+            Ok(TimeoutEvent::Tick(tick, reply)) => {
+                let timed_out = if let Some(state) = last {
+                    if state != WAITING {
+                        left = left.saturating_sub(Duration::from_secs(tick));
+                        left.is_zero()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if timed_out {
+                    on_timeout();
+                    let _ = reply.send("t 0\n".to_string());
+                    return;
+                }
+                let state = last.map_or('0', char::from);
+                let _ = reply.send(format!("{state} {}\n", left.as_secs()));
+            }
+            Ok(TimeoutEvent::ClockClosed) | Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+    on_timeout();
 }
 
 /// What is left of the timeout once `report` follows `last`. The worker ran or
@@ -3515,8 +3661,8 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, WAITING, keep_target, left_after, long,
-        spent_on, with_score,
+        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, TimeoutEvent, WAITING, keep_target, left_after,
+        long, run_timeout, spent_on, with_score,
     };
     use crate::lock::Wait;
     use std::fs;
@@ -3705,6 +3851,53 @@ mod tests {
             left_after(GOING, SLOT, seconds(40), seconds(5), whole),
             whole
         );
+    }
+
+    #[test]
+    fn clock_timeout_counts_only_non_waiting_ticks_and_resets_on_slot() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&timed_out);
+        let handle = std::thread::spawn(move || {
+            run_timeout(rx, 60, true, || flag.store(true, Ordering::SeqCst));
+        });
+        let tick = |seconds| {
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            tx.send(TimeoutEvent::Tick(seconds, reply_tx)).unwrap();
+            reply_rx.recv().unwrap()
+        };
+
+        // Ticks before any report don't count.
+        assert_eq!(tick(100), "0 60\n");
+        tx.send(TimeoutEvent::Report(SLOT)).unwrap();
+        assert_eq!(tick(20), "s 40\n");
+        tx.send(TimeoutEvent::Report(WAITING)).unwrap();
+        assert_eq!(tick(3600), "w 40\n");
+        tx.send(TimeoutEvent::Report(GOING)).unwrap();
+        assert_eq!(tick(15), "g 25\n");
+        tx.send(TimeoutEvent::Report(SLOT)).unwrap();
+        assert_eq!(tick(0), "s 60\n");
+        assert!(!timed_out.load(Ordering::SeqCst));
+
+        // Reaching zero while working triggers the timeout.
+        assert_eq!(tick(60), "t 0\n");
+        handle.join().unwrap();
+        assert!(timed_out.load(Ordering::SeqCst));
+
+        // Closing the test clock stops a waiting merge too.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let closed_out = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed_out);
+        let handle = std::thread::spawn(move || {
+            run_timeout(rx, 60, true, || flag.store(true, Ordering::SeqCst));
+        });
+        tx.send(TimeoutEvent::Report(WAITING)).unwrap();
+        tx.send(TimeoutEvent::ClockClosed).unwrap();
+        handle.join().unwrap();
+        assert!(closed_out.load(Ordering::SeqCst));
     }
 
     #[test]

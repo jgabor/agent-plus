@@ -722,7 +722,7 @@ fn server_info_meta() -> String {
 /// What `server/discover` answers in `2026-07-28`.
 fn discover() -> String {
     format!(
-        r#"{{"resultType":"complete","supportedVersions":["{MODERN}"],"capabilities":{{"tools":{{}}}},"_meta":{}}}"#,
+        r#"{{"resultType":"complete","supportedVersions":["{MODERN}"],"capabilities":{{"tools":{{}}}},"ttlMs":0,"cacheScope":"private","_meta":{}}}"#,
         server_info_meta()
     )
 }
@@ -754,7 +754,7 @@ fn tools(offered: Offered, modern: bool) -> String {
         .collect();
     if modern {
         format!(
-            r#"{{"resultType":"complete","tools":[{}],"_meta":{}}}"#,
+            r#"{{"resultType":"complete","tools":[{}],"ttlMs":0,"cacheScope":"private","_meta":{}}}"#,
             listed.join(","),
             server_info_meta()
         )

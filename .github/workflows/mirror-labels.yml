@@ -7,7 +7,7 @@
 # comes from a branch of this repository, not from a fork. An open PR runs this
 # file as it would merge, and a PR that conflicts with `main` runs nothing.
 # Nothing here may check out or run a PR's code.
-name: mirror-labels
+name: Mirror labels
 
 on:
   issues:
@@ -20,6 +20,7 @@ permissions: {}
 jobs:
   # The queue below has to be the same for an issue and for its PR.
   issue:
+    name: Find linked issue
     if: github.event.label.name == 'land-needed' || github.event.label.name == 'answer-needed'
     runs-on: ubuntu-26.04
     permissions:
@@ -27,7 +28,8 @@ jobs:
     outputs:
       number: ${{ steps.find.outputs.number }}
     steps:
-      - id: find
+      - name: Resolve issue number
+        id: find
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -45,6 +47,7 @@ jobs:
           fi
 
   mirror:
+    name: Mirror label
     needs: issue
     if: needs.issue.outputs.number != ''
     runs-on: ubuntu-26.04
@@ -59,11 +62,13 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
-      - env:
+      - name: Run cargo xtask mirror
+        env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           LABEL: ${{ github.event.label.name }}
@@ -72,6 +77,7 @@ jobs:
   # Removing is safe to run at any time, so this job doesn't queue with the
   # ones above. A newer run there could replace it while it waits.
   merged:
+    name: Clear land-needed on merge
     if: github.event.action == 'closed' && github.event.pull_request.merged
     runs-on: ubuntu-26.04
     permissions:
@@ -79,11 +85,13 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
-      - env:
+      - name: Remove land-needed label
+        env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: cargo xtask mirror "$NUMBER" land-needed

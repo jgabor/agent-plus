@@ -6,7 +6,7 @@
 # The gate job runs the repository's code with a token that can only read. The
 # report job holds the token that files or updates the issue, and runs no code
 # from the repository.
-name: runner-gate
+name: Runner gate
 
 on:
   push:
@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   gate:
+    name: Run gate
     runs-on: ubuntu-26.04
     # A backstop for the steps around the gate. The setup takes under a
     # minute, and each cache step has 3, so it is the gate's limit and 10
@@ -45,20 +46,24 @@ jobs:
         target/t1-guest/x86_64-unknown-linux-gnu/debug/build/
         target/t1-guest/x86_64-unknown-linux-musl/debug/build/
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/runner-setup
+      - name: Set up runner environment
+        uses: ./.github/actions/runner-setup
       # The key names everything that decides how a dependency compiles, so a
       # cache that matches it holds what this run would compile. That includes
       # the runner's image, whose compiler and headers build the C that the
       # compositor's dependencies have. There is no fallback to an older key,
       # so a cache never gathers stale builds, and a new lock, toolchain, or
       # image costs one cold build.
-      - id: image
+      - name: Read runner image version
+        id: image
         run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
-      - id: cache
+      - name: Restore Cargo cache
+        id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 3
@@ -68,7 +73,8 @@ jobs:
       # A restore that fails partway leaves part of a cache, and cargo could
       # take a cut-short file for a whole build. So a run that didn't restore
       # a whole cache starts with none, and costs a cold build.
-      - if: steps.cache.outputs.cache-hit != 'true'
+      - name: Clear partial Cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
         run: rm -rf target ~/.cargo/registry
       # The compositor links libxkbcommon, which HARNESS.md's C floor allows
       # it and no other crate. The desktop's checks give their guests the
@@ -76,7 +82,7 @@ jobs:
       # XWayland loads as it runs. XWayland's package doesn't bring libEGL.
       # The tests of our AV1 and WebM code compare it with dav1d, ffmpeg,
       # ffprobe, and mkvinfo, and the gate requires all four.
-      - name: Install libxkbcommon's development files, XWayland, libEGL, and the video tools
+      - name: Install display and video packages
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1 dav1d ffmpeg mkvtoolnix
@@ -91,7 +97,8 @@ jobs:
       # which leaves the CPUs idle 39 to 43% of `tests` while tests wait.
       # Running 6 parts of 4 threads keeps the CPUs busy (about 6% idle),
       # cuts `tests` by 22 to 30%, and leaves `t2` at its 4-CPU cap.
-      - id: gate
+      - name: Run cargo xtask gate
+        id: gate
         env:
           XTASK_PACKAGES_AT_ONCE: "6"
           RUST_TEST_THREADS: "4"
@@ -104,7 +111,8 @@ jobs:
       # lints'. A checkout makes each source file newer than its build, so
       # cargo compiles the workspace's own packages again in any case, and the
       # cache leaves them out.
-      - id: built
+      - name: Prepare Cargo cache
+        id: built
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         run: |
@@ -120,14 +128,16 @@ jobs:
             done
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
-      - if: ${{ !cancelled() && steps.built.outputs.save == 'true' }}
+      - name: Save Cargo cache
+        if: ${{ !cancelled() && steps.built.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 3
         with:
           path: ${{ env.CACHED }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - id: failures
+      - name: Collect gate failures
+        id: failures
         if: failure()
         run: |
           if [ -f "$RUNNER_TEMP/gate.out" ]; then
@@ -144,6 +154,7 @@ jobs:
   # A gate that ran out of time failed, so `failure()` covers it. A run that a
   # newer push replaced, or that someone cancelled, files or updates nothing.
   report:
+    name: Report failure
     needs: gate
     if: failure()
     runs-on: ubuntu-26.04
@@ -152,7 +163,8 @@ jobs:
     permissions:
       issues: write
     steps:
-      - env:
+      - name: Open or update failure issue
+        env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}

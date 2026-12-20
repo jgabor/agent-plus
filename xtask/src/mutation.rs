@@ -5,7 +5,7 @@ use crate::forge::{Gh, OpenIssue};
 use crate::limit::{self, Deadline};
 use crate::lock::Hold;
 use crate::workspace::{self, Package};
-use crate::{Problem, Verdict, base, report};
+use crate::{Problem, Verdict, base, remove, report};
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -56,11 +56,7 @@ pub fn run(root: &Path, hold: &Hold, deadline: Deadline) -> Result<Option<Verdic
         return Ok(None);
     }
     let output = root.join(OUTPUT);
-    if let Err(error) = fs::remove_dir_all(&output)
-        && error.kind() != ErrorKind::NotFound
-    {
-        return Err(Problem(format!("couldn't clear {OUTPUT}: {error}")));
-    }
+    clear_output(&output)?;
     // A killed run can't clean up its copies of the tree. Here, the next run does.
     let temp = output.join("tmp");
     fs::create_dir_all(&temp).map_err(|e| Problem(format!("couldn't create {OUTPUT}: {e}")))?;
@@ -98,6 +94,18 @@ pub fn run(root: &Path, hold: &Hold, deadline: Deadline) -> Result<Option<Verdic
         file_issue(&gh, &issues, &package.name, directory, &missed)?;
     }
     Ok(Some(Verdict::Pass))
+}
+
+/// Clears `output`, first restoring owner permissions on any directories a
+/// killed or failed mutant test left unreadable or read-only.
+fn clear_output(output: &Path) -> Result<(), Problem> {
+    remove::open(output);
+    if let Err(error) = fs::remove_dir_all(output)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(Problem(format!("couldn't clear {OUTPUT}: {error}")));
+    }
+    Ok(())
 }
 
 /// The product's crates touched since the last report, sorted by name, each
@@ -188,7 +196,31 @@ fn file_issue(
 
 #[cfg(test)]
 mod tests {
-    use super::is_product;
+    use super::{clear_output, is_product};
+    use std::env;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let root =
+                env::temp_dir().join(format!("xtask-mutation-{}-{name}", std::process::id()));
+            crate::remove::open(&root);
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            crate::remove::open(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn product_selection_excludes_harness_and_fake_crates() {
@@ -206,5 +238,38 @@ mod tests {
         ] {
             assert!(!is_product(name), "{name} should not be a product crate");
         }
+    }
+
+    #[test]
+    fn clear_output_ignores_missing_directory() {
+        let scratch = Scratch::new("missing");
+        clear_output(&scratch.0.join("mutants")).unwrap();
+    }
+
+    #[test]
+    fn clear_output_removes_restricted_tree_without_following_symlinks() {
+        let scratch = Scratch::new("restricted");
+        let output = scratch.0.join("mutants");
+        let nested = output.join("tmp/outer/inner");
+        fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("file");
+        fs::write(&file, "x\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let outside = scratch.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+        symlink(&outside, output.join("tmp/link")).unwrap();
+
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(nested.parent().unwrap(), fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o555)).unwrap();
+
+        clear_output(&output).unwrap();
+        assert!(!output.exists());
+        assert_eq!(
+            fs::symlink_metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
     }
 }

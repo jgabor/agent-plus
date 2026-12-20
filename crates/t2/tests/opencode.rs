@@ -437,12 +437,17 @@ done
 port=$((0x$port))
 "#;
 
-/// Asks the server that [`FIND_SERVER`] found with the method `$1`, at the
-/// path `$2`, with the body `$3`, with nothing but `bash`, because a second
+/// Opens fd 3 to the server that [`FIND_SERVER`] found and encodes its Basic
+/// credentials into `$password`, with nothing but `bash`, because a second
 /// OpenCode would leave the VM little memory.
-const ASK: &str = r#"
+const CONNECT_SERVER: &str = r#"
 exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
 password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
+"#;
+
+/// Asks the server opened by [`CONNECT_SERVER`] with the method `$1`, at the
+/// path `$2`, with the body `$3`.
+const ASK: &str = r#"
 length=$(printf %s "$3" | wc -c)
 printf '%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$1" "$2" "$password" "$length" "$3" >&3
 cat <&3
@@ -457,7 +462,7 @@ fn try_ask(
     path: &str,
     body: &str,
 ) -> Result<String, Output> {
-    let script = format!("{FIND_SERVER}{ASK}");
+    let script = format!("{FIND_SERVER}{CONNECT_SERVER}{ASK}");
     let ran = scratch.ap(&[
         "exec", name, "bash", "-c", &script, "bash", method, path, body,
     ]);
@@ -851,8 +856,8 @@ for (const method of ["writeHead", "end"]) {
   http.ServerResponse.prototype[method] = function (...args) {
     if (!fired && this.req?.method === "POST" && this.req?.url?.endsWith("/model")) {
       fired = true
+      this.socket._onTimeout()
       writeFileSync(marker, "1")
-      this.socket?._onTimeout?.()
     }
     return original.apply(this, args)
   }
@@ -861,13 +866,12 @@ export default { id: "timeout", setup: () => {} }
 "#;
 
 /// Reads only the HTTP/1.1 response status and headers for `GET /api/info`
-/// over a keep-alive connection, so the test can check whether the server
-/// advertises a `Keep-Alive: timeout=` limit.
+/// over a keep-alive connection on the server opened by [`CONNECT_SERVER`], so
+/// the test can check whether the server advertises a `Keep-Alive: timeout=`
+/// limit.
 const ASK_KEEP_ALIVE_HEADERS: &str = r#"
-exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
-password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
 printf 'GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nConnection: keep-alive\r\n\r\n' "$password" >&3
-while IFS= read -r line <&3; do
+while IFS= read -r -t 10 line <&3; do
   line=${line%$'\r'}
   [ -z "$line" ] && break
   printf '%s\n' "$line"
@@ -909,7 +913,7 @@ fn an_interactive_opencode_run_sets_up_its_session_across_a_socket_timeout() {
     let fired = scratch.ap(&["exec", &name, "test", "-f", TIMEOUT_FIRED]);
     assert_eq!(fired.status.code(), Some(0), "{fired:?}");
 
-    let script = format!("{FIND_SERVER}{ASK_KEEP_ALIVE_HEADERS}");
+    let script = format!("{FIND_SERVER}{CONNECT_SERVER}{ASK_KEEP_ALIVE_HEADERS}");
     let headers = scratch.ap(&["exec", &name, "bash", "-c", &script]);
     assert_eq!(headers.status.code(), Some(0), "{headers:?}");
     let head = String::from_utf8_lossy(&headers.stdout);

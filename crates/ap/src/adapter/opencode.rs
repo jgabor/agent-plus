@@ -74,16 +74,18 @@ pub const PLUGIN: &str = "/etc/opencode/index.js";
 /// Running at module evaluation catches the first response even while other
 /// plugins' `setup` hooks are still pending, and attaching a no-op `timeout`
 /// listener on the server keeps any timer armed before plugins loaded (such as
-/// for `/api/fs/list`) from destroying its socket.
+/// for `/api/fs/list`) from destroying its socket. The server is private
+/// loopback inside a disposable VM, so keeping idle sockets open until the
+/// client closes them or the server exits is safe (`headersTimeout` and
+/// `requestTimeout` take a separate path and stay intact).
 const KEEP_ALIVE: &str = r#"import http from "node:http"
 if (!globalThis.apKeepAlive) {
   globalThis.apKeepAlive = true
-  let disabled = false
+  const seen = new WeakSet()
   const disable = (res) => {
-    if (disabled) return
     const server = res.socket?.server
-    if (!server) return
-    disabled = true
+    if (!server || seen.has(server)) return
+    seen.add(server)
     server.keepAliveTimeout = 0
     server.on("timeout", () => {})
   }

@@ -365,6 +365,7 @@ fn the_name_comes_from_the_directory_or_t() {
         .agents()
         .list()
         .unwrap()
+        .agents
         .into_iter()
         .map(|agent| agent.name)
         .collect();
@@ -379,7 +380,7 @@ fn a_directory_name_that_does_not_fit_needs_t() {
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("-t"), "{}", stderr(&output));
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     scratch.build(&dir, &["-t", "my-notes"]);
     assert_eq!(scratch.agent("my-notes").directory, dir.to_str().unwrap());
@@ -392,7 +393,7 @@ fn an_invalid_t_name_fails() {
     let output = scratch.ap(&dir, &["build", "-t", "Notes"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("Notes"), "{}", stderr(&output));
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -981,7 +982,7 @@ fn a_missing_text_file_is_an_error() {
         );
         assert!(message.contains("missing.md"), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(Build): To tell directories from files, `ap build` checks every share source, so a missing source is a build error (see [SHARE](#share)).
@@ -999,7 +1000,7 @@ fn a_missing_share_source_is_an_error() {
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert!(message.contains("gone"), "{message}");
     assert_eq!(message.lines().count(), 1, "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(EFFORT under Antigravity): `EFFORT` with such a `MODEL` and a different level is a build error under Antigravity, and the error names both lines.
@@ -1019,7 +1020,7 @@ fn an_antigravity_effort_unlike_the_level_in_the_model_name_fails_the_build() {
     assert_eq!(stderr(&output), refused);
     // So there is no agent that an interactive run, a headless run, or a
     // session could start, and a run that names the path gives the error.
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
     for arguments in [&["run", "./"][..], &["run", "./", "-p", "Say hi."]] {
         let output = scratch.ap(&dir, arguments);
         assert_eq!(output.status.code(), Some(125), "{output:?}");
@@ -1212,7 +1213,7 @@ fn instructions_that_are_not_built_yet_fail() {
     // `PLUGIN` and `MCP` with a remote source name it.
     assert!(lines[1].contains("claude-plugins-official"), "{message}");
     assert!(lines[2].contains("claude-plugins-official"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
@@ -1247,7 +1248,7 @@ fn build_reports_every_error() {
             "{message}"
         );
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -1286,7 +1287,7 @@ fn a_layer_that_can_not_be_made_writes_nothing() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -1316,7 +1317,7 @@ fn strict_turns_a_warning_into_an_error() {
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(!message.contains("warning"), "{message}");
     assert!(message.contains("socket"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
 
     let output = scratch.ap(&dir, &["build"]);
@@ -1466,7 +1467,7 @@ fn a_cached_harness_with_the_wrong_digest_is_refused() {
         "{message}"
     );
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -1497,7 +1498,7 @@ fn a_bad_lockfile_fails() {
     let message = stderr(&scratch.ap(&dir, &["build"]));
     assert!(message.starts_with("Agentfile.lock:2: "), "{message}");
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 /// An agent's bottom layers are its tier's OS image, lowest first, and the
@@ -2370,7 +2371,7 @@ fn a_build_whose_cached_code_mode_host_has_another_digest_fails() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:1: "), "{message}");
     assert!(message.contains(&host), "{message}");
-    assert!(settling.scratch.agents().list().unwrap().is_empty());
+    assert!(settling.scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(AGENT under Codex): A lockfile from before `ap` recorded the host resolves the Codex version it locks again.
@@ -3170,7 +3171,7 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
         "{message}"
     );
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
@@ -3199,7 +3200,7 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
         assert!(message.starts_with("Agentfile:4: "), "{message}");
         assert!(message.contains(&format!("`{key}`")), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(SECRET): A bound host that is one of the harness's own hosts is an error, and so is a `SECRET` that uses a name the harness reads for sign-in.
@@ -3254,7 +3255,7 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
         assert!(message.contains(&format!("`{named}`")), "{message}");
         assert!(message.contains("`AUTH`"), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(NETWORK): Names match in any case, with or without a final dot.
@@ -3267,7 +3268,7 @@ fn a_rule_allows_a_bound_host_with_a_final_dot() {
          SECRET GH_TOKEN @github.com. @API.GitHub.com.\n",
     );
     scratch.build(&dir, &[]);
-    assert_eq!(scratch.agents().list().unwrap().len(), 1);
+    assert_eq!(scratch.agents().list().unwrap().agents.len(), 1);
 }
 
 // spec(SECRET): A bound host that `NETWORK` denies is an error.
@@ -3288,7 +3289,7 @@ fn a_denied_bound_host_with_a_final_dot_suggests_a_rule_that_parses() {
     assert_eq!(rule, "NETWORK +github.com", "{message}");
     let dir = scratch.project("allowed", &format!("{agentfile}{rule}\n"));
     scratch.build(&dir, &[]);
-    assert_eq!(scratch.agents().list().unwrap().len(), 1);
+    assert_eq!(scratch.agents().list().unwrap().agents.len(), 1);
 }
 
 // spec(SECRET): A bound host with an empty label, such as `@.` or `@a..com`, is an error.
@@ -3307,7 +3308,7 @@ fn a_bound_host_with_an_empty_label_is_an_error() {
         assert!(message.starts_with("Agentfile:3: "), "{message}");
         assert!(message.contains(&format!("`@{host}`")), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(ENV): `ap` sets `HOME`, `USER`, and `LOGNAME` for every run, so a key that names one of them is an error too.
@@ -3326,7 +3327,7 @@ fn env_cannot_set_what_every_run_sets() {
         assert!(message.starts_with("Agentfile:4: "), "{message}");
         assert!(message.contains(&format!("`{key}`")), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(SECRET): A `SECRET` that uses a name `ap` or the adapter sets is an error, as it is for an [`ENV`](#env) key, such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or the certificate variables below, because the run would replace its value.
@@ -3361,7 +3362,7 @@ fn a_secret_cannot_use_a_name_ap_or_the_adapter_sets() {
         assert!(message.contains(&format!("`{named}`")), "{message}");
         assert!(message.contains("`SECRET`"), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(SEAL): A `SEAL` can't use a name `ap` or the adapter sets, or one the harness reads for sign-in, and can't bind one of the harness's own hosts, as a `SECRET` can't.
@@ -3409,7 +3410,7 @@ fn a_seal_cannot_use_a_reserved_name_or_bind_a_harness_host() {
         assert!(message.contains(&format!("`{named}`")), "{message}");
         assert!(message.contains(says), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
@@ -3476,7 +3477,7 @@ fn a_rule_that_would_decrypt_a_harness_host_fails_the_build() {
         assert!(message.contains(&format!("`{named}`")), "{message}");
         assert!(message.contains("subscription sign-in"), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(NETWORK): **Harness hosts are never decrypted for a rule.** A rule set that would need it, such as a URL rule for a harness host or `-console.anthropic.com` under `+anthropic.com`, is a build error, because those connections can carry your subscription sign-in.
@@ -4081,7 +4082,7 @@ fn a_source_that_needs_credentials_fails_without_them_and_names_the_source() {
     assert!(!marker.exists(), "a credential helper ran");
     assert!(remote.server.requests() > 0);
     assert!(source_lines(&dir).is_empty());
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 /// The user and password that only the credential helper knows.
@@ -4175,7 +4176,7 @@ fn a_private_source_uses_your_credential_helper_once_you_approve_it() {
         "a request had credentials"
     );
     assert!(source_lines(&dir).is_empty());
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     // Once you do, the build fetches without them first, then with them.
     let first = remote.server.requests();
@@ -4349,7 +4350,7 @@ fn what_your_credentials_fetched_reaches_no_source_without_the_grant() {
     );
     assert!(remote.server.requests() > requests);
     assert!(!marker.exists(), "a credential helper ran");
-    let built: Vec<String> = (scratch.agents().list().unwrap().into_iter())
+    let built: Vec<String> = (scratch.agents().list().unwrap().agents.into_iter())
         .map(|agent| agent.name)
         .collect();
     assert_eq!(built, ["notes"]);
@@ -4485,7 +4486,7 @@ fn a_source_that_redirects_gets_none_of_your_credentials() {
             "{message}"
         );
         assert!(source_lines(&dir).is_empty());
-        assert!(scratch.agents().list().unwrap().is_empty());
+        assert!(scratch.agents().list().unwrap().agents.is_empty());
     }
 }
 
@@ -4538,7 +4539,7 @@ fn a_source_that_insists_on_a_packfile_uri_gets_none_of_your_credentials() {
         message.contains(url.as_str()) && message.contains("named a URI to download them from"),
         "{message}"
     );
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 /// A `:` in the path of your download cache would split the directory that
@@ -4663,7 +4664,7 @@ fn a_source_that_names_a_promisor_remote_gets_none_of_your_credentials() {
         message.contains(url.as_str()) && message.contains("unresolved delta"),
         "{message}"
     );
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 /// A source whose server lets `access` fetch, and a server on another host
@@ -5584,7 +5585,7 @@ fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     let file = dir.join("broken/SKILL.md");
     assert!(lines[1].contains(&file.display().to_string()), "{message}");
     assert!(lines[1].contains("`Broken`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     // A source that holds no skill fails too, and so does a file.
     scratch.write_agentfile(
@@ -5620,7 +5621,7 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert!(message.contains("`pdf`"), "{message}");
     assert!(message.contains("line 3"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     // Two in one source name its line, and both directories.
     scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nSKILL ./both\n");
@@ -5650,7 +5651,7 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert!(message.contains("`inner`"), "{message}");
     assert!(message.contains("line 3"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     // Claude Code reads no skill inside another, so it is part of `review`.
     scratch.write_agentfile(
@@ -5744,7 +5745,7 @@ fn a_codex_skill_inside_a_skill_from_a_remote_source_is_checked_as_one() {
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert!(message.contains("`inner`"), "{message}");
     assert!(message.contains("line 3"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     // Claude Code reads no skill inside another, so it is part of `review`.
     scratch.write_agentfile(&dir, &with_repo(&lines));
@@ -5803,7 +5804,7 @@ fn a_claude_code_skill_named_synced_is_a_warning() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("`synced`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -5846,7 +5847,7 @@ fn a_remote_skill_named_synced_is_a_warning_on_the_first_build() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("`synced`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     let scratch = Scratch::new("skill-synced-remote");
     let (_remote, dir) = synced(&scratch);
@@ -5891,7 +5892,7 @@ fn a_local_skill_source_outside_the_context_is_a_grant() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     scratch.build(&dir, &[]);
     let image = layer_image(&scratch, "notes", "SKILL ../shared/review");
@@ -6720,7 +6721,7 @@ fn an_mcp_source_with_no_manifest_or_a_rejected_one_fails() {
     let file = dir.join("broken/.mcp.json");
     assert!(lines[1].contains(&file.display().to_string()), "{message}");
     assert!(lines[1].contains("`bad`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
@@ -6746,7 +6747,7 @@ fn two_mcp_servers_with_one_name_fail_and_the_error_names_both_lines() {
         assert!(line.contains("`notes`"), "{message}");
         assert!(line.contains("line 3"), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 /// Writes an agent whose source declares an `sse`, a `ws`, and a stdio
@@ -7003,7 +7004,7 @@ fn a_relative_command_that_leaves_the_source_fails() {
         assert!(line.starts_with("Agentfile:3: "), "{message}");
         assert!(line.contains(&format!("`{command}`")), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 /// An Agent Plugins `mcp.json` whose servers print the directory they start
@@ -7802,7 +7803,7 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
     assert!(lines[3].contains("`github`"), "{message}");
     // An entry that adds components fails only when it is picked.
     assert!(lines[4].contains("`lspServers`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
@@ -7870,7 +7871,7 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
         message.contains(&manifest.display().to_string()),
         "{message}"
     );
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
@@ -7927,7 +7928,7 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     let named = format!("{}: ", tools.join("skills").display());
     assert!(message.contains(&named), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 // spec(PLUGIN): The first manifest in that order is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
@@ -8037,7 +8038,7 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
     assert!(lines[0].contains("command `hello`"), "{message}");
     assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
     assert!(lines[1].contains("command `bye`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -8180,7 +8181,7 @@ fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
     plugin_hooks(&tools, &["Notification"]);
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -8232,7 +8233,7 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     assert!(message.contains("Codex has no `http` hooks"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -8413,7 +8414,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     assert_eq!(message.lines().count(), 1, "{message}");
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert!(message.contains("`Interrupt`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -8657,7 +8658,7 @@ fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("`My_Tools`"), "{message}");
     assert!(message.contains("root `plugin.json`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
     // Claude Code takes the name.
     scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
     let output = scratch.ap(&dir, &["build"]);
@@ -9199,7 +9200,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     for (line, warning) in lines.iter().zip(warnings) {
         assert_eq!(*line, format!("Agentfile:3: {warning}"), "{message}");
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -10404,7 +10405,7 @@ fn two_components_shown_by_one_name_fail_and_so_do_two_plugins() {
         "Agentfile:5: an MCP server named `notes` comes from line 4 too\n\
          Agentfile:6: an MCP server named `notes` comes from line 4 too\n"
     );
-    assert!(scratch.agents().list().unwrap().is_empty());
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 
     // Two plugins with one name, whatever their components, fail too.
     scratch.write_agentfile(

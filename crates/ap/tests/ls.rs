@@ -164,8 +164,12 @@ fn ls_isolates_unreadable_and_unsupported_records() {
             zeta.display()
         )
     );
-    assert!(err.contains("Bad_Name"), "{err}");
-    assert!(err.contains("broken"), "{err}");
-    assert!(err.contains("future"), "{err}");
-    assert!(err.contains("edition 2"), "{err}");
+    let warnings: Vec<&str> = err.lines().collect();
+    assert_eq!(warnings.len(), 3, "{err}");
+    assert!(warnings[0].contains("Bad_Name"), "{err}");
+    assert!(warnings[1].contains("broken"), "{err}");
+    assert!(
+        warnings[2].contains("future") && warnings[2].contains("Agentfile edition 2"),
+        "{err}"
+    );
 }

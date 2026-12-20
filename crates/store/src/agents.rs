@@ -83,7 +83,10 @@ pub struct Unreadable {
 /// entries, each sorted by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listed {
+    /// Every readable agent record, sorted by name.
     pub agents: Vec<Agent>,
+    /// Every entry in the agents directory that couldn't be read, sorted by
+    /// name.
     pub unreadable: Vec<Unreadable>,
 }
 
@@ -322,11 +325,13 @@ impl Agents {
     }
 
     /// Removes each of these layers that no record names. The caller holds
-    /// the lock. When any record in the store is unreadable, freeing is
-    /// skipped so no layer it may still use is removed.
+    /// the lock. When any valid-named agent record in the store is
+    /// unreadable, freeing is skipped so no layer it may still use is
+    /// removed; stray files with invalid names can't be agent records and
+    /// don't block freeing.
     fn free(&self, layers: Vec<Layer>) -> io::Result<()> {
         let listed = self.list()?;
-        if !listed.unreadable.is_empty() {
+        if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
             return Ok(());
         }
         let used: HashSet<String> = listed

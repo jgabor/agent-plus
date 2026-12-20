@@ -259,15 +259,8 @@ impl Host for Api {
         }
         agents
             .iter()
-            .filter_map(|agent| {
-                let instructions = match ap::store::declared(agent) {
-                    Ok(instructions) => instructions,
-                    Err(error) => {
-                        self.warn(&format!("warning: {}", output::chosen(error)));
-                        return None;
-                    }
-                };
-                let settings = match Settings::read(&instructions) {
+            .filter_map(|(agent, instructions)| {
+                let settings = match Settings::read(instructions) {
                     Ok(settings) => settings,
                     Err(errors) => {
                         let reason = errors
@@ -275,10 +268,10 @@ impl Host for Api {
                             .map(|error| error.message)
                             .collect::<Vec<_>>()
                             .join("; ");
-                        self.warn(&format!(
-                            "warning: {}",
-                            output::chosen(format!("agent {}: {reason}", agent.name))
-                        ));
+                        self.warn(&ap::store::warning(format!(
+                            "agent {}: {reason}",
+                            agent.name
+                        )));
                         return None;
                     }
                 };

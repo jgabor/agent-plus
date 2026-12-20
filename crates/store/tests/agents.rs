@@ -807,8 +807,18 @@ fn removing_an_agent_keeps_layers_of_future_edition_and_skips_freeing_when_unrea
     assert!(has_layer(&root, &shared[0].digest));
     assert!(!has_layer(&root, &shared[1].digest));
 
-    // When an unreadable sibling record exists, removing another agent still
-    // succeeds and conservatively skips freeing layers.
+    // A stray file with an invalid agent name doesn't block freeing layers.
+    let stray_only = layers(&root, &["stray-only"]);
+    agents
+        .record(&agent("stray", "/work/stray", stray_only.clone()), false)
+        .unwrap();
+    fs::write(root.join("agents/README"), "not an agent\n").unwrap();
+    assert!(agents.remove("stray").unwrap());
+    assert!(!has_layer(&root, &stray_only[0].digest));
+    fs::remove_file(root.join("agents/README")).unwrap();
+
+    // When an unreadable valid-named sibling record exists, removing another
+    // agent still succeeds and conservatively skips freeing layers.
     let kept = layers(&root, &["kept"]);
     agents
         .record(&agent("b", "/work/b", kept.clone()), false)

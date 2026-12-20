@@ -1810,10 +1810,12 @@ fn built_agent_records_edition_defaults_legacy_and_refuses_unsupported_before_se
     let output = scratch.ap(&["run", "notes", "-p", "hi"], &[]);
     let err = String::from_utf8_lossy(&output.stderr);
     refused(&output, "notes");
-    assert!(err.contains("edition 2"), "{err}");
+    assert!(err.contains("Agentfile edition 2"), "{err}");
     assert!(err.contains(&version), "{err}");
-    assert!(err.contains("rebuild") || err.contains("Rebuild"), "{err}");
-    assert!(err.contains("compatible"), "{err}");
+    assert!(
+        err.contains("Rebuild it with `ap build` or use a compatible `ap`"),
+        "{err}"
+    );
     assert!(
         !err.contains("REQUIRED_TOKEN"),
         "secret check ran before edition check: {err}"

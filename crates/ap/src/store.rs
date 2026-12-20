@@ -22,42 +22,44 @@ pub fn default_root(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Opti
 /// The Agentfile edition this `ap` builds and runs.
 pub const SUPPORTED_EDITION: u32 = ::store::DEFAULT_EDITION;
 
-/// Checks that `agent` was built with an Agentfile edition this `ap` supports.
-pub fn check_edition(agent: &::store::Agent) -> Result<(), String> {
-    if agent.edition == SUPPORTED_EDITION {
-        return Ok(());
-    }
-    Err(format!(
-        "agent {} was built with Agentfile edition {}, which {} doesn't support. Rebuild it with `ap build` or use a compatible `ap`",
-        agent.name,
-        agent.edition,
-        crate::VERSION
-    ))
+/// Formats a warning about a stored agent record, escaping any untrusted
+/// characters from disk.
+pub fn warning(message: impl std::fmt::Display) -> String {
+    format!("warning: {}", crate::output::chosen(message))
 }
 
 /// The instructions that `agent`'s Agentfile declared, in order, numbered
 /// from line 1, interpreted under the Agentfile edition `agent` was built
 /// with. Refuses an unsupported edition.
 pub fn declared(agent: &::store::Agent) -> Result<Vec<agentfile::Instruction>, String> {
-    check_edition(agent)?;
-    match agent.edition {
-        SUPPORTED_EDITION => Ok((1..)
-            .zip(&agent.declared)
-            .map(|(line, declared)| agentfile::Instruction {
-                line,
-                name: declared.name.clone(),
-                arguments: declared.arguments.clone(),
-                text: None,
-            })
-            .collect()),
-        _ => unreachable!("checked above"),
+    if agent.edition != SUPPORTED_EDITION {
+        return Err(format!(
+            "agent {} was built with Agentfile edition {}, which {} doesn't support. Rebuild it with `ap build` or use a compatible `ap`",
+            agent.name,
+            agent.edition,
+            crate::VERSION
+        ));
     }
+    Ok((1..)
+        .zip(&agent.declared)
+        .map(|(line, declared)| agentfile::Instruction {
+            line,
+            name: declared.name.clone(),
+            arguments: declared.arguments.clone(),
+            text: None,
+        })
+        .collect())
 }
 
-/// Lists the readable, supported agents in the store at `root`, in name
-/// order, together with a warning for each unreadable or unsupported stored
-/// record, in name order.
-pub fn list_agents(root: &Path) -> io::Result<(Vec<::store::Agent>, Vec<String>)> {
+/// Lists the readable, supported agents in the store at `root` with their
+/// interpreted declarations, in name order, together with a warning for each
+/// unreadable or unsupported stored record, in name order.
+pub fn list_agents(
+    root: &Path,
+) -> io::Result<(
+    Vec<(::store::Agent, Vec<agentfile::Instruction>)>,
+    Vec<String>,
+)> {
     let listed = ::store::Agents::new(root).list()?;
     let mut supported = Vec::with_capacity(listed.agents.len());
     let mut warnings: Vec<(String, String)> = listed
@@ -66,15 +68,15 @@ pub fn list_agents(root: &Path) -> io::Result<(Vec<::store::Agent>, Vec<String>)
         .map(|item| (item.name, item.error))
         .collect();
     for agent in listed.agents {
-        match check_edition(&agent) {
-            Ok(()) => supported.push(agent),
+        match declared(&agent) {
+            Ok(instructions) => supported.push((agent, instructions)),
             Err(error) => warnings.push((agent.name, error)),
         }
     }
     warnings.sort_by(|(a, _), (b, _)| a.cmp(b));
     let warnings = warnings
         .into_iter()
-        .map(|(_, error)| format!("warning: {}", crate::output::chosen(error)))
+        .map(|(_, error)| warning(error))
         .collect();
     Ok((supported, warnings))
 }

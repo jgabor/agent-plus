@@ -40,7 +40,7 @@ fn list() -> Result<(String, Vec<String>), String> {
         ap::store::list_agents(&root).map_err(|error| format!("ap: {error}"))?;
     let lines = agents
         .iter()
-        .map(|agent| {
+        .map(|(agent, _)| {
             let directory = agentfile::print_argument(&agent.directory);
             format!("{} {directory}\n", agent.name)
         })

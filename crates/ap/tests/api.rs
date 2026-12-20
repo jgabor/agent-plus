@@ -476,6 +476,12 @@ fn ap_api_isolates_unreadable_and_unsupported_records() {
         "EDITION 2\nDIRECTORY /work/future\nAGENTFILE /work/future/Agentfile\nAGENT claude\nFUTURE_LINE x\n",
     )
     .unwrap();
+    // A syntactically valid edition-1 record whose declarations lack `AGENT`.
+    fs::write(
+        agents_dir.join("no-agent"),
+        "EDITION 1\nDIRECTORY /work/no-agent\nAGENTFILE /work/no-agent/Agentfile\n",
+    )
+    .unwrap();
 
     let mut api = Api::start(&scratch);
     let mut client = api.connect();
@@ -493,8 +499,13 @@ fn ap_api_isolates_unreadable_and_unsupported_records() {
         .unwrap()
         .read_to_string(&mut err)
         .unwrap();
-    assert!(err.contains("Bad_Name"), "{err}");
-    assert!(err.contains("broken"), "{err}");
-    assert!(err.contains("future"), "{err}");
-    assert!(err.contains("edition 2"), "{err}");
+    let warnings: Vec<&str> = err.lines().collect();
+    assert_eq!(warnings.len(), 4, "{err}");
+    assert!(warnings[0].contains("Bad_Name"), "{err}");
+    assert!(warnings[1].contains("broken"), "{err}");
+    assert!(
+        warnings[2].contains("future") && warnings[2].contains("Agentfile edition 2"),
+        "{err}"
+    );
+    assert!(warnings[3].contains("no-agent"), "{err}");
 }

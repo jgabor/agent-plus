@@ -1485,3 +1485,168 @@ fn stays_quiet_when_mutated_crate_own_tests_also_change() {
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert!(mutation_warnings(&output).is_empty(), "{err}");
 }
+
+#[cfg(target_os = "linux")]
+const T2_VM: &str = include_str!("fixtures/gate/t2_vm.rs");
+
+#[cfg(target_os = "linux")]
+fn names_in(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
+
+/// Two concurrent `gate` runs of `t2` in two worktrees of one repository, each
+/// with multiple integration test programs whose tests allocate and touch a
+/// full 512 MiB VM's memory, must stay under the enclosing memory ceiling with
+/// no process killed. Before the fix, both runs start every T2 program and
+/// multiple tests at once and are OOM-killed inside the slice.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_t2_runs_at_once_stay_under_the_memory_ceiling() {
+    use std::fs::File;
+    use std::process::Stdio;
+
+    let root = packages("t2-two-runs", &[("demo", GOOD), ("t2", GOOD)]);
+    for program in ["alpha", "beta", "gamma"] {
+        common::write(&root, &format!("t2/tests/{program}.rs"), T2_VM);
+    }
+    common::write(&root, ".gitignore", "/target\n");
+    formatted_repository(&root);
+    git_isolated(&root, &["add", "-A"]);
+    git_isolated(
+        &root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let second = Path::new(env!("CARGO_TARGET_TMPDIR")).join("t2-two-runs-b");
+    if second.exists() {
+        fs::remove_dir_all(&second).unwrap();
+    }
+    git_isolated(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            second.to_str().unwrap(),
+        ],
+    );
+
+    let sync = Path::new(env!("CARGO_TARGET_TMPDIR")).join("t2-two-runs-sync");
+    if sync.exists() {
+        fs::remove_dir_all(&sync).unwrap();
+    }
+    fs::create_dir_all(sync.join("started")).unwrap();
+    fs::create_dir_all(sync.join("live")).unwrap();
+    let release = File::create(sync.join("release.lock")).unwrap();
+    release.lock().unwrap();
+
+    // 2.5 GiB across 2 places allows 1 concurrent 512 MiB VM per run (1 GiB
+    // total plus overhead), while starting 2+ programs or 2+ threads per run
+    // reaches 4-6 GiB and is OOM-killed by the slice.
+    let slice =
+        common::Slice::with_properties("t2_memory", &["MemoryMax=2500M", "MemorySwapMax=0"]);
+    // Confirm the memory controller is delegated and the slice's `memory.max`
+    // is active in cgroupfs, so the test can't pass vacuously without a limit.
+    let probe = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .arg(format!("--slice={}", slice.name()))
+        .args([
+            "--",
+            "sh",
+            "-c",
+            "cg=$(cut -d: -f3 /proc/self/cgroup); cat \"/sys/fs/cgroup$(dirname \"$cg\")/memory.max\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert_eq!(
+        stdout(&probe).trim(),
+        (2500u64 << 20).to_string(),
+        "slice memory.max was not enforced: {}",
+        stderr(&probe)
+    );
+
+    let spawn_gate = |dir: &Path, label: &str| {
+        Command::new("systemd-run")
+            .args(["--user", "--scope", "--quiet", "--collect"])
+            .arg(format!("--slice={}", slice.name()))
+            .arg("--")
+            .arg(env!("CARGO_BIN_EXE_xtask"))
+            .arg("gate")
+            .current_dir(dir)
+            .env("CARGO_HOME", common::cargo_home())
+            .env("PATH", common::path(&[]))
+            .env("T2_SYNC_DIR", &sync)
+            .env("T2_WORKTREE", label)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("XTASK_ACTIVITY_HELD")
+            .env_remove("XTASK_PLACE_HELD")
+            .env_remove("XTASK_PLACES")
+            .env_remove("XTASK_MEMORY_MAX")
+            .env_remove("XTASK_CGROUPS")
+            .env_remove(AT_ONCE_ENV)
+            .env_remove("RUST_TEST_THREADS")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut gate_a = spawn_gate(&root, "a");
+    let mut gate_b = spawn_gate(&second, "b");
+
+    // Hold the barrier until both worktrees have live 512 MiB VMs and every
+    // test that has started has finished touching all 512 MiB, or until either
+    // gate exits early (as on OOM kill).
+    let mut both_overlapped = false;
+    common::wait_until(
+        "both T2 runs should overlap with touched 512 MiB VMs",
+        || {
+            let a_done = gate_a.try_wait().unwrap().is_some();
+            let b_done = gate_b.try_wait().unwrap().is_some();
+            if a_done || b_done {
+                return true;
+            }
+            let started = names_in(&sync.join("started"));
+            let live = names_in(&sync.join("live"));
+            let a_live = live.iter().any(|name| name.starts_with("a-"));
+            let b_live = live.iter().any(|name| name.starts_with("b-"));
+            if a_live && b_live && started.is_subset(&live) {
+                both_overlapped = true;
+                return true;
+            }
+            false
+        },
+    );
+    drop(release);
+
+    let out_a = gate_a.wait_with_output().unwrap();
+    let out_b = gate_b.wait_with_output().unwrap();
+    let (stdout_a, stderr_a) = (stdout(&out_a), stderr(&out_a));
+    let (stdout_b, stderr_b) = (stdout(&out_b), stderr(&out_b));
+
+    assert_eq!(out_a.status.code(), Some(0), "gate a failed:\n{stderr_a}");
+    assert_eq!(out_b.status.code(), Some(0), "gate b failed:\n{stderr_b}");
+    assert!(stdout_a.contains("pass t2\n"), "{stdout_a}");
+    assert!(stdout_b.contains("pass t2\n"), "{stdout_b}");
+    assert!(
+        both_overlapped,
+        "expected both T2 runs to overlap at peak memory"
+    );
+    assert_eq!(names_in(&sync.join("live")).len(), 12);
+}

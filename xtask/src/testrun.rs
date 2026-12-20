@@ -2,6 +2,7 @@
 //! keeps the result of every test by name, and the seconds of each test
 //! program and its tests.
 
+use crate::gate::T2_PACKAGE;
 use crate::json::{self, Json};
 use crate::ledger::{Binary, Program, Tests};
 use crate::lock::{self, Hold};
@@ -40,6 +41,9 @@ const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// each job, so that it knows when each test starts, and scales it on small
 /// hosts so active tests stay within the available CPUs.
 const THREADS: &str = "RUST_TEST_THREADS";
+/// Memory budgeted for each concurrent T2 test: one 512 MiB VM plus 256 MiB for
+/// `ap`, the test binary, and host overhead.
+const T2_VM_ALLOWANCE: u64 = 768 << 20;
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
 /// The shell script that runs each job's `cargo test`, which are its
@@ -391,17 +395,44 @@ fn concurrency(cpus: Option<usize>) -> Result<(usize, Option<usize>), Problem> {
     Ok((at_once, threads))
 }
 
+/// Parses a positive thread count from `RUST_TEST_THREADS`.
+fn parse_threads(override_value: &OsStr) -> Option<usize> {
+    override_value
+        .to_str()?
+        .parse::<NonZero<usize>>()
+        .ok()
+        .map(NonZero::get)
+}
+
 /// How many tests libtest runs at once in each program: what `THREADS` says,
 /// or else `default_threads(cpus, at_once)`.
 fn threads(cpus: Option<usize>, at_once: usize, override_value: Option<&OsStr>) -> Option<usize> {
     match override_value {
-        Some(value) => value
-            .to_str()?
-            .parse::<NonZero<usize>>()
-            .ok()
-            .map(NonZero::get),
+        Some(value) => parse_threads(value),
         None => cpus.map(|cpus| default_threads(cpus, at_once)),
     }
+}
+
+/// How many tests libtest runs at once in a `t2` program so that concurrent
+/// test places together stay within half the effective memory ceiling and each
+/// job stays within its own limit. Each `t2` test boots a 512 MiB VM, so `t2`
+/// runs one program at a time and caps `RUST_TEST_THREADS` by this budget.
+fn t2_threads(
+    cpus: Option<usize>,
+    ceiling: Option<u64>,
+    job_limit: u64,
+    places: usize,
+    override_value: Option<&OsStr>,
+) -> usize {
+    let budget = match ceiling {
+        Some(ceiling) => (ceiling / 2 / places.max(1) as u64).min(job_limit),
+        None => job_limit,
+    };
+    let by_memory = (budget / T2_VM_ALLOWANCE).max(1) as usize;
+    let cap = cpus.map_or(by_memory, |cpus| by_memory.min(cpus.max(1)));
+    override_value
+        .and_then(parse_threads)
+        .map_or(cap, |requested| requested.min(cap))
 }
 
 pub fn run(root: &Path, hold: &mut Hold) -> Result<Results, Problem> {
@@ -567,10 +598,12 @@ impl Drop for ScratchTemp {
 
 /// Builds each package's tests, one package after another, and then runs the
 /// parts of their tests, up to `at_once` at a time (scaled to the available
-/// CPUs, up to `AT_ONCE`). Each is a `cargo test --package` of its own, so
-/// that no package is built with another's features. Says whether they all
-/// passed. A part that fails leaves the others to finish, and a package that
-/// doesn't build runs no part.
+/// CPUs, up to `AT_ONCE`), except `t2`, which runs after the other packages,
+/// one program at a time, with `RUST_TEST_THREADS` capped to the memory budget
+/// (`t2_threads`). Each is a `cargo test --package` of its own, so that no
+/// package is built with another's features. Says whether they all passed. A
+/// part that fails leaves the others to finish, and a package that doesn't
+/// build runs no part.
 ///
 /// Each package of `listed` is built too, and runs no test, as `list` says.
 /// With a plan, each test program is hashed, and planned, as `plan` says.
@@ -595,6 +628,17 @@ fn run_packages(
     }
     let cpus = thread::available_parallelism().ok().map(NonZero::get);
     let (at_once, threads) = concurrency(cpus)?;
+    let t2_limit = if packages.iter().any(|package| package.name == T2_PACKAGE) {
+        Some(t2_threads(
+            cpus,
+            limit::memory_ceiling(),
+            limit::job_memory_bytes()?,
+            lock::places()?,
+            env::var_os(THREADS).as_deref(),
+        ))
+    } else {
+        None
+    };
     let mut passed = true;
     let mut built = Vec::new();
     for package in packages {
@@ -656,11 +700,66 @@ fn run_packages(
             })
             .collect(),
     };
+    let (t2_jobs, jobs): (Vec<Job>, Vec<Job>) =
+        jobs.into_iter().partition(|job| job.package == T2_PACKAGE);
+    let mut ran = Vec::new();
+    let mut problem = None;
+    run_jobs(
+        root,
+        hold,
+        &jobs,
+        (at_once, threads),
+        results,
+        &mut passed,
+        &mut ran,
+        &mut problem,
+    );
+    if problem.is_none()
+        && !t2_jobs.is_empty()
+        && let Some(t2_threads) = t2_limit
+    {
+        run_jobs(
+            root,
+            hold,
+            &t2_jobs,
+            (1, Some(t2_threads)),
+            results,
+            &mut passed,
+            &mut ran,
+            &mut problem,
+        );
+    }
+    if let Some(slowest) = ran
+        .iter()
+        .max_by(|a: &&Program, b| a.seconds.total_cmp(&b.seconds))
+    {
+        eprintln!("{}", show(slowest));
+    }
+    match problem {
+        Some(problem) => Err(problem),
+        None => Ok(passed),
+    }
+}
+
+/// Runs `jobs` up to `at_once` at a time, each with `threads` test threads,
+/// recording outcomes into `results`, `passed`, `ran`, and `problem`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper sharing run_packages state across regular and T2 passes"
+)]
+fn run_jobs(
+    root: &Path,
+    hold: &mut Hold,
+    jobs: &[Job],
+    (at_once, threads): (usize, Option<usize>),
+    results: &mut Results,
+    passed: &mut bool,
+    ran: &mut Vec<Program>,
+    problem: &mut Option<Problem>,
+) {
     let (sender, receiver) = channel();
     let mut waiting = jobs.iter().enumerate().peekable();
     let mut running = 0;
-    let mut problem = None;
-    let mut ran = Vec::new();
     loop {
         if problem.is_none()
             && let Err(e) = start(
@@ -672,7 +771,7 @@ fn run_packages(
                 &sender,
             )
         {
-            problem = Some(e);
+            *problem = Some(e);
         }
         if running == 0 {
             break;
@@ -682,7 +781,7 @@ fn run_packages(
         let job: &Job = &jobs[at];
         match ended {
             Ok(ended) => {
-                passed &= ended.passed;
+                *passed &= ended.passed;
                 if ended.passed
                     && let Some(binary) = &job.binary
                 {
@@ -691,21 +790,11 @@ fn run_packages(
                 ran.extend(results.record(job.package, ended));
             }
             Err(e) => {
-                passed = false;
+                *passed = false;
                 results.all_passed = false;
                 problem.get_or_insert(e);
             }
         }
-    }
-    if let Some(slowest) = ran
-        .iter()
-        .max_by(|a: &&Program, b| a.seconds.total_cmp(&b.seconds))
-    {
-        eprintln!("{}", show(slowest));
-    }
-    match problem {
-        Some(problem) => Err(problem),
-        None => Ok(passed),
     }
 }
 
@@ -1557,10 +1646,11 @@ mod tests {
     use super::{
         AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, ScratchTemp, THREADS, TUNED_CPUS,
         Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
-        parse_result, program_of, show, target_build_selects, threads,
+        parse_result, program_of, show, t2_threads, target_build_selects, threads,
     };
     use crate::workspace::{Package, Part};
     use std::env;
+    use std::ffi::OsStr;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -2088,5 +2178,61 @@ mod tests {
             ..package
         };
         assert!(target_build_selects(&doc_only).is_empty());
+    }
+
+    #[test]
+    fn t2_threads_scales_to_memory_ceiling_and_places() {
+        const GIB: u64 = 1 << 30;
+        let job = 8 * GIB;
+        // 30 GiB Linux machine inside app-t3code-agents.slice (MemoryHigh 26.26 GB).
+        assert_eq!(t2_threads(Some(16), Some(26_263_302_144), job, 2, None), 8);
+        // 30.46 GiB Linux machine outside the slice.
+        assert_eq!(
+            t2_threads(Some(16), Some(31_939_212 * 1024), job, 2, None),
+            10
+        );
+        // 16 GiB 4-CPU GitHub runner is CPU-bound at 4.
+        assert_eq!(t2_threads(Some(4), Some(16 * GIB), job, 2, None), 4);
+        // 8 GiB (~7.7 GiB usable) 4-CPU boat.dev sandbox.
+        assert_eq!(t2_threads(Some(4), Some(7_900 << 20), job, 2, None), 2);
+        // Large host is still capped by the 8 GiB per-job limit.
+        assert_eq!(t2_threads(Some(32), Some(128 * GIB), job, 2, None), 10);
+        // Tight test slice scales down to 1 thread for 2 places and 2 for 1 place.
+        assert_eq!(t2_threads(Some(16), Some(3 * GIB), job, 2, None), 1);
+        assert_eq!(t2_threads(Some(16), Some(3 * GIB), job, 1, None), 2);
+        // Unknown ceiling (e.g., macOS) uses the per-job limit capped by CPUs.
+        assert_eq!(t2_threads(Some(12), None, job, 2, None), 10);
+        assert_eq!(t2_threads(Some(4), None, job, 2, None), 4);
+        // Explicit lower RUST_TEST_THREADS is honored; higher values stay capped.
+        assert_eq!(
+            t2_threads(
+                Some(16),
+                Some(26_263_302_144),
+                job,
+                2,
+                Some(OsStr::new("3"))
+            ),
+            3
+        );
+        assert_eq!(
+            t2_threads(
+                Some(16),
+                Some(26_263_302_144),
+                job,
+                2,
+                Some(OsStr::new("16"))
+            ),
+            8
+        );
+        assert_eq!(
+            t2_threads(
+                Some(16),
+                Some(26_263_302_144),
+                job,
+                2,
+                Some(OsStr::new("0"))
+            ),
+            8
+        );
     }
 }

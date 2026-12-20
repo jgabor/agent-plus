@@ -287,6 +287,17 @@ fn a_pr_without_auto_merge_needs_the_owner() {
     assert_prepared(&repo, &repo.prepare());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_with_both_auto_pr_and_auto_merge_needs_the_owner() {
+    let repo = Repo::new("auto-pr-and-merge");
+    repo.set_issue(&["auto:pr", "auto:merge"]);
+    let output = repo.merge();
+    assert_refused(&repo, &output, "auto:pr");
+    assert!(stderr(&output).contains("prepare"), "{}", stderr(&output));
+    assert_prepared(&repo, &repo.prepare());
+}
+
 #[test]
 fn a_pr_must_close_exactly_one_issue_here() {
     let repo = Repo::new("no-issue");

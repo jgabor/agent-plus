@@ -1207,6 +1207,16 @@ still build and run every target). When a promise quoted in `t2` has no passing
 non-fake check outside `t2`, they also run `t2`'s spec-bearing targets before
 reporting so outputs, findings, and exit statuses match a full run.
 
+With `XTASK_GAPS_TIMING` set to a non-empty value other than `0`, `gaps` prints
+a per-phase timing breakdown to stderr while keeping stdout and `--json`
+byte-identical. Each line carries a `gaps timing: ` prefix and reports durations
+in seconds for `github lookup`, `place`, `activity lock`, `test compile`
+(`--no-run`), `test run`, `tests`, `scoring`, `journey setup`, `journey`,
+`ledger`, and `total`, followed by each walked journey step and the ten slowest
+test programs. `test compile` and `test run` are parts of `tests`, without lock
+waits (neither adds to `tests` toward `total`), as `journey setup` and per-step
+lines are parts of `journey`.
+
 ## Issue states
 
 | State | Condition | Next |

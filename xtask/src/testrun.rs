@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How many parts of the tests run at once on a host with at least
 /// `TUNED_CPUS` CPUs. On 16 CPUs shared with other runs, four packages at a
@@ -58,6 +58,39 @@ const MODES: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 
 /// Every test program that this process's runs ran, for the ledger.
 static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
+
+/// Wall times spent compiling (`--no-run`) and executing tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Phases {
+    pub compile: Duration,
+    pub run: Duration,
+}
+
+impl Phases {
+    pub fn saturating_sub(self, earlier: Phases) -> Phases {
+        Phases {
+            compile: self.compile.saturating_sub(earlier.compile),
+            run: self.run.saturating_sub(earlier.run),
+        }
+    }
+}
+
+static PHASES: Mutex<Phases> = Mutex::new(Phases {
+    compile: Duration::ZERO,
+    run: Duration::ZERO,
+});
+
+/// Cumulative wall times spent compiling (`--no-run`) and executing tests in
+/// this process's runs, excluding waits in `Hold::between`.
+pub fn phases() -> Phases {
+    *PHASES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn record_phases(compile: Duration, run: Duration) {
+    let mut phases = PHASES.lock().unwrap_or_else(PoisonError::into_inner);
+    phases.compile += compile;
+    phases.run += run;
+}
 
 /// The `count` test programs that took longest in this process's runs,
 /// longest first.
@@ -742,7 +775,9 @@ fn run_packages(
 }
 
 /// Runs `jobs` up to `at_once` at a time, each with `threads` test threads,
-/// recording outcomes into `results`, `passed`, `ran`, and `problem`.
+/// recording outcomes into `results`, `passed`, `ran`, and `problem`, and
+/// adding active execution wall time (excluding waits in `Hold::between`) to
+/// `PHASES`.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal helper sharing run_packages state across regular and T2 passes"
@@ -757,6 +792,11 @@ fn run_jobs(
     ran: &mut Vec<Program>,
     problem: &mut Option<Problem>,
 ) {
+    if jobs.is_empty() {
+        return;
+    }
+    let started = Instant::now();
+    let mut paused = Duration::ZERO;
     let (sender, receiver) = channel();
     let mut waiting = jobs.iter().enumerate().peekable();
     let mut running = 0;
@@ -769,6 +809,7 @@ fn run_jobs(
                 &mut waiting,
                 &mut running,
                 &sender,
+                &mut paused,
             )
         {
             *problem = Some(e);
@@ -796,6 +837,7 @@ fn run_jobs(
             }
         }
     }
+    record_phases(Duration::ZERO, started.elapsed().saturating_sub(paused));
 }
 
 /// Starts waiting jobs until `at_once` run, or until work waits for the
@@ -808,10 +850,14 @@ fn start(
     waiting: &mut Peekable<Enumerate<Iter<Job>>>,
     running: &mut usize,
     sender: &Sender<(usize, Result<Ended, Problem>)>,
+    paused: &mut Duration,
 ) -> Result<(), Problem> {
     while *running < at_once && waiting.peek().is_some() {
         if *running == 0 {
-            hold.between()?;
+            let wait_start = Instant::now();
+            let between = hold.between();
+            *paused += wait_start.elapsed();
+            between?;
         } else if hold.waits()? {
             return Ok(());
         }
@@ -953,8 +999,8 @@ impl Artifacts {
 }
 
 /// Builds the package's tests (or only `targets` when non-empty), with cargo's
-/// own lines on our stderr, and gives what the build made, or nothing if it
-/// failed.
+/// own lines on our stderr, records the wall time in `PHASES`, and gives what
+/// the build made, or nothing if it failed.
 fn build(
     root: &Path,
     package: &str,
@@ -962,6 +1008,7 @@ fn build(
     hold: &Hold,
     threads: Option<usize>,
 ) -> Result<Option<Artifacts>, Problem> {
+    let started = Instant::now();
     let mut selects = vec![
         BUILD.to_string(),
         "--message-format=json-render-diagnostics".to_string(),
@@ -989,6 +1036,7 @@ fn build(
     let status = child
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
+    record_phases(started.elapsed(), Duration::ZERO);
     Ok(status.success().then_some(artifacts))
 }
 
@@ -1644,9 +1692,10 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Program, ScratchTemp, THREADS, TUNED_CPUS,
-        Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once, function_of, listed,
-        parse_result, program_of, show, t2_threads, target_build_selects, threads,
+        AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Phases, Program, ScratchTemp, THREADS,
+        TUNED_CPUS, Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once,
+        function_of, listed, parse_result, program_of, show, t2_threads, target_build_selects,
+        threads,
     };
     use crate::workspace::{Package, Part};
     use std::env;
@@ -2234,5 +2283,25 @@ mod tests {
             ),
             8
         );
+    }
+
+    #[test]
+    fn phases_saturating_sub_computes_compile_and_run_deltas() {
+        let earlier = Phases {
+            compile: Duration::from_millis(120),
+            run: Duration::from_millis(250),
+        };
+        let later = Phases {
+            compile: Duration::from_millis(400),
+            run: Duration::from_millis(900),
+        };
+        assert_eq!(
+            later.saturating_sub(earlier),
+            Phases {
+                compile: Duration::from_millis(280),
+                run: Duration::from_millis(650),
+            }
+        );
+        assert_eq!(earlier.saturating_sub(later), Phases::default());
     }
 }

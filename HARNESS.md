@@ -2157,8 +2157,9 @@ does the following on `main`:
    setup script skips the check.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the check of each harness's channel, T3, the journey, fuzzing,
-   and mutation testing. T2 and journey step 8 test the harnesses at their
-   pins, and the channel check tests the newest release of each. The `mcp`
+   and mutation testing. T2 and journey steps 8, 19, and 22 test the
+   harnesses at their pins, and the channel check runs each of their scripts
+   to test the newest release of each. The `mcp`
    check reads the releases and the dated folders under `schema/` of the MCP
    project's repository. It fails when a version there, release candidates
    included, is newer than every version that the guest's MCP server lists,
@@ -2234,12 +2235,28 @@ own time limit, clamped to the time left, so a hung call ends the build and
 deletes the sandbox it made. The job still waits up to 30 seconds past the
 report's share for the build's cleanup to finish before going on.
 
-The command's result is final. If it fails, the agent files an issue describing
-the failure, with no `auto:*` label. The body stays at 60,000 bytes or fewer,
-under GitHub's limit of 65,536 characters. When it would be longer, the agent
-cuts the longest lines to 1,000 characters, then leaves out the last lines,
-and says what it left out. It writes `~` in place of the home directory, and
-takes out anything that looks like a secret.
+The command prints every check's `{state} <step>` summary line before
+propagating errors from posting the report, posting the commit status,
+bisecting, filing a sandbox action, or writing the roadmap, so a reporting
+error never hides a failed check.
+
+The command's result is final. The scheduled task waits with
+`t3_background_wait` when available and falls back to the harness's native
+background completion notification otherwise. If the command fails, the agent
+reads the final nightly summary block as a deduplicated set (ignoring
+`gate.rs`'s earlier `fail t2` line) and skips filing a separate `t2` issue
+when `t2` failed only because the gate stopped before running it. Before
+filing any issue, it checks for an open duplicate by paginating open issues
+and matching the exact title locally instead of using GitHub search. For a
+`harnesses` failure whose log names no repository file, `Touches` maps to the
+failing channel's script (`harness/journey/08-harnesses.sh` for Claude Code
+or Codex, `harness/journey/19-antigravity.sh` for Antigravity,
+`harness/journey/22-opencode.sh` for OpenCode), or all three when the failing
+channel isn't known. Each filed issue has no `auto:*` label. The body stays
+at 60,000 bytes or fewer, under GitHub's limit of 65,536 characters. When it
+would be longer, the agent cuts the longest lines to 1,000 characters, then
+leaves out the last lines, and says what it left out. It writes `~` in place
+of the home directory, and takes out anything that looks like a secret.
 
 ### Roadmap
 

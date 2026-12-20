@@ -138,6 +138,35 @@ in_home() {
   expect "$1" /home/agent pwd
 }
 
+# Opens a session of the agent `$1` through `ap acp` with no credentials and
+# sends a prompt, and fails unless `session/prompt` answers with the error that
+# says `$1` isn't signed in and names `ap run $1 -p ""`.
+acp_signed_out() {
+  mkdir -p project
+  if ! timeout -k 10 180 fake-client -- ap acp "$1" >acp.out 2>acp.err <<EOF
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"$PWD/project","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"{session}","prompt":[{"type":"text","text":"Say hi."}]}}
+EOF
+  then
+    echo "fake-client -- ap acp $1 failed:" >&2
+    cat acp.out acp.err >&2
+    exit 1
+  fi
+  if ! grep '"id":2' acp.out | grep -q '"sessionId"'; then
+    echo "ap acp didn't open a session for $1:" >&2
+    cat acp.out acp.err >&2
+    exit 1
+  fi
+  if ! grep '"id":3' acp.out | grep -q '"error"'; then
+    echo "ap acp didn't answer session/prompt with an error when signed out:" >&2
+    cat acp.out acp.err >&2
+    exit 1
+  fi
+  says acp.out "$1 isn't signed in."
+  says acp.out "Sign in with \`ap run $1 -p \\\"\\\"\`."
+}
+
 # When sourced by another harness step, stop after defining the helpers.
 if [ "${HARNESS_HELPERS_ONLY-}" = 1 ]; then
   return 0

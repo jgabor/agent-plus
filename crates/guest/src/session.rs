@@ -16,8 +16,10 @@
 //! an `initialize` without the client's capabilities says. Before the first
 //! prompt, it reports the current value of the `model`-category
 //! configuration option when present. What the host sends waits until the
-//! harness's session is open; if setup fails with `AUTH_REQUIRED`, prompts
-//! receive that error before the session fails.
+//! harness's session is open; if setup fails with `AUTH_REQUIRED` (or
+//! `session/new` fails with the adapter-configured
+//! [`PassThroughConfig::signed_out_error`]), prompts receive `AUTH_REQUIRED`
+//! before the session fails.
 //!
 //! A harness that starts MCP servers on its own can answer `session/new`
 //! before they have started, and a prompt it takes then doesn't show the
@@ -635,7 +637,15 @@ impl PassThrough {
                             self.setup_error(error, "the harness couldn't start a session")
                         }
                     }
-                    Err(error) => self.setup_error(error, "the harness couldn't start a session"),
+                    Err(error) => {
+                        let signed_out = error.code == Error::AUTH_REQUIRED
+                            || self.matches_signed_out_error(&error);
+                        self.finish_setup_error(
+                            error,
+                            "the harness couldn't start a session",
+                            signed_out,
+                        )
+                    }
                 }
             }
             (Stage::SettingMode { id: expected, .. }, Id::Number(got)) if got == *expected => {
@@ -823,11 +833,32 @@ impl PassThrough {
         sent
     }
 
+    /// Whether `error`'s `data.errorName` matches the adapter-configured
+    /// [`PassThroughConfig::signed_out_error`].
+    fn matches_signed_out_error(&self, error: &Error) -> bool {
+        let Some(expected) = self.config.signed_out_error.as_deref() else {
+            return false;
+        };
+        error
+            .data
+            .as_ref()
+            .and_then(|data| data.get("errorName"))
+            .and_then(Value::as_str)
+            == Some(expected)
+    }
+
     /// Handles a JSON-RPC error during setup: an `AUTH_REQUIRED` error reports
     /// the session as not signed in, and any other error fails the session.
     fn setup_error(&mut self, error: Error, prefix: &str) -> Vec<Out> {
+        let signed_out = error.code == Error::AUTH_REQUIRED;
+        self.finish_setup_error(error, prefix, signed_out)
+    }
+
+    /// Finishes a setup error as signed-out when `signed_out` is true, or as a
+    /// general failure otherwise.
+    fn finish_setup_error(&mut self, error: Error, prefix: &str, signed_out: bool) -> Vec<Out> {
         let why = format!("{prefix}: {}", error.message);
-        if error.code == Error::AUTH_REQUIRED {
+        if signed_out {
             self.signed_out(error.message, why)
         } else {
             self.fail(why)

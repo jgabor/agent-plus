@@ -4857,6 +4857,7 @@ mod tests {
     }
 
     // spec(Run under OpenCode): **Starting OpenCode.** An interactive run starts `opencode --standalone`, and a headless run starts `opencode run --standalone`, with its standard input closed, so each run has a private OpenCode server, which ends with the run.
+    // spec(Run under OpenCode): A session starts `opencode acp` (see [ap acp under OpenCode](#ap-acp-under-opencode)).
     #[test]
     fn opencode_starts_standalone_and_only_a_headless_prompt_follows_its_arguments() {
         let source = "AGENT opencode:2.5.1\nMODEL anthropic/claude-haiku-5-5\nEFFORT low\n";

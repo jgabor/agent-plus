@@ -23,7 +23,7 @@ use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
 use extensions::plugin::{Kind, Plugin};
 use guest::agent::BUNDLE_VARIABLES;
-use guest::protocol::{Driver, PassThroughConfig};
+use guest::protocol::Driver;
 
 use crate::lock::Locked;
 
@@ -113,7 +113,7 @@ pub fn environment(settings: &agentfile::Settings, version: &str) -> Vec<(String
 /// `auth` in the guest: Claude Code's translates its `stream-json`, Codex's
 /// its app server's messages, Antigravity's passes ACP through with the
 /// adapter's sign-in method, mode, options, and read-mode refusal, and
-/// OpenCode's passes ACP through as it is.
+/// OpenCode's passes ACP through with its signed-out error mapping.
 pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>) -> Driver {
     match settings.agent.harness {
         Harness::Claude => Driver::Claude,
@@ -125,7 +125,7 @@ pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>)
             settings.mode,
             auth,
         )),
-        Harness::OpenCode => Driver::PassThrough(PassThroughConfig::default()),
+        Harness::OpenCode => Driver::PassThrough(opencode::session_driver(settings.provider())),
     }
 }
 

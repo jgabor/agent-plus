@@ -13,14 +13,16 @@ use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ap::fetch;
 use ap::store::Store;
+use extensions::json::{self, Value};
 use guest::linux::{open_terminal, program_has_ended, take_terminal};
 use guest::protocol::Size;
+use t1::client::{Client, at};
 use t1::started::Started;
 use t1::{guest_binary, kernel, os};
 
@@ -640,4 +642,122 @@ pub fn plain_text(screen: &str) -> String {
         }
     }
     text
+}
+
+/// Starts an `ap acp` session for `name` in `project` using `acp`, waits for
+/// `ap` to log the model it recorded on stderr, and returns the live client,
+/// session ID, recorded model name, and stderr reader handle.
+pub fn start_recording_session(
+    mut acp: Command,
+    name: &str,
+    project: &Path,
+) -> (
+    Client,
+    String,
+    String,
+    mpsc::Receiver<String>,
+    thread::JoinHandle<()>,
+) {
+    let (errors, write_errors) = io::pipe().unwrap();
+    acp.stderr(write_errors);
+    let mut client = Client::start(&mut acp);
+    drop(acp);
+    let (lines, received) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(errors).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let session = client.new_session(name, project);
+    let prefix = format!("ap: run {session} recorded model ");
+    let mut seen = Vec::new();
+    let recorded = loop {
+        let line = received
+            .recv_timeout(STARTS_WITHIN)
+            .unwrap_or_else(|error| panic!("no model recorded for {name} ({error}): {seen:?}"));
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            break rest.to_owned();
+        }
+        seen.push(line);
+    };
+    let (model, _) = recorded
+        .split_once(" in ")
+        .unwrap_or_else(|| panic!("{recorded}"));
+    (client, session, model.to_owned(), received, reader)
+}
+
+/// The JSON `params` object for a `session/prompt` request with `text`.
+pub fn prompt_params(session: &str, text: &str) -> String {
+    format!(
+        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
+        json::string(session),
+        json::string(text),
+    )
+}
+
+/// Sends `text` to `session` via `session/prompt`, asserts `stopReason` is
+/// `end_turn`, and returns the events emitted before the answer.
+pub fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Value> {
+    let (events, answer) = client.request("session/prompt", &prompt_params(session, text));
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{events:?}\nanswer={answer:?}"
+    );
+    events
+}
+
+/// The update kind or JSON-RPC method of each message emitted during a turn,
+/// keeping 1-to-1 indices with `messages`.
+pub fn event_kinds(messages: &[Value]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|message| {
+            at(message, &["params", "update", "sessionUpdate"])
+                .or_else(|| at(message, &["method"]))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// A shell command that prints either the highest (`sum == false`) or the sum
+/// (`sum == true`) of `VmHWM` in KiB across all processes whose `argv[0]`
+/// matches `pattern` or `*/<pattern>`.
+pub fn peak_kib_script(pattern: &str, sum: bool) -> String {
+    let update = if sum {
+        "peak=$((peak + hwm))"
+    } else {
+        r#"if [ "$hwm" -gt "$peak" ]; then peak=$hwm; fi"#
+    };
+    format!(
+        r#"
+peak=0
+for st in /proc/[0-9]*/status; do
+  dir=${{st%/status}}
+  [ "$dir" = "/proc/$$" ] && continue
+  arg0=$(tr '\0' '\n' < "$dir/cmdline" 2>/dev/null | head -n 1 || true)
+  case "$arg0" in
+    {pattern}|*/{pattern})
+      hwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p' "$st" 2>/dev/null || true)
+      if [ -n "$hwm" ]; then
+        {update}
+      fi
+      ;;
+  esac
+done
+printf '%s\n' "$peak""#
+    )
+}
+
+/// Reads what [`peak_kib_script`] prints for `pattern` inside `run`.
+pub fn peak_kib(scratch: &Scratch, run: &str, pattern: &str, sum: bool) -> u64 {
+    let script = peak_kib_script(pattern, sum);
+    let output = scratch.ap(&["exec", run, "sh", "-c", &script]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(0)
 }

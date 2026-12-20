@@ -42,15 +42,20 @@
 //! `x-openai-subagent`, with a message.
 //!
 //! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
-//! call of Claude Code's `Bash` tool while the request holds no tool's
-//! result, and then a message. When a line of the prompt's text blocks starts
+//! call of Claude Code's `Bash` tool while the latest turn holds no tool's
+//! result, and then a message. Multi-turn sessions evaluate directives and
+//! tool results from the latest user turn only. When `<directory>/unauthorized`
+//! exists, it answers with `401 Unauthorized` and Anthropic's
+//! `authentication_error`. When a line of the prompt's text blocks starts
 //! with `calls: `, the rest of that line is a JSON array of the calls it makes
 //! instead, all at once, each with the `name` and the `input` of a tool. So a
 //! subagent makes the calls that its own prompt names. With `calls once
 //! offered: ` in its place, it first runs `sleep 1` in OpenCode's `shell` tool
-//! until a request offers each of those tools. It streams the answer as
-//! server-sent events when the request asks for a stream, and sends it whole
-//! when it doesn't.
+//! until a request offers each of those tools. A line starting with
+//! `thinking: ` adds a `thinking` block before the final message, and a line
+//! starting with `stop: ` sets the final message's `stop_reason`. It streams
+//! the answer as server-sent events when the request asks for a stream, and
+//! sends it whole when it doesn't.
 //!
 //! Each line it gets, and each request's target, is noted in
 //! `<directory>/seen` as one line, `plain <line>`, `address <line>`, or
@@ -101,6 +106,7 @@ struct Requests {
     tool: PathBuf,
     escalate: PathBuf,
     spawn: PathBuf,
+    unauthorized: PathBuf,
 }
 
 impl Requests {
@@ -165,6 +171,7 @@ fn serve(directory: &Path) -> io::Result<()> {
         tool: directory.join("tool"),
         escalate: directory.join("escalate"),
         spawn: directory.join("spawn"),
+        unauthorized: directory.join("unauthorized"),
     });
     fs::create_dir_all(&requests.directory)?;
 
@@ -292,7 +299,10 @@ fn https(
                 };
                 model_answer(&item)
             }
-            Some(Api::Messages) => messages_answer(body, &requests.command()?),
+            Some(Api::Messages) => match requests.unauthorized.exists() {
+                true => unauthorized(),
+                false => messages_answer(body, &requests.command()?),
+            },
             Some(Api::Gemini { stream }) => {
                 let tool = read(&requests.tool)?;
                 gemini_answer(body, &requests.command()?, tool.as_deref(), stream)
@@ -417,16 +427,52 @@ const CALLS_ONCE_OFFERED: &str = "calls once offered: ";
 /// never appears can end on its own first.
 const PATIENCE: usize = 300;
 
+/// What a line of a prompt starts with when the fake model on the Messages API
+/// adds a `thinking` block before its final text message.
+const THINKING: &str = "thinking: ";
+
+/// What a line of a prompt starts with when the fake model on the Messages API
+/// ends its final text message with that `stop_reason`.
+const STOP_REASON: &str = "stop: ";
+
+/// OpenCode's automatic retry prompt after a `max_tokens` (`length`) response,
+/// which continues the current turn instead of starting a new one.
+const LENGTH_RETRY: &str = "Your last response hit the output token limit";
+
+/// Text segments carried by a `user` message, whether its `content` is a plain
+/// string or an array of content blocks.
+fn user_texts(message: &Value) -> Vec<&str> {
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return Vec::new();
+    }
+    match message.get("content") {
+        Some(content) => match content.as_str() {
+            Some(text) => vec![text],
+            None => content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block.get("text")?.as_str())
+                .collect(),
+        },
+        None => Vec::new(),
+    }
+}
+
+/// The first line in any user text block of `messages` that starts with
+/// `prefix`, without that prefix.
+fn directive<'a>(messages: &'a [Value], prefix: &str) -> Option<&'a str> {
+    messages
+        .iter()
+        .flat_map(user_texts)
+        .flat_map(str::lines)
+        .find_map(|line| line.strip_prefix(prefix))
+}
+
 /// The calls that the first of `messages` to name any asks for, after
 /// `prefix`, each as a tool's name and its input.
 fn named_calls(messages: &[Value], prefix: &str) -> Option<Vec<(String, String)>> {
-    let calls = (messages.iter())
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .filter_map(|message| message.get("content")?.as_array())
-        .flatten()
-        .filter_map(|block| block.get("text")?.as_str())
-        .flat_map(str::lines)
-        .find_map(|line| json::parse(line.strip_prefix(prefix)?))?;
+    let calls = json::parse(directive(messages, prefix)?)?;
     (calls.as_array()?.iter())
         .map(|call| {
             let name = call.get("name")?.as_str()?.to_owned();
@@ -448,12 +494,40 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     let array = |name| member(name).and_then(Value::as_array).unwrap_or_default();
     let messages = array("messages");
     let text = |value: &Value, name| Some(value.get(name)?.as_str()?.to_owned());
-    let blocks: Vec<&Value> = (messages.iter())
-        .filter_map(|message| message.get("content")?.as_array())
-        .flatten()
-        .collect();
+    fn blocks_of(slice: &[Value]) -> Vec<&Value> {
+        slice
+            .iter()
+            .filter_map(|message| message.get("content")?.as_array())
+            .flatten()
+            .collect()
+    }
+    let all_blocks = blocks_of(messages);
+    let total_called = all_blocks
+        .iter()
+        .filter(|block| text(block, "type").as_deref() == Some("tool_use"))
+        .count();
+    // Slice to the latest turn so multi-turn sessions evaluate each prompt
+    // independently of earlier turns' directives and tool results.
+    let turn_start = messages
+        .iter()
+        .rposition(|message| {
+            let texts = user_texts(message);
+            let has_tool_result = message
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|blocks| {
+                    blocks
+                        .iter()
+                        .any(|b| text(b, "type").as_deref() == Some("tool_result"))
+                });
+            !has_tool_result && texts.iter().any(|t| !t.starts_with(LENGTH_RETRY))
+        })
+        .unwrap_or(0);
+    let turn = &messages[turn_start..];
+    let blocks = blocks_of(turn);
     let result = (blocks.iter()).any(|block| text(block, "type").as_deref() == Some("tool_result"));
-    // The names of the tools that the model called, and of those it is offered.
+    // The names of the tools that the model called in this turn, and of those
+    // it is offered.
     let called: Vec<String> = (blocks.iter())
         .filter(|block| text(block, "type").as_deref() == Some("tool_use"))
         .filter_map(|block| text(block, "name"))
@@ -465,8 +539,14 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
         let input = format!(r#"{{"command":{}}}"#, json::string(command));
         vec![(tool.to_owned(), input)]
     };
-    let awaited = named_calls(messages, CALLS_ONCE_OFFERED);
-    let named = named_calls(messages, CALLS);
+    let awaited = named_calls(turn, CALLS_ONCE_OFFERED);
+    let named = named_calls(turn, CALLS);
+    let thinking = (!offered.is_empty())
+        .then(|| directive(turn, THINKING))
+        .flatten();
+    let custom_stop = (!offered.is_empty())
+        .then(|| directive(turn, STOP_REASON))
+        .flatten();
     let calls = match (awaited, named) {
         (Some(_), _) | (_, Some(_)) if offered.is_empty() => Vec::new(),
         (Some(calls), _) => {
@@ -481,15 +561,16 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
         }
         _ if result => Vec::new(),
         (None, Some(calls)) => calls,
+        (None, None) if thinking.is_some() || custom_stop.is_some() => Vec::new(),
         (None, None) => shell("Bash", command),
     };
     let stop = match calls.is_empty() {
-        true => "end_turn",
+        true => custom_stop.unwrap_or("end_turn"),
         false => "tool_use",
     };
     // Each content block whole, as it starts in a stream, and the one delta
     // that completes it there.
-    let mut blocks: Vec<[String; 3]> = (calls.iter().zip(called.len() + 1..))
+    let mut blocks: Vec<[String; 3]> = (calls.iter().zip(total_called + 1..))
         .map(|((name, input), number)| {
             let name = json::string(name);
             let tool = format!(r#""type":"tool_use","id":"toolu_{number}","name":{name}"#);
@@ -504,6 +585,14 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
         })
         .collect();
     if blocks.is_empty() {
+        if let Some(thought) = thinking {
+            let thought = json::string(thought);
+            blocks.push([
+                format!(r#"{{"type":"thinking","thinking":{thought}}}"#),
+                r#"{"type":"thinking","thinking":""}"#.to_owned(),
+                format!(r#"{{"type":"thinking_delta","thinking":{thought}}}"#),
+            ]);
+        }
         let text = json::string(TEXT);
         blocks.push([
             format!(r#"{{"type":"text","text":{text}}}"#),
@@ -611,6 +700,17 @@ fn event_stream(events: &[(&str, String)]) -> Vec<u8> {
 fn ok(kind: &str, body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// An answer of `401 Unauthorized` with Anthropic's `authentication_error`.
+fn unauthorized() -> Vec<u8> {
+    let body =
+        r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+    format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .into_bytes()

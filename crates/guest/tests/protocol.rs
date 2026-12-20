@@ -371,6 +371,7 @@ fn every_message_survives_the_wire() {
                     config: "/home/agent/.gemini/config".to_owned(),
                     started: "/home/agent/.gemini/antigravity-cli/mcp".to_owned(),
                 }),
+                signed_out_error: Some("CatalogNotReady".to_owned()),
             }),
         ),
         driven(start(None), Driver::Claude),
@@ -1639,10 +1640,10 @@ fn a_session_is_its_driver_then_what_a_start_holds() {
     start(None).write(&mut started).unwrap();
     let mut wire = Vec::new();
     session(start(None)).write(&mut wire).unwrap();
-    // Driver 1 (PassThrough): flags=0, auth_method="", mode="", config_count=0,
-    // no servers.
-    assert_eq!(wire[4..14], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(wire[14..], started[5..]);
+    // Driver 1 (PassThrough): flags=0, auth_method="", mode="",
+    // signed_out_error="", config_count=0, no servers.
+    assert_eq!(wire[4..15], [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(wire[15..], started[5..]);
     assert_eq!(
         u32::from_le_bytes(wire[..4].try_into().unwrap()) as usize,
         wire.len() - 4
@@ -1689,6 +1690,20 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
         driven(
             start(None),
             Driver::PassThrough(PassThroughConfig {
+                signed_out_error: Some(String::new()),
+                ..PassThroughConfig::default()
+            }),
+        ),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
+                signed_out_error: Some("a\0b".to_owned()),
+                ..PassThroughConfig::default()
+            }),
+        ),
+        driven(
+            start(None),
+            Driver::PassThrough(PassThroughConfig {
                 config_options: vec![ConfigSetting {
                     key: ConfigKey::Id(String::new()),
                     value: "v".to_owned(),
@@ -1715,29 +1730,29 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
     assert!(wire.is_empty());
     let mut prompted = Vec::new();
     start(Some(b"Hi")).write(&mut prompted).unwrap();
-    let default_prefix = [SESSION, 1, 0, 0, 0, 0, 0, 0, 0];
+    let default_prefix = [SESSION, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let start_body = &wire_of(start(None))[5..];
     for body in [
         [&default_prefix[..], &prompted[5..]].concat(),
         [&[SESSION, 0][..], start_body].concat(),
         [&[SESSION, 4][..], start_body].concat(),
         // Bad flags byte (2 instead of 0/1).
-        [&[SESSION, 1, 2, 0, 0, 0, 0, 0, 0][..], start_body].concat(),
+        [&[SESSION, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0][..], start_body].concat(),
         // Bad config key kind (2 instead of 0/1).
         [
-            &[SESSION, 1, 0, 0, 0, 1, 0, 0, 0, 2, b'k', 0, b'v', 0][..],
+            &[SESSION, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2, b'k', 0, b'v', 0, 0][..],
             start_body,
         ]
         .concat(),
         // Empty config key.
         [
-            &[SESSION, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, b'v', 0][..],
+            &[SESSION, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, b'v', 0, 0][..],
             start_body,
         ]
         .concat(),
         // Huge config count with no entries.
         [
-            &[SESSION, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff][..],
+            &[SESSION, 1, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff][..],
             start_body,
         ]
         .concat(),

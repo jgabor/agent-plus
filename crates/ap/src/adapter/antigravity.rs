@@ -461,6 +461,7 @@ pub fn session_driver(
             config: CONFIG_DIR.to_owned(),
             started: MCP_STARTED.to_owned(),
         }),
+        signed_out_error: None,
     }
 }
 

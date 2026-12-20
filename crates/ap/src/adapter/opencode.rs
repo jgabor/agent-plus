@@ -38,6 +38,7 @@ use std::collections::BTreeMap;
 use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
+use guest::protocol::PassThroughConfig;
 
 use super::{
     DownloadFormat, InstallFile, PreparedRun, RunContext, SessionLock, SessionResume, Taking,
@@ -280,14 +281,34 @@ pub fn provider(name: &str) -> Option<&'static Provider> {
 /// from SPEC.md's SECRET section.
 pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key"];
 
+/// Whether a run of OpenCode with `provider` turns OpenCode's free models off.
+fn disables_free_models(provider: Option<&str>) -> bool {
+    provider.is_some_and(|provider| !FREE_PROVIDERS.contains(&provider))
+}
+
+/// The `data.errorName` that `opencode acp` sends on `session/new` when free
+/// models are disabled and no provider has credentials.
+const SIGNED_OUT_ERROR: &str = "CatalogNotReady";
+
+/// What [`guest::session::PassThrough`] needs for a session of OpenCode:
+/// `MODEL`, `EFFORT`, and `MODE` come from [`CONFIG`], and when free models
+/// are off and no provider has credentials, `opencode acp` refuses
+/// `session/new` with [`SIGNED_OUT_ERROR`], which the driver treats as not
+/// signed in.
+pub fn session_driver(provider: Option<&str>) -> PassThroughConfig {
+    PassThroughConfig {
+        signed_out_error: disables_free_models(provider).then(|| SIGNED_OUT_ERROR.to_owned()),
+        ..PassThroughConfig::default()
+    }
+}
+
 /// The variables a run of OpenCode gets when `MODEL` names `provider`:
 /// [`DISABLE_AUTOUPDATE`], and [`DISABLE_FREE_MODELS`] when that is another
 /// provider. OpenCode 2.5.1 sends an interactive run's prompt to the first
 /// model it lists when `MODEL`'s isn't listed yet, and it lists its free models
 /// first.
 pub fn environment(provider: Option<&str>) -> Vec<(String, String)> {
-    let others = provider.is_some_and(|provider| !FREE_PROVIDERS.contains(&provider));
-    let free = others.then_some(DISABLE_FREE_MODELS);
+    let free = disables_free_models(provider).then_some(DISABLE_FREE_MODELS);
     (std::iter::once(DISABLE_AUTOUPDATE).chain(free))
         .map(|name| (name.to_owned(), "1".to_owned()))
         .collect()

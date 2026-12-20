@@ -260,6 +260,9 @@ pub struct PassThroughConfig {
     /// The MCP servers that the harness starts on its own, which the host's
     /// first prompt waits for, as [`crate::session`] says.
     pub servers: Option<Servers>,
+    /// `data.errorName` on a `session/new` error that means the harness isn't
+    /// signed in, so the driver reports `AUTH_REQUIRED` to prompts.
+    pub signed_out_error: Option<String>,
 }
 
 /// Where a harness lists the MCP servers that it starts on its own, and
@@ -302,7 +305,7 @@ impl Driver {
         match self {
             Driver::PassThrough(config) => {
                 let mut out = vec![1, u8::from(config.reject_permissions)];
-                for optional in [&config.auth_method, &config.mode] {
+                for optional in [&config.auth_method, &config.mode, &config.signed_out_error] {
                     if let Some(text) = optional {
                         if !is_name(text.as_bytes()) {
                             return Err(ProtocolError::Malformed);
@@ -361,6 +364,10 @@ impl Driver {
                 let auth_method = (!auth.is_empty()).then(|| read_name(auth)).transpose()?;
                 let (mode, rest) = split_nul(rest)?;
                 let mode = (!mode.is_empty()).then(|| read_name(mode)).transpose()?;
+                let (signed_out, rest) = split_nul(rest)?;
+                let signed_out_error = (!signed_out.is_empty())
+                    .then(|| read_name(signed_out))
+                    .transpose()?;
                 let (count, mut rest) = rest
                     .split_first_chunk::<4>()
                     .ok_or(ProtocolError::Malformed)?;
@@ -401,6 +408,7 @@ impl Driver {
                         config_options,
                         reject_permissions,
                         servers,
+                        signed_out_error,
                     }),
                     rest,
                 ))

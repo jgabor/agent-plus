@@ -51,8 +51,7 @@ pub fn run(args: &Args) -> u8 {
                 "warning: not checked: {}",
                 ap::add::over_limit(&shown.to_string(), lint::MAX_FILE)
             );
-            let message = agentfile::printable(&message);
-            output::eprintln(format_args!("{shown}:1: {message}"));
+            output::eprintln(ap::diagnostic_at(&shown, 1, message));
             return u8::from(args.strict);
         }
         Err(message) => {
@@ -79,8 +78,7 @@ pub fn run(args: &Args) -> u8 {
             Level::Error => finding.message.clone(),
             Level::Warning => format!("warning: {}", finding.message),
         };
-        let message = agentfile::printable(&message);
-        output::eprintln(format_args!("{shown}:{}: {message}", finding.line));
+        output::eprintln(ap::diagnostic_at(&shown, finding.line, message));
     }
     let error = findings.iter().any(|finding| finding.level == Level::Error);
     u8::from(error || (args.strict && !findings.is_empty()))

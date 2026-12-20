@@ -647,15 +647,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // as approval prompts escape it. So it stays one line, and nothing a
     // source named can drive your terminal, or pass for a line of the
     // approval prompt that follows.
-    let at = |line: usize, message: &dyn fmt::Display| {
-        format!(
-            "{shown}:{line}: {}",
-            agentfile::printable(&message.to_string())
-        )
-    };
+    let at = |line: usize, message: &dyn fmt::Display| ap::diagnostic_at(&shown, line, message);
     let report = |errors: Vec<Error>| {
         let lines: Vec<String> = (errors.iter())
-            .map(|error| at(error.line, &error.message))
+            .map(|error| ap::format_agentfile_error(&shown, error))
             .collect();
         lines.join("\n")
     };

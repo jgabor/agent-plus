@@ -216,3 +216,26 @@ fn the_usage_message_lists_fmt() {
         stderr(&output)
     );
 }
+
+// spec(ap fmt): Errors from `ap fmt` escape control characters and bidirectional overrides in text that the Agentfile names, as approval prompts do.
+#[test]
+fn fmt_errors_escape_control_characters_and_bidirectional_overrides() {
+    let dir = scratch("escape");
+    let file = dir.join("Agentfile");
+    let source = "AGENT claude\nNOPE\x1b[31m\u{202e} x\n";
+    fs::write(&file, source).unwrap();
+    for args in [&["fmt"][..], &["fmt", "--check"][..]] {
+        let output = ap(&dir, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let message = stderr(&output);
+        assert!(
+            !message.contains('\x1b') && !message.contains('\u{202e}'),
+            "{args:?}: {message:?}"
+        );
+        assert!(
+            message.contains(r"\u{1b}") && message.contains(r"\u{202e}"),
+            "{args:?}: {message:?}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
+}

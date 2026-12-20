@@ -57,14 +57,15 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn assert_versioned_hint(message: &str, version: &str, context: &str) {
+fn assert_versioned_hint(message: &str, version: &str, subject: &str, context: &str) {
     assert!(
         message.contains(version),
         "{context}: expected version `{version}` in `{message}`"
     );
+    let expected_hint = format!("later `ap` may support {subject}");
     assert!(
-        message.contains("later `ap` may support it"),
-        "{context}: expected upgrade hint in `{message}`"
+        message.contains(&expected_hint),
+        "{context}: expected `{expected_hint}` in `{message}`"
     );
 }
 
@@ -80,13 +81,25 @@ fn agentfile_compatibility_errors_name_ap_version_consistently_across_commands()
             "unknown-instruction",
             "AGENT claude\nFUTURE value\n",
             "FUTURE",
+            "this instruction",
         ),
-        ("future-edition", "SPEC 2\nAGENT claude\n", "SPEC"),
-        ("reserved-flag", "AGENT claude\nSHARE --force\n", "--force"),
+        (
+            "future-edition",
+            "SPEC 2\nAGENT claude\n",
+            "SPEC",
+            "this instruction",
+        ),
+        (
+            "reserved-flag",
+            "AGENT claude\nSHARE --force\n",
+            "--force",
+            "this flag",
+        ),
         (
             "rejected-env-key",
             "AGENT claude\nENV --flag value\n",
             "--flag",
+            "this flag",
         ),
     ];
     let commands: &[&[&str]] = &[
@@ -98,7 +111,7 @@ fn agentfile_compatibility_errors_name_ap_version_consistently_across_commands()
         &["check"],
     ];
 
-    for (label, source, token) in cases {
+    for (label, source, token, subject) in cases {
         scratch.write("Agentfile", source);
         let mut first_output: Option<String> = None;
         for &args in commands {
@@ -123,7 +136,12 @@ fn agentfile_compatibility_errors_name_ap_version_consistently_across_commands()
                 .lines()
                 .find(|line| line.contains(token))
                 .expect("line mentioning the rejected token");
-            assert_versioned_hint(matching_line, &version, &format!("{label} {args:?}"));
+            assert_versioned_hint(
+                matching_line,
+                &version,
+                subject,
+                &format!("{label} {args:?}"),
+            );
 
             // In the `SPEC 2` case, line 2 (`AGENT` must be first) is not a
             // compatibility error and should not carry the upgrade hint.
@@ -133,7 +151,7 @@ fn agentfile_compatibility_errors_name_ap_version_consistently_across_commands()
                     .find(|line| line.contains("Agentfile:2:"))
                     .expect("line 2 AGENT error");
                 assert!(
-                    !agent_line.contains("later `ap` may support it"),
+                    !agent_line.contains("later `ap` may support"),
                     "{label} {args:?}: unexpected hint on non-compatibility error `{agent_line}`"
                 );
             }
@@ -171,7 +189,7 @@ fn non_compatibility_agentfile_errors_omit_upgrade_hint() {
             assert_eq!(output.status.code(), Some(1), "{label} {args:?}");
             let message = stderr(&output);
             assert!(
-                !message.contains(&version) && !message.contains("later `ap` may support it"),
+                !message.contains(&version) && !message.contains("later `ap` may support"),
                 "{label} {args:?}: unexpected compatibility hint in `{message}`"
             );
         }
@@ -187,12 +205,22 @@ fn lockfile_compatibility_errors_name_ap_version_across_commands_and_sessions() 
     scratch.write("Agentfile", "AGENT claude\n");
 
     let cases = [
-        ("unknown-format", "LOCK 2\n", "LOCK 2"),
-        ("unknown-record", "FUTURE foo bar\n", "FUTURE"),
+        (
+            "unknown-format",
+            "LOCK 2\n",
+            "LOCK 2",
+            "this lockfile format",
+        ),
+        (
+            "unknown-record",
+            "FUTURE foo bar\n",
+            "FUTURE",
+            "this lockfile record",
+        ),
     ];
     let commands: &[&[&str]] = &[&["build"], &["update"], &["lint"], &["check"]];
 
-    for (label, lockfile, token) in cases {
+    for (label, lockfile, token, subject) in cases {
         scratch.write("Agentfile.lock", lockfile);
         let mut first_output: Option<String> = None;
         for &args in commands {
@@ -213,7 +241,7 @@ fn lockfile_compatibility_errors_name_ap_version_across_commands_and_sessions() 
                 message.contains(token),
                 "{label} {args:?}: expected `{token}` in `{message}`"
             );
-            assert_versioned_hint(&message, &version, &format!("{label} {args:?}"));
+            assert_versioned_hint(&message, &version, subject, &format!("{label} {args:?}"));
             if let Some(expected) = &first_output {
                 assert_eq!(
                     &message, expected,
@@ -243,7 +271,7 @@ fn lockfile_compatibility_errors_name_ap_version_across_commands_and_sessions() 
         assert!(line.contains("run-compat"), "{label}: {line}");
         assert!(line.contains("Agentfile.lock"), "{label}: {line}");
         assert!(line.contains(token), "{label}: {line}");
-        assert_versioned_hint(&line, &version, &format!("{label} session"));
+        assert_versioned_hint(&line, &version, subject, &format!("{label} session"));
         assert_eq!(
             fs::read_to_string(scratch.agent().join("Agentfile.lock")).unwrap(),
             lockfile
@@ -274,7 +302,7 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         let message = stderr(&output);
         assert!(
-            !message.contains(&version) && !message.contains("later `ap` may support it"),
+            !message.contains(&version) && !message.contains("later `ap` may support"),
             "{args:?}: unexpected compatibility hint in `{message}`"
         );
     }
@@ -287,7 +315,7 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
     );
     let line = recorder.report(b"claude-opus-5-5").unwrap();
     assert!(
-        !line.contains(&version) && !line.contains("later `ap` may support it"),
+        !line.contains(&version) && !line.contains("later `ap` may support"),
         "session: unexpected compatibility hint in `{line}`"
     );
 }

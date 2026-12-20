@@ -398,18 +398,19 @@ impl Error {
     /// The message for `ap`, appending a versioned hint when a later `ap` may
     /// support what was refused.
     pub fn formatted_message(&self) -> String {
-        match self.may_need_newer() {
-            true => crate::with_newer_hint(&self.message),
-            false => self.message.clone(),
-        }
+        let subject = match self.kind {
+            ErrorKind::UnsupportedFormat => Some("this lockfile format"),
+            ErrorKind::UnknownRecord => Some("this lockfile record"),
+            ErrorKind::Malformed => None,
+        };
+        crate::with_newer_hint(&self.message, subject)
     }
 
     /// Formats this error at `shown` (`<path>:<line>: <message>`), escaping
     /// what the lockfile chose and appending the versioned hint when a later
     /// `ap` may support it.
     pub fn format_at(&self, shown: impl std::fmt::Display) -> String {
-        let message = agentfile::printable(&self.formatted_message());
-        format!("{shown}:{}: {message}", self.line)
+        crate::diagnostic_at(shown, self.line, self.formatted_message())
     }
 }
 
@@ -431,8 +432,18 @@ impl Lock {
             let (word, rest) = content
                 .split_once(char::is_whitespace)
                 .unwrap_or((content, ""));
+            let name = word.to_ascii_uppercase();
+            if !matches!(
+                name.as_str(),
+                "HARNESS" | "OS" | "SOURCE" | "MODEL" | "LOCK"
+            ) {
+                return Err(fail_kind(
+                    ErrorKind::UnknownRecord,
+                    format!("unknown lockfile record `{word}`"),
+                ));
+            }
             let arguments = read_arguments(rest).map_err(fail)?;
-            match word.to_ascii_uppercase().as_str() {
+            match name.as_str() {
                 "HARNESS" if lock.harness.is_some() => {
                     return Err(fail("a second `HARNESS`".to_string()));
                 }
@@ -568,22 +579,20 @@ impl Lock {
                         ));
                     }
                 },
-                "LOCK" => {
-                    let shown = match arguments.as_slice() {
-                        [version] => format!("LOCK {version}"),
-                        _ => content.to_string(),
-                    };
-                    return Err(fail_kind(
-                        ErrorKind::UnsupportedFormat,
-                        format!("unsupported lockfile format `{shown}`"),
-                    ));
-                }
-                _ => {
-                    return Err(fail_kind(
-                        ErrorKind::UnknownRecord,
-                        format!("unknown lockfile record `{word}`"),
-                    ));
-                }
+                // `LOCK 1` support lands in #2899; until then, every integer
+                // format header is refused as unsupported.
+                "LOCK" => match arguments.as_slice() {
+                    [version]
+                        if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        return Err(fail_kind(
+                            ErrorKind::UnsupportedFormat,
+                            format!("unsupported lockfile format `LOCK {version}`"),
+                        ));
+                    }
+                    _ => return Err(fail("`LOCK` takes an integer format version".to_string())),
+                },
+                _ => unreachable!("unknown records return before argument parsing"),
             }
         }
         Ok(lock)
@@ -1648,11 +1657,31 @@ pub(crate) mod tests {
 
     #[test]
     fn lockfile_compatibility_errors_carry_structured_kinds_and_versioned_hints() {
-        for (input, expected_kind, token) in [
-            ("LOCK 2\n", ErrorKind::UnsupportedFormat, "LOCK 2"),
-            ("lock 99\n", ErrorKind::UnsupportedFormat, "LOCK 99"),
-            ("LOCK\n", ErrorKind::UnsupportedFormat, "LOCK"),
-            ("FUTURE foo bar\n", ErrorKind::UnknownRecord, "FUTURE"),
+        for (input, expected_kind, token, hint_tail) in [
+            (
+                "LOCK 2\n",
+                ErrorKind::UnsupportedFormat,
+                "LOCK 2",
+                "later `ap` may support this lockfile format",
+            ),
+            (
+                "lock 99\n",
+                ErrorKind::UnsupportedFormat,
+                "LOCK 99",
+                "later `ap` may support this lockfile format",
+            ),
+            (
+                "FUTURE foo bar\n",
+                ErrorKind::UnknownRecord,
+                "FUTURE",
+                "later `ap` may support this lockfile record",
+            ),
+            (
+                "FUTURE \"unclosed\n",
+                ErrorKind::UnknownRecord,
+                "FUTURE",
+                "later `ap` may support this lockfile record",
+            ),
         ] {
             let error = Lock::read(input).unwrap_err();
             assert_eq!(error.line, 1, "{input:?}");
@@ -1661,13 +1690,14 @@ pub(crate) mod tests {
             let formatted = error.format_at("Agentfile.lock");
             assert!(formatted.contains(token), "{formatted}");
             assert!(formatted.contains(crate::VERSION), "{formatted}");
-            assert!(
-                formatted.contains("later `ap` may support it"),
-                "{formatted}"
-            );
+            assert!(formatted.contains(hint_tail), "{formatted}");
         }
 
         for malformed in [
+            "LOCK\n",
+            "LOCK abc\n",
+            "LOCK 1 2\n",
+            "LOCK +2\n",
             "MODEL opus\n",
             "MODEL opus claude-opus-5-5\nMODEL opus claude-opus-5-5\n",
             "MODEL \"unterminated\n",
@@ -1677,10 +1707,7 @@ pub(crate) mod tests {
             assert!(!error.may_need_newer(), "{malformed:?}");
             let formatted = error.format_at("Agentfile.lock");
             assert!(!formatted.contains(crate::VERSION), "{formatted}");
-            assert!(
-                !formatted.contains("later `ap` may support it"),
-                "{formatted}"
-            );
+            assert!(!formatted.contains("later `ap` may support"), "{formatted}");
         }
     }
 }

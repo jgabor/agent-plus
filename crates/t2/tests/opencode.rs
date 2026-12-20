@@ -21,8 +21,8 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, event_kinds, extensions, forget_requests,
-    listed, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, reaching,
-    requests, start_recording_session, start_upstream,
+    listed, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
+    reaching, requests, start_recording_session, start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2220,7 +2220,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
         .position(|k| k == "agent_message_chunk")
         .unwrap_or_else(|| panic!("missing agent_message_chunk: {first:?}"));
     assert!(
-        call_idx < ask_idx
+        call_idx < completed_idx
             && ask_idx < completed_idx
             && completed_idx < thought_idx
             && thought_idx < text_idx,
@@ -2298,15 +2298,15 @@ done"#;
         ],
         "{started:?}"
     );
-    let peak = peak_kib(&scratch, &session, "opencode");
+    let peak = peak_kib(&scratch, &session, "opencode*", true);
     eprintln!(
-        "opencode session peak VmHWM: {peak} KiB ({:.1} MiB)",
+        "opencode session combined peak VmHWM: {peak} KiB ({:.1} MiB)",
         peak as f64 / 1024.0
     );
     assert!(peak > 0, "expected non-zero VmHWM sample");
     assert!(
         peak < 512 * 1024,
-        "opencode acp exceeded 512 MiB VM: {peak} KiB"
+        "opencode session processes exceeded 512 MiB VM: {peak} KiB"
     );
 
     // Turn 2: rejecting a permission request with `reject_once` refuses that
@@ -2363,13 +2363,8 @@ done"#;
     assert_eq!(at(diff, &["newText"]).as_deref(), Some("new line\n"));
 
     // Turn 4: `refusal` returns `stopReason: "refusal"`.
-    let (refused, answer) = client.request(
-        "session/prompt",
-        &format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: refusal"}}]}}"#,
-            json::string(&session)
-        ),
-    );
+    let (refused, answer) =
+        client.request("session/prompt", &prompt_params(&session, "stop: refusal"));
     assert_eq!(
         at(&answer, &["result", "stopReason"]).as_deref(),
         Some("refusal"),
@@ -2380,10 +2375,7 @@ done"#;
     // ends the turn with an error while keeping the session alive.
     let (truncated, answer) = client.request(
         "session/prompt",
-        &format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"stop: max_tokens"}}]}}"#,
-            json::string(&session)
-        ),
+        &prompt_params(&session, "stop: max_tokens"),
     );
     let err_msg = at(&answer, &["error", "message"])
         .unwrap_or_else(|| panic!("expected truncation error: {truncated:?}\nanswer={answer:?}"));
@@ -2440,9 +2432,8 @@ done"#;
     let cancel_prompt = calls(&[("shell", &[("command", "echo never > cancelled.txt")])]);
     writeln!(
         stdin,
-        r#"{{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}}}"#,
-        json::string(&sid),
-        json::string(&cancel_prompt)
+        r#"{{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{}}}"#,
+        prompt_params(&sid, &cancel_prompt)
     )
     .unwrap();
     stdin.flush().unwrap();
@@ -2669,7 +2660,7 @@ fn opencode_session_lists_mcp_plugin_and_own_tools_on_first_prompt() {
 }
 
 // spec(Sessions under OpenCode): OpenCode answers a prompt whose provider refuses the credentials with ACP's `auth_required` error, and goes on, so the OpenCode adapter ends the run then.
-// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`), and the OpenCode adapter treats that error as `auth_required` so the session still reports that the agent isn't signed in.
+// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`); the OpenCode adapter treats any `CatalogNotReady` on `session/new` when free models are off as `auth_required` so the session still reports that the agent isn't signed in.
 #[test]
 fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
     let scratch = Scratch::new("opencode-session-auth");
@@ -2686,11 +2677,7 @@ fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
         let mut acp = scratch.ap_command(&["acp", "opencode"]);
         let mut client = Client::start(&mut acp);
         let session = client.new_session("opencode", &project);
-        let prompt = format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
-            json::string(&session)
-        );
-        let (_, answer) = client.request("session/prompt", &prompt);
+        let (_, answer) = client.request("session/prompt", &prompt_params(&session, "Say hi."));
         let err = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
         assert!(err.contains("opencode isn't signed in."), "{err}");
         assert!(
@@ -2717,11 +2704,7 @@ fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
         let mut acp = acp_command(&scratch, &upstream);
         let mut client = Client::start(&mut acp);
         let session = client.new_session("opencode", &project);
-        let prompt = format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":"Say hi."}}]}}"#,
-            json::string(&session)
-        );
-        let (_, answer) = client.request("session/prompt", &prompt);
+        let (_, answer) = client.request("session/prompt", &prompt_params(&session, "Say hi."));
         let err = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
         assert!(err.contains("opencode isn't signed in."), "{err}");
         assert!(

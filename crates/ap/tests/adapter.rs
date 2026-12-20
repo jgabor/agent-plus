@@ -4390,16 +4390,31 @@ fn antigravity_session_model_report_and_read_refusal_match_golden() {
 // spec(MODE under OpenCode): In a session, OpenCode takes its mode from the adapter's file, and never from its own session modes.
 #[test]
 fn opencode_session_start_and_driver_match_golden() {
+    use agentfile::{Agent, Harness, Os, Settings};
+    use guest::protocol::Driver;
+
     let mut lines = String::new();
     for model in [
         None,
         Some("opencode/big-pickle"),
         Some("anthropic/claude-haiku-5-5"),
     ] {
-        let provider = model.and_then(|model| model.split_once('/').map(|(p, _)| p));
         for mode in MODES {
+            let settings = Settings {
+                agent: Agent {
+                    harness: Harness::OpenCode,
+                    version: "2.5.1".to_owned(),
+                },
+                os: Os::Minimal,
+                model: model.map(str::to_owned),
+                effort: Some(Effort::Low),
+                mode,
+                compression: agentfile::Compression::default(),
+            };
             let args = opencode::arguments(Taking::Session, model, Some(Effort::Low), mode);
-            let config = opencode::session_driver(provider);
+            let Driver::PassThrough(config) = ap::adapter::driver(&settings, "2.5.1", None) else {
+                panic!("expected PassThrough driver for OpenCode");
+            };
             assert_eq!(args, ["acp"]);
             assert_eq!(config.mode, None);
             assert!(config.config_options.is_empty());
@@ -4414,7 +4429,7 @@ fn opencode_session_start_and_driver_match_golden() {
 
 // spec(AGENT across harnesses): | `opencode` | As a harness that speaks ACP itself, through `opencode acp` |
 // spec(Sessions under OpenCode): OpenCode answers a prompt whose provider refuses the credentials with ACP's `auth_required` error, and goes on, so the OpenCode adapter ends the run then.
-// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`), and the OpenCode adapter treats that error as `auth_required` so the session still reports that the agent isn't signed in.
+// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`); the OpenCode adapter treats any `CatalogNotReady` on `session/new` when free models are off as `auth_required` so the session still reports that the agent isn't signed in.
 #[test]
 fn opencode_session_model_report_and_signed_out_match_golden() {
     use agentfile::{Agent, Harness, Os, Settings};
@@ -4443,7 +4458,7 @@ fn opencode_session_model_report_and_signed_out_match_golden() {
         transcript.push_str(&format!("{line}\n"));
     }
     let init = br#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"authMethods":[{"id":"opencode-login","name":"Login with opencode","description":"Run `opencode auth login` in the terminal"}]}}"#;
-    let new_session = br#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"ses_1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"anthropic/claude-haiku-5-5","options":[{"value":"anthropic/claude-haiku-5-5","name":"Anthropic / Claude Haiku 5.5"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"default","options":[{"value":"low","name":"Low"},{"value":"default","name":"Default"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"plan","options":[{"value":"plan","name":"Plan"},{"value":"build","name":"Build"}]}]}}"#;
+    let new_session = br#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"ses_1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"anthropic/claude-haiku-5-5-20260501","options":[{"value":"anthropic/claude-haiku-5-5-20260501","name":"Anthropic / Claude Haiku 5.5"}]},{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"default","options":[{"value":"low","name":"Low"},{"value":"default","name":"Default"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"plan","options":[{"value":"plan","name":"Plan"},{"value":"build","name":"Build"}]}]}}"#;
     let mut reported = None;
     for reply in [&init[..], &new_session[..]] {
         let mut line = reply.to_vec();
@@ -4458,7 +4473,10 @@ fn opencode_session_model_report_and_signed_out_match_golden() {
             transcript.push_str(&format!("{line}\n"));
         }
     }
-    assert_eq!(reported.as_deref(), Some("anthropic/claude-haiku-5-5"));
+    assert_eq!(
+        reported.as_deref(),
+        Some("anthropic/claude-haiku-5-5-20260501")
+    );
 
     // 2. Prompt in open session refused with `auth_required` passes straight
     // through to the host.

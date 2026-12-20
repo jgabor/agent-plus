@@ -1,7 +1,7 @@
 === session start and model report ===
 harness: {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}
 harness: {"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/home/agent/work","mcpServers":[]}}
-model: anthropic/claude-haiku-5-5
+model: anthropic/claude-haiku-5-5-20260501
 === prompt auth_required ===
 harness: {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"ses_1","prompt":[{"type":"text","text":"Say hi."}]}}
 host: {"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required: provider authentication required","data":{}}}

@@ -288,7 +288,7 @@ fn disables_free_models(provider: Option<&str>) -> bool {
 
 /// The `data.errorName` that `opencode acp` sends on `session/new` when free
 /// models are disabled and no provider has credentials.
-pub const SIGNED_OUT_ERROR: &str = "CatalogNotReady";
+const SIGNED_OUT_ERROR: &str = "CatalogNotReady";
 
 /// What [`guest::session::PassThrough`] needs for a session of OpenCode:
 /// `MODEL`, `EFFORT`, and `MODE` come from [`CONFIG`], and when free models

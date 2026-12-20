@@ -688,15 +688,19 @@ pub fn start_recording_session(
     (client, session, model.to_owned(), received, reader)
 }
 
-/// Sends `text` to `session` via `session/prompt`, asserts `stopReason` is
-/// `end_turn`, and returns the events emitted before the answer.
-pub fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Value> {
-    let prompt = format!(
+/// The JSON `params` object for a `session/prompt` request with `text`.
+pub fn prompt_params(session: &str, text: &str) -> String {
+    format!(
         r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
         json::string(session),
         json::string(text),
-    );
-    let (events, answer) = client.request("session/prompt", &prompt);
+    )
+}
+
+/// Sends `text` to `session` via `session/prompt`, asserts `stopReason` is
+/// `end_turn`, and returns the events emitted before the answer.
+pub fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Value> {
+    let (events, answer) = client.request("session/prompt", &prompt_params(session, text));
     assert_eq!(
         at(&answer, &["result", "stopReason"]).as_deref(),
         Some("end_turn"),
@@ -718,9 +722,15 @@ pub fn event_kinds(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// A shell command that prints the highest `VmHWM` in KiB across all processes
-/// whose `argv[0]` is `binary` or ends with `/<binary>`.
-pub fn peak_kib_script(binary: &str) -> String {
+/// A shell command that prints either the highest (`sum == false`) or the sum
+/// (`sum == true`) of `VmHWM` in KiB across all processes whose `argv[0]`
+/// matches `pattern` or `*/<pattern>`.
+pub fn peak_kib_script(pattern: &str, sum: bool) -> String {
+    let update = if sum {
+        "peak=$((peak + hwm))"
+    } else {
+        r#"if [ "$hwm" -gt "$peak" ]; then peak=$hwm; fi"#
+    };
     format!(
         r#"
 peak=0
@@ -729,10 +739,10 @@ for st in /proc/[0-9]*/status; do
   [ "$dir" = "/proc/$$" ] && continue
   arg0=$(tr '\0' '\n' < "$dir/cmdline" 2>/dev/null | head -n 1 || true)
   case "$arg0" in
-    {binary}|*/{binary})
+    {pattern}|*/{pattern})
       hwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\).*/\1/p' "$st" 2>/dev/null || true)
-      if [ -n "$hwm" ] && [ "$hwm" -gt "$peak" ]; then
-        peak=$hwm
+      if [ -n "$hwm" ]; then
+        {update}
       fi
       ;;
   esac
@@ -741,9 +751,9 @@ printf '%s\n' "$peak""#
     )
 }
 
-/// Reads what [`peak_kib_script`] prints for `binary` inside `run`.
-pub fn peak_kib(scratch: &Scratch, run: &str, binary: &str) -> u64 {
-    let script = peak_kib_script(binary);
+/// Reads what [`peak_kib_script`] prints for `pattern` inside `run`.
+pub fn peak_kib(scratch: &Scratch, run: &str, pattern: &str, sum: bool) -> u64 {
+    let script = peak_kib_script(pattern, sum);
     let output = scratch.ap(&["exec", run, "sh", "-c", &script]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     String::from_utf8_lossy(&output.stdout)

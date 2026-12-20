@@ -225,7 +225,7 @@ fn antigravity_headless_turns_in_each_mode_against_fake_gemini() {
 
     // 1. MODE full: run_command in workspace and write_file outside workspace
     // both succeed. The command also reads the peak memory of `agy`.
-    let peak_script = peak_kib_script("agy");
+    let peak_script = peak_kib_script("agy", false);
     let command =
         format!("cd /home/agent/work\necho the tool ran > tool-ran\n{peak_script} > peak");
     let ran = run_mode("full", None, &command);
@@ -699,7 +699,7 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     );
 
     // Measure peak memory of `agy acp` inside the 512 MiB VM.
-    let peak_kib = peak_kib(&scratch, &session, "agy");
+    let peak_kib = peak_kib(&scratch, &session, "agy", false);
     eprintln!(
         "antigravity session peak VmHWM: {} KiB ({:.1} MiB)",
         peak_kib,

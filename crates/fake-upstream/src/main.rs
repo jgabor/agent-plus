@@ -42,10 +42,11 @@
 //! `x-openai-subagent`, with a message.
 //!
 //! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
-//! call of Claude Code's `Bash` tool while the request holds no tool's
-//! result, and then a message. When `<directory>/unauthorized` exists, it
-//! answers with `401 Unauthorized` and Anthropic's `authentication_error`.
-//! When a line of the prompt's text blocks starts
+//! call of Claude Code's `Bash` tool while the latest turn holds no tool's
+//! result, and then a message. Multi-turn sessions evaluate directives and
+//! tool results from the latest user turn only. When `<directory>/unauthorized`
+//! exists, it answers with `401 Unauthorized` and Anthropic's
+//! `authentication_error`. When a line of the prompt's text blocks starts
 //! with `calls: `, the rest of that line is a JSON array of the calls it makes
 //! instead, all at once, each with the `name` and the `input` of a tool. So a
 //! subagent makes the calls that its own prompt names. With `calls once
@@ -434,24 +435,36 @@ const THINKING: &str = "thinking: ";
 /// ends its final text message with that `stop_reason`.
 const STOP_REASON: &str = "stop: ";
 
-/// The first line in any user text block of `messages` that starts with
-/// `prefix`, without that prefix.
-fn directive<'a>(messages: &'a [Value], prefix: &str) -> Option<&'a str> {
-    messages
-        .iter()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .flat_map(|message| match message.get("content") {
-            Some(content) if content.as_str().is_some() => {
-                vec![content.as_str().unwrap()]
-            }
-            Some(content) => content
+/// OpenCode's automatic retry prompt after a `max_tokens` (`length`) response,
+/// which continues the current turn instead of starting a new one.
+const LENGTH_RETRY: &str = "Your last response hit the output token limit";
+
+/// Text segments carried by a `user` message, whether its `content` is a plain
+/// string or an array of content blocks.
+fn user_texts(message: &Value) -> Vec<&str> {
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return Vec::new();
+    }
+    match message.get("content") {
+        Some(content) => match content.as_str() {
+            Some(text) => vec![text],
+            None => content
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|block| block.get("text")?.as_str())
                 .collect(),
-            None => Vec::new(),
-        })
+        },
+        None => Vec::new(),
+    }
+}
+
+/// The first line in any user text block of `messages` that starts with
+/// `prefix`, without that prefix.
+fn directive<'a>(messages: &'a [Value], prefix: &str) -> Option<&'a str> {
+    messages
+        .iter()
+        .flat_map(user_texts)
         .flat_map(str::lines)
         .find_map(|line| line.strip_prefix(prefix))
 }
@@ -498,20 +511,16 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     let turn_start = messages
         .iter()
         .rposition(|message| {
-            message.get("role").and_then(Value::as_str) == Some("user")
-                && match message.get("content") {
-                    Some(content) if content.as_str().is_some() => true,
-                    Some(content) => content.as_array().is_some_and(|blocks| {
-                        blocks.iter().any(|b| {
-                            b.get("text").and_then(Value::as_str).is_some_and(|t| {
-                                !t.starts_with("Your last response hit the output token limit")
-                            })
-                        }) && !blocks
-                            .iter()
-                            .any(|b| text(b, "type").as_deref() == Some("tool_result"))
-                    }),
-                    None => false,
-                }
+            let texts = user_texts(message);
+            let has_tool_result = message
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|blocks| {
+                    blocks
+                        .iter()
+                        .any(|b| text(b, "type").as_deref() == Some("tool_result"))
+                });
+            !has_tool_result && texts.iter().any(|t| !t.starts_with(LENGTH_RETRY))
         })
         .unwrap_or(0);
     let turn = &messages[turn_start..];

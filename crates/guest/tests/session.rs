@@ -546,7 +546,7 @@ fn pass_through_passes_auth_required_on_prompt_in_open_session() {
     );
 }
 
-// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`), and the OpenCode adapter treats that error as `auth_required` so the session still reports that the agent isn't signed in.
+// spec(Sessions under OpenCode): When no provider has credentials and OpenCode's free models are off, `opencode acp` refuses `session/new` with `CatalogNotReady` (`Internal error: No models are available`); the OpenCode adapter treats any `CatalogNotReady` on `session/new` when free models are off as `auth_required` so the session still reports that the agent isn't signed in.
 #[test]
 fn pass_through_treats_configured_signed_out_error_on_new_session_as_auth_required() {
     let config = || PassThroughConfig {

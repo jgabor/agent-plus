@@ -4377,9 +4377,10 @@ first-launch state for OpenCode (see
   the run then.
 - When no provider has credentials and OpenCode's free models are off,
   `opencode acp` refuses `session/new` with `CatalogNotReady`
-  (`Internal error: No models are available`), and the OpenCode adapter treats
-  that error as `auth_required` so the session still reports that the agent
-  isn't signed in.
+  (`Internal error: No models are available`); the OpenCode adapter treats
+  any `CatalogNotReady` on `session/new` when free models are off as
+  `auth_required` so the session still reports that the agent isn't signed
+  in.
 
 #### AGENT under OpenCode
 

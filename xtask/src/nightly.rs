@@ -56,8 +56,8 @@ const MCP: &str = "mcp";
 const MCP_REPOSITORY: &str = "repos/modelcontextprotocol/modelcontextprotocol";
 /// Where the MCP project publishes each version, and the draft of the next.
 const MCP_SPECIFICATION: &str = "https://modelcontextprotocol.io/specification";
-/// The source of the guest's MCP server, whose `VERSIONS` lists what it speaks.
-const MCP_SERVER: &str = "crates/guest/src/mcp.rs";
+/// The source of the MCP protocol, whose `VERSIONS` lists what it speaks.
+const MCP_SERVER: &str = "crates/mcp/src/lib.rs";
 /// The `action-needed` issue filed when the nightly `sandbox` check fails on
 /// two nights in a row while boat is signed out.
 const SANDBOX_ACTION_TITLE: &str =

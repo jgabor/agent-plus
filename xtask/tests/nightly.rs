@@ -148,7 +148,10 @@ case "$1 $2" in
       echo '{"statuses":[]}'
     fi ;;
   "api -X")
-    case "$4" in search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;; esac ;;
+    case "$4" in
+      search/issues) cat "$(dirname "$0")/search.json" 2>/dev/null || echo '{"total_count":0,"incomplete_results":false,"items":[]}' ;;
+      *statuses/*) if [ -e "$(dirname "$0")/no-status" ]; then echo "statuses are off" >&2; exit 1; fi ;;
+    esac ;;
   "issue pin") ;;
   "issue comment")
     n="$(cat "$(dirname "$0")/comments" 2>/dev/null || echo 0)"
@@ -2395,6 +2398,84 @@ fn a_report_that_cant_be_posted_is_an_error() {
         stderr(&output).contains("comments are off"),
         "{}",
         stderr(&output)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reporting_error_still_prints_check_summaries() {
+    let expected_failed = concat!(
+        "pass bench\n",
+        "fail gate\n",
+        "skip t2\n",
+        "skip release\n",
+        "skip harnesses\n",
+        "skip mcp\n",
+        "skip t3\n",
+        "pass journey\n",
+        "skip fuzz\n",
+        "skip mutation\n",
+        "skip sandbox\n",
+    );
+    // Report and bisect comment failure (`posted?` / `responded?`).
+    let repo = Repo::with("summary-no-comments", BROKEN, &[]);
+    fs::write(repo.bin.join("no-comments"), "").unwrap();
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("comments are off"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).ends_with(expected_failed),
+        "{}",
+        stdout(&output)
+    );
+
+    // Commit status posting failure (`post_status`).
+    let repo = Repo::with("summary-no-status", BROKEN, &[]);
+    fs::write(repo.bin.join("no-status"), "").unwrap();
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("statuses are off"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).ends_with(expected_failed),
+        "{}",
+        stdout(&output)
+    );
+
+    // Roadmap edit failure (`written?`).
+    let repo = Repo::new("summary-no-edits");
+    repo.set_roadmap_issue("OPEN", "typed by hand");
+    fs::write(repo.bin.join("no-edits"), "").unwrap();
+    let output = repo.xtask(&["nightly"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("edits are off"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).ends_with(concat!(
+            "pass bench\n",
+            "pass gate\n",
+            "skip t2\n",
+            "skip release\n",
+            "skip harnesses\n",
+            "skip mcp\n",
+            "skip t3\n",
+            "pass journey\n",
+            "skip fuzz\n",
+            "skip mutation\n",
+            "skip sandbox\n",
+        )),
+        "{}",
+        stdout(&output)
     );
 }
 

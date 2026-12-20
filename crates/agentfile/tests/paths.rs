@@ -348,6 +348,53 @@ fn harness_configuration_directories_are_reserved() {
     }
 }
 
+// spec(Paths): These guest paths are reserved.
+// spec(Paths): A destination that equals, contains, or is inside one of them is an error.
+// spec(Paths): The directories of OpenCode's configuration and data: `~/.config/opencode` and `~/.local/share/opencode`
+#[test]
+fn opencode_directories_are_reserved() {
+    for (line, expected) in [
+        ("ADD ./a ~/.config/opencode", "`~/.config/opencode`"),
+        ("ADD ./.config/opencode", "`~/.config/opencode`"),
+        (
+            "SHARE ./a ~/.config/opencode/skills/x ro",
+            "`~/.config/opencode`",
+        ),
+        (
+            "REPO anthropics/skills ~/.config/opencode/skills",
+            "`~/.config/opencode`",
+        ),
+        ("ADD ./a ~/.config", "`~/.config/opencode`"),
+        (
+            "ADD ./x ~/.local/share/opencode/opencode.db",
+            "`~/.local/share/opencode`",
+        ),
+        (
+            "SHARE ./a /home/agent/.local/share/opencode ro",
+            "`~/.local/share/opencode`",
+        ),
+        ("SHARE ~/.local/share/opencode", "`~/.local/share/opencode`"),
+        (
+            "REPO org/repo ~/.local/share/opencode/worktree",
+            "`~/.local/share/opencode`",
+        ),
+        ("ADD ./a ~/.local/share", "`~/.local/share/opencode`"),
+        ("ADD ./a ~/.local", "`~/.local/share/opencode`"),
+    ] {
+        let message = message_of(line);
+        assert!(message.contains("reserved"), "{line}: {message}");
+        assert!(message.contains(expected), "{line}: {message}");
+    }
+    for (name, expected) in [
+        (".config", "`~/.config/opencode`"),
+        (".local", "`~/.local/share/opencode`"),
+    ] {
+        let message = GuestPath::for_run_share(name, &[]).unwrap_err();
+        assert!(message.contains("reserved"), "{name}: {message}");
+        assert!(message.contains(expected), "{name}: {message}");
+    }
+}
+
 // spec(Guest environment): `~/.claude.json` is reserved, like the harness configuration directories (see [Paths](#paths)).
 #[test]
 fn the_claude_code_state_file_is_reserved() {
@@ -375,7 +422,11 @@ fn paths_beside_harness_directories_are_free() {
         "ADD ./a ~/.claude-notes",
         "ADD ./a ~/.claude.json.bak",
         "ADD ./a ~/.agents/notes",
-        "ADD ./a ~/.config",
+        "ADD ./a ~/.config/git",
+        "ADD ./a ~/.config/opencode-notes",
+        "ADD ./a ~/.local/bin",
+        "ADD ./a ~/.local/share/notes",
+        "ADD ./a ~/.local/share/opencode-notes",
         "ADD ./a ~/claude",
     ] {
         read(line).unwrap();

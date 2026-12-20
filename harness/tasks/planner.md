@@ -36,6 +36,7 @@ Drafter targets, in order:
    `auto:*` label names in its `Blocked by` line:
 
    ```sh
+   mkdir -p target
    gh issue list --state open --limit 1000 \
      --json number,title,body,labels,author,parent > target/open.json
    jq -r --arg owner "$(gh repo view --json owner --jq .owner.login)" '
@@ -133,6 +134,7 @@ Drafter targets, in order:
    abandoned issue, which is still in progress, so count each issue once:
 
    ```sh
+   mkdir -p target
    cargo xtask next > target/next.json
    gh issue list --state open --label in-progress --limit 1000 \
      --json number,labels --jq 'map(select(all(.labels[];
@@ -144,26 +146,46 @@ Drafter targets, in order:
    If the count is 10 or more, say so and stop.
 6. Find the parent: the open issue that has an `auto:*` label, no
    `answer-needed` label, and a line in its body that reads `Milestone:
-   <name>.`, with your milestone's name. Search with `gh issue list --state
-   open --limit 1000 --json number,labels,body --search '"Milestone: <name>."
-   in:body'`, and check the line yourself. If there is none, say which
-   milestone waits on the owner for its parent, and stop. If there are
-   several, take the lowest number. Read its goal. Never add an `auto:*` label
-   to an issue that doesn't inherit one.
+   <name>.`, with your milestone's name. Don't use `--search`, because
+   GitHub's search can miss a newly labeled or edited issue for minutes:
+
+   ```sh
+   gh issue list --state open --limit 1000 --json number,labels,body --jq '
+     if length < 1000 then .
+     else error("1000 open issues or more, so one could be missing") end
+     | map(select(
+         any(.labels[].name; startswith("auto:")) and
+         all(.labels[].name; . != "answer-needed") and
+         any((.body // "") | splits("\r?\n") | gsub("^\\s+|\\s+$"; "");
+           . == "Milestone: <name>.")
+       ) | .number) | min // empty'
+   ```
+
+   If it doesn't exit 0, report the error and stop. If it printed nothing, say
+   which milestone waits on the owner for its parent, and stop. Otherwise it
+   printed the lowest matching issue number; read its goal and `auto:*` label
+   with `gh issue view <parent>`. Never add an `auto:*` label to an issue that
+   doesn't inherit one.
 7. Count the parent's open sub-issues without `land-needed`, blocked or not:
 
    ```sh
-   gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<parent> -f query='
-     query($owner: String!, $name: String!, $n: Int!) {
+   mkdir -p target &&
+   gh api graphql --paginate --slurp -F owner='{owner}' -F name='{repo}' \
+     -F n=<parent> -f query='
+     query($owner: String!, $name: String!, $n: Int!, $endCursor: String) {
        repository(owner: $owner, name: $name) { issue(number: $n) {
-         subIssues(first: 100) { nodes { state labels(first: 100) {
-           nodes { name } } } } } } }' --jq '[.data.repository.issue
-     .subIssues.nodes[] | select(.state == "OPEN") | select([.labels.nodes[]
-     .name] | index("land-needed") | not)] | length'
+         subIssues(first: 100, after: $endCursor) {
+           pageInfo { hasNextPage endCursor }
+           nodes { state labels(first: 100) { nodes { name } } } } } } }' \
+     > target/sub-issues.json &&
+   jq '[.[].data.repository.issue.subIssues.nodes[] |
+     select(.state == "OPEN") | select([.labels.nodes[].name] |
+     index("land-needed") | not)] | length' target/sub-issues.json
    ```
 
-   If the count is 5 or more, say that the parent has that many sub-issues
-   ahead of what is prepared, and stop.
+   If it doesn't exit 0, report the error and stop. If the count is 5 or more,
+   say that the parent has that many sub-issues ahead of what is prepared, and
+   stop.
 8. Before running `cargo xtask gaps`, check the local wait cache
    `target/gaps-wait.json` that step 9 writes when a milestone waits only on
    the nightly job. Losing this file costs one scan and nothing else. If it
@@ -221,13 +243,15 @@ Drafter targets, in order:
    fi
    ```
 
-   Otherwise run `cargo xtask gaps`, unless an earlier run of it still holds
-   this checkout's `target/tests.lock`. If `flock -n target/tests.lock true`
-   fails, say that a scan still runs, and stop. Otherwise start this as a
-   background command, with the longest timeout the harness allows (or no
-   timeout if it takes none):
+   Otherwise run `mkdir -p target` (report the error and stop if it fails),
+   then run `cargo xtask gaps`, unless an earlier run of it still holds this
+   checkout's `target/tests.lock`. If `flock -n target/tests.lock true` fails,
+   say that a scan still runs, and stop. Otherwise start this as a background
+   command, with the longest timeout the harness allows (or no timeout if it
+   takes none):
 
    ```sh
+   mkdir -p target
    timeout --kill-after=30 7200 cargo xtask gaps --json > target/gaps.json
    echo "exit $?"
    ```
@@ -270,6 +294,7 @@ Drafter targets, in order:
    timestamp (`lastEditedAt // createdAt`) come from the same snapshot:
 
    ```sh
+   mkdir -p target
    gh api graphql -F owner='{owner}' -F name='{repo}' -F n=327 -f query='
      query($owner: String!, $name: String!, $n: Int!) {
        repository(owner: $owner, name: $name) { issue(number: $n) {
@@ -326,6 +351,7 @@ Drafter targets, in order:
            updatedAt subIssuesSummary { total completed } } } }' \
      --jq '.data.repository.issue')
    if [ -n "$details_at" ] && [ -n "$parent_json" ]; then
+     mkdir -p target
      jq -n --arg rm "<roadmap_milestone>" --arg m "<milestone>" \
        --argjson steps '[<ids>]' --arg head "$(git rev-parse HEAD)" \
        --arg det "$details_at" --argjson parent <parent> \

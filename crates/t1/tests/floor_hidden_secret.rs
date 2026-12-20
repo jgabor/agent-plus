@@ -494,14 +494,13 @@ fn floor_hidden_secret_leaves_placeholder_in_disallowed_header_and_unbound_host(
     // - `UNBOUND` (bound only to `api.example.com`, not `host.ap.internal`) in an allowlisted header (`x-api-key`)
     let guest_script = format!(
         r#"
-request=$(printf 'POST /oracle HTTP/1.1\r\nHost: host.ap.internal:{port}\r\nAuthorization: Bearer %s\r\nX-Custom-Token: %s\r\nx-api-key: %s\r\nContent-Length: 0\r\n\r\n' \
-  "$BOUND" "$BOUND" "$UNBOUND")
 coproc tls {{
   timeout 60 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
     -connect host.ap.internal:{port} 2>/dev/null
 }}
 pid=$tls_PID
-printf '%s' "$request" >&"${{tls[1]}}"
+printf 'POST /oracle HTTP/1.1\r\nHost: host.ap.internal:{port}\r\nAuthorization: Bearer %s\r\nX-Custom-Token: %s\r\nx-api-key: %s\r\nContent-Length: 0\r\n\r\n' \
+  "$BOUND" "$BOUND" "$UNBOUND" >&"${{tls[1]}}"
 IFS= read -r answer <&"${{tls[0]}}"
 exec {{tls[1]}}>&-
 wait "$pid"

@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use mcp::{MAX_STEPS, NAME, Offered};
+pub use mcp::{NAME, Offered};
 
 const _: () = assert!(mcp::MAX_TEXT == MAX_TEXT);
 const _: () = assert!(mcp::MAX_PROMPT == MAX_PROMPT);
@@ -1104,8 +1104,20 @@ mod tests {
         );
         assert_eq!(text(&results[0], &["content", "0", "type"]), "image");
         assert_eq!(
+            text(&results[1], &["content", "0", "text"]),
+            "Done. The screen settled."
+        );
+        assert_eq!(
             text(&results[8], &["content", "0", "text"]),
             "Done. The screen was still changing when the time limit passed."
+        );
+        assert_eq!(
+            json::parse(&text(&results[9], &["content", "0", "text"])).unwrap(),
+            json::parse(concat!(
+                r#"[{"id":1,"title":"","app_id":"","x":0,"y":0,"width":640,"height":200,"focused":false},"#,
+                r#"{"id":2,"title":"a \"b\"\n","app_id":"org.example","x":-5,"y":10,"width":1280,"height":800,"focused":true}]"#
+            ))
+            .unwrap()
         );
         assert_eq!(
             text(&results[10], &["content", "0", "text"]),
@@ -1116,6 +1128,10 @@ mod tests {
             text(&results[17], &["content", "0", "text"]),
             r#"["reviewer"]"#
         );
+        let turn = r#"{"run":"ab12cd34","stop":"end_turn","text":"Done."}"#;
+        for result in &results[18..21] {
+            assert_eq!(text(result, &["content", "0", "text"]), turn);
+        }
         assert_eq!(
             text(&results[21], &["content", "0", "text"]),
             "The run stopped."

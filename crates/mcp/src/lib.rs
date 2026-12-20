@@ -189,7 +189,9 @@ const COMPUTER: Offered = Offered {
 /// A point on the screen, counted in pixels from the top left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Point {
+    /// Horizontal offset from the left edge of the screen, in pixels.
     pub x: u16,
+    /// Vertical offset from the top edge of the screen, in pixels.
     pub y: u16,
 }
 
@@ -204,68 +206,82 @@ pub enum Button {
 /// A window, as `windows` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
+    /// What names the window for as long as the compositor runs.
     pub id: u32,
+    /// Its title, empty when it has none.
     pub title: String,
+    /// The ID of the app that drew it, empty when it gave none.
     pub app_id: String,
+    /// Horizontal offset of its top left corner on the screen, in pixels.
     pub x: i32,
+    /// Vertical offset of its top left corner on the screen, in pixels.
     pub y: i32,
+    /// Its width, in pixels.
     pub width: u32,
+    /// Its height, in pixels.
     pub height: u32,
+    /// Whether it has the keyboard.
     pub focused: bool,
 }
 
 /// What a tool asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tool {
+    /// Returns the whole screen as a PNG.
     Screenshot,
+    /// Moves the pointer to this point.
     PointerMove(Point),
+    /// Moves the pointer to `at` and clicks `button` `count` times (1 to 3).
     Click {
         at: Point,
         button: Button,
         count: u8,
     },
-    Drag {
-        from: Point,
-        to: Point,
-    },
-    Scroll {
-        at: Point,
-        dx: i16,
-        dy: i16,
-    },
+    /// Presses the left button at `from`, moves to `to`, and releases it.
+    Drag { from: Point, to: Point },
+    /// Moves the pointer to `at` and turns the wheel `dx` steps right and
+    /// `dy` steps down.
+    Scroll { at: Point, dx: i16, dy: i16 },
+    /// Presses the `+`-joined key names in order and releases them in reverse.
     Key(String),
+    /// Types this text, with line endings normalized to `\n`.
     Type(String),
+    /// Lists the open windows.
     Windows,
+    /// Starts the program named by the first element with the rest as its
+    /// arguments, and waits for its first window.
     Launch(Vec<String>),
+    /// Raises the window with this ID and gives it the keyboard.
     Focus(u32),
+    /// Moves the window's top left corner to `to`, and resizes it to `size`
+    /// when given.
     Move {
         window: u32,
         to: Point,
         size: Option<(u16, u16)>,
     },
+    /// Asks the window with this ID to close.
     Close(u32),
+    /// Captures the window with this ID as a PNG.
     Capture(u32),
+    /// Returns the accessibility UI tree of the window with this ID as JSON.
     UiTree(u32),
+    /// Performs `action` on `element` in the window with ID `window`.
     UiAct {
         window: u32,
         element: String,
         action: String,
     },
+    /// Lists the agents the caller may call.
     ListAgents,
-    StartAgent {
-        agent: String,
-        prompt: String,
-    },
-    MessageAgent {
-        run: String,
-        prompt: String,
-    },
-    WaitAgent {
-        run: String,
-    },
-    StopAgent {
-        run: String,
-    },
+    /// Starts a run of `agent` with `prompt` as its first turn.
+    StartAgent { agent: String, prompt: String },
+    /// Sends `prompt` to the run named `run`.
+    MessageAgent { run: String, prompt: String },
+    /// Waits for the turn of the run named `run` to end.
+    WaitAgent { run: String },
+    /// Stops the run named `run`.
+    StopAgent { run: String },
 }
 
 /// What became of a tool that was carried out.

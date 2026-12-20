@@ -6,7 +6,7 @@
 use mcp::{Carried, Offered, Point, Tool, Window};
 use rmcp::RoleClient;
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, ErrorCode,
+    CacheScope, CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, ErrorCode,
     Implementation, ProtocolVersion, ServerCapabilities,
 };
 use rmcp::service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt, RunningService};
@@ -113,6 +113,13 @@ async fn exercise_session(
     assert_eq!(listed.tools.len(), 21);
     assert!(listed.tools.iter().any(|tool| tool.name == "screenshot"));
     assert!(listed.tools.iter().any(|tool| tool.name == "list_agents"));
+    if expected_version == ProtocolVersion::V_2026_07_28 {
+        assert_eq!(listed.ttl_ms, Some(0));
+        assert_eq!(listed.cache_scope, Some(CacheScope::Private));
+    } else {
+        assert_eq!(listed.ttl_ms, None);
+        assert_eq!(listed.cache_scope, None);
+    }
 
     let shot = service
         .call_tool(CallToolRequestParams::new("screenshot"))

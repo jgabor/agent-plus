@@ -338,8 +338,7 @@ pub enum Header<'a> {
     /// The header was sent with this value, with HTTP optional whitespace
     /// trimmed.
     Present(&'a str),
-    /// The header was sent more than once with differing values, or wasn't
-    /// valid UTF-8.
+    /// The header was sent more than once, or wasn't valid UTF-8.
     Malformed,
 }
 
@@ -441,8 +440,18 @@ fn respond(
     // MCP's IDs are never null.
     let (id, method, params) = match Envelope::read(message) {
         Ok(Envelope::Request { id, method, params }) if id != Id::Null => (id, method, params),
-        Ok(Envelope::Notification { .. }) => {
-            return refuse_bad_http_version(&Id::Null, http_version);
+        Ok(Envelope::Notification { method, params }) => {
+            if let Some(refusal) = refuse_bad_http_version(&Id::Null, http_version) {
+                return Some(refusal);
+            }
+            if http_version == Header::Present(MODERN)
+                && let Some(headers) = http
+                && let Err(reason) =
+                    validate_modern_headers(headers, &method, params.as_ref(), true)
+            {
+                return Some(Answer::Refused(error(&Id::Null, HEADER_MISMATCH, &reason)));
+            }
+            return None;
         }
         Ok(Envelope::Response { id, .. }) if id != Id::Null => {
             return refuse_bad_http_version(&Id::Null, http_version);
@@ -473,73 +482,49 @@ fn respond(
         }
     }
     let params = params.as_ref();
-    let meta_version = read_meta_version(params);
-
-    let modern = if http_modern {
-        match meta_version {
-            MetaVersion::Named(MODERN) => {}
-            MetaVersion::Named(other) => {
-                return Some(Answer::Refused(error(
-                    &id,
-                    HEADER_MISMATCH,
-                    &format!(
-                        "Header mismatch: MCP-Protocol-Version header '{MODERN}' does not match body value '{other}'"
-                    ),
-                )));
-            }
-            MetaVersion::Absent | MetaVersion::NotObject => {
-                return Some(Answer::Refused(error(
-                    &id,
-                    Error::INVALID_PARAMS,
-                    "params._meta needs io.modelcontextprotocol/protocolVersion",
-                )));
-            }
-            MetaVersion::Invalid(reason) => {
-                return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
-            }
+    let version_mismatch = |header: &str, body: &str| {
+        Answer::Refused(error(
+            &id,
+            HEADER_MISMATCH,
+            &format!(
+                "Header mismatch: MCP-Protocol-Version header '{header}' does not match body value '{body}'"
+            ),
+        ))
+    };
+    let modern = match (http_version, read_meta_version(params)) {
+        (Header::Present(MODERN), MetaVersion::Named(MODERN)) => true,
+        (Header::Present(MODERN), MetaVersion::Named(other)) => {
+            return Some(version_mismatch(MODERN, other));
         }
+        (Header::Present(MODERN), MetaVersion::Absent | MetaVersion::NotObject) => {
+            return Some(Answer::Refused(error(
+                &id,
+                Error::INVALID_PARAMS,
+                "params._meta needs io.modelcontextprotocol/protocolVersion",
+            )));
+        }
+        (_, MetaVersion::Invalid(reason)) => {
+            return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
+        }
+        (Header::Present(legacy), MetaVersion::Named(MODERN)) => {
+            return Some(version_mismatch(legacy, MODERN));
+        }
+        (Header::Missing, MetaVersion::Named(MODERN)) => true,
+        (_, MetaVersion::Named(other)) => {
+            return Some(Answer::Refused(unsupported_version(&id, other)));
+        }
+        (_, MetaVersion::Absent | MetaVersion::NotObject) => false,
+    };
+
+    if modern {
         if let Err(reason) = validate_client_capabilities(params) {
             return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
         }
         if let Some(headers) = http
-            && let Err(reason) = validate_modern_headers(headers, &method, params, true)
+            && let Err(reason) = validate_modern_headers(headers, &method, params, http_modern)
         {
             return Some(Answer::Refused(error(&id, HEADER_MISMATCH, &reason)));
         }
-        true
-    } else {
-        match meta_version {
-            MetaVersion::Named(MODERN) => {
-                if let Header::Present(legacy) = http_version {
-                    return Some(Answer::Refused(error(
-                        &id,
-                        HEADER_MISMATCH,
-                        &format!(
-                            "Header mismatch: MCP-Protocol-Version header '{legacy}' does not match body value '{MODERN}'"
-                        ),
-                    )));
-                }
-                if let Err(reason) = validate_client_capabilities(params) {
-                    return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
-                }
-                if let Some(headers) = http
-                    && let Err(reason) = validate_modern_headers(headers, &method, params, false)
-                {
-                    return Some(Answer::Refused(error(&id, HEADER_MISMATCH, &reason)));
-                }
-                true
-            }
-            MetaVersion::Named(other) => {
-                return Some(Answer::Refused(unsupported_version(&id, other)));
-            }
-            MetaVersion::Invalid(reason) => {
-                return Some(Answer::Refused(error(&id, Error::INVALID_PARAMS, reason)));
-            }
-            MetaVersion::Absent | MetaVersion::NotObject => false,
-        }
-    };
-
-    if modern {
         Some(match method.as_str() {
             "server/discover" => Answer::Result(ok(&id, &discover())),
             "tools/list" => Answer::Result(ok(&id, &tools(offered, true))),
@@ -1441,6 +1426,8 @@ mod tests {
         );
         assert!(list.get("tools").is_some());
         assert_eq!(list.get("resultType"), None);
+        assert_eq!(list.get("ttlMs"), None);
+        assert_eq!(list.get("cacheScope"), None);
         assert_eq!(list.get("_meta"), None);
         // server/discover is not a legacy method.
         let host = FakeHost::default();
@@ -1481,6 +1468,8 @@ mod tests {
             )]))
         );
         assert_eq!(discover.get("serverInfo"), None);
+        assert_eq!(text(&discover, &["ttlMs"]), "0");
+        assert_eq!(text(&discover, &["cacheScope"]), "private");
         assert_eq!(
             text(
                 &discover,
@@ -1496,12 +1485,14 @@ mod tests {
             env!("CARGO_PKG_VERSION")
         );
 
-        // tools/list and tools/call in 2026-07-28 carry resultType and serverInfo in _meta,
-        // and work even after a legacy initialize or without clientInfo.
+        // tools/list and tools/call in 2026-07-28 carry resultType, caching hints (for
+        // tools/list), and serverInfo in _meta, and work without clientInfo.
         let list = result(&format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{meta_2026}}}}}"#
         ));
         assert_eq!(text(&list, &["resultType"]), "complete");
+        assert_eq!(text(&list, &["ttlMs"]), "0");
+        assert_eq!(text(&list, &["cacheScope"]), "private");
         assert!(list.get("tools").and_then(Value::as_array).is_some());
         assert_eq!(
             text(

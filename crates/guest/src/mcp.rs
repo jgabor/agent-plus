@@ -269,7 +269,6 @@ impl OwnedHeader {
         };
         match self {
             OwnedHeader::Missing => *self = OwnedHeader::Present(value.to_owned()),
-            OwnedHeader::Present(before) if before == value => {}
             OwnedHeader::Present(_) | OwnedHeader::Malformed => *self = OwnedHeader::Malformed,
         }
     }
@@ -960,9 +959,17 @@ mod tests {
     }
 
     fn post(body: &str) -> String {
+        post_with(&[], body)
+    }
+
+    fn post_with(headers: &[(&str, &str)], body: &str) -> String {
+        let extra: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
         format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\n\r\n{body}",
+             {extra}Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
     }
@@ -1687,18 +1694,6 @@ mod tests {
         }
     }
 
-    fn post_with(headers: &[(&str, &str)], body: &str) -> String {
-        let extra: String = headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}\r\n"))
-            .collect();
-        format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\nContent-Type: application/json\r\n\
-             {extra}Content-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-    }
-
     // spec(Agents calling agents): It speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`, and picks one for each request as [ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header names `2026-07-28`.
     // spec(Agents calling agents): Such a request is served or refused as that version says, whatever its `_meta` names.
     // spec(Agents calling agents): A request whose header names a version that the server doesn't speak is refused with HTTP status 400.
@@ -1925,22 +1920,53 @@ mod tests {
             "-32020"
         );
 
-        // Repeated MCP-Protocol-Version headers with differing values are rejected with 400.
-        let dup_version = post_with(
-            &[
+        // Repeated singleton MCP headers (differing or identical) are rejected with 400 / -32020.
+        for dup_headers in [
+            vec![
                 ("MCP-Protocol-Version", "2026-07-28"),
                 ("MCP-Protocol-Version", "2025-11-25"),
                 ("Mcp-Method", "server/discover"),
             ],
-            &format!(
-                r#"{{"jsonrpc":"2.0","id":62,"method":"server/discover","params":{{{meta}}}}}"#
-            ),
-        );
-        let answers = exchange(&dup_version, &host);
-        assert_eq!(answers[0].0, 400, "{}", answers[0].1);
-        assert_eq!(
-            text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
-            "-32020"
-        );
+            vec![
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "server/discover"),
+            ],
+            vec![
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "server/discover"),
+                ("Mcp-Method", "server/discover"),
+            ],
+        ] {
+            let req = post_with(
+                &dup_headers,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":62,"method":"server/discover","params":{{{meta}}}}}"#
+                ),
+            );
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 400, "{dup_headers:?}: {}", answers[0].1);
+            assert_eq!(
+                text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+                "-32020",
+                "{dup_headers:?}"
+            );
+        }
+
+        // 2026-07-28 notifications must also carry a matching Mcp-Method header.
+        let notif_body = r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#;
+        for bad_notif in [
+            post_with(&[("MCP-Protocol-Version", "2026-07-28")], notif_body),
+            post_with(&h_2026("tools/call"), notif_body),
+        ] {
+            let answers = exchange(&bad_notif, &host);
+            assert_eq!(answers[0].0, 400, "{bad_notif}: {}", answers[0].1);
+            assert_eq!(
+                text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+                "-32020"
+            );
+        }
+        let good_notif = post_with(&h_2026("notifications/cancelled"), notif_body);
+        assert_eq!(exchange(&good_notif, &host), [(202, String::new())]);
     }
 }

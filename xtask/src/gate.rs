@@ -285,8 +285,7 @@ fn test(
     let runs: HashSet<&str> = ran.iter().map(|package| package.name.as_str()).collect();
     let mut lists = HashSet::new();
     for package in &skipped {
-        // xtask's checks and a fake's earn no score.
-        if package.name != XTASK && !package.fake && has_checks(package)? {
+        if score::earns_score(package)? {
             lists.insert(package.name.as_str());
         }
     }
@@ -424,18 +423,6 @@ fn series(names: &[String]) -> String {
     }
 }
 
-/// Whether a package has a check, which a spec comment quotes.
-fn has_checks(package: &Package) -> Result<bool, Problem> {
-    for file in score::rust_files(&package.directory)? {
-        let source = fs::read_to_string(&file)
-            .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
-        if !score::quotes_in(&source).is_empty() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Runs each check in `PINS` whose package the workspace has, and records
 /// `pins` if one ran. Says whether none failed. Waiting work goes first, as
 /// before each `cargo test` of a run of the tests.
@@ -562,7 +549,7 @@ pub const EVERY_TEST: [&str; 7] = [
 /// what its checks read. So only Cargo's dependencies count as what its tests
 /// read of the other packages, and a change to them alone doesn't run its
 /// tests.
-const XTASK: &str = "xtask";
+pub const XTASK: &str = "xtask";
 
 /// The packages whose tests run, and those whose tests don't, because neither
 /// they nor anything their tests read differ from `base`. With no base, or

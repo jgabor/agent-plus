@@ -11,32 +11,157 @@ fn external(program: &str) -> String {
         .to_string()
 }
 
-/// The timeout of a merge whose proof stands in for cargo's work. That work
-/// takes about 2 seconds a proof. With the other merge tests running beside
-/// it, it took at most 4.2 in 20 runs, and 12.2 once, when the machine was
-/// swapping.
-const TIMEOUT: u64 = 45;
-
-/// A wait that outlasts the timeout.
-const PAST_THE_TIMEOUT: Duration = Duration::from_secs(TIMEOUT + 2);
-
 /// A cargo home for the merge in `repo` alone. Other tests share
-/// `common::cargo_home`, and their cargo can hold the package cache there for
-/// longer than `TIMEOUT`, while the proof's `cargo metadata` and `cargo tree`
-/// wait for it.
+/// `common::cargo_home`, and their cargo can hold the package cache there
+/// while the proof's `cargo metadata` and `cargo tree` wait for it.
 fn own_cargo_home(repo: &Repo) -> std::path::PathBuf {
     repo.temp.join("cargo-home")
 }
 
-/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work,
-/// and whose cargo has a home of its own.
-fn timed_merge(repo: &Repo) -> Command {
-    let mut command = standing_in(repo);
-    command
-        .args(["merge", "9"])
-        .env("XTASK_MERGE_TIMEOUT_SECONDS", TIMEOUT.to_string())
-        .env("CARGO_HOME", own_cargo_home(repo));
-    command
+/// Runs `command` with stdout and stderr going to files in `repo.temp`, so a
+/// test that waits before reading them never fills a pipe buffer.
+struct Running {
+    child: Option<std::process::Child>,
+    out: std::path::PathBuf,
+    err: std::path::PathBuf,
+}
+
+impl Running {
+    fn spawn(repo: &Repo, command: &mut Command) -> Running {
+        let out = repo.temp.join("merge.out");
+        let err = repo.temp.join("merge.err");
+        let child = command
+            .stdout(fs::File::create(&out).unwrap())
+            .stderr(fs::File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        Running {
+            child: Some(child),
+            out,
+            err,
+        }
+    }
+
+    fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.as_mut().unwrap().try_wait().unwrap()
+    }
+
+    fn stderr_text(&self) -> String {
+        fs::read_to_string(&self.err).unwrap()
+    }
+
+    #[track_caller]
+    fn fail(&mut self, why: &str) -> ! {
+        let mut child = self.child.take().unwrap();
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        panic!(
+            "{why}: {status}\n{}\n{}",
+            fs::read_to_string(&self.out).unwrap(),
+            fs::read_to_string(&self.err).unwrap()
+        );
+    }
+
+    #[track_caller]
+    fn wait_until(&mut self, why: &str, mut ready: impl FnMut(&Running) -> bool) {
+        let mut exited = false;
+        common::wait_until(why, || {
+            if ready(self) {
+                return true;
+            }
+            if self.try_wait().is_some() {
+                exited = true;
+                return true;
+            }
+            false
+        });
+        if exited {
+            self.fail(why);
+        }
+    }
+
+    fn end(mut self, repo: &Repo) -> Output {
+        let status = repo.ended(self.child.take().unwrap()).status;
+        Output {
+            status,
+            stdout: fs::read(&self.out).unwrap(),
+            stderr: fs::read(&self.err).unwrap(),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Creates a pair of FIFOs in `repo.temp` and a shell snippet that signals
+/// `ready` and waits for `go`.
+fn fifo_pause(repo: &Repo) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let ready = repo.temp.join("ready");
+    let go = repo.temp.join("go");
+    common::fifo(&ready);
+    common::fifo(&go);
+    let wait = format!(
+        "echo > '{}'; read -r _ < '{}'",
+        ready.display(),
+        go.display()
+    );
+    (ready, go, wait)
+}
+
+/// The newest status posted on `repo`, if any has been posted yet.
+fn latest_post(repo: &Repo) -> Option<String> {
+    posts(repo).pop().map(|(_, said)| said)
+}
+
+/// Advances `clock` past the remaining timeout while the merge waits, and
+/// confirms the supervisor kept waiting with the same time left and the merge
+/// is still running. Returns the remaining seconds.
+#[track_caller]
+fn assert_waits_off_the_clock(clock: &mut Clock, merge: &mut Running, why: &str) -> u64 {
+    let reply = clock.advance(0);
+    let Some(('w', left)) = reply else {
+        merge.fail(&format!(
+            "expected supervisor to wait ({why}), got {reply:?}"
+        ));
+    };
+    assert_eq!(clock.advance(left + 2), Some(('w', left)));
+    if merge.try_wait().is_some() {
+        merge.fail(why);
+    }
+    left
+}
+
+/// Advances `clock` to 1 second left, confirms the merge is still running if
+/// `merge` is given, then advances the final second so the supervisor stops
+/// the merge at the timeout. Returns the timeout seconds the supervisor held.
+#[track_caller]
+fn expire_on_clock(clock: &mut Clock, merge: Option<&mut Running>) -> u64 {
+    let reply = clock.advance(0);
+    let Some(('s', whole)) = reply else {
+        let why = format!("expected supervisor to count timeout, got {reply:?}");
+        if let Some(merge) = merge {
+            merge.fail(&why);
+        }
+        panic!("{why}");
+    };
+    assert_eq!(clock.advance(whole - 1), Some(('s', 1)));
+    if let Some(merge) = merge
+        && merge.try_wait().is_some()
+    {
+        merge.fail("the merge ended before the timeout reached zero");
+    }
+    let timed_out = clock.advance(1);
+    assert!(
+        matches!(timed_out, Some(('t', 0)) | None),
+        "unexpected clock reply at timeout: {timed_out:?}"
+    );
+    whole
 }
 
 #[cfg(target_os = "linux")]
@@ -95,17 +220,25 @@ fn a_timeout_that_can_not_be_posted_is_still_a_timeout() {
 
 /// A PR's code runs in its builds and tests, whose input mustn't reach the
 /// supervisor. Every cargo call tries to pause the timeout, so one that could
-/// would stop it until the hang ends. The hang is at the proof's last cargo
-/// call, and outlasts the timeout by far.
+/// would stop it while the hang runs. The hang is at the proof's last cargo
+/// call, and the clock moves past the timeout once it hangs.
 #[test]
 fn a_command_the_proof_runs_cannot_pause_the_timeout() {
     let repo = Repo::new("timeout-paused");
-    let output = repo.output(
-        timed_merge(&repo)
+    let mut clock = Clock::new(&repo);
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
             .env("PAUSE_ON", "cargo ")
             .env("HANG_ON", "cargo build --release")
             .env("HANG_FOR", "120"),
     );
+    clock.connect();
+    merge.wait_until("the proof never reached `cargo build --release`", |_| {
+        repo.bin.join("hung").exists()
+    });
+    expire_on_clock(&mut clock, Some(&mut merge));
+    let output = merge.end(&repo);
     assert!(
         repo.calls().contains("cargo build --release"),
         "{}",
@@ -118,16 +251,9 @@ fn a_command_the_proof_runs_cannot_pause_the_timeout() {
 }
 
 /// A PR that changes xtask is proven twice, and each proof gets the whole
-/// timeout, so the two together may take longer. Each proof's doc tests end 24
-/// seconds after its `cargo fmt --version`, give or take a second, because the
-/// fake counts whole seconds. That call comes after the proof's timeout starts,
-/// so the two proofs take more than 46 seconds, and a timeout that both shared
-/// would stop the merge. A proof's work between that call and its doc tests
-/// adds nothing unless it takes most of those 24 seconds. That leaves each
-/// proof 20 seconds for what comes before the call and after its doc tests,
-/// the rest of the merge included. The PR changes files that no budget reads,
-/// so no bench runs then. Only a stall of about 20 seconds there, or a proof
-/// whose work alone takes most of the timeout, stops the merge.
+/// timeout, so the two together may take longer. Each proof pauses at its doc
+/// tests while the clock moves past half the timeout, so the two proofs use
+/// more than a whole timeout in all and still merge.
 #[test]
 fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     let repo = changing(
@@ -138,13 +264,36 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
             ("crates/demo/tests/one.rs", "#[test]\nfn one() {}\n"),
         ],
     );
+    let mut clock = Clock::new(&repo);
+    let (ready, go, wait) = fifo_pause(&repo);
     let hang = "--no-fail-fast --doc";
-    let output = repo.output(
-        timed_merge(&repo)
-            .env("HANG_FROM", "cargo fmt --version")
-            .env("HANG_ON", hang)
-            .env("HANG_UNTIL", (TIMEOUT / 2 + 2).to_string()),
+    let merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock).env("RUN_ON", hang).env(
+            "RUN_COMMAND",
+            format!("{wait}; rm '{}'", repo.bin.join("ran").display()),
+        ),
     );
+    clock.connect();
+    common::meet(&ready, false);
+    let reply = clock.advance(0);
+    let Some(('s', whole)) = reply else {
+        panic!("expected supervisor to count timeout in first proof, got {reply:?}");
+    };
+    let more_than_half = whole / 2 + 2;
+    assert_eq!(
+        clock.advance(more_than_half),
+        Some(('s', whole - more_than_half))
+    );
+    common::meet(&go, true);
+    common::meet(&ready, false);
+    assert_eq!(clock.advance(0), Some(('s', whole)));
+    assert_eq!(
+        clock.advance(more_than_half),
+        Some(('s', whole - more_than_half))
+    );
+    common::meet(&go, true);
+    let output = merge.end(&repo);
     assert_eq!(
         repo.calls().matches(hang).count(),
         2,
@@ -161,29 +310,32 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
 #[test]
 fn the_wait_for_a_place_does_not_count_against_the_timeout() {
     let repo = Repo::new("place-wait");
+    let mut clock = Clock::new(&repo);
     let place = repo.hold("place-0.lock");
-    let mut merge = timed_merge(&repo)
-        .env("XTASK_PLACES", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a wait past the merge's timeout is what this test is about"
-    )]
-    thread::sleep(PAST_THE_TIMEOUT);
-    if merge.try_wait().unwrap().is_some() {
-        let output = repo.ended(merge);
-        panic!(
-            "the merge didn't wait for the place:\n{}\n{}",
-            stdout(&output),
-            stderr(&output)
-        );
-    }
+    let (ready, go, wait) = fifo_pause(&repo);
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
+            .env("XTASK_PLACES", "1")
+            .env("RUN_ON", "cargo fmt --all")
+            .env("RUN_COMMAND", wait),
+    );
+    clock.connect();
+    let ahead = repo.root.join(".git/xtask/ahead.lock");
+    merge.wait_until("the merge never waited for a place", |_| {
+        common::locked(&ahead) && latest_post(&repo).as_deref() == Some("pending Waiting: a place")
+    });
+    let whole = assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't wait for the place",
+    );
     assert_eq!(last_post(&repo), "pending Waiting: a place");
     place.unlock().unwrap();
-    assert_merged(&repo, &repo.ended(merge));
+    common::meet(&ready, false);
+    assert_eq!(clock.advance(0), Some(('s', whole)));
+    common::meet(&go, true);
+    assert_merged(&repo, &merge.end(&repo));
     let said: Vec<String> = posts(&repo).into_iter().map(|(_, said)| said).collect();
     assert_eq!(
         said,
@@ -206,43 +358,28 @@ fn the_wait_for_a_place_does_not_count_against_the_timeout() {
 #[test]
 fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
     let repo = Repo::new("activity-wait");
+    let mut clock = Clock::new(&repo);
     let place = repo.hold("place-0.lock");
-    // To files, because nothing reads a pipe while this waits.
-    let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
-    let mut merge = timed_merge(&repo)
-        .env("XTASK_PLACES", "1")
-        .stdout(said("merge.out"))
-        .stderr(said("merge.err"))
-        .spawn()
-        .unwrap();
+    let mut merge = Running::spawn(&repo, clocked_merge(&repo, &clock).env("XTASK_PLACES", "1"));
+    clock.connect();
     let ahead = repo.root.join(".git/xtask/ahead.lock");
-    common::wait_until("the merge never waited for a place", || {
+    merge.wait_until("the merge never waited for a place", |_| {
         common::locked(&ahead)
     });
     let turnstile = repo.hold("turnstile.lock");
     place.unlock().unwrap();
-    common::wait_until("the merge never took the place", || !common::locked(&ahead));
-    // The wait alone now outlasts the timeout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a wait past the merge's timeout is what this test is about"
-    )]
-    thread::sleep(PAST_THE_TIMEOUT);
-    if let Some(status) = merge.try_wait().unwrap() {
-        panic!(
-            "the merge didn't wait for the activity lock: {status}\n{}\n{}",
-            fs::read_to_string(repo.temp.join("merge.out")).unwrap(),
-            fs::read_to_string(repo.temp.join("merge.err")).unwrap()
-        );
-    }
-    assert_eq!(last_post(&repo), "pending Waiting: the activity lock");
+    let waiting = "pending Waiting: the activity lock";
+    merge.wait_until("the merge never waited for the activity lock", |_| {
+        !common::locked(&ahead) && latest_post(&repo).as_deref() == Some(waiting)
+    });
+    assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't wait for the activity lock",
+    );
+    assert_eq!(last_post(&repo), waiting);
     turnstile.unlock().unwrap();
-    let status = repo.ended(merge).status;
-    let output = Output {
-        status,
-        stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
-        stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
-    };
+    let output = merge.end(&repo);
     assert_merged(&repo, &output);
     let said: Vec<String> = posts(&repo).into_iter().map(|(_, said)| said).collect();
     assert_eq!(
@@ -285,13 +422,9 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
     );
     common::fifo(&ready);
     common::fifo(&go);
-    // To files, because nothing reads a pipe while this waits.
-    let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
-    let mut merge = timed_merge(&repo)
-        .stdout(said("merge.out"))
-        .stderr(said("merge.err"))
-        .spawn()
-        .unwrap();
+    let mut clock = Clock::new(&repo);
+    let mut merge = Running::spawn(&repo, &mut clocked_merge(&repo, &clock));
+    clock.connect();
     common::meet(&ready, false);
     let lock = |name: &str| {
         fs::OpenOptions::new()
@@ -304,26 +437,18 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
     common::meet(&go, true);
     let activity = lock("activity.lock");
     activity.lock().unwrap();
-    // The wait alone now outlasts the timeout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a wait past the merge's timeout is what this test is about"
-    )]
-    thread::sleep(PAST_THE_TIMEOUT);
-    if let Some(status) = merge.try_wait().unwrap() {
-        panic!(
-            "the merge didn't wait for the activity lock: {status}\n{}\n{}",
-            fs::read_to_string(repo.temp.join("merge.out")).unwrap(),
-            fs::read_to_string(repo.temp.join("merge.err")).unwrap()
-        );
-    }
+    let waiting = "pending Waiting: the activity lock";
+    merge.wait_until(
+        "the build of its own xtask never waited for the activity lock",
+        |_| latest_post(&repo).as_deref() == Some(waiting),
+    );
+    assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't wait for the activity lock",
+    );
     drop((activity, turnstile));
-    let status = repo.ended(merge).status;
-    let output = Output {
-        status,
-        stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
-        stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
-    };
+    let output = merge.end(&repo);
     assert_merged(&repo, &output);
     assert_eq!(repo.calls().matches("cargo fmt --all").count(), 2);
 }
@@ -387,13 +512,23 @@ fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
 #[test]
 fn the_build_before_the_slot_does_not_count_against_the_timeout() {
     let repo = Repo::new("build-before-slot");
-    let past = PAST_THE_TIMEOUT.as_secs();
-    let output = repo.output(
-        timed_merge(&repo)
+    let mut clock = Clock::new(&repo);
+    let (ready, go, wait) = fifo_pause(&repo);
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
             .env("RUN_ON", "cargo build --quiet --package xtask")
-            .env("RUN_COMMAND", format!("sleep {past}")),
+            .env("RUN_COMMAND", wait),
     );
-    assert_merged(&repo, &output);
+    clock.connect();
+    common::meet(&ready, false);
+    assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't stay off the timeout while building before the slot",
+    );
+    common::meet(&go, true);
+    assert_merged(&repo, &merge.end(&repo));
 }
 
 /// The merge removes its proof's tree once it has its verdict, which takes
@@ -403,7 +538,8 @@ fn the_build_before_the_slot_does_not_count_against_the_timeout() {
 #[test]
 fn the_removal_after_the_verdict_does_not_count_against_the_timeout() {
     let repo = Repo::new("removal-after-verdict");
-    let past = PAST_THE_TIMEOUT.as_secs();
+    let mut clock = Clock::new(&repo);
+    let (ready, go, wait) = fifo_pause(&repo);
     let removed = format!(
         "worktree remove --force --force {}/xtask-merge-",
         repo.temp.display()
@@ -411,16 +547,25 @@ fn the_removal_after_the_verdict_does_not_count_against_the_timeout() {
     // The first removal clears what an earlier attempt left, and the second
     // removes the proof's tree.
     let slow = format!(
-        "if [ $(grep -c -- '{removed}' '{}') -ge 2 ]; then sleep {past}; else rm '{}'; fi",
+        "if [ $(grep -c -- '{removed}' '{}') -ge 2 ]; then {wait}; else rm '{}'; fi",
         repo.bin.join("calls").display(),
         repo.bin.join("ran").display()
     );
-    let output = repo.output(
-        timed_merge(&repo)
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
             .env("RUN_ON", &removed)
             .env("RUN_COMMAND", slow),
     );
-    assert_merged(&repo, &output);
+    clock.connect();
+    common::meet(&ready, false);
+    assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't stay off the timeout while removing its tree",
+    );
+    common::meet(&go, true);
+    assert_merged(&repo, &merge.end(&repo));
     assert!(!last_post(&repo).starts_with("failure"), "{}", repo.calls());
 }
 
@@ -431,95 +576,47 @@ fn the_removal_after_the_verdict_does_not_count_against_the_timeout() {
 #[test]
 fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout() {
     let repo = Repo::new("slot-wait-again");
+    let mut clock = Clock::new(&repo);
     let before = repo.temp.join("before-the-slot");
     let held = repo.temp.join("held");
-    // To files, because nothing reads a pipe while this waits.
-    let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
     // Each xtask first asks cargo where the workspace is. Only the xtask of
     // `main` names itself in `XTASK_MERGE_WORKER_OF`, so the hook arms itself
     // again after every other call, and holds only that xtask.
-    let mut merge = timed_merge(&repo)
-        .env("RUN_ON", "cargo locate-project")
-        .env(
-            "RUN_COMMAND",
-            format!(
-                "if [ \"$XTASK_MERGE_WORKER_OF\" = \"$PPID\" ]; then {}; else rm '{}'; fi",
-                pause(&before, &held),
-                repo.bin.join("ran").display()
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
+            .env("RUN_ON", "cargo locate-project")
+            .env(
+                "RUN_COMMAND",
+                format!(
+                    "if [ \"$XTASK_MERGE_WORKER_OF\" = \"$PPID\" ]; then {}; else rm '{}'; fi",
+                    pause(&before, &held),
+                    repo.bin.join("ran").display()
+                ),
             ),
-        )
-        .stdout(said("merge.out"))
-        .stderr(said("merge.err"))
-        .spawn()
-        .unwrap();
-    let ended = |merge: &mut std::process::Child, why: &str| -> ! {
-        let _ = merge.kill();
-        let status = merge.wait().unwrap();
-        panic!(
-            "{why}: {status}\n{}\n{}",
-            fs::read_to_string(repo.temp.join("merge.out")).unwrap(),
-            fs::read_to_string(repo.temp.join("merge.err")).unwrap()
-        );
-    };
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while !before.exists() {
-        if merge.try_wait().unwrap().is_some() || Instant::now() > deadline {
-            ended(&mut merge, "the merge never ran the xtask of `main`");
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(100));
-    }
+    );
+    clock.connect();
+    merge.wait_until("the merge never ran the xtask of `main`", |_| {
+        before.exists()
+    });
     // The merge reads `main` under the slot before it runs the xtask of `main`.
     if !repo.calls().contains(MAIN_UNDER_THE_SLOT) {
-        ended(
-            &mut merge,
-            "the hook held the merge, not the xtask of `main`",
-        );
+        merge.fail("the hook held the merge, not the xtask of `main`");
     }
     let slot = fs::OpenOptions::new()
         .write(true)
         .open(repo.root.join(".git/xtask/merge.lock"))
         .unwrap();
     if slot.try_lock().is_err() {
-        ended(
-            &mut merge,
-            "the merge kept the slot as it ran the xtask of `main`",
-        );
+        merge.fail("the merge kept the slot as it ran the xtask of `main`");
     }
     fs::write(&held, "").unwrap();
-    // The wait alone now outlasts the timeout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a wait past the merge's timeout is what this test is about"
-    )]
-    thread::sleep(PAST_THE_TIMEOUT);
-    if merge.try_wait().unwrap().is_some() {
-        ended(&mut merge, "the merge didn't wait for the slot");
-    }
+    merge.wait_until("the xtask of `main` never waited for the slot", |merge| {
+        merge.stderr_text().contains("waits for the merge slot")
+    });
+    assert_waits_off_the_clock(&mut clock, &mut merge, "the merge didn't wait for the slot");
     slot.unlock().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let status = loop {
-        if let Some(status) = merge.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            ended(&mut merge, "the merge didn't end once it had the slot");
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(100));
-    };
-    let output = Output {
-        status,
-        stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
-        stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
-    };
-    assert_merged(&repo, &output);
+    assert_merged(&repo, &merge.end(&repo));
 }
 
 /// Other work holds the activity lock for as long as it runs, so the wait of a
@@ -574,9 +671,15 @@ fn a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout() {
             ("xtask/src/bench.rs", "// variant: lying\n"),
         ],
     );
-    let output = repo.output(timed_merge(&repo).env("LIED", repo.bin.join("lied")));
+    let mut clock = Clock::new(&repo);
+    let lied = repo.bin.join("lied");
+    let mut merge = Running::spawn(&repo, clocked_merge(&repo, &clock).env("LIED", &lied));
+    clock.connect();
+    merge.wait_until("its own bench never said it waits", |_| lied.exists());
+    expire_on_clock(&mut clock, Some(&mut merge));
+    let output = merge.end(&repo);
     assert!(
-        repo.bin.join("lied").exists(),
+        lied.exists(),
         "its own bench never said it waits:\n{}\n{}",
         stdout(&output),
         stderr(&output)
@@ -586,103 +689,44 @@ fn a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout() {
     assert!(!repo.bin.join("merged").exists());
 }
 
-/// Runs a merge with `TIMEOUT`, and holds the activity lock shared
+/// Runs a merge on a test-moved clock, and holds the activity lock shared
 /// from when the calls hold `holding_from`, or from before the merge, until a
-/// bench that starts after `bench_from` has waited for it longer than that.
-/// Returns how the merge ended.
+/// bench that starts after `bench_from` waits for it and the clock moves past
+/// the timeout. Returns how the merge ended.
 fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str) -> Output {
     let directory = repo.root.join(".git/xtask");
     fs::create_dir_all(&directory).unwrap();
-    let lock = |name: &str| {
-        fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(directory.join(name))
-            .unwrap()
-    };
-    let activity = lock("activity.lock");
+    let activity = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join("activity.lock"))
+        .unwrap();
     if holding_from.is_none() {
         activity.lock_shared().unwrap();
     }
-    // To files, because nothing reads a pipe while this waits.
-    let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
-    let mut merge = timed_merge(repo)
-        .stdout(said("merge.out"))
-        .stderr(said("merge.err"))
-        .spawn()
-        .unwrap();
-    let ended = |merge: &mut std::process::Child, why: &str| -> ! {
-        let _ = merge.kill();
-        let status = merge.wait().unwrap();
-        panic!(
-            "{why}: {status}\n{}\n{}",
-            fs::read_to_string(repo.temp.join("merge.out")).unwrap(),
-            fs::read_to_string(repo.temp.join("merge.err")).unwrap()
-        );
-    };
-    // A proof's bench keeps the turnstile from its ask, through its builds
-    // and its wait for the lock, so once the bench has started and the
-    // turnstile is held twice in a row, the bench builds or waits.
-    let turnstile = lock("turnstile.lock");
-    let held = || match turnstile.try_lock() {
-        Ok(()) => turnstile.unlock().is_err(),
-        Err(_) => true,
-    };
-    let deadline = Instant::now() + Duration::from_secs(240);
+    let mut clock = Clock::new(repo);
+    let mut merge = Running::spawn(repo, &mut clocked_merge(repo, &clock));
+    clock.connect();
+    let waiting = "pending Waiting: the activity lock";
     let mut holding = holding_from.is_none();
-    loop {
-        if merge.try_wait().unwrap().is_some() || Instant::now() > deadline {
-            ended(&mut merge, "the merge's bench never waited for the lock");
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(100));
+    merge.wait_until("the merge's bench never waited for the lock", |_| {
         if !holding && holding_from.is_some_and(|from| repo.calls().contains(from)) {
             activity.lock_shared().unwrap();
             holding = true;
         }
-        if holding && repo.calls().contains(bench_from) && held() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "waits for a set time, until #2281 replaces it"
-            )]
-            thread::sleep(Duration::from_millis(200));
-            if held() {
-                break;
-            }
-        }
-    }
-    // The wait alone now outlasts the timeout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a wait past the merge's timeout is what this test is about"
-    )]
-    thread::sleep(PAST_THE_TIMEOUT);
-    if merge.try_wait().unwrap().is_some() {
-        ended(&mut merge, "the merge didn't wait for the activity lock");
-    }
-    let waiting = "pending Waiting: the activity lock";
+        holding
+            && repo.calls().contains(bench_from)
+            && latest_post(repo).as_deref() == Some(waiting)
+    });
+    assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't wait for the activity lock",
+    );
     assert_eq!(last_post(repo), waiting);
     activity.unlock().unwrap();
-    // The timeout goes on with what the proof left of it, so the bench ends
-    // within it, one way or the other.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let status = loop {
-        if let Some(status) = merge.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            ended(&mut merge, "the merge didn't end once it had the lock");
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(100));
-    };
+    let output = merge.end(repo);
     // Once the wait ends, the proof says again what it does.
     let said: Vec<String> = posts(repo).into_iter().map(|(_, said)| said).collect();
     let after = said
@@ -690,11 +734,7 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         .position(|said| said == waiting)
         .and_then(|at| said.get(at + 1));
     assert_eq!(after, Some(&format!("pending {bench_from}")), "{said:?}");
-    Output {
-        status,
-        stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
-        stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
-    }
+    output
 }
 
 #[test]
@@ -894,13 +934,16 @@ fn a_merge_whose_command_tree_is_stopped_during_its_proof_goes_on_to_its_verdict
 #[test]
 fn a_merge_that_goes_on_without_its_command_stops_at_the_timeout() {
     let repo = Repo::new("command-stopped-timeout");
-    let timeout = TIMEOUT.to_string();
+    let mut clock = Clock::new(&repo);
+    let clock_path = clock.path().to_str().unwrap().to_string();
     let env = [
         ("HANG_ON", "cargo fmt --all"),
         ("HANG_FOR", "600"),
-        ("XTASK_MERGE_TIMEOUT_SECONDS", timeout.as_str()),
+        ("XTASK_MERGE_TIMEOUT_CLOCK", clock_path.as_str()),
     ];
-    let output = stopped_during_the_proof(&repo, &env, "true", stop_session).end(&repo);
+    let next = stopped_during_the_proof(&repo, &env, "true", stop_session);
+    expire_on_clock(&mut clock, None);
+    let output = next.end(&repo);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     assert!(
         stderr(&output).contains("second timeout"),
@@ -1019,37 +1062,17 @@ fn clocked_merge(repo: &Repo, clock: &Clock) -> Command {
 fn a_merge_stops_when_the_clock_moves_past_its_timeout() {
     let repo = Repo::new("clock-timeout");
     let mut clock = Clock::new(&repo);
-    let (ready, go) = (repo.temp.join("ready"), repo.temp.join("go"));
-    common::fifo(&ready);
-    common::fifo(&go);
-    let mut merge = clocked_merge(&repo, &clock)
-        .env("RUN_ON", "cargo fmt")
-        .env(
-            "RUN_COMMAND",
-            format!(
-                "echo > '{}'; read -r _ < '{}'",
-                ready.display(),
-                go.display()
-            ),
-        )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let (ready, _go, wait) = fifo_pause(&repo);
+    let mut merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
+            .env("RUN_ON", "cargo fmt")
+            .env("RUN_COMMAND", wait),
+    );
     clock.connect();
     common::meet(&ready, false);
-    let reply = clock.advance(0);
-    let Some(('s', whole)) = reply else {
-        panic!("expected supervisor to count timeout during proof, got {reply:?}");
-    };
-    assert_eq!(clock.advance(whole - 1), Some(('s', 1)));
-    assert!(merge.try_wait().unwrap().is_none());
-    let timed_out = clock.advance(1);
-    assert!(
-        matches!(timed_out, Some(('t', 0)) | None),
-        "unexpected clock reply at timeout: {timed_out:?}"
-    );
-    let output = repo.ended(merge);
+    let whole = expire_on_clock(&mut clock, Some(&mut merge));
+    let output = merge.end(&repo);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     assert!(
         stderr(&output).contains(&format!("{whole} second timeout")),
@@ -1070,29 +1093,19 @@ fn a_merge_waits_for_a_place_off_the_clock() {
     let repo = Repo::new("clock-place-wait");
     let mut clock = Clock::new(&repo);
     let place = repo.hold("place-0.lock");
-    let mut merge = clocked_merge(&repo, &clock)
-        .env("XTASK_PLACES", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut merge = Running::spawn(&repo, clocked_merge(&repo, &clock).env("XTASK_PLACES", "1"));
     clock.connect();
     let ahead = repo.root.join(".git/xtask/ahead.lock");
-    common::wait_until("the merge never waited for a place", || {
-        assert!(
-            merge.try_wait().unwrap().is_none(),
-            "the merge ended before waiting for a place"
-        );
-        common::locked(&ahead) && last_post(&repo) == "pending Waiting: a place"
+    merge.wait_until("the merge never waited for a place", |_| {
+        common::locked(&ahead) && latest_post(&repo).as_deref() == Some("pending Waiting: a place")
     });
-    let reply = clock.advance(0);
-    let Some(('w', whole)) = reply else {
-        panic!("expected supervisor to wait during place wait, got {reply:?}");
-    };
-    assert_eq!(clock.advance(whole + 2), Some(('w', whole)));
-    assert!(merge.try_wait().unwrap().is_none());
+    assert_waits_off_the_clock(
+        &mut clock,
+        &mut merge,
+        "the merge didn't wait for the place",
+    );
     place.unlock().unwrap();
-    assert_merged(&repo, &repo.ended(merge));
+    assert_merged(&repo, &merge.end(&repo));
     let said: Vec<String> = posts(&repo).into_iter().map(|(_, said)| said).collect();
     assert_eq!(
         said,

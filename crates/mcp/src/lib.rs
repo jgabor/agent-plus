@@ -1033,6 +1033,8 @@ mod tests {
         }
     }
 
+    // spec(ap mcp): A request whose `_meta` names no version is served in the form that `2025-11-25` and `2025-06-18` share, whether or not `initialize` came before it.
+    // spec(ap mcp): In that form, `initialize` is answered with the version that it asks for if that is `2025-11-25` or `2025-06-18`, and with `2025-11-25` if it asks for any other, such as `2025-03-26`.
     #[test]
     fn initialize_names_the_server_and_the_version_the_client_asked_for() {
         let asked = |version: &str| {
@@ -1040,14 +1042,189 @@ mod tests {
                 r#"{{"jsonrpc":"2.0","id":"a","method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
             ))
         };
+        assert_eq!(text(&asked("2025-11-25"), &["protocolVersion"]), "2025-11-25");
         let answer = asked("2025-06-18");
         assert_eq!(text(&answer, &["protocolVersion"]), "2025-06-18");
         assert_eq!(text(&answer, &["serverInfo", "name"]), "ap");
-        assert!(answer.get("capabilities").unwrap().get("tools").is_some());
         assert_eq!(
-            text(&asked("1999-01-01"), &["protocolVersion"]),
-            VERSIONS[0]
+            answer.get("capabilities"),
+            Some(&Value::Object(vec![(
+                "tools".to_owned(),
+                Value::Object(Vec::new())
+            )]))
         );
+        for other in ["2025-03-26", "2026-07-28", "1999-01-01"] {
+            assert_eq!(
+                text(&asked(other), &["protocolVersion"]),
+                "2025-11-25",
+                "{other}"
+            );
+        }
+        // Without initialize, a request whose _meta names no version (even with
+        // another _meta key such as progressToken) is served in the legacy form.
+        let list = result(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"progressToken":1}}}"#,
+        );
+        assert!(list.get("tools").is_some());
+        assert_eq!(list.get("resultType"), None);
+        assert_eq!(list.get("_meta"), None);
+        // server/discover is not a legacy method.
+        let host = FakeHost::default();
+        let Answer::Result(body) = answer_offering(
+            r#"{"jsonrpc":"2.0","id":2,"method":"server/discover"}"#,
+            DESKTOP,
+            &|tool| host.carry_out(tool),
+        ) else {
+            panic!("expected legacy method-not-found result");
+        };
+        let parsed = json::parse(&body).unwrap();
+        assert_eq!(text(&parsed, &["error", "code"]), "-32601");
+    }
+
+    // spec(ap mcp): A request whose `_meta` names `2026-07-28` is served as that version says, whatever came before it.
+    // spec(ap mcp): A request whose `_meta` names any other version is answered with MCP's `Unsupported protocol version` error.
+    // spec(ap mcp): That error and the answer to `server/discover` list `2026-07-28` alone, because a client asks for the other two with `initialize`.
+    #[test]
+    fn meta_version_picks_2026_07_28_or_returns_unsupported_protocol_version() {
+        assert_eq!(VERSIONS, ["2026-07-28", "2025-11-25", "2025-06-18"]);
+        let meta_2026 = concat!(
+            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+        );
+        let discover = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&discover, &["resultType"]), "complete");
+        assert_eq!(
+            discover.get("supportedVersions"),
+            Some(&Value::Array(vec![Value::String("2026-07-28".to_owned())]))
+        );
+        assert_eq!(
+            discover.get("capabilities"),
+            Some(&Value::Object(vec![(
+                "tools".to_owned(),
+                Value::Object(Vec::new())
+            )]))
+        );
+        assert_eq!(discover.get("serverInfo"), None);
+        assert_eq!(
+            text(
+                &discover,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+        assert_eq!(
+            text(
+                &discover,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "version"]
+            ),
+            env!("CARGO_PKG_VERSION")
+        );
+
+        // tools/list and tools/call in 2026-07-28 carry resultType and serverInfo in _meta,
+        // and work even after a legacy initialize or without clientInfo.
+        let list = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&list, &["resultType"]), "complete");
+        assert!(list.get("tools").and_then(Value::as_array).is_some());
+        assert_eq!(
+            text(
+                &list,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+
+        let called = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"screenshot","arguments":{{}},{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&called, &["resultType"]), "complete");
+        assert_eq!(text(&called, &["content", "0", "type"]), "image");
+        assert_eq!(
+            text(
+                &called,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+
+        let failed = result(&format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pointer_move","arguments":{{"x":1280,"y":0}},{meta_2026}}}}}"#
+        ));
+        assert_eq!(text(&failed, &["resultType"]), "complete");
+        assert_eq!(text(&failed, &["isError"]), "true");
+        assert_eq!(
+            text(
+                &failed,
+                &["_meta", "io.modelcontextprotocol/serverInfo", "name"]
+            ),
+            "ap"
+        );
+
+        // Missing clientCapabilities in 2026-07-28 is -32602.
+        let host = FakeHost::default();
+        let missing_caps = r#"{"jsonrpc":"2.0","id":5,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#;
+        let Answer::Refused(body) = answer_offering(missing_caps, DESKTOP, &|t| host.carry_out(t))
+        else {
+            panic!("expected refused for missing clientCapabilities");
+        };
+        let parsed = json::parse(&body).unwrap();
+        assert_eq!(text(&parsed, &["id"]), "5");
+        assert_eq!(text(&parsed, &["error", "code"]), "-32602");
+
+        // Any other version in _meta returns UnsupportedProtocolVersionError (-32022)
+        // listing 2026-07-28 alone and echoing the requested version.
+        for other in ["2025-11-25", "2025-06-18", "2025-03-26", "v999.0.0"] {
+            let sent = format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"server/discover","params":{{"_meta":{{"io.modelcontextprotocol/protocolVersion":"{other}","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+            );
+            let Answer::Refused(body) = answer_offering(&sent, DESKTOP, &|t| host.carry_out(t))
+            else {
+                panic!("expected refused for {other}");
+            };
+            let parsed = json::parse(&body).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "6", "{other}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32022", "{other}");
+            assert_eq!(
+                text(&parsed, &["error", "message"]),
+                "Unsupported protocol version",
+                "{other}"
+            );
+            assert_eq!(
+                parsed.get("error").unwrap().get("data"),
+                Some(&Value::Object(vec![
+                    (
+                        "supported".to_owned(),
+                        Value::Array(vec![Value::String("2026-07-28".to_owned())])
+                    ),
+                    ("requested".to_owned(), Value::String(other.to_owned())),
+                ])),
+                "{other}"
+            );
+        }
+
+        // Removed legacy methods (initialize, ping, etc.) are unknown in 2026-07-28.
+        for removed in [
+            "initialize",
+            "ping",
+            "logging/setLevel",
+            "resources/subscribe",
+            "resources/unsubscribe",
+            "unknown/method",
+        ] {
+            let sent = format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"{removed}","params":{{{meta_2026}}}}}"#
+            );
+            let answered = answer_offering(&sent, DESKTOP, &|t| host.carry_out(t));
+            let body = match answered {
+                Answer::Result(body) | Answer::Refused(body) => body,
+            };
+            let parsed = json::parse(&body).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "7", "{removed}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32601", "{removed}");
+        }
     }
 
     /// The tool names in each of the tool tables under SPEC.md's `OS`, in

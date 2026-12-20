@@ -1605,4 +1605,231 @@ mod tests {
             assert_eq!(refused(&request), 403, "{origin}");
         }
     }
+
+    fn post_with(headers: &[(&str, &str)], body: &str) -> String {
+        let extra: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect();
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\nContent-Type: application/json\r\n\
+             {extra}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    // spec(Agents calling agents): It speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`, and picks one for each request as [ap mcp](#ap-mcp) does, unless the request's `MCP-Protocol-Version` header names `2026-07-28`.
+    // spec(Agents calling agents): Such a request is served or refused as that version says, whatever its `_meta` names.
+    // spec(Agents calling agents): A request whose header names a version that the server doesn't speak is refused with HTTP status 400.
+    // spec(Agents calling agents): In each version, the server advertises MCP's `tools` capability, and no other capability or extension.
+    #[test]
+    fn http_protocol_version_dispatch_and_header_validation() {
+        let host = FakeHost::default();
+        let meta = concat!(
+            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{}}"#
+        );
+        let h_2026 = |method| {
+            [
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", method),
+            ]
+        };
+
+        // 2026-07-28 server/discover, tools/list, tools/call with valid headers.
+        let discover = post_with(
+            &h_2026("server/discover"),
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta}}}}}"#
+            ),
+        );
+        let [(status, body)] = &exchange(&discover, &host)[..] else {
+            panic!("expected one answer");
+        };
+        assert_eq!(*status, 200, "{body}");
+        let parsed = json::parse(body).unwrap();
+        assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+        assert_eq!(
+            parsed.get("result").unwrap().get("supportedVersions"),
+            Some(&Value::Array(vec![Value::String("2026-07-28".to_owned())]))
+        );
+        assert_eq!(
+            parsed.get("result").unwrap().get("capabilities"),
+            Some(&Value::Object(vec![(
+                "tools".to_owned(),
+                Value::Object(Vec::new())
+            )]))
+        );
+
+        // Case-insensitive header names, OWS trimming, and base64-encoded Mcp-Name.
+        let call_body = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"screenshot","arguments":{{}},{meta}}}}}"#
+        );
+        for headers in [
+            vec![
+                ("mcp-protocol-version", "2026-07-28"),
+                ("mcp-method", "tools/call"),
+                ("mcp-name", "  screenshot  "),
+            ],
+            vec![
+                ("MCP-PROTOCOL-VERSION", "2026-07-28"),
+                ("MCP-METHOD", "tools/call"),
+                ("MCP-NAME", "=?base64?c2NyZWVuc2hvdA==?="),
+            ],
+        ] {
+            let answers = exchange(&post_with(&headers, &call_body), &host);
+            assert_eq!(answers[0].0, 200, "{headers:?}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+            assert_eq!(text(&parsed, &["result", "content", "0", "type"]), "image");
+        }
+
+        // MCP-Protocol-Version: 2026-07-28 refuses missing _meta / protocolVersion /
+        // clientCapabilities with HTTP 400 and -32602, whatever _meta says.
+        for body in [
+            r#"{"jsonrpc":"2.0","id":10,"method":"server/discover","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
+        ] {
+            let method = if body.contains("initialize") {
+                "initialize"
+            } else {
+                "server/discover"
+            };
+            let answers = exchange(&post_with(&h_2026(method), body), &host);
+            assert_eq!(answers[0].0, 400, "{body}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["error", "code"]), "-32602", "{body}");
+        }
+
+        // Header/body mismatches (version, method, name, bad base64) return HTTP 400 and -32020.
+        let mismatch_version = post_with(
+            &h_2026("server/discover"),
+            r#"{"jsonrpc":"2.0","id":20,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"v999.0.0","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+        );
+        let missing_method = post_with(
+            &[("MCP-Protocol-Version", "2026-07-28")],
+            &format!(r#"{{"jsonrpc":"2.0","id":21,"method":"tools/list","params":{{{meta}}}}}"#),
+        );
+        let wrong_method = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "TOOLS/LIST"),
+            ],
+            &format!(r#"{{"jsonrpc":"2.0","id":22,"method":"tools/list","params":{{{meta}}}}}"#),
+        );
+        let missing_name = post_with(&h_2026("tools/call"), &call_body);
+        let wrong_name = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "wrong_tool"),
+            ],
+            &call_body,
+        );
+        let bad_base64_name = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "=?base64?not!!valid?="),
+            ],
+            &call_body,
+        );
+        for req in [
+            mismatch_version,
+            missing_method,
+            wrong_method,
+            missing_name,
+            wrong_name,
+            bad_base64_name,
+        ] {
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 400, "{req}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["error", "code"]), "-32020", "{req}");
+        }
+
+        // Removed and unknown methods under 2026-07-28 return HTTP 404 and -32601.
+        for removed in ["initialize", "ping", "logging/setLevel", "unknown/method"] {
+            let req = post_with(
+                &h_2026(removed),
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":30,"method":"{removed}","params":{{{meta}}}}}"#
+                ),
+            );
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 404, "{removed}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "30", "{removed}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32601", "{removed}");
+        }
+
+        // Header naming an unsupported version returns HTTP 400 with -32022.
+        for unsupported in ["2025-03-26", "v999.0.0", "2024-11-05"] {
+            let req = post_with(
+                &[
+                    ("MCP-Protocol-Version", unsupported),
+                    ("Mcp-Method", "server/discover"),
+                ],
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":40,"method":"server/discover","params":{{"_meta":{{"io.modelcontextprotocol/protocolVersion":"{unsupported}","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+                ),
+            );
+            let answers = exchange(&req, &host);
+            assert_eq!(answers[0].0, 400, "{unsupported}: {}", answers[0].1);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["id"]), "40", "{unsupported}");
+            assert_eq!(text(&parsed, &["error", "code"]), "-32022", "{unsupported}");
+            assert_eq!(
+                text(&parsed, &["error", "data", "requested"]),
+                unsupported,
+                "{unsupported}"
+            );
+        }
+        // Even a notification with an unsupported MCP-Protocol-Version header gets HTTP 400.
+        let notif = post_with(
+            &[("MCP-Protocol-Version", "2025-03-26")],
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert_eq!(exchange(&notif, &host)[0].0, 400);
+
+        // Legacy versions (2025-11-25 and 2025-06-18) work with their header or no header,
+        // and advertise only the tools capability.
+        for version in ["2025-11-25", "2025-06-18"] {
+            let init = post(&format!(
+                r#"{{"jsonrpc":"2.0","id":50,"method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
+            ));
+            let answers = exchange(&init, &host);
+            assert_eq!(answers[0].0, 200);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&parsed, &["result", "protocolVersion"]), version);
+            assert_eq!(
+                parsed.get("result").unwrap().get("capabilities"),
+                Some(&Value::Object(vec![(
+                    "tools".to_owned(),
+                    Value::Object(Vec::new())
+                )]))
+            );
+
+            let list = post_with(
+                &[("MCP-Protocol-Version", version)],
+                r#"{"jsonrpc":"2.0","id":51,"method":"tools/list"}"#,
+            );
+            let answers = exchange(&list, &host);
+            assert_eq!(answers[0].0, 200);
+            let parsed = json::parse(&answers[0].1).unwrap();
+            assert!(parsed.get("result").unwrap().get("tools").is_some());
+            assert_eq!(parsed.get("result").unwrap().get("resultType"), None);
+        }
+
+        // Without MCP-Protocol-Version header, _meta picks 2026-07-28 just as ap mcp does.
+        let bare_discover = post(&format!(
+            r#"{{"jsonrpc":"2.0","id":60,"method":"server/discover","params":{{{meta}}}}}"#
+        ));
+        let answers = exchange(&bare_discover, &host);
+        assert_eq!(answers[0].0, 200, "{}", answers[0].1);
+        let parsed = json::parse(&answers[0].1).unwrap();
+        assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+    }
 }

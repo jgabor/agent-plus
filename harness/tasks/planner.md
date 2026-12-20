@@ -168,16 +168,22 @@ Drafter targets, in order:
    `target/gaps-wait.json` that step 9 writes when a milestone waits only on
    the nightly job. Losing this file costs one scan and nothing else. If it
    exists and still matches the step 2 milestone, `HEAD`, `Roadmap details`
-   (#327), and the cached parent issue (still open, labeled `auto:*`, without
-   `answer-needed`, with the same `updatedAt` and `subIssuesSummary`), skip
-   the scan, report the line it prints, and stop:
+   (#327)'s body timestamp (`lastEditedAt`, falling back to `createdAt`, so
+   comment edits from triage don't bust the cache), and the cached parent
+   issue (still open, labeled `auto:*`, without `answer-needed`, with the same
+   `updatedAt` and `subIssuesSummary`), skip the scan, report the line it
+   prints, and stop:
 
    ```sh
    if [ -f target/gaps-wait.json ]; then
      head_sha=$(git rev-parse HEAD 2>/dev/null || true)
-     details_at=$(gh issue view 327 --json state,updatedAt \
-       --jq 'select(.state == "OPEN") | .updatedAt // empty' \
-       2>/dev/null || true)
+     details_at=$(gh api graphql -F owner='{owner}' -F name='{repo}' -F n=327 \
+       -f query='
+         query($owner: String!, $name: String!, $n: Int!) {
+           repository(owner: $owner, name: $name) { issue(number: $n) {
+             state createdAt lastEditedAt } } }' \
+       --jq '.data.repository.issue | select(.state == "OPEN") |
+         (.lastEditedAt // .createdAt // empty)' 2>/dev/null || true)
      parent_n=$(jq -r 'if (.parent | type) == "number" and
        (.parent == (.parent | floor)) and (.parent > 0) then .parent
        else empty end' target/gaps-wait.json 2>/dev/null || true)
@@ -199,7 +205,7 @@ Drafter targets, in order:
           (.milestone | type == "string" and length > 0) and
           (.steps | type == "array" and length > 0) and
           .head == $head and
-          .details_updated_at == $det and
+          .details_edited_at == $det and
           (.milestone != $rm or .parent == $step6_parent) and
           $p.state == "OPEN" and
           ([$p.labels.nodes[].name] | any(startswith("auto:"))) and
@@ -258,23 +264,41 @@ Drafter targets, in order:
    sub-issue already covers.
 
    Each entry in `steps` of `target/gaps.json` has `"spend": true|false`,
-   which is `true` for a step that spends money or needs one that does. For
-   each remaining step of the current milestone with `"spend": true` and
-   `"state": "skip"`, look up its `script` path in `harness/journey.toml` and
-   read `Roadmap details` (#327) with `gh issue view 327 --json
-   state,updatedAt,body`:
+   which is `true` for a step that spends money or needs one that does. When
+   the current milestone has any remaining step with `"spend": true` and
+   `"state": "skip"`, read `Roadmap details` (#327) once so its body and body
+   timestamp (`lastEditedAt // createdAt`) come from the same snapshot:
+
+   ```sh
+   gh api graphql -F owner='{owner}' -F name='{repo}' -F n=327 -f query='
+     query($owner: String!, $name: String!, $n: Int!) {
+       repository(owner: $owner, name: $name) { issue(number: $n) {
+         state createdAt lastEditedAt body } } }' \
+     --jq '.data.repository.issue' > target/details.json
+   details_at=$(jq -r 'select(.state == "OPEN") |
+     (.lastEditedAt // .createdAt // empty)' target/details.json)
+   ```
+
+   For each such step, look up its `script` path in `harness/journey.toml` and
+   check its line in `target/details.json`:
 
    - If its `script` file doesn't exist in the tree yet, treat it as an
      actionable gap to write the script.
+   - If #327 is open and already ticks `- [x] Step <id>: <name>`, the nightly
+     job passed the step while `cargo xtask gaps` ran. Do not file a sub-issue
+     for it and do not treat it as waiting on nightly or write
+     `target/gaps-wait.json`.
    - If #327 is open and lists `- [ ] Step <id>: <name> (fails)`, the nightly
-     job ran the step and failed it. Treat it as an actionable gap unless an
-     open sub-issue or open nightly-failure issue already covers it, or a
-     sub-issue fixing it closed after #327's `updatedAt` (in which case the
-     fix is on `main` and waiting for the next nightly run).
-   - Otherwise (its `script` file exists in the tree and #327 doesn't mark it
-     `(fails)`, such as `(skipped)` or not yet listed), the step hasn't been
-     run by the nightly job yet. Do not file or adopt a sub-issue for it; it
-     waits on the nightly job.
+     job ran the step and failed it. If an open sub-issue or open
+     nightly-failure issue already covers it, treat it as a covered gap (do
+     not file a duplicate and do not treat it as waiting on nightly or write
+     `target/gaps-wait.json`). If a sub-issue fixing it closed after
+     `details_at`, the fix is on `main` and waits on the next nightly run.
+     Otherwise treat it as an actionable gap.
+   - Otherwise (its `script` file exists in the tree and #327 doesn't tick it
+     or mark it `(fails)`, such as `(skipped)` or not yet listed), the step
+     hasn't been run by the nightly job yet. Do not file or adopt a sub-issue
+     for it; it waits on the nightly job.
 
    Still check all other gaps in the milestone and the parent's goal: any
    non-paid step (`"spend": false`), any unwritten or unfixed nightly-failed
@@ -284,16 +308,17 @@ Drafter targets, in order:
    issue for a missed `spec_general`, which `gaps` still lists, because only
    the owner's raise of its target answers it.
 
-   If no actionable gaps remain and only written `spend: true` step(s) waiting
-   on nightly keep the milestone current, wait for the nightly job rather than
+   If no actionable gaps remain, no remaining gap is covered by an open
+   sub-issue or open nightly-failure issue, no paid step was already ticked in
+   `target/details.json`, and only written `spend: true` step(s) waiting on
+   nightly keep the milestone current, wait for the nightly job rather than
    advancing to the next milestone, so nightly proves the milestone before the
    next begins (step 4 has already ensured the next milestone has a parent
-   drafted). When #327 is open, write `target/gaps-wait.json` so later runs
-   skip step 8's full scan until `HEAD`, #327, or the parent changes:
+   drafted). When `details_at` is non-empty, reuse that `details_at` to write
+   `target/gaps-wait.json` so later runs skip step 8's full scan until `HEAD`,
+   #327's body, or the parent changes:
 
    ```sh
-   details_at=$(gh issue view 327 --json state,updatedAt \
-     --jq 'select(.state == "OPEN") | .updatedAt // empty')
    parent_json=$(gh api graphql -F owner='{owner}' -F name='{repo}' \
      -F n=<parent> -f query='
        query($owner: String!, $name: String!, $n: Int!) {
@@ -309,7 +334,7 @@ Drafter targets, in order:
          milestone: $m,
          steps: $steps,
          head: $head,
-         details_updated_at: $det,
+         details_edited_at: $det,
          parent: $parent,
          parent_updated_at: $p.updatedAt,
          sub_issues: $p.subIssuesSummary
@@ -319,7 +344,8 @@ Drafter targets, in order:
 
    Say which milestone and paid step(s) wait on the nightly job, and stop. If
    no actionable gaps remain for any other reason (for example, open
-   sub-issues already cover them), say so and stop without writing
+   sub-issues or open nightly-failure issues already cover them, or #327
+   ticked the step while `gaps` ran), say so and stop without writing
    `target/gaps-wait.json`.
 10. For each gap you chose, up to the limit in step 11, look for an open issue
     that already covers it, among those with no parent and no label that says

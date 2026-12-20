@@ -94,12 +94,13 @@ esac
 /// Runs `gaps` with these open issues on GitHub, each a number, a title, and
 /// a body.
 fn gaps_with_issues(root: &Path, issues: &[(u64, &str, &str)]) -> Output {
-    gaps_with_issues_env(root, issues, &[])
+    gaps_with_issues_args_env(root, issues, &[], &[])
 }
 
-fn gaps_with_issues_env(
+fn gaps_with_issues_args_env(
     root: &Path,
     issues: &[(u64, &str, &str)],
+    args: &[&str],
     extra_env: &[(&str, &str)],
 ) -> Output {
     let bin = root.with_extension("bin");
@@ -121,6 +122,7 @@ fn gaps_with_issues_env(
     let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
     command
         .arg("gaps")
+        .args(args)
         .current_dir(root)
         .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::path(&[&bin]))
@@ -137,8 +139,12 @@ fn gaps_with_details(root: &Path, body: &str) -> Output {
     gaps_with_issues(root, &[(7, "Roadmap details", body)])
 }
 
+fn gaps_with_details_args(root: &Path, body: &str, args: &[&str]) -> Output {
+    gaps_with_issues_args_env(root, &[(7, "Roadmap details", body)], args, &[])
+}
+
 fn gaps_with_details_env(root: &Path, body: &str, extra_env: &[(&str, &str)]) -> Output {
-    gaps_with_issues_env(root, &[(7, "Roadmap details", body)], extra_env)
+    gaps_with_issues_args_env(root, &[(7, "Roadmap details", body)], &[], extra_env)
 }
 
 fn stdout(output: &Output) -> String {
@@ -211,8 +217,63 @@ fn json_carries_the_same_list() {
     assert_eq!(
         stdout(&output),
         "{\"milestone\":\"Early\",\
-         \"steps\":[{\"id\":2,\"name\":\"second\",\"milestone\":\"Later on\",\"state\":\"fail\"},\
-         {\"id\":3,\"name\":\"third\",\"milestone\":\"Early\",\"state\":\"skip\"}],\
+         \"steps\":[{\"id\":2,\"name\":\"second\",\"milestone\":\"Later on\",\"state\":\"fail\",\"spend\":false},\
+         {\"id\":3,\"name\":\"third\",\"milestone\":\"Early\",\"state\":\"skip\",\"spend\":false}],\
+         \"budgets\":[{\"key\":\"run_ms\",\"name\":\"Run\",\"target\":1000,\"value\":2000},\
+         {\"key\":\"boot_ms\",\"name\":\"Boot\",\"target\":150,\"value\":null}],\
+         \"promises\":[{\"heading\":\"A\",\"sentence\":\"Zulu.\"},\
+         {\"heading\":\"B\",\"sentence\":\"Alpha.\"}]}\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn json_marks_paid_steps_with_spend() {
+    let root = repository(
+        "json-paid",
+        &[
+            ("harness/journey.toml", PAID),
+            ("harness/ledger/3.toml", RECORD),
+        ],
+    );
+
+    let unrun = gaps_with_details_args(&root, "", &["--json"]);
+    assert_eq!(unrun.status.code(), Some(0), "{}", stderr(&unrun));
+    assert_eq!(
+        stdout(&unrun),
+        "{\"milestone\":\"Paid\",\
+         \"steps\":[{\"id\":1,\"name\":\"first\",\"milestone\":\"Paid\",\"state\":\"skip\",\"spend\":true},\
+         {\"id\":2,\"name\":\"second\",\"milestone\":\"Paid\",\"state\":\"skip\",\"spend\":true},\
+         {\"id\":3,\"name\":\"third\",\"milestone\":\"Later on\",\"state\":\"fail\",\"spend\":false}],\
+         \"budgets\":[{\"key\":\"run_ms\",\"name\":\"Run\",\"target\":1000,\"value\":2000},\
+         {\"key\":\"boot_ms\",\"name\":\"Boot\",\"target\":150,\"value\":null}],\
+         \"promises\":[{\"heading\":\"A\",\"sentence\":\"Zulu.\"},\
+         {\"heading\":\"B\",\"sentence\":\"Alpha.\"}]}\n"
+    );
+
+    let partial = gaps_with_details_args(&root, "- [x] Step 1: first\n", &["--json"]);
+    assert_eq!(partial.status.code(), Some(0), "{}", stderr(&partial));
+    assert_eq!(
+        stdout(&partial),
+        "{\"milestone\":\"Paid\",\
+         \"steps\":[{\"id\":2,\"name\":\"second\",\"milestone\":\"Paid\",\"state\":\"skip\",\"spend\":true},\
+         {\"id\":3,\"name\":\"third\",\"milestone\":\"Later on\",\"state\":\"fail\",\"spend\":false}],\
+         \"budgets\":[{\"key\":\"run_ms\",\"name\":\"Run\",\"target\":1000,\"value\":2000},\
+         {\"key\":\"boot_ms\",\"name\":\"Boot\",\"target\":150,\"value\":null}],\
+         \"promises\":[{\"heading\":\"A\",\"sentence\":\"Zulu.\"},\
+         {\"heading\":\"B\",\"sentence\":\"Alpha.\"}]}\n"
+    );
+
+    let passed = gaps_with_details_args(
+        &root,
+        "- [x] Step 1: first\n- [x] Step 2: second\n",
+        &["--json"],
+    );
+    assert_eq!(passed.status.code(), Some(0), "{}", stderr(&passed));
+    assert_eq!(
+        stdout(&passed),
+        "{\"milestone\":\"Later on\",\
+         \"steps\":[{\"id\":3,\"name\":\"third\",\"milestone\":\"Later on\",\"state\":\"fail\",\"spend\":false}],\
          \"budgets\":[{\"key\":\"run_ms\",\"name\":\"Run\",\"target\":1000,\"value\":2000},\
          {\"key\":\"boot_ms\",\"name\":\"Boot\",\"target\":150,\"value\":null}],\
          \"promises\":[{\"heading\":\"A\",\"sentence\":\"Zulu.\"},\

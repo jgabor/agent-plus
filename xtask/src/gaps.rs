@@ -172,11 +172,12 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
             .iter()
             .map(|step| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"milestone\":{},\"state\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"milestone\":{},\"state\":{},\"spend\":{}}}",
                     step.id,
                     quoted(&step.name),
                     quoted(&step.milestone),
-                    quoted(step.state)
+                    quoted(step.state),
+                    step.spends
                 )
             })
             .collect();

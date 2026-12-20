@@ -1954,7 +1954,7 @@ fn model_summary(lock: &str, stderr_lines: usize) -> Vec<u8> {
 /// tripwire.
 fn model_cases(tripwire: &Path) -> Vec<Case> {
     let sha = "a".repeat(64);
-    let base = format!("HARNESS claude 2.1.3 {sha}\n");
+    let base = format!("LOCK 1\nHARNESS claude 2.1.3 {sha}\n");
     let path = tripwire.display();
     let model = |bytes: &[u8]| encoded(&ToHost::Model(bytes.to_vec()));
     let case = |name: &str,

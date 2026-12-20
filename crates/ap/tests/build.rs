@@ -118,9 +118,14 @@ impl Scratch {
         common::pin_harness(&self.home, dir);
         if let Ok(earlier) = earlier {
             let pinned = fs::read_to_string(&path).unwrap();
-            let harness = pinned.lines().next().unwrap();
-            let others = earlier.lines().filter(|line| !line.starts_with("HARNESS "));
-            let lock: String = (std::iter::once(harness).chain(others))
+            let harness = pinned
+                .lines()
+                .find(|line| line.starts_with("HARNESS "))
+                .unwrap();
+            let others = earlier
+                .lines()
+                .filter(|line| !line.starts_with("LOCK ") && !line.starts_with("HARNESS "));
+            let lock: String = (["LOCK 1", harness].into_iter().chain(others))
                 .map(|line| format!("{line}\n"))
                 .collect();
             fs::write(&path, lock).unwrap();
@@ -648,7 +653,7 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     let new = common::digest(other);
     fs::write(common::cached(&scratch.home, &new), other).unwrap();
     assert!(
-        lock.starts_with(&format!("HARNESS claude 2.1.3 {old}\n")),
+        lock.starts_with(&format!("LOCK 1\nHARNESS claude 2.1.3 {old}\n")),
         "{lock}"
     );
     fs::write(&path, lock.replacen(&old, &new, 1)).unwrap();
@@ -1531,7 +1536,9 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         }
         assert!(lines[images.len()].1.starts_with("AGENT "), "{out}");
         let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-        let (harness, os_lines) = lock.split_once('\n').unwrap();
+        let (header, rest) = lock.split_once('\n').unwrap();
+        assert_eq!(header, "LOCK 1", "{lock}");
+        let (harness, os_lines) = rest.split_once('\n').unwrap();
         assert!(harness.starts_with("HARNESS claude "), "{lock}");
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
     }
@@ -1805,7 +1812,7 @@ fn claude_stable_resolves_downloads_and_writes_the_lock() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -1905,7 +1912,7 @@ fn claude_without_a_version_resolves_latest() {
     assert_eq!(Settling::paths(&server)[0], "/claude-code-releases/latest");
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -1921,7 +1928,7 @@ fn an_exact_version_resolves_without_a_channel() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -1941,7 +1948,7 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS claude 2.1.311 {digest}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n"),
             "{name}"
         );
     }
@@ -1957,7 +1964,7 @@ fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
             .lockfile()
             .unwrap()
             .lines()
-            .next()
+            .find(|line| line.starts_with("HARNESS "))
             .unwrap()
             .to_string()
     };
@@ -2047,7 +2054,7 @@ fn a_harness_layer_in_the_store_is_not_downloaded_again() {
     assert!(settling.cached().is_empty());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -2216,7 +2223,7 @@ fn a_codex_release_with_bubblewrap_locks_downloads_and_installs_it() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2271,7 +2278,7 @@ fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() 
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
     );
     assert_eq!(
         Settling::paths(&server)[0],
@@ -2320,7 +2327,7 @@ fn a_codex_release_with_a_code_mode_host_locks_downloads_and_installs_it() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} -\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2390,7 +2397,7 @@ fn an_old_codex_lock_resolves_its_version_again_and_gets_the_host() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} -\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2449,7 +2456,7 @@ fn a_code_mode_host_asset_without_a_digest_writes_no_lock() {
 #[test]
 fn a_lock_reads_a_code_mode_host_only_for_codex() {
     let (digest, host) = ("a".repeat(64), "b".repeat(64));
-    let text = format!("HARNESS codex 0.169.0 {digest} {host}\n");
+    let text = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host}\n");
     let lock = ap::lock::Lock::read(&text).unwrap();
     let locked = lock.harness.as_ref().unwrap();
     assert_eq!(locked.code_mode_host, Companion::Digest(host.clone()));
@@ -2457,11 +2464,11 @@ fn a_lock_reads_a_code_mode_host_only_for_codex() {
     assert_eq!(locked.bwrap, Companion::Unrecorded);
     for (text, host) in [
         (
-            format!("HARNESS codex 0.169.0 {digest}\n"),
+            format!("LOCK 1\nHARNESS codex 0.169.0 {digest}\n"),
             Companion::Unrecorded,
         ),
         (
-            format!("HARNESS codex 0.169.0 {digest} -\n"),
+            format!("LOCK 1\nHARNESS codex 0.169.0 {digest} -\n"),
             Companion::Unpublished,
         ),
     ] {
@@ -2471,13 +2478,13 @@ fn a_lock_reads_a_code_mode_host_only_for_codex() {
         assert_eq!(locked.bwrap, Companion::Unrecorded, "{text}");
         assert_eq!(lock.text(), text);
     }
-    let none = format!("HARNESS codex 0.169.0 {digest} - -\n");
+    let none = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n");
     let lock = ap::lock::Lock::read(&none).unwrap();
     let locked = lock.harness.as_ref().unwrap();
     assert_eq!(locked.code_mode_host, Companion::Unpublished);
     assert_eq!(locked.bwrap, Companion::Unpublished);
     assert_eq!(lock.text(), none);
-    let both = format!("HARNESS codex 0.169.0 {digest} - {host}\n");
+    let both = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - {host}\n");
     let lock = ap::lock::Lock::read(&both).unwrap();
     let locked = lock.harness.as_ref().unwrap();
     assert_eq!(locked.bwrap, Companion::Digest(host.clone()));
@@ -2506,7 +2513,7 @@ fn codex_latest_resolves_downloads_and_writes_the_lock() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2540,7 +2547,7 @@ fn codex_without_a_version_resolves_latest() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -2610,7 +2617,7 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     );
     assert_eq!(
         fs::read_to_string(path).unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -2673,7 +2680,7 @@ fn an_exact_codex_version_resolves_its_own_release() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -2764,7 +2771,7 @@ fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS antigravity 1.5.30 {digest}\n")
+        format!("LOCK 1\nHARNESS antigravity 1.5.30 {digest}\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2838,7 +2845,7 @@ fn opencode_resolves_downloads_locks_and_ships_as_it_is() {
         assert!(settling.settle(&server).unwrap());
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS opencode 2.5.1 {digest}\n")
+            format!("LOCK 1\nHARNESS opencode 2.5.1 {digest}\n")
         );
         assert_eq!(Settling::paths(&server), [release, OPENCODE_FILE]);
         assert_eq!(settling.cached(), [digest.as_str()]);
@@ -3088,7 +3095,7 @@ fn a_chunked_codex_release_resolves() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -3845,10 +3852,18 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
             remote.url
         )]
     );
-    let harness = |lock: &str| lock.lines().next().unwrap().to_string();
+    let harness = |lock: &str| {
+        lock.lines()
+            .find(|line| line.starts_with("HARNESS "))
+            .unwrap()
+            .to_string()
+    };
     let updated = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
     assert_eq!(harness(&updated), harness(&lock));
-    assert!(updated.starts_with("HARNESS claude 2.1.3 "), "{updated}");
+    assert!(
+        updated.starts_with("LOCK 1\nHARNESS claude 2.1.3 "),
+        "{updated}"
+    );
     let image = layer_image(&scratch, "notes", &label);
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/tools"),
@@ -3882,7 +3897,10 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     };
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = lock
+        .lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .unwrap();
 
     // A lockfile from before `ap` recorded the OS image gets the one `ap`
     // pins.
@@ -3890,7 +3908,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     scratch.build(&dir, &[]);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}", common::os_line())
+        format!("LOCK 1\n{harness}\n{}", common::os_line())
     );
     assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 
@@ -3898,7 +3916,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
     let locked = format!(
-        "{harness}\nOS minimal {} {older}\n",
+        "LOCK 1\n{harness}\nOS minimal {} {older}\n",
         ap::fetch::os_version("minimal")
     );
     fs::write(&path, &locked).unwrap();
@@ -3937,7 +3955,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}{source}\n", common::os_line())
+        format!("LOCK 1\n{harness}\n{}{source}\n", common::os_line())
     );
     assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 }
@@ -3949,7 +3967,10 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
     let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\n");
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = lock
+        .lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .unwrap();
     // The store holds the old image, so only the check refuses it.
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
@@ -3986,8 +4007,9 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
 #[test]
 fn a_lock_reads_and_writes_the_os_image() {
     let text = common::os_lines(Os::Desktop);
+    let expected = format!("LOCK 1\n{text}");
     let lock = ap::lock::Lock::read(&text).unwrap();
-    assert_eq!(lock.text(), text);
+    assert_eq!(lock.text(), expected);
     assert_eq!(lock.os.len(), 4);
     for image in &lock.os {
         let pin = ap::fetch::os(image.layer.name());
@@ -3996,7 +4018,7 @@ fn a_lock_reads_and_writes_the_os_image() {
         assert_eq!(image.unsupported(), None);
     }
     let reversed: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
-    assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), text);
+    assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), expected);
     let sha256 = ap::fetch::os("minimal").sha256;
     for bad in [
         "OS minimal 13-ap.2\n".to_string(),
@@ -5359,7 +5381,8 @@ fn fetches_within_memory(name: &str, chains: &[&[&str]], size: u64, config: &str
 fn a_lock_reads_and_writes_a_source() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let text = format!(
-        "SOURCE https://localhost/a.git HEAD refs/heads/main {commit}\n\
+        "LOCK 1\n\
+         SOURCE https://localhost/a.git HEAD refs/heads/main {commit}\n\
          SOURCE https://localhost/b.git HEAD refs/heads/main {commit} credentials\n"
     );
     let lock = ap::lock::Lock::read(&text).unwrap();
@@ -6324,11 +6347,14 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     let head = open.head();
     let first = &open.commits[0];
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = lock
+        .lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .unwrap();
     fs::write(
         dir.join("Agentfile.lock"),
         format!(
-            "{harness}\nSOURCE {url} HEAD refs/heads/main {head}\nSOURCE {url} {first} - {first}\n"
+            "LOCK 1\n{harness}\nSOURCE {url} HEAD refs/heads/main {head}\nSOURCE {url} {first} - {first}\n"
         ),
     )
     .unwrap();
@@ -6378,10 +6404,13 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
     // whole history, finds that the repository needs credentials.
     let head = open.head();
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = lock
+        .lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .unwrap();
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
+        format!("LOCK 1\n{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
     )
     .unwrap();
     scratch.write_agentfile(
@@ -11236,7 +11265,7 @@ fn build_keeps_matching_model_line_across_harness_version_change() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS claude 2.1.311 {digest}\n{model_line}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n{model_line}\n"),
             "{name}"
         );
     }
@@ -11298,7 +11327,7 @@ fn build_drops_nonmatching_model_line() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS claude 2.1.311 {digest}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n"),
             "{name}"
         );
     }
@@ -11350,7 +11379,7 @@ fn update_drops_the_model_line() {
     assert!(settling.update(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 

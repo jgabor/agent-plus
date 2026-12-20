@@ -2,8 +2,13 @@
 //! syntax and with its argument reader, as the store's records are:
 //!
 //! ```text
+//! LOCK 1
 //! HARNESS claude 2.1.3 0b1f63c4…
 //! ```
+//!
+//! `LOCK 1` is the format header, written as the first line. Headerless
+//! pre-v0.1.0 lockfiles are accepted as legacy input and converted to `LOCK 1`
+//! on the next successful write.
 //!
 //! `HARNESS` holds the harness, its exact version, and the SHA-256 digest of
 //! the file it is installed from. For Codex, it then holds the digest of the
@@ -172,6 +177,18 @@ const MAX_TEXT_BYTES: u64 = 64 * 1024;
 
 /// The longest model name a harness may report, in bytes.
 pub const MAX_MODEL_BYTES: usize = 256;
+
+/// The lockfile format version this `ap` writes and accepts.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The format header of a lockfile read from disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// An explicit `LOCK 1` header.
+    V1,
+    /// A pre-v0.1.0 headerless legacy lockfile.
+    Legacy,
+}
 
 /// What a lockfile pins.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -417,7 +434,15 @@ impl Error {
 impl Lock {
     /// Reads the text of a lockfile.
     pub fn read(text: &str) -> Result<Lock, Error> {
+        Self::read_with_format(text).map(|(lock, _)| lock)
+    }
+
+    /// Reads the text of a lockfile and reports whether it carried an explicit
+    /// `LOCK 1` header or was a headerless legacy lockfile.
+    pub fn read_with_format(text: &str) -> Result<(Lock, Format), Error> {
         let mut lock = Lock::default();
+        let mut seen_header = false;
+        let mut seen_record = false;
         for (index, content) in text.split('\n').enumerate() {
             let fail_kind = |kind: ErrorKind, message: String| Error {
                 line: index + 1,
@@ -444,6 +469,28 @@ impl Lock {
             }
             let arguments = read_arguments(rest).map_err(fail)?;
             match name.as_str() {
+                "LOCK" if seen_header => {
+                    return Err(fail("a second `LOCK`".to_string()));
+                }
+                "LOCK" if seen_record => {
+                    return Err(fail("`LOCK` must be the first record".to_string()));
+                }
+                "LOCK" => match arguments.as_slice() {
+                    [version] if is_positive_integer(version) => match version.parse::<u32>() {
+                        Ok(FORMAT_VERSION) => seen_header = true,
+                        _ => {
+                            return Err(fail_kind(
+                                ErrorKind::UnsupportedFormat,
+                                format!("unsupported lockfile format `LOCK {version}`"),
+                            ));
+                        }
+                    },
+                    _ => {
+                        return Err(fail(
+                            "`LOCK` takes a positive integer format version".to_string(),
+                        ));
+                    }
+                },
                 "HARNESS" if lock.harness.is_some() => {
                     return Err(fail("a second `HARNESS`".to_string()));
                 }
@@ -481,6 +528,7 @@ impl Lock {
                                 code_mode_host,
                                 bwrap,
                             });
+                            seen_record = true;
                         }
                         _ => {
                             return Err(fail(
@@ -521,6 +569,7 @@ impl Lock {
                     }
                     lock.os.push(image);
                     lock.os.sort_by_key(|image| image.layer);
+                    seen_record = true;
                 }
                 "SOURCE" => {
                     let (fields, credentials) = match arguments.as_slice() {
@@ -560,6 +609,7 @@ impl Lock {
                         )));
                     }
                     lock.sources.push(source);
+                    seen_record = true;
                 }
                 "MODEL" if lock.model.is_some() => {
                     return Err(fail("a second `MODEL`".to_string()));
@@ -570,6 +620,7 @@ impl Lock {
                             name: (name != "-").then(|| name.clone()),
                             resolved: resolved.clone(),
                         });
+                        seen_record = true;
                     }
                     _ => {
                         return Err(fail(
@@ -579,23 +630,15 @@ impl Lock {
                         ));
                     }
                 },
-                // `LOCK 1` support lands in #2899; until then, every integer
-                // format header is refused as unsupported.
-                "LOCK" => match arguments.as_slice() {
-                    [version]
-                        if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) =>
-                    {
-                        return Err(fail_kind(
-                            ErrorKind::UnsupportedFormat,
-                            format!("unsupported lockfile format `LOCK {version}`"),
-                        ));
-                    }
-                    _ => return Err(fail("`LOCK` takes an integer format version".to_string())),
-                },
                 _ => unreachable!("unknown records return before argument parsing"),
             }
         }
-        Ok(lock)
+        let format = if seen_header {
+            Format::V1
+        } else {
+            Format::Legacy
+        };
+        Ok((lock, format))
     }
 
     /// What the lock pins for `reference` in `repository`.
@@ -654,7 +697,8 @@ impl Lock {
 
     /// The text of the lockfile.
     pub fn text(&self) -> String {
-        let mut text = self.harness_text();
+        let mut text = format!("LOCK {FORMAT_VERSION}\n");
+        text.push_str(&self.harness_text());
         for image in &self.os {
             text.push_str(&format!(
                 "OS {} {} {}\n",
@@ -1257,6 +1301,12 @@ pub fn cache(xdg_cache_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pat
     }
 }
 
+/// Whether `text` is a positive base-10 integer with no leading zero.
+fn is_positive_integer(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    matches!(bytes.next(), Some(b'1'..=b'9')) && bytes.all(|b| b.is_ascii_digit())
+}
+
 /// Whether `text` is a SHA-1 commit in lowercase hex, as the lock writes it.
 fn is_commit(text: &str) -> bool {
     text.len() == 40
@@ -1357,10 +1407,14 @@ pub(crate) mod tests {
             let printed = lock.text();
             assert_eq!(
                 printed,
-                format!("HARNESS claude 2.1.3 {sha}\n{canonical_model}"),
+                format!("LOCK 1\nHARNESS claude 2.1.3 {sha}\n{canonical_model}"),
                 "{input:?}"
             );
-            assert_eq!(Lock::read(&printed).unwrap(), lock, "{input:?}");
+            assert_eq!(
+                Lock::read_with_format(&printed).unwrap(),
+                (lock, Format::V1),
+                "{input:?}"
+            );
         }
     }
 
@@ -1485,7 +1539,8 @@ pub(crate) mod tests {
         let os_sha = "e".repeat(64);
         let commit = "1".repeat(40);
         let base = format!(
-            "HARNESS claude 2.1.3 {sha}\n\
+            "LOCK 1\n\
+             HARNESS claude 2.1.3 {sha}\n\
              OS minimal 13-ap.2 {os_sha}\n\
              SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 {commit}\n"
         );
@@ -1558,6 +1613,19 @@ pub(crate) mod tests {
             ModelRecord::Unmatched
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+
+        // Legacy headerless lockfile converts to `LOCK 1` when `record_model` writes.
+        let legacy_path = scratch.0.join("legacy.lock");
+        let legacy_body = base.strip_prefix("LOCK 1\n").unwrap();
+        fs::write(&legacy_path, legacy_body).unwrap();
+        assert_eq!(
+            record_model(&legacy_path, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap(),
+            ModelRecord::Recorded
+        );
+        assert_eq!(
+            fs::read_to_string(&legacy_path).unwrap(),
+            format!("LOCK 1\n{legacy_body}MODEL opus claude-opus-5-5\n")
+        );
 
         // Recording for no MODEL writes `-`, and replaces a symlink without touching its target.
         let target = scratch.0.join("target.lock");
@@ -1657,34 +1725,77 @@ pub(crate) mod tests {
 
     #[test]
     fn lockfile_compatibility_errors_carry_structured_kinds_and_versioned_hints() {
-        for (input, expected_kind, token, hint_tail) in [
+        let sha = "a".repeat(64);
+        for (input, expected_format) in [
+            ("LOCK 1\n".to_string(), Format::V1),
+            (
+                format!("# header comment\n\nlock 1\nHARNESS claude 2.1.3 {sha}\n"),
+                Format::V1,
+            ),
+            (format!("HARNESS claude 2.1.3 {sha}\n"), Format::Legacy),
+            (String::new(), Format::Legacy),
+            ("# comments only\n".to_string(), Format::Legacy),
+        ] {
+            let (lock, format) = Lock::read_with_format(&input).unwrap();
+            assert_eq!(format, expected_format, "{input:?}");
+            let printed = lock.text();
+            assert!(printed.starts_with("LOCK 1\n"), "{printed:?}");
+            assert_eq!(Lock::read_with_format(&printed).unwrap(), (lock, Format::V1));
+        }
+
+        for (input, expected_line, expected_kind, token, hint_tail) in [
             (
                 "LOCK 2\n",
+                1,
                 ErrorKind::UnsupportedFormat,
                 "LOCK 2",
                 "later `ap` may support this lockfile format",
             ),
             (
-                "lock 99\n",
+                "# comment\n\nlock 99\n",
+                3,
                 ErrorKind::UnsupportedFormat,
                 "LOCK 99",
                 "later `ap` may support this lockfile format",
             ),
             (
+                "LOCK 999999999999999999999999999999\n",
+                1,
+                ErrorKind::UnsupportedFormat,
+                "LOCK 999999999999999999999999999999",
+                "later `ap` may support this lockfile format",
+            ),
+            (
+                "LOCK 2\nFUTURE foo bar\n",
+                1,
+                ErrorKind::UnsupportedFormat,
+                "LOCK 2",
+                "later `ap` may support this lockfile format",
+            ),
+            (
                 "FUTURE foo bar\n",
+                1,
+                ErrorKind::UnknownRecord,
+                "FUTURE",
+                "later `ap` may support this lockfile record",
+            ),
+            (
+                "LOCK 1\nFUTURE foo bar\n",
+                2,
                 ErrorKind::UnknownRecord,
                 "FUTURE",
                 "later `ap` may support this lockfile record",
             ),
             (
                 "FUTURE \"unclosed\n",
+                1,
                 ErrorKind::UnknownRecord,
                 "FUTURE",
                 "later `ap` may support this lockfile record",
             ),
         ] {
             let error = Lock::read(input).unwrap_err();
-            assert_eq!(error.line, 1, "{input:?}");
+            assert_eq!(error.line, expected_line, "{input:?}");
             assert_eq!(error.kind, expected_kind, "{input:?}");
             assert!(error.may_need_newer(), "{input:?}");
             let formatted = error.format_at("Agentfile.lock");
@@ -1693,16 +1804,27 @@ pub(crate) mod tests {
             assert!(formatted.contains(hint_tail), "{formatted}");
         }
 
-        for malformed in [
-            "LOCK\n",
-            "LOCK abc\n",
-            "LOCK 1 2\n",
-            "LOCK +2\n",
-            "MODEL opus\n",
-            "MODEL opus claude-opus-5-5\nMODEL opus claude-opus-5-5\n",
-            "MODEL \"unterminated\n",
+        for (malformed, expected_line) in [
+            ("LOCK\n".to_string(), 1),
+            ("LOCK 0\n".to_string(), 1),
+            ("LOCK 01\n".to_string(), 1),
+            ("LOCK -1\n".to_string(), 1),
+            ("LOCK abc\n".to_string(), 1),
+            ("LOCK 1 2\n".to_string(), 1),
+            ("LOCK +2\n".to_string(), 1),
+            ("LOCK 1\nLOCK 1\n".to_string(), 2),
+            ("LOCK 1\nLOCK 2\n".to_string(), 2),
+            (format!("HARNESS claude 2.1.3 {sha}\nLOCK 1\n"), 2),
+            (format!("HARNESS claude 2.1.3 {sha}\nLOCK 2\n"), 2),
+            ("MODEL opus\n".to_string(), 1),
+            (
+                "MODEL opus claude-opus-5-5\nMODEL opus claude-opus-5-5\n".to_string(),
+                2,
+            ),
+            ("MODEL \"unterminated\n".to_string(), 1),
         ] {
-            let error = Lock::read(malformed).unwrap_err();
+            let error = Lock::read(&malformed).unwrap_err();
+            assert_eq!(error.line, expected_line, "{malformed:?}");
             assert_eq!(error.kind, ErrorKind::Malformed, "{malformed:?}");
             assert!(!error.may_need_newer(), "{malformed:?}");
             let formatted = error.format_at("Agentfile.lock");

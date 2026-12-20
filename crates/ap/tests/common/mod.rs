@@ -158,7 +158,7 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     let host = if harness == "codex" { " - -" } else { "" };
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("HARNESS {harness} {version} {sha256}{host}\n{}", os_line()),
+        format!("LOCK 1\nHARNESS {harness} {version} {sha256}{host}\n{}", os_line()),
     )
     .unwrap();
 }

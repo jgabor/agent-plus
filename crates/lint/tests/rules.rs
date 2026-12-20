@@ -578,9 +578,15 @@ fn trigger_overlap_flags_pairs_at_two_thirds_and_skips_near_misses() {
 #[test]
 fn trigger_overlap_counts_lowercase_alphanumeric_words_once_and_handles_yaml() {
     // Punctuation splits words, case folds, duplicates count once, Unicode
-    // letters and digits count, and block scalar YAML descriptions work.
-    let first = "---\nname: first\ndescription: >\n  Café-v2! café, v2, café.\n  Parse JSON2_data.\n---\nBody.\n";
-    let second = "---\nname: second\ndescription: |\n  CAFÉ V2 parse json2 data!\n---\nBody.\n";
+    // letters and standalone/attached digits count, and block scalar YAML
+    // descriptions work.
+    let first = "---\nname: first\ndescription: >\n  Café-v2! café, v2, café.\n  Parse JSON2_data 2026.\n---\nBody.\n";
+    let second =
+        "---\nname: second\ndescription: |\n  CAFÉ V2 parse json2 data 2026!\n---\nBody.\n";
+    // Digits distinguish words: `api v2 2025` vs `api v3 2026` shares 1 of 5
+    // words, whereas ignoring digits would collapse both to `api v`.
+    let digits_a = described("digits-a", "API v2 2025");
+    let digits_b = described("digits-b", "API v3 2026");
     // Punctuation-only descriptions have 0 words and are never flagged.
     let punct_a = described("punct-a", "--- !!! ...");
     let punct_b = described("punct-b", "??? /// ===");
@@ -590,16 +596,18 @@ fn trigger_overlap_counts_lowercase_alphanumeric_words_once_and_handles_yaml() {
     let skills = [
         skill(4, "first", first),
         skill(7, "second", second),
-        skill(8, "punct-a", &punct_a),
-        skill(9, "punct-b", &punct_b),
-        skill(10, "no-front", no_front),
+        skill(8, "digits-a", &digits_a),
+        skill(9, "digits-b", &digits_b),
+        skill(10, "punct-a", &punct_a),
+        skill(11, "punct-b", &punct_b),
+        skill(12, "no-front", no_front),
     ];
     let found = check(&[], b"", &skills);
     assert_eq!(
         found,
         [warning(
             7,
-            "trigger-overlap: skills first and second share 5 of 5 words"
+            "trigger-overlap: skills first and second share 6 of 6 words"
         )]
     );
 }

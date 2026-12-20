@@ -1,8 +1,8 @@
 //! `ap lint`, from SPEC.md's `ap lint` section: how it prints what it
 //! finds, what it reads and what it can't, and the rules `system-size`,
-//! `skill-size`, `duplicate-text`, and `rule-conflict`. The rules' own checks
-//! are the `lint` crate's. Each test runs the real `ap` with a home of its
-//! own, a `PATH` that holds nothing, and no VM.
+//! `skill-size`, `duplicate-text`, `rule-conflict`, and `trigger-overlap`.
+//! The rules' own checks are the `lint` crate's. Each test runs the real
+//! `ap` with a home of its own, a `PATH` that holds nothing, and no VM.
 
 mod common;
 

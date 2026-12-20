@@ -61,8 +61,8 @@ use std::rc::Rc;
 
 use super::run::Mount;
 use agentfile::{
-    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Scheme,
-    Secrets, Settings, Source, Sources, State, Text,
+    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
+    Settings, Source, Sources, State, Text,
 };
 use ap::add;
 use ap::fetch::{self, Client, Pin};
@@ -74,7 +74,6 @@ use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::Kind;
 use graviola::hashing::sha2::Sha256Context;
-use net::Blocked;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 /// The instructions that need a fetch or a harness, which `ap build` can't
@@ -1355,7 +1354,7 @@ fn plan(
         &mut errors,
         Files::read(instructions).inspect_err(&mut stops),
     );
-    take(&mut errors, Secrets::read(instructions));
+    let secrets = take(&mut errors, Secrets::read(instructions));
     let network = take(&mut errors, Network::read(instructions));
     let policy = take(&mut errors, Policy::read(instructions));
     let guest = GuestPath::read(instructions, dir_name).inspect_err(&mut stops);
@@ -1678,8 +1677,9 @@ fn plan(
             content,
         });
     }
-    // The servers for the file that the adapter writes, each with its line.
-    let mut declared = Vec::new();
+    // The servers for the file that the adapter writes, each with its line
+    // and optional plugin name.
+    let mut declared: Vec<(usize, Option<String>, Server)> = Vec::new();
     // The plugin data directories, and the `cwd`s in them, that the image
     // has.
     let mut made = Vec::new();
@@ -1769,13 +1769,14 @@ fn plan(
                 what: "an MCP server",
                 plugin: None,
             });
-            declared.push((line, server));
+            declared.push((line, None, server));
         }
     }
     // Each plugin, in order.
     let mut plugins = Vec::new();
-    // What the URLs of the servers the harness registers reach.
-    let mut hosts: Vec<Blocked> = Vec::new();
+    // Each registered remote server, from `MCP` or `PLUGIN`, with its line
+    // and optional plugin name.
+    let mut remote_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
     for plugin in &sources.plugin {
         let line = plugin.line;
         let path = match &plugin.source {
@@ -1849,11 +1850,17 @@ fn plan(
                 made.push(data);
             }
             match ap::adapter::registers_plugins(harness) {
-                true => declared.extend(one.servers.iter().map(|server| (line, server.clone()))),
+                true => declared.extend(
+                    one.servers
+                        .iter()
+                        .map(|server| (line, Some(one.name.clone()), server.clone())),
+                ),
                 false => {
                     let started = (one.servers.iter())
-                        .filter(|server| ap::adapter::unregistered(harness, server).is_none());
-                    hosts.extend(started.filter_map(|server| reached(&server.transport)));
+                        .filter(|server| ap::adapter::unregistered(harness, server).is_none())
+                        .filter(|server| remote_transport(&server.transport).is_some());
+                    remote_servers
+                        .extend(started.map(|server| (line, Some(one.name.clone()), server.clone())));
                 }
             }
             let hidden = names.iter().filter(|skill| {
@@ -1889,7 +1896,7 @@ fn plan(
     }
     // The servers the harness registers.
     let mut registered = Vec::new();
-    for (line, server) in declared {
+    for (line, plugin, server) in declared {
         if let Some(warning) = ap::adapter::unregistered(harness, &server) {
             warnings.push(fail(line, warning));
             continue;
@@ -1904,7 +1911,9 @@ fn plan(
         if let Some(warning) = ap::adapter::unexpanded(harness, &server) {
             warnings.push(fail(line, warning));
         }
-        hosts.extend(reached(&server.transport));
+        if remote_transport(&server.transport).is_some() {
+            remote_servers.push((line, plugin, server.clone()));
+        }
         registered.push(server);
     }
     // The first of two components with one name is the one on the earlier
@@ -1989,10 +1998,52 @@ fn plan(
         level,
         content: Content::Image(image),
     });
-    warnings.sort_by_key(|warning| warning.line);
-    // `NETWORK` has no errors here, or the plan has failed.
+    // `NETWORK` and `SECRET` have no errors here, or the plan has failed.
     let harness_hosts = ap::adapter::reserved(harness, settings.provider()).hosts;
-    let hints = network.map_or_else(Vec::new, |network| hints(&network, harness_hosts, hosts));
+    let network_args = ap::network::arguments(harness_hosts, instructions);
+    let mut by_host: BTreeMap<String, Vec<(Asked, bool)>> = BTreeMap::new();
+    for (line, plugin, server) in &remote_servers {
+        let Some((url, headers)) = remote_transport(&server.transport) else {
+            continue;
+        };
+        let asked = Asked::url(url);
+        let of = plugin
+            .as_deref()
+            .map(|plugin| format!(" in the plugin `{plugin}`"))
+            .unwrap_or_default();
+        if let Some(asked) = &asked {
+            let denied = asked.denied(&network_args);
+            if let Some(rule) = &denied {
+                warnings.push(fail(
+                    *line,
+                    format!(
+                        "the MCP server `{}`{of} reaches `{url}`, which `NETWORK` denies ({rule})",
+                        server.name
+                    ),
+                ));
+            }
+            by_host
+                .entry(asked.host())
+                .or_default()
+                .push((asked.clone(), denied.is_some()));
+        }
+        if let Some(secrets) = &secrets {
+            let host = asked.as_ref().map(Asked::host);
+            warnings.extend(secret_header_warnings(
+                *line,
+                plugin.as_deref(),
+                &server.name,
+                host.as_deref(),
+                headers,
+                harness,
+                secrets,
+            ));
+        }
+    }
+    warnings.sort_by_key(|warning| warning.line);
+    let hints = network.map_or_else(Vec::new, |network| {
+        hints(&network, harness_hosts, &network_args, by_host)
+    });
     Ok(Plan {
         layers: planned,
         warnings,
@@ -2002,31 +2053,32 @@ fn plan(
     })
 }
 
-/// A line for each host in `found`, once each, in alphabetical
-/// order, as SPEC.md's Build says under **Network hints**. `network`, with
-/// `harness` as the harness's hosts, denies a name that it couldn't
-/// allow, and an address as it denies a `SECRET`'s bound host. A host it
-/// denies gets the rule for that host alone that would allow it, as `ap
-/// run` suggests one for a host it blocked, or a line that says no such
-/// rule would. The guest's own loopback never meets the policy, so a host
-/// there gets neither.
-fn hints(network: &Network, harness: &[&str], found: Vec<Blocked>) -> Vec<String> {
-    let hosts: BTreeMap<String, Blocked> = (found.into_iter())
-        .map(|blocked| (blocked.host(), blocked))
-        .collect();
-    let line = |(host, blocked): (String, Blocked)| {
-        let denied = match &blocked {
-            Blocked::Lookup(name) => {
-                name != "localhost" && !net::could_allow(network, harness, name)
-            }
-            Blocked::Connection { address, .. } => {
-                !agentfile::refused(*address) && network.denies(&host)
-            }
-        };
-        if !denied {
+/// A line for each host in `by_host`, once each, in alphabetical order, as
+/// SPEC.md's Build says under **Network hints**. Each entry's denial came
+/// from [`Asked::denied`], shared with the remote MCP server warning. A
+/// denied host gets the rule for that host alone that allows its denied
+/// servers, or a line that says no such rule would.
+fn hints(
+    network: &Network,
+    harness: &[&str],
+    network_args: &[OsString],
+    by_host: BTreeMap<String, Vec<(Asked, bool)>>,
+) -> Vec<String> {
+    let line = |(host, entries): (String, Vec<(Asked, bool)>)| {
+        let denied: Vec<&Asked> = entries
+            .iter()
+            .filter(|(_, denied)| *denied)
+            .map(|(asked, _)| asked)
+            .collect();
+        if denied.is_empty() {
             return format!("host {host}");
         }
-        match net::allowing(network, harness, &blocked) {
+        let suggestion = net::allowing(network, harness, &denied[0].blocked()).filter(|rule| {
+            let mut with_rule = network_args.to_vec();
+            with_rule.push(OsString::from(rule));
+            denied.iter().all(|asked| asked.denied(&with_rule).is_none())
+        });
+        match suggestion {
             Some(rule) => {
                 format!("host {host}, which NETWORK denies. Allow it with NETWORK {rule}")
             }
@@ -2035,38 +2087,111 @@ fn hints(network: &Network, harness: &[&str], found: Vec<Blocked>) -> Vec<String
             }
         }
     };
-    hosts.into_iter().map(line).collect()
+    by_host.into_iter().map(line).collect()
 }
 
-/// What a remote server's `transport` reaches, as `ap run` reports it
-/// blocked: the name in its URL, which it looks up, or else the address,
-/// on the URL's port, or its scheme's. `None` for a stdio server, and for a
-/// URL whose host no `NETWORK` rule can name, such as one that a `${VAR}`
-/// stands for.
-fn reached(transport: &Transport) -> Option<Blocked> {
-    let (Transport::Http { url, .. }
-    | Transport::Sse { url, .. }
-    | Transport::WebSocket { url, .. }) = transport
-    else {
-        return None;
-    };
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    match Asked::read(authority).ok()? {
-        Asked::Name { name, .. } => Some(Blocked::Lookup(name)),
-        Asked::Address { address, port } => {
-            // `wss` has the port of `https`, and `ws` that of `http`.
-            let secure = ["https", "wss"]
-                .iter()
-                .any(|it| scheme.eq_ignore_ascii_case(it));
-            let scheme = if secure { Scheme::Https } else { Scheme::Http };
-            Some(Blocked::Connection {
-                name: None,
-                address,
-                port: port.unwrap_or(scheme.port()),
-            })
+/// The URL and headers of a remote server's `transport`, or `None` for stdio.
+fn remote_transport(transport: &Transport) -> Option<(&str, &BTreeMap<String, String>)> {
+    match transport {
+        Transport::Http { url, headers }
+        | Transport::Sse { url, headers }
+        | Transport::WebSocket { url, headers } => Some((url, headers)),
+        Transport::Stdio { .. } => None,
+    }
+}
+
+/// Each variable name referenced as `${NAME}` or `${NAME:-default}` in `text`,
+/// in order, without duplicates.
+fn header_variables(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let from = &rest[start..];
+        let Some(close) = from.find('}') else {
+            break;
+        };
+        let inner = &from[2..close];
+        let name = inner.split_once(":-").map_or(inner, |(name, _)| name);
+        if agentfile::is_variable_name(name) {
+            if !found.contains(&name) {
+                found.push(name);
+            }
+            rest = &from[close + 1..];
+        } else {
+            rest = &from[2..];
         }
     }
+    found
+}
+
+/// Warnings for a registered remote MCP server whose headers reference a
+/// hidden `SECRET` or `SEAL` when the server's known `host` isn't one of the
+/// secret's bound hosts or when the header isn't on `harness`'s allowlist.
+fn secret_header_warnings(
+    line: usize,
+    plugin: Option<&str>,
+    server: &str,
+    host: Option<&str>,
+    headers: &BTreeMap<String, String>,
+    harness: Harness,
+    secrets: &Secrets,
+) -> Vec<Error> {
+    if headers.is_empty() {
+        return Vec::new();
+    }
+    let hidden: Vec<(&str, &agentfile::Secret)> = secrets
+        .secrets
+        .iter()
+        .map(|secret| ("SECRET", secret))
+        .chain(secrets.seals.iter().map(|seal| ("SEAL", seal)))
+        .filter(|(_, secret)| !secret.visible)
+        .collect();
+    if hidden.is_empty() {
+        return Vec::new();
+    }
+    let allowlist = ap::adapter::headers(harness);
+    let harness_name = ap::adapter::name(harness);
+    let of = plugin
+        .map(|plugin| format!(" in the plugin `{plugin}`"))
+        .unwrap_or_default();
+    let mut warnings = Vec::new();
+    for (header, value) in headers {
+        let header_allowed = allowlist
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(header));
+        for var in header_variables(value) {
+            let Some((what, secret)) = hidden.iter().find(|(_, secret)| secret.name == var) else {
+                continue;
+            };
+            let unbound_host = host.filter(|host| {
+                !secret
+                    .hosts
+                    .iter()
+                    .any(|bound| ap::network::same_host(bound, host))
+            });
+            let name = &secret.name;
+            let message = match (unbound_host, !header_allowed) {
+                (Some(host), true) => format!(
+                    "the MCP server `{server}`{of} sends hidden `{what}` `{name}` in header \
+                     `{header}`, which isn't on {harness_name}'s allowlist, and `{host}` isn't \
+                     one of `{name}`'s bound hosts, so the server would get the placeholder"
+                ),
+                (None, true) => format!(
+                    "the MCP server `{server}`{of} sends hidden `{what}` `{name}` in header \
+                     `{header}`, which isn't on {harness_name}'s allowlist, so the server would \
+                     get the placeholder"
+                ),
+                (Some(host), false) => format!(
+                    "the MCP server `{server}`{of} sends hidden `{what}` `{name}` in header \
+                     `{header}`, but `{host}` isn't one of `{name}`'s bound hosts, so the server \
+                     would get the placeholder"
+                ),
+                (None, false) => continue,
+            };
+            warnings.push(Error { line, message });
+        }
+    }
+    warnings
 }
 
 /// What a name is for. Two components of one `Space` may not share a name,
@@ -3524,5 +3649,84 @@ SKILL skillful/codex-nested@main
             let parsed = agentfile::parse(source).unwrap();
             assert_eq!(mode_warning(&parsed, &lock), None, "{source}");
         }
+    }
+
+    #[test]
+    fn secret_header_warnings_cover_hidden_seals_and_variable_parsing() {
+        assert_eq!(
+            header_variables("Bearer ${A} ${B:-fallback} ${A} ${bad ${C}} ${UNCLOSED $D"),
+            vec!["A", "B", "C"]
+        );
+
+        let instructions = agentfile::parse(
+            "AGENT claude\n\
+             NETWORK +\n\
+             SEAL SEALED_KEY @api.example.com\n\
+             SEAL VISIBLE_SEAL visible\n",
+        )
+        .unwrap();
+        let secrets = Secrets::read(&instructions).unwrap();
+        let headers = BTreeMap::from([
+            ("Authorization".to_owned(), "Bearer ${SEALED_KEY}".to_owned()),
+            ("X-Custom".to_owned(), "${SEALED_KEY}".to_owned()),
+            ("X-Vis".to_owned(), "${VISIBLE_SEAL}".to_owned()),
+        ]);
+
+        // On bound host: only disallowed header warns, naming server, header, and seal.
+        let bound = secret_header_warnings(
+            5,
+            None,
+            "docs",
+            Some("api.example.com"),
+            &headers,
+            Harness::Claude,
+            &secrets,
+        );
+        assert_eq!(bound.len(), 1, "{bound:?}");
+        assert!(
+            bound[0].message.contains("`docs`")
+                && bound[0].message.contains("`SEAL`")
+                && bound[0].message.contains("`SEALED_KEY`")
+                && bound[0].message.contains("`X-Custom`"),
+            "{bound:?}"
+        );
+
+        // On unbound host: both Authorization and X-Custom warn; visible seal never warns.
+        let unbound = secret_header_warnings(
+            5,
+            Some("tools"),
+            "docs",
+            Some("other.example.com"),
+            &headers,
+            Harness::Claude,
+            &secrets,
+        );
+        assert_eq!(unbound.len(), 2, "{unbound:?}");
+        assert!(
+            unbound.iter().any(|w| w.message.contains("`Authorization`")
+                && w.message.contains("`SEALED_KEY`")
+                && w.message.contains("`other.example.com`")),
+            "{unbound:?}"
+        );
+        assert!(
+            unbound.iter().any(|w| w.message.contains("`X-Custom`")
+                && w.message.contains("`SEALED_KEY`")
+                && w.message.contains("`tools`")),
+            "{unbound:?}"
+        );
+
+        // Unknown host (e.g., variable in host): disallowed header still warns,
+        // allowlisted header does not.
+        let unknown = secret_header_warnings(
+            5,
+            None,
+            "docs",
+            None,
+            &headers,
+            Harness::Claude,
+            &secrets,
+        );
+        assert_eq!(unknown.len(), 1, "{unknown:?}");
+        assert!(unknown[0].message.contains("`X-Custom`"), "{unknown:?}");
     }
 }

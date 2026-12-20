@@ -118,10 +118,7 @@ impl Scratch {
         common::pin_harness(&self.home, dir);
         if let Ok(earlier) = earlier {
             let pinned = fs::read_to_string(&path).unwrap();
-            let harness = pinned
-                .lines()
-                .find(|line| line.starts_with("HARNESS "))
-                .unwrap();
+            let harness = common::locked_harness(&pinned);
             let others = earlier
                 .lines()
                 .filter(|line| !line.starts_with("LOCK ") && !line.starts_with("HARNESS "));
@@ -1959,15 +1956,7 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
 fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
     let digest = common::digest(common::HARNESS);
     let settling = Settling::new("settle-moves", "AGENT claude\nOS minimal\n");
-    let harness = || {
-        settling
-            .lockfile()
-            .unwrap()
-            .lines()
-            .find(|line| line.starts_with("HARNESS "))
-            .unwrap()
-            .to_string()
-    };
+    let harness = || common::locked_harness(&settling.lockfile().unwrap()).to_string();
     assert!(settling.settle(&anthropic(&digest)).unwrap());
     let locked = format!("HARNESS claude 2.1.311 {digest}");
     assert_eq!(harness(), locked);
@@ -3852,14 +3841,11 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
             remote.url
         )]
     );
-    let harness = |lock: &str| {
-        lock.lines()
-            .find(|line| line.starts_with("HARNESS "))
-            .unwrap()
-            .to_string()
-    };
     let updated = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    assert_eq!(harness(&updated), harness(&lock));
+    assert_eq!(
+        common::locked_harness(&updated),
+        common::locked_harness(&lock)
+    );
     assert!(
         updated.starts_with("LOCK 1\nHARNESS claude 2.1.3 "),
         "{updated}"
@@ -3897,10 +3883,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     };
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
-    let harness = lock
-        .lines()
-        .find(|line| line.starts_with("HARNESS "))
-        .unwrap();
+    let harness = common::locked_harness(&lock);
 
     // A lockfile from before `ap` recorded the OS image gets the one `ap`
     // pins.
@@ -3967,10 +3950,7 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
     let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\n");
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
-    let harness = lock
-        .lines()
-        .find(|line| line.starts_with("HARNESS "))
-        .unwrap();
+    let harness = common::locked_harness(&lock);
     // The store holds the old image, so only the check refuses it.
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
@@ -6347,10 +6327,7 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     let head = open.head();
     let first = &open.commits[0];
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let harness = lock
-        .lines()
-        .find(|line| line.starts_with("HARNESS "))
-        .unwrap();
+    let harness = common::locked_harness(&lock);
     fs::write(
         dir.join("Agentfile.lock"),
         format!(
@@ -6404,10 +6381,7 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
     // whole history, finds that the repository needs credentials.
     let head = open.head();
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let harness = lock
-        .lines()
-        .find(|line| line.starts_with("HARNESS "))
-        .unwrap();
+    let harness = common::locked_harness(&lock);
     fs::write(
         dir.join("Agentfile.lock"),
         format!("LOCK 1\n{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
@@ -12355,7 +12329,7 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
 }
 
 // spec(Build): Its first line is `LOCK 1`.
-// spec(Build): A headerless lockfile is accepted as legacy input and converted to `LOCK 1` on the next successful build without discarding valid pins.
+// spec(Build): A headerless lockfile is accepted as legacy input and converted to `LOCK 1` on the next successful build or lockfile write without discarding valid pins.
 // spec(Build): Before resolving anything or replacing the file, `ap build` and `ap update` refuse an unsupported `LOCK <n>`, an unknown record, or a malformed record, leaving `Agentfile.lock` unchanged.
 // spec(`ap` implementation): **Lockfile writes.** `ap build`, `ap update`, and running sessions that record `MODEL` write `LOCK 1` as the first line of `Agentfile.lock`, convert headerless legacy lockfiles on a successful write without discarding valid pins, and refuse an unsupported `LOCK <n>`, unknown record, or malformed record before any resolution or replacement.
 #[test]
@@ -12474,6 +12448,7 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
     for (label, contents, hint) in bad_cases {
         fs::write(&lock_path, &contents).unwrap();
         let inode = fs::symlink_metadata(&lock_path).unwrap().ino();
+        let store_before = snapshot(&scratch.store());
         for cmd in ["build", "update"] {
             let reqs = remote.server.requests();
             let output = scratch.ap(&dir, &[cmd]);
@@ -12482,6 +12457,11 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
                 remote.server.requests(),
                 reqs,
                 "{label} {cmd}: resolved remote before refusing lockfile"
+            );
+            assert_eq!(
+                snapshot(&scratch.store()),
+                store_before,
+                "{label} {cmd}: modified store before refusing lockfile"
             );
             assert_eq!(
                 fs::read_to_string(&lock_path).unwrap(),

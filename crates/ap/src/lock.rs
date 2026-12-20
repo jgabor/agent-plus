@@ -528,7 +528,6 @@ impl Lock {
                                 code_mode_host,
                                 bwrap,
                             });
-                            seen_record = true;
                         }
                         _ => {
                             return Err(fail(
@@ -569,7 +568,6 @@ impl Lock {
                     }
                     lock.os.push(image);
                     lock.os.sort_by_key(|image| image.layer);
-                    seen_record = true;
                 }
                 "SOURCE" => {
                     let (fields, credentials) = match arguments.as_slice() {
@@ -609,7 +607,6 @@ impl Lock {
                         )));
                     }
                     lock.sources.push(source);
-                    seen_record = true;
                 }
                 "MODEL" if lock.model.is_some() => {
                     return Err(fail("a second `MODEL`".to_string()));
@@ -620,7 +617,6 @@ impl Lock {
                             name: (name != "-").then(|| name.clone()),
                             resolved: resolved.clone(),
                         });
-                        seen_record = true;
                     }
                     _ => {
                         return Err(fail(
@@ -631,6 +627,9 @@ impl Lock {
                     }
                 },
                 _ => unreachable!("unknown records return before argument parsing"),
+            }
+            if name != "LOCK" {
+                seen_record = true;
             }
         }
         let format = if seen_header {

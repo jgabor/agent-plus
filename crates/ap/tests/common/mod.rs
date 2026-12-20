@@ -166,6 +166,13 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     .unwrap();
 }
 
+/// The `HARNESS` record line in `lock`.
+pub fn locked_harness(lock: &str) -> &str {
+    lock.lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .expect("lockfile has no HARNESS line")
+}
+
 // A self-signed certificate for `localhost` and `github.com`, valid until
 // 2126. It's trusted only by the clients these tests build, so its key
 // protects nothing. `github.com` lets a test reach its own server through a

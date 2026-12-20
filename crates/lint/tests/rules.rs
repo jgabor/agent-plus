@@ -264,7 +264,10 @@ Never always format code.
             warning(3, "rule-conflict: line 4 of ./system.md contradicts line 3"),
             warning(3, "rule-conflict: line 6 of ./system.md contradicts line 5"),
             warning(3, "rule-conflict: line 8 of ./system.md contradicts line 7"),
-            warning(3, "rule-conflict: line 10 of ./system.md contradicts line 9"),
+            warning(
+                3,
+                "rule-conflict: line 10 of ./system.md contradicts line 9"
+            ),
         ]
     );
     for phrase in ["tabs", "secrets", "tests", "force", "format"] {
@@ -342,7 +345,8 @@ Never use spaces.
 Always format imports.
 ",
     );
-    let front = "---\nname: front\ndescription: Never format imports.\n---\nAlways format imports.\n";
+    let front =
+        "---\nname: front\ndescription: Never format imports.\n---\nAlways format imports.\n";
     let values = [file(3, "./system.md", system)];
     let skills = [skill(8, "front", front), skill(9, "style", &style)];
     let found = check(&values, system.as_bytes(), &skills);

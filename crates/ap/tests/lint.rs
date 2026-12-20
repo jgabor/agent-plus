@@ -1188,7 +1188,7 @@ fn rule_conflict_flags_contradicting_lines_across_system_and_skills() {
     let synced = skill_md("synced", "Never use spaces.\n");
 
     let twenty = paragraph("word", 20);
-    let mut dup_body = format!("{twenty}\n\n{twenty}\n");
+    let mut dup_body = format!("{twenty}\n\n{twenty}\n\n");
     dup_body.push_str("Use tabs.\n");
     let plugin_skill = skill_md("checks", &dup_body);
 
@@ -1217,7 +1217,7 @@ PLUGIN ./tools
         "Agentfile:3: warning: rule-conflict: line 32 of skill style contradicts line 5 of skill review",
         "Agentfile:3: warning: rule-conflict: line 33 of skill style contradicts line 6 of skill review",
         "Agentfile:5: warning: duplicate-text: line 7 of skill checks repeats line 5",
-        "Agentfile:5: warning: rule-conflict: line 8 of skill checks contradicts line 31 of skill style",
+        "Agentfile:5: warning: rule-conflict: line 9 of skill checks contradicts line 31 of skill style",
     ];
     let plain = scratch.ap(&["lint"]);
     assert_eq!(printed(&plain, 0), expected);

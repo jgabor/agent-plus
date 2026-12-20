@@ -238,3 +238,234 @@ fn findings_come_in_the_order_of_their_lines_then_their_messages() {
         ]
     );
 }
+
+#[test]
+fn rule_conflict_flags_each_negative_and_positive_form() {
+    // All four negative prefixes (`never`, `do not`, `don't`, `must not`) and
+    // all four positive forms (bare, `always`, `must`, `do`), in both orders,
+    // plus matching the unstripped line (`never always ...` vs `always ...`).
+    let text = "\
+Always use tabs.
+Never use tabs.
+Do not commit secrets.
+Commit secrets.
+Must run tests.
+Don't run tests.
+Must not push force.
+Do push force.
+Always format code.
+Never always format code.
+";
+    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), &[]);
+    assert_eq!(
+        found,
+        [
+            warning(3, "rule-conflict: line 2 of ./system.md contradicts line 1"),
+            warning(3, "rule-conflict: line 4 of ./system.md contradicts line 3"),
+            warning(3, "rule-conflict: line 6 of ./system.md contradicts line 5"),
+            warning(3, "rule-conflict: line 8 of ./system.md contradicts line 7"),
+            warning(3, "rule-conflict: line 10 of ./system.md contradicts line 9"),
+        ]
+    );
+    for phrase in ["tabs", "secrets", "tests", "force", "format"] {
+        assert!(
+            found.iter().all(|f| !f.message.contains(phrase)),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn rule_conflict_compares_in_lowercase_without_list_markers_or_end_punctuation() {
+    let text = "\
+- Use tabs
+NEVER USE TABS.
+* Always use spaces!
+do not   use\tspaces?
++ Must keep logs;
+1. don't keep logs:
+2) Do write docs,
+  - must not write docs...\r
+-flag alpha
+Never flag alpha
+*bold* beta
+Never bold beta
+1.5 gamma
+Never 5 gamma
+Always use C.
+Never use C++.
+";
+    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), &[]);
+    assert_eq!(
+        found,
+        [
+            warning(3, "rule-conflict: line 2 of ./system.md contradicts line 1"),
+            warning(3, "rule-conflict: line 4 of ./system.md contradicts line 3"),
+            warning(3, "rule-conflict: line 6 of ./system.md contradicts line 5"),
+            warning(3, "rule-conflict: line 8 of ./system.md contradicts line 7"),
+        ]
+    );
+}
+
+#[test]
+fn rule_conflict_ignores_code_fences_and_skill_front_matter() {
+    let system = "\
+Always use tabs.
+```markdown
+Never use tabs.
+```
+~~~
+Don't use tabs.
+```
+Must not use tabs.
+~~~
+````
+```
+Do not use tabs.
+```
+````
+- Example:
+  ```
+  Never use tabs.
+  ```
+Inline ```code``` does not open a fence.
+Never use tabs.
+```
+Always use spaces.
+";
+    // The unclosed fence at the end of `./system.md` hides `Always use spaces.`
+    // without swallowing the skill body that follows.
+    let style = skill_md(
+        "style",
+        "\
+Never use spaces.
+Always format imports.
+",
+    );
+    let front = "---\nname: front\ndescription: Never format imports.\n---\nAlways format imports.\n";
+    let values = [file(3, "./system.md", system)];
+    let skills = [skill(8, "front", front), skill(9, "style", &style)];
+    let found = check(&values, system.as_bytes(), &skills);
+    assert_eq!(
+        found,
+        [warning(
+            3,
+            "rule-conflict: line 20 of ./system.md contradicts line 1"
+        )]
+    );
+}
+
+#[test]
+fn rule_conflict_flags_across_system_and_skills_and_skips_near_misses() {
+    let mut system = lines("Note", 13);
+    system.push_str("Always use tabs.\n");
+    system.push_str("Never use spaces.\n");
+    // Near misses inside SYSTEM:
+    system.push_str("Do not use spaces.\n");
+    system.push_str("Must not use spaces.\n");
+    system.push_str("Never not use spaces.\n");
+    system.push_str("Must use tabs.\n");
+    system.push_str("Nevertheless use tabs.\n");
+    system.push_str("Do nothing.\n");
+    system.push_str("Nothing.\n");
+    system.push_str("Never.\n");
+    system.push_str("Always.\n");
+    system.push_str("Never use semicolons.\n");
+    system.push_str("Always use commas.\n");
+
+    // Skill `style` has 4 lines of front matter + 26 filler lines, so line 31
+    // contradicts line 14 of `./system.md`.
+    let mut style_body = lines("Style", 26);
+    style_body.push_str("Never use tabs.\n");
+    style_body.push_str("Always add tests.\n");
+    let style = skill_md("style", &style_body);
+
+    // Skill `checks` on the same Agentfile line contradicts both `SYSTEM`
+    // (negative before positive) and `style` (sorted: `checks` before `style`).
+    let checks = skill_md("checks", "Use spaces.\nNever add tests.\n");
+    // Inline SYSTEM on an earlier line contradicts a later skill.
+    let inline = "Must lint first.\n";
+    let later = skill_md("later", "Do not lint first.\n");
+
+    let values = [
+        Value {
+            line: 2,
+            file: None,
+            text: inline.as_bytes(),
+        },
+        file(3, "./system.md", &system),
+    ];
+    let skills = [
+        skill(9, "style", &style),
+        skill(9, "checks", &checks),
+        skill(10, "later", &later),
+    ];
+    let found = check(&values, system.as_bytes(), &skills);
+    assert_eq!(
+        found,
+        [
+            warning(
+                9,
+                "rule-conflict: line 5 of skill checks contradicts line 15 of ./system.md"
+            ),
+            warning(
+                9,
+                "rule-conflict: line 31 of skill style contradicts line 14 of ./system.md"
+            ),
+            warning(
+                9,
+                "rule-conflict: line 32 of skill style contradicts line 6 of skill checks"
+            ),
+            warning(
+                10,
+                "rule-conflict: line 5 of skill later contradicts line 1 of the SYSTEM text on line 2"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn rule_conflict_skips_files_past_max_file_and_orders_with_other_rules() {
+    let conflict = "Always use tabs.\nNever use tabs.\n";
+    let mut big_sys = conflict.to_string();
+    big_sys.push_str(&"#".repeat(MAX_FILE + 1 - big_sys.len()));
+    let small_sys = "Use tabs.\n";
+    let mut big_skill = skill_md("big", conflict);
+    big_skill.push_str(&"#".repeat(MAX_FILE + 1 - big_skill.len()));
+    let mut at_skill = skill_md("at", conflict);
+    at_skill.push_str(&"#".repeat(MAX_FILE - at_skill.len()));
+
+    let values = [
+        file(2, "./big.md", &big_sys),
+        file(3, "./small.md", small_sys),
+    ];
+    let skills = [skill(5, "big", &big_skill), skill(6, "at", &at_skill)];
+    let found = check(&values, b"", &skills);
+    assert_eq!(
+        found,
+        [
+            warning(
+                2,
+                "system-size: ./big.md is over 1 MiB, the most that `ap lint` reads"
+            ),
+            warning(
+                5,
+                "skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads"
+            ),
+            warning(6, "rule-conflict: line 6 of skill at contradicts line 5"),
+        ]
+    );
+
+    // At `MAX_FILE`, `SYSTEM` is read by `rule-conflict` and ordered with other findings.
+    let twenty = paragraph("word", 20);
+    let mut at_sys = format!("{twenty}\n\n{twenty}\nAlways use tabs.\nNever use tabs.\n");
+    at_sys.push_str(&"#".repeat(MAX_FILE - at_sys.len()));
+    let found = check(&[file(3, "./at.md", &at_sys)], at_sys.as_bytes(), &[]);
+    assert_eq!(
+        found,
+        [
+            warning(3, "duplicate-text: line 3 of ./at.md repeats line 1"),
+            warning(3, "rule-conflict: line 5 of ./at.md contradicts line 4"),
+        ]
+    );
+}

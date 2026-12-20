@@ -1150,3 +1150,110 @@ SKILL ./synced
         "{strict:?}"
     );
 }
+
+// spec(ap lint): | `rule-conflict` | Two lines contradict each other | No limit |
+// spec(ap lint): `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body of each skill that the harness takes, because those can be in one context together.
+// spec(ap lint): A line is negative when its first words are `never`, `do not`, `don't`, or `must not`.
+// spec(ap lint): A negative line contradicts another line when the rest of it is that line, or that line without a leading `always`, `must`, or `do`.
+// spec(ap lint): `rule-conflict` compares lines in lowercase, without list markers and end punctuation, and outside code fences, so `Never use tabs.` contradicts `Always use tabs.` and `- Use tabs`.
+#[test]
+fn rule_conflict_flags_contradicting_lines_across_system_and_skills() {
+    let scratch = Scratch::new("rule-conflict");
+    let mut system = numbered("Note", 13);
+    // Line 14 is contradicted by skill `style` on line 31.
+    system.push_str("Always use tabs.\n");
+    // Contradiction inside SYSTEM alone (lines 15 and 16).
+    system.push_str("- Commit secrets!\n");
+    system.push_str("Do not commit secrets.\n");
+    // Code fence hides a contradiction, and near misses do not fire.
+    system.push_str("```\nNever use tabs.\n```\n");
+    system.push_str("Always use spaces.\n");
+    system.push_str("Never use commas.\n");
+    system.push_str("Never use C++.\n");
+    system.push_str("Always use C.\n");
+
+    // 4 lines of front matter + 26 lines of filler -> line 31 is `Never use tabs.`.
+    let mut style_body = numbered("Style", 26);
+    style_body.push_str("Never use tabs.\n");
+    style_body.push_str("Must run tests.\n");
+    style_body.push_str("1. Do write docs;\n");
+    let style = skill_md("style", &style_body);
+
+    // Front matter contradicts nothing; body contradicts skill `style`.
+    let review = "---\nname: review\ndescription: Never use spaces.\n---\n\
+                  Don't run tests?\n\
+                  * Must not write docs.\n";
+
+    // Claude Code does not take a skill named `synced`, so its body is ignored.
+    let synced = skill_md("synced", "Never use spaces.\n");
+
+    let twenty = paragraph("word", 20);
+    let mut dup_body = format!("{twenty}\n\n{twenty}\n");
+    dup_body.push_str("Use tabs.\n");
+    let plugin_skill = skill_md("checks", &dup_body);
+
+    scratch.write(&[
+        (
+            "Agentfile",
+            "\
+AGENT claude
+SYSTEM ./system.md
+SKILL ./skills
+SKILL ./ignored
+PLUGIN ./tools
+",
+        ),
+        ("system.md", &system),
+        ("skills/style/SKILL.md", &style),
+        ("skills/review/SKILL.md", review),
+        ("ignored/synced/SKILL.md", &synced),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        ("tools/skills/checks/SKILL.md", &plugin_skill),
+    ]);
+
+    let expected = [
+        "Agentfile:2: warning: rule-conflict: line 16 of ./system.md contradicts line 15",
+        "Agentfile:3: warning: rule-conflict: line 31 of skill style contradicts line 14 of ./system.md",
+        "Agentfile:3: warning: rule-conflict: line 32 of skill style contradicts line 5 of skill review",
+        "Agentfile:3: warning: rule-conflict: line 33 of skill style contradicts line 6 of skill review",
+        "Agentfile:5: warning: duplicate-text: line 7 of skill checks repeats line 5",
+        "Agentfile:5: warning: rule-conflict: line 8 of skill checks contradicts line 31 of skill style",
+    ];
+    let plain = scratch.ap(&["lint"]);
+    assert_eq!(printed(&plain, 0), expected);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), expected);
+    // Findings never quote file text.
+    let out = stderr(&plain);
+    for phrase in ["tabs", "secrets", "tests", "docs", "spaces", "word"] {
+        assert!(!out.contains(phrase), "{out}");
+    }
+}
+
+#[test]
+fn rule_conflict_skips_files_past_the_size() {
+    let scratch = Scratch::new("rule-conflict-past");
+    let conflict = "Always use tabs.\nNever use tabs.\n";
+    let big_sys = padded(conflict.to_string(), MAX_FILE + 1);
+    let big_skill = padded(skill_md("big", conflict), MAX_FILE + 1);
+    let at_skill = padded(skill_md("at", conflict), MAX_FILE);
+
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSYSTEM ./big.md\nSYSTEM ./small.md\nSKILL ./skills\n",
+        ),
+        ("big.md", &big_sys),
+        ("small.md", "Use tabs.\n"),
+        ("skills/big/SKILL.md", &big_skill),
+        ("skills/at/SKILL.md", &at_skill),
+    ]);
+
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: system-size: ./big.md is over 1 MiB, the most that `ap lint` reads",
+            "Agentfile:4: warning: rule-conflict: line 6 of skill at contradicts line 5",
+            "Agentfile:4: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads",
+        ]
+    );
+}

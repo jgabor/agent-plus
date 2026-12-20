@@ -437,12 +437,17 @@ done
 port=$((0x$port))
 "#;
 
-/// Asks the server that [`FIND_SERVER`] found with the method `$1`, at the
-/// path `$2`, with the body `$3`, with nothing but `bash`, because a second
+/// Opens fd 3 to the server that [`FIND_SERVER`] found and encodes its Basic
+/// credentials into `$password`, with nothing but `bash`, because a second
 /// OpenCode would leave the VM little memory.
-const ASK: &str = r#"
+const CONNECT_SERVER: &str = r#"
 exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 1
 password=$(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 -w0)
+"#;
+
+/// Asks the server opened by [`CONNECT_SERVER`] with the method `$1`, at the
+/// path `$2`, with the body `$3`.
+const ASK: &str = r#"
 length=$(printf %s "$3" | wc -c)
 printf '%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$1" "$2" "$password" "$length" "$3" >&3
 cat <&3
@@ -457,7 +462,7 @@ fn try_ask(
     path: &str,
     body: &str,
 ) -> Result<String, Output> {
-    let script = format!("{FIND_SERVER}{ASK}");
+    let script = format!("{FIND_SERVER}{CONNECT_SERVER}{ASK}");
     let ran = scratch.ap(&[
         "exec", name, "bash", "-c", &script, "bash", method, path, body,
     ]);
@@ -701,6 +706,15 @@ fn first_of(scratch: &Scratch, name: &str, path: &str) -> Option<Value> {
 /// Where the server lists the one session of its run.
 const SESSIONS: &str = "/api/session";
 
+/// The newest assistant turn of the run `name`'s session, if any.
+fn latest_turn(scratch: &Scratch, name: &str) -> Option<Value> {
+    first_of(scratch, name, SESSIONS).and_then(|session| {
+        let id = field(&session, "id");
+        let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
+        first_of(scratch, name, &turns)
+    })
+}
+
 /// The newest turn of the run `name`, once there is one and `done` accepts it.
 fn turn(
     scratch: &Scratch,
@@ -711,11 +725,7 @@ fn turn(
 ) -> Value {
     let mut turn = None;
     run.wait_until(what, WITHIN, |_| {
-        turn = first_of(scratch, name, SESSIONS).and_then(|session| {
-            let id = field(&session, "id");
-            let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
-            first_of(scratch, name, &turns)
-        });
+        turn = latest_turn(scratch, name);
         turn.as_ref().is_some_and(&done)
     });
     turn.unwrap()
@@ -829,6 +839,89 @@ fn an_interactive_opencode_run_goes_on_after_an_hour_of_retries() {
     turn(&scratch, &mut run, &name, "the next turn", |turn| {
         field(turn, "id") != field(&first, "id") && retries_at(turn).is_some()
     });
+}
+
+/// Where [`TIMEOUT_PLUGIN`] records that it triggered a socket timeout on
+/// `session.switchModel`.
+const TIMEOUT_FIRED: &str = "/tmp/timeout-fired";
+
+/// Triggers `socket._onTimeout()` once when OpenCode's server handles
+/// `POST /api/session/:id/model`, forcing the same `node:http` keep-alive
+/// socket timeout callback that races with Bun's `fetch` pool under load.
+const TIMEOUT_PLUGIN: &str = r#"import { writeFileSync } from "node:fs"
+import http from "node:http"
+let fired = false
+for (const method of ["writeHead", "end"]) {
+  const original = http.ServerResponse.prototype[method]
+  http.ServerResponse.prototype[method] = function (...args) {
+    if (!fired && this.req?.method === "POST" && this.req?.url?.endsWith("/model")) {
+      fired = true
+      this.socket._onTimeout()
+      writeFileSync(marker, "1")
+    }
+    return original.apply(this, args)
+  }
+}
+export default { id: "timeout", setup: () => {} }
+"#;
+
+/// Reads only the HTTP/1.1 response status and headers for `GET /api/info`
+/// over a keep-alive connection on the server opened by [`CONNECT_SERVER`], so
+/// the test can check whether the server advertises a `Keep-Alive: timeout=`
+/// limit.
+const ASK_KEEP_ALIVE_HEADERS: &str = r#"
+printf 'GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nConnection: keep-alive\r\n\r\n' "$password" >&3
+while IFS= read -r -t 10 line <&3; do
+  line=${line%$'\r'}
+  [ -z "$line" ] && break
+  printf '%s\n' "$line"
+done
+exec 3<&- 3>&-
+"#;
+
+#[test]
+fn an_interactive_opencode_run_sets_up_its_session_across_a_socket_timeout() {
+    let scratch = Scratch::new("opencode-keepalive");
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let plugin = format!("const marker = \"{TIMEOUT_FIRED}\"\n{TIMEOUT_PLUGIN}");
+    fs::write(dir.join("timeout.js"), plugin).unwrap();
+    build(
+        &scratch,
+        "ADD ./timeout.js ~/.opencode/plugins/timeout.js\nNETWORK -\n",
+    );
+    let mut command = scratch.run("opencode");
+    command.args(["-i", "-p", "hello there"]);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's server", WITHIN, |_| {
+        try_api_list(&scratch, &name, SESSIONS).is_ok()
+    });
+    run.wait_until(
+        "OpenCode to send the prompt without ECONNRESET",
+        WITHIN,
+        |shown| {
+            let text = plain_text(shown);
+            assert!(
+                !text.contains("Failed to set up session")
+                    && !text.contains("Failed to switch model"),
+                "session setup failed: {text}"
+            );
+            latest_turn(&scratch, &name).is_some_and(|turn| retries_at(&turn).is_some())
+        },
+    );
+    let fired = scratch.ap(&["exec", &name, "test", "-f", TIMEOUT_FIRED]);
+    assert_eq!(fired.status.code(), Some(0), "{fired:?}");
+
+    let script = format!("{FIND_SERVER}{CONNECT_SERVER}{ASK_KEEP_ALIVE_HEADERS}");
+    let headers = scratch.ap(&["exec", &name, "bash", "-c", &script]);
+    assert_eq!(headers.status.code(), Some(0), "{headers:?}");
+    let head = String::from_utf8_lossy(&headers.stdout);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        !head.to_ascii_lowercase().contains("keep-alive: timeout="),
+        "server still advertises a keep-alive timeout: {head}"
+    );
 }
 
 // spec(Run under OpenCode): OpenCode loads a project's configuration, agents, commands, and skills from its working directory and every directory above it.

@@ -2800,8 +2800,8 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     }
 
     // `prepare_run` installs `first_prompt` only for a new interactive run with
-    // `MODEL` and a prompt, `resume_prompt` when resuming with a prompt, and no
-    // plugin otherwise.
+    // `MODEL` and a prompt, `resume_prompt` when resuming with a prompt, and
+    // `keep_alive` alone otherwise. Every variant disables `keepAliveTimeout`.
     let settings_for = |model: Option<&str>| {
         let model_line = model.map_or(String::new(), |model| format!("MODEL {model}\n"));
         let source = format!("AGENT opencode\n{model_line}");
@@ -2884,6 +2884,15 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
             "{model:?}: {argv:?}"
         );
     }
+    let keep_alive = opencode::keep_alive();
+    for (name, script) in [
+        ("keep_alive", keep_alive.as_slice()),
+        ("first_prompt", opencode::first_prompt(b"hi").as_slice()),
+        ("resume_prompt", opencode::resume_prompt(b"hi").as_slice()),
+    ] {
+        let text = std::str::from_utf8(script).unwrap();
+        assert!(text.contains("server.keepAliveTimeout = 0"), "{name}");
+    }
     for (model, taking, resume, prompt) in [
         (None, Taking::Interactive, false, Some(&b"hi"[..])),
         (None, Taking::Interactive, true, None),
@@ -2896,7 +2905,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         let prepared = prepare(model, taking, resume, prompt);
         assert_eq!(
             plugin_of(&prepared),
-            None,
+            Some(keep_alive.as_slice()),
             "{model:?} {taking:?} {resume} {prompt:?}"
         );
     }

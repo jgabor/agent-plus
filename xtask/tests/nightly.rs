@@ -1903,14 +1903,13 @@ fn a_channel_check_that_locks_nothing_fails() {
 const MCP_RELEASES: &str = "2026-07-28\n2026-07-28-RC\n2025-11-25\n2025-11-25-RC\n2025-06-18\n2025-03-26\n2024-11-05-final\n2024-11-05\n2024-10-07\n";
 const MCP_FOLDERS: &str = "2024-11-05\n2025-03-26\n2025-06-18\n2025-11-25\n2026-07-28\ndraft\n";
 
-/// A repository whose guest lists these MCP versions, on a night when the MCP
-/// project's repository answers.
+/// A repository whose MCP protocol lists these versions, on a night when the
+/// MCP project's repository answers.
 fn mcp_repo(name: &str, versions: &str) -> Repo {
-    let source = format!("const VERSIONS: [&str; 2] = [{versions}];\n");
+    let source = format!("pub const VERSIONS: [&str; 2] = [{versions}];\n");
     let files = [
-        ("crates/guest/Cargo.toml", &*common::manifest("guest")),
-        ("crates/guest/src/lib.rs", "//! The guest.\n"),
-        ("crates/guest/src/mcp.rs", &source),
+        ("crates/mcp/Cargo.toml", &*common::manifest("mcp")),
+        ("crates/mcp/src/lib.rs", &source),
     ];
     let repo = Repo::with(name, "fn main() {}\n", &files);
     fs::write(repo.bin.join("mcp-releases"), MCP_RELEASES).unwrap();
@@ -1928,7 +1927,7 @@ fn a_new_mcp_version_fails_the_night_and_blames_no_commit() {
     assert_eq!(output.status.code(), Some(1), "{err}");
     assert!(out.contains("\nfail mcp\n"), "{out}");
     assert!(
-        err.contains("mcp: MCP published 2026-07-28, newer than any version in `crates/guest/src/mcp.rs`. What changed: https://modelcontextprotocol.io/specification/2026-07-28/changelog\n"),
+        err.contains("mcp: MCP published 2026-07-28, newer than any version in `crates/mcp/src/lib.rs`. What changed: https://modelcontextprotocol.io/specification/2026-07-28/changelog\n"),
         "{err}"
     );
     let comment = repo.comment();

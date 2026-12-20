@@ -1212,11 +1212,14 @@ fn parse_items(tokens: &[Token], mut i: usize, stop_at_rbrace: bool) -> (Vec<Mod
 
 #[cfg(test)]
 mod tests {
-    use super::{ModItem, PathAttrs, lex, parse_mod_items, target_has_checks};
+    use super::{
+        ModItem, PathAttrs, lex, parse_mod_items, select_spec_targets, target_has_checks,
+    };
+    use crate::workspace::{Package, Part};
     use std::collections::HashMap;
     use std::env;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let root = env::temp_dir().join(format!("xtask-score-{}-{name}", std::process::id()));
@@ -1227,6 +1230,24 @@ mod tests {
             fs::write(path, content).unwrap();
         }
         root
+    }
+
+    fn package(name: &str, directory: &Path, fake: bool, programs: Vec<Part>) -> Package {
+        Package {
+            name: name.to_string(),
+            directory: directory.to_path_buf(),
+            fake,
+            built_from: Vec::new(),
+            tested_with: Vec::new(),
+            programs,
+        }
+    }
+
+    fn part(selects: &[&str], source: Option<PathBuf>) -> Part {
+        Part {
+            selects: selects.iter().map(|s| (*s).to_string()).collect(),
+            source,
+        }
     }
 
     #[test]
@@ -1324,6 +1345,60 @@ mod tests {
         assert!(!target_has_checks(&root.join("tests/cycle_only.rs"), &mut cache).unwrap());
         assert!(target_has_checks(&root.join("tests/suite/main.rs"), &mut cache).unwrap());
         assert!(target_has_checks(&root.join("tests/cfg_fallback.rs"), &mut cache).unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn select_spec_targets_excludes_xtask_fakes_and_zero_spec_packages() {
+        const SPEC_CHECK: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
+        const PLAIN: &str = "#[test]\nfn plain() {}\n";
+        let root = tree(
+            "earns-score",
+            &[
+                ("src/lib.rs", PLAIN),
+                ("tests/spec.rs", SPEC_CHECK),
+                ("tests/plain.rs", PLAIN),
+                ("unused.rs", SPEC_CHECK),
+            ],
+        );
+        let with_spec = || {
+            vec![
+                part(&["--lib"], Some(root.join("src/lib.rs"))),
+                part(&["--test", "spec"], Some(root.join("tests/spec.rs"))),
+                part(&["--test", "plain"], Some(root.join("tests/plain.rs"))),
+                part(&["--doc"], None),
+            ]
+        };
+        let without_spec = || {
+            vec![
+                part(&["--lib"], Some(root.join("src/lib.rs"))),
+                part(&["--test", "plain"], Some(root.join("tests/plain.rs"))),
+                part(&["--doc"], None),
+            ]
+        };
+
+        let selected = select_spec_targets(package("demo", &root, false, with_spec()))
+            .unwrap()
+            .expect("eligible package with spec target should be selected");
+        assert_eq!(selected.programs.len(), 1);
+        assert_eq!(selected.programs[0].selects, ["--test", "spec"]);
+
+        assert!(
+            select_spec_targets(package("demo", &root, false, without_spec()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            select_spec_targets(package("xtask", &root, false, with_spec()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            select_spec_targets(package("uses-fake", &root, true, with_spec()))
+                .unwrap()
+                .is_none()
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

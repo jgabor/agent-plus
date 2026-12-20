@@ -9811,11 +9811,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "o200k_base")]
     fn a_token_count_outside_o200k_base_bounds_is_found() {
-        let input = "Never push directly to main.";
+        let input = "Never push directly to main. Always run tests first.";
         let exact = bpe_openai::o200k_base().count(input);
-        assert_tokens_match_o200k_base(input, 0, exact);
+        assert!(exact > lint::BYTES_PER_TOKEN);
+        // Zero mismatch, upper-bound violation (too low), and lower-bound
+        // violation (too high) must all panic against the oracle.
+        for bad in [0, 1, exact * o200k_max_token_bytes() + 1] {
+            let caught = panic::catch_unwind(|| assert_tokens_match_o200k_base(input, bad, exact));
+            assert!(
+                caught.is_err(),
+                "expected o200k_base bound check to reject estimate={bad} for exact={exact}"
+            );
+        }
     }
 
     #[test]

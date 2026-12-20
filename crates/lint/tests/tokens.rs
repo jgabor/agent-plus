@@ -6,14 +6,17 @@
 //! `harness/tasks/`, `crates/ap/tests/golden/`, and
 //! `crates/extensions/tests/`.
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use lint::{BYTES_PER_TOKEN, MAX_FILE, tokens};
 
-/// The repository root, two levels above `crates/lint`.
+/// The repository root, two levels above `crates/lint`. Reads
+/// `CARGO_MANIFEST_DIR` at run time so the test binary carries no checkout
+/// path and its proof result can be reused across worktrees.
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates/lint has a parent")
         .parent()
@@ -142,7 +145,7 @@ fn tokens_estimates_o200k_base_deterministically_across_corpus() {
         );
     }
 
-    // Hold the aggregate corpus total within a factor of 5/4 (20%) of
+    // Hold the aggregate corpus total within a factor of 5/4 ([0.80, 1.25]) of
     // `o200k_base`.
     assert!(
         4 * total_oracle <= 5 * total_estimate && 4 * total_estimate <= 5 * total_oracle,

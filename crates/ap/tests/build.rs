@@ -11472,6 +11472,9 @@ fn remote_mcp_variable_host_loopback_and_unregistered_get_no_network_warning() {
     let dir = scratch.project(
         "exempt",
         "AGENT claude\nOS minimal\nNETWORK -\n\
+         ENV API_URL https://api.example.com\n\
+         ENV MCP_HOST mcp.example.com\n\
+         ENV PLUG_HOST plug.example.com\n\
          MCP four http://127.0.0.1:8080/mcp\n\
          MCP six http://[::1]:8080/mcp\n\
          MCP any http://0.0.0.0:8080/mcp\n\
@@ -11670,6 +11673,7 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
                  SECRET GITHUB_TOKEN\n\
                  SECRET VIS visible\n\
                  ENV PLAIN ok\n\
+                 ENV MCP_HOST api.example.com\n\
                  MCP ./servers\n\
                  PLUGIN ./tools\n"
             ),
@@ -12206,7 +12210,8 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
     let lines: Vec<&str> = warnings.lines().collect();
     assert_eq!(lines.len(), 2, "{warnings}");
     assert!(
-        lines[0].starts_with("Agentfile:5: warning: ") && lines[0].contains("+write:docs/readme.md"),
+        lines[0].starts_with("Agentfile:5: warning: ")
+            && lines[0].contains("+write:docs/readme.md"),
         "{lines:?}"
     );
     assert!(

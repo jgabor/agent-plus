@@ -3366,6 +3366,137 @@ pub(super) fn place_rules(
     }
 }
 
+/// A share's build-time metadata for checking `PERMISSIONS` rules.
+pub(super) struct ShareTarget<'a> {
+    pub path: &'a str,
+    pub directory: bool,
+    pub mode: ShareMode,
+    pub host: &'a Path,
+}
+
+/// Checks `rules` at build time against `shares` and `persisted` guest paths
+/// (with `directory` as the working directory of a run without `--share`),
+/// returning any build errors or else build warnings for `+write` rules that
+/// target an `ro` share or a path `SHARE` keeps read-only in an `rw` share.
+pub(super) fn check_permissions(
+    rules: &[Rule],
+    directory: &str,
+    shares: &[ShareTarget],
+    persisted: &[&str],
+) -> Result<Vec<agentfile::Error>, Vec<agentfile::Error>> {
+    let mounts: Vec<Mount> = shares
+        .iter()
+        .map(|share| Mount {
+            path: share.path,
+            directory: share.directory,
+            kept: false,
+            host: None,
+        })
+        .chain(persisted.iter().map(|path| Mount {
+            path,
+            directory: true,
+            kept: true,
+            host: None,
+        }))
+        .collect();
+    place_rules(rules, directory, false, &mounts)?;
+    let mut warnings = Vec::new();
+    for rule in rules {
+        if !(rule.allow && rule.access == agentfile::Access::Write) {
+            continue;
+        }
+        let (_, path) = rule_path(rule, directory);
+        let shown = format_rule(rule);
+        let message = match serving(&path, &mounts) {
+            Some((index, rest)) => match shares.get(index) {
+                Some(target) if target.mode == ShareMode::ReadOnly => Some(format!(
+                    "{shown}: `{}` is in an `ro` share, so this rule can't make it writable",
+                    path.display()
+                )),
+                Some(target)
+                    if target.mode == ShareMode::ReadWrite
+                        && share::Root::read_only_in_rw(
+                            Some(target.host),
+                            target.directory,
+                            rest,
+                        ) =>
+                {
+                    Some(format!(
+                        "{shown}: `SHARE` keeps `{}` read-only in an `rw` share, so this rule can't make it writable",
+                        path.display()
+                    ))
+                }
+                _ => None,
+            },
+            None => {
+                let covered = covering(&path, &mounts);
+                let mut all_ro = !covered.is_empty();
+                let mut all_unwritable = !covered.is_empty();
+                for (index, rest) in covered {
+                    match shares.get(index) {
+                        Some(target) if target.mode == ShareMode::ReadOnly => {}
+                        Some(target)
+                            if target.mode == ShareMode::ReadWrite
+                                && share::Root::read_only_in_rw(
+                                    Some(target.host),
+                                    target.directory,
+                                    rest,
+                                ) =>
+                        {
+                            all_ro = false;
+                        }
+                        _ => {
+                            all_ro = false;
+                            all_unwritable = false;
+                            break;
+                        }
+                    }
+                }
+                all_unwritable.then(|| match all_ro {
+                    true => format!(
+                        "{shown}: `{}` covers only `ro` shares, so this rule can't make them writable",
+                        path.display()
+                    ),
+                    false => format!(
+                        "{shown}: `SHARE` keeps everything `{}` covers read-only, so this rule can't make it writable",
+                        path.display()
+                    ),
+                })
+            }
+        };
+        if let Some(message) = message {
+            warnings.push(agentfile::Error {
+                line: rule.line,
+                message,
+            });
+        }
+    }
+    Ok(warnings)
+}
+
+/// Formats `rule` as `` `PERMISSIONS +write:...` `` for diagnostics.
+fn format_rule(rule: &Rule) -> String {
+    let sign = if rule.allow { '+' } else { '-' };
+    let access = match rule.access {
+        agentfile::Access::Read => "read",
+        agentfile::Access::Write => "write",
+    };
+    let written = format!("{sign}{access}:{}", rule.path);
+    format!("`PERMISSIONS {}`", agentfile::print_argument(&written))
+}
+
+/// Resolves `rule`'s path against `directory` when relative, returning
+/// `(is_relative, resolved_guest_path)`.
+fn rule_path(rule: &Rule, directory: &str) -> (bool, PathBuf) {
+    let path = &rule.path;
+    let relative = !(path.starts_with('/') || path == "~" || path.starts_with("~/"));
+    let resolved = PathBuf::from(match relative {
+        true => GuestPath::absolute(&format!("{directory}/{path}")),
+        false => GuestPath::absolute(path),
+    });
+    (relative, resolved)
+}
+
 /// Gives each mount that `rule` covers the rule, as [`place_rules`] says.
 fn place_rule(
     rule: &Rule,
@@ -3374,28 +3505,17 @@ fn place_rule(
     mounts: &[Mount],
     placed: &mut [Vec<share::Rule>],
 ) -> Result<(), agentfile::Error> {
-    let sign = if rule.allow { '+' } else { '-' };
-    let access = match rule.access {
-        agentfile::Access::Read => "read",
-        agentfile::Access::Write => "write",
-    };
-    let written = format!("{sign}{access}:{}", rule.path);
-    let shown = format!("`PERMISSIONS {}`", agentfile::print_argument(&written));
+    let shown = format_rule(rule);
     let error = |message: String| agentfile::Error {
         line: rule.line,
         message: format!("{shown}: {message}"),
     };
-    let path = &rule.path;
-    let relative = !(path.starts_with('/') || path == "~" || path.starts_with("~/"));
+    let (relative, path) = rule_path(rule, directory);
     if relative && typed {
         return Err(error(
             "a relative rule in a run with `ap run --share` is not built yet. Start it with `/` or `~/`".to_owned(),
         ));
     }
-    let path = PathBuf::from(match relative {
-        true => GuestPath::absolute(&format!("{directory}/{path}")),
-        false => GuestPath::absolute(path),
-    });
     if covering(&path, mounts).is_empty() {
         return Err(error(format!(
             "`{}` is outside every share and persisted state",
@@ -4958,5 +5078,70 @@ mod tests {
             );
             assert_eq!(argv, expected, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn check_permissions_warns_on_parent_covering_only_unwritable_shares() {
+        let dir = std::env::temp_dir().join(format!("ap-run-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("ro-a")).unwrap();
+        fs::create_dir_all(dir.join("rw-b")).unwrap();
+        fs::write(dir.join("Agentfile"), "AGENT claude\n").unwrap();
+
+        let parse_rules = |text: &str| {
+            let instructions = agentfile::parse(text).unwrap();
+            Files::read(&instructions).unwrap().permissions
+        };
+
+        // Parent `/srv` covers only an `ro` share -> warns.
+        let rules = parse_rules("AGENT claude\nPERMISSIONS +write:/srv\n");
+        let ro_only = [ShareTarget {
+            path: "/srv/ro-a",
+            directory: true,
+            mode: ShareMode::ReadOnly,
+            host: &dir.join("ro-a"),
+        }];
+        let warnings = check_permissions(&rules, "/home/agent", &ro_only, &[]).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].message.contains("+write:/srv"), "{warnings:?}");
+
+        // Parent `/srv` covers an `ro` share and a writable `rw` share -> no warning.
+        let mixed = [
+            ShareTarget {
+                path: "/srv/ro-a",
+                directory: true,
+                mode: ShareMode::ReadOnly,
+                host: &dir.join("ro-a"),
+            },
+            ShareTarget {
+                path: "/srv/rw-b",
+                directory: true,
+                mode: ShareMode::ReadWrite,
+                host: &dir.join("rw-b"),
+            },
+        ];
+        let warnings = check_permissions(&rules, "/home/agent", &mixed, &[]).unwrap();
+        assert_eq!(warnings, [], "{warnings:?}");
+
+        // Parent `/srv` covers an `ro` share and a protected `rw` file share (`Agentfile`) -> warns.
+        let all_protected = [
+            ShareTarget {
+                path: "/srv/ro-a",
+                directory: true,
+                mode: ShareMode::ReadOnly,
+                host: &dir.join("ro-a"),
+            },
+            ShareTarget {
+                path: "/srv/af",
+                directory: false,
+                mode: ShareMode::ReadWrite,
+                host: &dir.join("Agentfile"),
+            },
+        ];
+        let warnings = check_permissions(&rules, "/home/agent", &all_protected, &[]).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].message.contains("+write:/srv"), "{warnings:?}");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

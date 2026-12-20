@@ -1068,6 +1068,7 @@ fn check_warns_on_denied_remote_mcp_and_hidden_secret_headers_like_build() {
              NETWORK +https://scoped.example.com/v1\n\
              SECRET API_TOKEN @scoped.example.com\n\
              SECRET VIS visible\n\
+             ENV MCP_HOST scoped.example.com\n\
              MCP ok https://scoped.example.com/v1/mcp\n\
              MCP local http://127.0.0.1:8080/mcp\n\
              MCP ./servers\n\

@@ -21,18 +21,16 @@
 //! one that would is refused with `EOPNOTSUPP`, as C virtiofsd does.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Component, PathBuf};
 use std::rc::Rc;
 
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{DOT_GIT, bare, bare_entry, fold, fold_str, is_dot_git};
+use crate::root::{Place, bare, bare_entry, fold_str, is_dot_git};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -150,47 +148,7 @@ const FATTR_FH: u32 = 1 << 6;
 const FATTR_ATIME_NOW: u32 = 1 << 7;
 const FATTR_MTIME_NOW: u32 = 1 << 8;
 
-/// The entries of a git directory that git reads to run hooks and
-/// configured commands, folded.
-const GIT_FILES: [&str; 5] = ["config", "config.worktree", "commondir", "gitdir", "hooks"];
-const AGENTFILES: [&str; 2] = ["agentfile", "agentfile.lock"];
-
-/// Where a file sits, for what an `rw` share protects. It follows from the
-/// place of the directory above, and the file's name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    Plain,
-    /// A git directory. A `nested` one is beneath `modules` or `worktrees`,
-    /// where git keeps other git directories, possibly under names with
-    /// several parts, so every directory beneath it counts as one too.
-    Git {
-        nested: bool,
-    },
-    /// A git directory by what it holds, as git finds a bare repository.
-    Bare,
-    /// `modules` or `worktrees` in a git directory.
-    Holder,
-    /// Read-only, with everything beneath it.
-    Fixed,
-}
-
 impl Place {
-    /// The place of `name` in a directory at this place.
-    fn of(self, name: &[u8]) -> Place {
-        let folded = fold(name);
-        match (self, folded.as_deref()) {
-            (Place::Fixed, _) => Place::Fixed,
-            (_, Some(name)) if AGENTFILES.contains(&name) => Place::Fixed,
-            (_, Some(DOT_GIT)) => Place::Git { nested: false },
-            (Place::Git { .. } | Place::Bare, Some(name)) if GIT_FILES.contains(&name) => {
-                Place::Fixed
-            }
-            (Place::Git { .. } | Place::Bare, Some("modules" | "worktrees")) => Place::Holder,
-            (Place::Holder | Place::Git { nested: true }, _) => Place::Git { nested: true },
-            _ => Place::Plain,
-        }
-    }
-
     /// The place of the file `name` is, with the file's own mode: a `.git`
     /// that isn't a directory can't be changed.
     fn of_file(self, name: &[u8], mode: u32) -> Place {
@@ -199,12 +157,6 @@ impl Place {
             Place::Git { .. } if dot_git && !is(mode, libc::S_IFDIR) => Place::Fixed,
             place => place,
         }
-    }
-
-    /// Whether the entry `name` in a directory at this place can't be made,
-    /// removed, or renamed.
-    fn fixes(self, name: &[u8]) -> bool {
-        self.of(name) == Place::Fixed || is_dot_git(name)
     }
 
     /// Whether the entry `name` in a directory at this place can't be
@@ -1506,23 +1458,7 @@ fn root_place(root: &OwnedFd) -> Place {
     let Ok(path) = std::fs::read_link(link) else {
         return Place::Plain;
     };
-    let mut at = PathBuf::from("/");
-    path.components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name),
-            _ => None,
-        })
-        .fold(Place::Plain, |place, name| {
-            at.push(name);
-            let holds = |entry: &CStr| {
-                let entry = OsStr::from_bytes(entry.to_bytes());
-                at.join(entry).symlink_metadata().is_ok()
-            };
-            match place.of(name.as_bytes()) {
-                Place::Plain if bare(holds) => Place::Bare,
-                place => place,
-            }
-        })
+    Place::at_path(&path)
 }
 
 impl Server {

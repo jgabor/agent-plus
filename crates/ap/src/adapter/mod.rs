@@ -31,6 +31,29 @@ use crate::lock::Locked;
 /// section.
 pub const RUN: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 
+/// The variables SPEC.md's `Guest environment` lists for every run, beside
+/// [`RUN`] and [`BUNDLE_VARIABLES`].
+const EVERY_RUN_ENV: [&str; 2] = ["PATH", "BROWSER"];
+
+/// The variables SPEC.md's `Guest environment` lists for runs in the
+/// `desktop` tier.
+const DESKTOP_ENV: [&str; 3] = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
+
+/// The variables SPEC.md's `Guest environment` lists for an agent in tier
+/// `os`.
+pub fn guest_env(os: Os) -> Vec<&'static str> {
+    let mut vars: Vec<&'static str> = RUN
+        .iter()
+        .chain(&EVERY_RUN_ENV)
+        .chain(&BUNDLE_VARIABLES)
+        .copied()
+        .collect();
+    if os == Os::Desktop {
+        vars.extend(DESKTOP_ENV);
+    }
+    vars
+}
+
 /// The name of `harness`, as a message gives it.
 pub fn name(harness: Harness) -> &'static str {
     match harness {
@@ -886,6 +909,26 @@ fn reference(inner: &str) -> Option<(&str, Option<&str>)> {
         None => (inner, None),
     };
     agentfile::is_variable_name(name).then_some((name, default))
+}
+
+/// Each `${VAR}` and `${VAR:-default}` reference in `text`, in order, with its
+/// name and optional default.
+pub fn references(text: &str) -> Vec<(&str, Option<&str>)> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let from = &rest[start..];
+        let Some(close) = from.find('}') else {
+            break;
+        };
+        if let Some(parsed) = reference(&from[2..close]) {
+            found.push(parsed);
+            rest = &from[close + 1..];
+        } else {
+            rest = &from[2..];
+        }
+    }
+    found
 }
 
 /// `text` with each [`reference`] in it, in a single pass, replaced by what
@@ -1787,6 +1830,46 @@ mod tests {
             violations.is_empty(),
             "shared adapter code reaches into a harness's own file:\n{}",
             violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn guest_env_matches_spec_tiers_and_references_parses_defaults() {
+        let base = [
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "PATH",
+            "BROWSER",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "GIT_SSL_CAINFO",
+        ];
+        let desktop_only = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
+        for os in [Os::Minimal, Os::Standard] {
+            let vars = guest_env(os);
+            for name in base {
+                assert!(vars.contains(&name), "{os:?} missing {name}");
+            }
+            for name in desktop_only {
+                assert!(!vars.contains(&name), "{os:?} unexpectedly has {name}");
+            }
+        }
+        let desktop = guest_env(Os::Desktop);
+        for name in base.into_iter().chain(desktop_only) {
+            assert!(desktop.contains(&name), "desktop missing {name}");
+        }
+
+        assert_eq!(
+            references("${A}-${B:-def}-${C:-}-${bad ${D}}-${1BAD}-${UNCLOSED"),
+            vec![
+                ("A", None),
+                ("B", Some("def")),
+                ("C", Some("")),
+                ("D", None),
+            ]
         );
     }
 }

@@ -107,6 +107,29 @@ pub enum Transport {
     },
 }
 
+impl Transport {
+    /// Each text value in this transport's configuration, in field order.
+    pub fn values(&self) -> Vec<&str> {
+        match self {
+            Transport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => std::iter::once(command.as_str())
+                .chain(args.iter().map(String::as_str))
+                .chain(env.values().map(String::as_str))
+                .chain(cwd.as_deref())
+                .collect(),
+            Transport::Http { url, headers }
+            | Transport::Sse { url, headers }
+            | Transport::WebSocket { url, headers } => std::iter::once(url.as_str())
+                .chain(headers.values().map(String::as_str))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// The source has neither file.
@@ -751,4 +774,32 @@ fn valid_header(name: &str, value: &str) -> bool {
         && value.bytes().all(visible)
         && !value.as_bytes().first().is_some_and(blank)
         && !value.as_bytes().last().is_some_and(blank)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_values_returns_all_fields_in_order() {
+        let stdio = Transport::Stdio {
+            command: "cmd".to_owned(),
+            args: vec!["--a".to_owned(), "${X}".to_owned()],
+            env: BTreeMap::from([
+                ("A".to_owned(), "1".to_owned()),
+                ("B".to_owned(), "${Y}".to_owned()),
+            ]),
+            cwd: Some("./dir".to_owned()),
+        };
+        assert_eq!(
+            stdio.values(),
+            vec!["cmd", "--a", "${X}", "1", "${Y}", "./dir"]
+        );
+
+        let http = Transport::Http {
+            url: "https://example.com".to_owned(),
+            headers: BTreeMap::from([("Authorization".to_owned(), "Bearer ${T}".to_owned())]),
+        };
+        assert_eq!(http.values(), vec!["https://example.com", "Bearer ${T}"]);
+    }
 }

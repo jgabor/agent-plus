@@ -1,8 +1,8 @@
 //! `ap lint`, from SPEC.md's `ap lint` section: how it prints what it
 //! finds, what it reads and what it can't, and the rules `system-size`,
-//! `skill-size`, `duplicate-text`, and `rule-conflict`. The rules' own checks
-//! are the `lint` crate's. Each test runs the real `ap` with a home of its
-//! own, a `PATH` that holds nothing, and no VM.
+//! `skill-size`, `duplicate-text`, `rule-conflict`, and `trigger-overlap`.
+//! The rules' own checks are the `lint` crate's. Each test runs the real
+//! `ap` with a home of its own, a `PATH` that holds nothing, and no VM.
 
 mod common;
 
@@ -1254,6 +1254,127 @@ fn rule_conflict_skips_files_past_the_size() {
             "Agentfile:2: warning: system-size: ./big.md is over 1 MiB, the most that `ap lint` reads",
             "Agentfile:4: warning: rule-conflict: line 6 of skill at contradicts line 5",
             "Agentfile:4: warning: skill-size: the SKILL.md of skill big is over 1 MiB, the most that `ap lint` reads",
+        ]
+    );
+}
+
+/// A `SKILL.md` for `name` with `description` in its front matter.
+fn described_skill(name: &str, description: &str) -> String {
+    format!("---\nname: {name}\ndescription: {description}\n---\nBody of {name}.\n")
+}
+
+// spec(ap lint): | `trigger-overlap` | Two skills' descriptions share too large a part of their words | Ours |
+// spec(ap lint): `trigger-overlap` compares the descriptions of every two skills that the harness takes, because a harness picks a skill by its description.
+// spec(ap lint): For `trigger-overlap`, a word is a run of letters and digits, in lowercase, and each word counts once.
+// spec(ap lint): The share is the number of words that both descriptions have, divided by the number that either has.
+// spec(ap lint): `trigger-overlap` flags a pair whose share is two thirds or more.
+#[test]
+fn trigger_overlap_flags_overlapping_descriptions_among_loaded_skills() {
+    let scratch = Scratch::new("trigger-overlap");
+    // Same Agentfile line: 14 of 17 unique words shared (case, punctuation,
+    // and repeated words fold as specified).
+    let pdf = described_skill(
+        "pdf",
+        "Read, extract, merge, split, rotate, watermark, sign, fill, inspect, \
+         convert, validate, compress, print PDF files. PDF!",
+    );
+    let pdf_forms = described_skill(
+        "pdf-forms",
+        "READ/extract merge-split rotate watermark sign fill inspect convert \
+         validate compress print pdf interactive forms!",
+    );
+    // Across lines (line 3 and line 6): exact 2/3 boundary (4 of 6 words).
+    let deploy_v1 = described_skill("deploy-v1", "Deploy web services to cloud2.");
+    let deploy_v2 = described_skill("deploy-v2", "Deploy web services to prod2.");
+    // Near miss just below 2/3: 13 of 20 words shared (0.65 < 2/3) -> no finding.
+    let near_a = described_skill(
+        "near-a",
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi",
+    );
+    let near_b = described_skill(
+        "near-b",
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu rho sigma tau upsilon",
+    );
+    // Unloaded skill under Claude Code (`synced`) is skipped even with an
+    // identical description.
+    let synced = described_skill(
+        "synced",
+        "Read, extract, merge, split, rotate, watermark, sign, fill, inspect, \
+         convert, validate, compress, print PDF files.",
+    );
+    // A skill past `MAX_FILE` gets `skill-size` and is skipped by `trigger-overlap`.
+    let huge = padded(
+        described_skill("huge", "Deploy web services to cloud2."),
+        MAX_FILE + 1,
+    );
+
+    scratch.write(&[
+        (
+            "Agentfile",
+            "\
+AGENT claude
+SKILL ./docs
+SKILL ./deploy
+SKILL ./near
+SKILL ./ignored
+PLUGIN ./ops
+",
+        ),
+        ("docs/pdf/SKILL.md", &pdf),
+        ("docs/pdf-forms/SKILL.md", &pdf_forms),
+        ("deploy/deploy-v1/SKILL.md", &deploy_v1),
+        ("deploy/huge/SKILL.md", &huge),
+        ("near/near-a/SKILL.md", &near_a),
+        ("near/near-b/SKILL.md", &near_b),
+        ("ignored/synced/SKILL.md", &synced),
+        ("ops/.claude-plugin/plugin.json", "{\"name\":\"ops\"}\n"),
+        ("ops/skills/deploy-v2/SKILL.md", &deploy_v2),
+    ]);
+
+    let expected = [
+        "Agentfile:2: warning: trigger-overlap: skills pdf and pdf-forms share 14 of 17 words",
+        "Agentfile:3: warning: skill-size: the SKILL.md of skill huge is over 1 MiB, the most that `ap lint` reads",
+        "Agentfile:6: warning: trigger-overlap: skills deploy-v1 and deploy-v2 share 4 of 6 words",
+    ];
+    let plain = scratch.ap(&["lint"]);
+    assert_eq!(printed(&plain, 0), expected);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), expected);
+    // `ap check` reports the same `trigger-overlap` findings too.
+    let checked = scratch.ap(&["check"]);
+    assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+    for line in expected {
+        assert!(stderr(&checked).contains(line), "{}", stderr(&checked));
+    }
+    // Findings never quote description text.
+    let out = stderr(&plain);
+    for phrase in ["watermark", "interactive", "cloud2", "prod2", "alpha"] {
+        assert!(!out.contains(phrase), "{out}");
+    }
+}
+
+// spec(ap lint): It escapes control characters and bidirectional overrides in a name that a source chose, as approval prompts do.
+#[test]
+fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
+    let scratch = Scratch::new("escape-names");
+    let system_name = "sys\x1b[31m\u{202e}tem.md";
+    let twenty = paragraph("word", 20);
+    scratch.write(&[
+        (
+            "Agentfile",
+            &format!("AGENT claude\nSYSTEM ./{system_name}\n"),
+        ),
+        (system_name, &format!("{twenty}\n\n{twenty}\n")),
+    ]);
+    let output = scratch.ap(&["lint"]);
+    let out = stderr(&output);
+    assert!(
+        !out.contains('\x1b') && !out.contains('\u{202e}'),
+        "{out:?}"
+    );
+    assert_eq!(
+        printed(&output, 0),
+        [
+            r"Agentfile:2: warning: duplicate-text: line 3 of ./sys\u{1b}[31m\u{202e}tem.md repeats line 1"
         ]
     );
 }

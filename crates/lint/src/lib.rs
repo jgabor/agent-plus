@@ -11,13 +11,15 @@
 //!   that is twice in the `SYSTEM` text and the skills' bodies.
 //! - `rule-conflict` flags two lines in the `SYSTEM` text and the skills'
 //!   bodies that contradict each other.
+//! - `trigger-overlap` flags two skills whose descriptions share at least
+//!   [`OVERLAP_SHARE`] of their words.
 //!
 //! A text past [`MAX_FILE`] gets the size finding of its rule, and no other
 //! rule reads it.
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most bytes of a file that `ap lint` reads.
 pub const MAX_FILE: usize = 1 << 20;
@@ -41,6 +43,10 @@ pub const SKILL_LINES: usize = 500;
 /// The fewest words of a paragraph that `duplicate-text` flags. This limit
 /// is ours.
 pub const PARAGRAPH_WORDS: usize = 20;
+
+/// The smallest share of words that `trigger-overlap` flags, as a fraction
+/// `(numerator, denominator)`: two thirds. This limit is ours.
+pub const OVERLAP_SHARE: (usize, usize) = (2, 3);
 
 /// A `SYSTEM` value, which the adapter joins with the others into the
 /// `SYSTEM` text.
@@ -124,6 +130,7 @@ pub fn check(system: &[Value], written: &[u8], skills: &[Skill]) -> Vec<Finding>
     let pieces = pieces(system, &read);
     found.extend(duplicate_text(&pieces));
     found.extend(rule_conflict(&pieces));
+    found.extend(trigger_overlap(&read));
     found.sort_by(|a, b| (a.line, &a.message).cmp(&(b.line, &b.message)));
     found
 }
@@ -408,4 +415,49 @@ fn paragraphs(text: &[u8], first: usize) -> Vec<(Vec<u8>, usize, usize)> {
     }
     found.extend(open);
     found
+}
+
+/// `trigger-overlap`'s findings: one for each pair of skills whose
+/// descriptions share at least [`OVERLAP_SHARE`] of their unique lowercase
+/// alphanumeric words. Each finding has the later skill's line and names
+/// both skills escaped as approval prompts do.
+fn trigger_overlap(skills: &[&Skill]) -> Vec<Finding> {
+    let mut described: Vec<(usize, String, HashSet<String>)> = skills
+        .iter()
+        .filter_map(|skill| {
+            let text = extensions::skill::description(skill.text)?;
+            Some((skill.line, agentfile::printable(skill.name), words(&text)))
+        })
+        .collect();
+    described.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let (num, den) = OVERLAP_SHARE;
+    let mut found = Vec::new();
+    for (i, (_, first_name, first_words)) in described.iter().enumerate() {
+        for (line, second_name, second_words) in &described[i + 1..] {
+            let shared = first_words.intersection(second_words).count();
+            let total = first_words.len() + second_words.len() - shared;
+            if total > 0 && shared * den >= total * num {
+                let unit = match total == 1 {
+                    true => "word",
+                    false => "words",
+                };
+                found.push(Finding {
+                    line: *line,
+                    message: format!(
+                        "trigger-overlap: skills {first_name} and {second_name} share {shared} of {total} {unit}"
+                    ),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The unique words of `text`, each a run of letters and digits, in
+/// lowercase.
+fn words(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }

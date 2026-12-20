@@ -724,3 +724,26 @@ fn the_body_starts_after_the_line_that_ends_the_front_matter() {
         assert_eq!(skill::body(unread.as_bytes()), 0, "{unread:?}");
     }
 }
+
+#[test]
+fn the_description_is_read_from_the_front_matter() {
+    let plain = "---\r\nname: pdf\ndescription: Reads PDF files.\n---\r\n# pdf\n";
+    assert_eq!(
+        skill::description(plain.as_bytes()).as_deref(),
+        Some("Reads PDF files.")
+    );
+    let folded = "---\nname: pdf\ndescription: >\n  Reads and\n  extracts PDFs.\n---\n";
+    assert_eq!(
+        skill::description(folded.as_bytes()).as_deref(),
+        Some("Reads and extracts PDFs.\n")
+    );
+    for missing in [
+        "# pdf\n",
+        "---\nname: pdf\n---\n",
+        "---\nname: pdf\ndescription: [a, b]\n---\n",
+        "---\nname: pdf\ndescription: unclosed",
+        "",
+    ] {
+        assert_eq!(skill::description(missing.as_bytes()), None, "{missing:?}");
+    }
+}

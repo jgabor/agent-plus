@@ -701,6 +701,15 @@ fn first_of(scratch: &Scratch, name: &str, path: &str) -> Option<Value> {
 /// Where the server lists the one session of its run.
 const SESSIONS: &str = "/api/session";
 
+/// The newest assistant turn of the run `name`'s session, if any.
+fn latest_turn(scratch: &Scratch, name: &str) -> Option<Value> {
+    first_of(scratch, name, SESSIONS).and_then(|session| {
+        let id = field(&session, "id");
+        let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
+        first_of(scratch, name, &turns)
+    })
+}
+
 /// The newest turn of the run `name`, once there is one and `done` accepts it.
 fn turn(
     scratch: &Scratch,
@@ -711,11 +720,7 @@ fn turn(
 ) -> Value {
     let mut turn = None;
     run.wait_until(what, WITHIN, |_| {
-        turn = first_of(scratch, name, SESSIONS).and_then(|session| {
-            let id = field(&session, "id");
-            let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
-            first_of(scratch, name, &turns)
-        });
+        turn = latest_turn(scratch, name);
         turn.as_ref().is_some_and(&done)
     });
     turn.unwrap()
@@ -888,19 +893,19 @@ fn an_interactive_opencode_run_sets_up_its_session_across_a_socket_timeout() {
     run.wait_until("OpenCode's server", WITHIN, |_| {
         try_api_list(&scratch, &name, SESSIONS).is_ok()
     });
-    run.wait_until("OpenCode to send the prompt without ECONNRESET", WITHIN, |shown| {
-        let text = plain_text(shown);
-        assert!(
-            !text.contains("Failed to set up session")
-                && !text.contains("Failed to switch model"),
-            "session setup failed: {text}"
-        );
-        first_of(&scratch, &name, SESSIONS).is_some_and(|session| {
-            let id = field(&session, "id");
-            let turns = format!("/api/session/{id}/message?type=assistant&order=desc");
-            first_of(&scratch, &name, &turns).is_some_and(|turn| retries_at(&turn).is_some())
-        })
-    });
+    run.wait_until(
+        "OpenCode to send the prompt without ECONNRESET",
+        WITHIN,
+        |shown| {
+            let text = plain_text(shown);
+            assert!(
+                !text.contains("Failed to set up session")
+                    && !text.contains("Failed to switch model"),
+                "session setup failed: {text}"
+            );
+            latest_turn(&scratch, &name).is_some_and(|turn| retries_at(&turn).is_some())
+        },
+    );
     let fired = scratch.ap(&["exec", &name, "test", "-f", TIMEOUT_FIRED]);
     assert_eq!(fired.status.code(), Some(0), "{fired:?}");
 

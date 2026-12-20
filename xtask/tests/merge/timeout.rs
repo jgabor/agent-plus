@@ -267,7 +267,7 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     let mut clock = Clock::new(&repo);
     let (ready, go, wait) = fifo_pause(&repo);
     let hang = "--no-fail-fast --doc";
-    let merge = Running::spawn(
+    let mut merge = Running::spawn(
         &repo,
         clocked_merge(&repo, &clock).env("RUN_ON", hang).env(
             "RUN_COMMAND",
@@ -278,7 +278,9 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     common::meet(&ready, false);
     let reply = clock.advance(0);
     let Some(('s', whole)) = reply else {
-        panic!("expected supervisor to count timeout in first proof, got {reply:?}");
+        merge.fail(&format!(
+            "expected supervisor to count timeout in first proof, got {reply:?}"
+        ));
     };
     let more_than_half = whole / 2 + 2;
     assert_eq!(
@@ -465,18 +467,13 @@ fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
         &[],
         &[("xtask/src/limit.rs", "// a tighter limit\n")],
     );
-    let (ready, go) = (repo.temp.join("ready"), repo.temp.join("go"));
-    common::fifo(&ready);
-    common::fifo(&go);
+    let (ready, go, wait) = fifo_pause(&repo);
     let merge = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["merge", "9"])
         .env("XTASK_PLACES", "1")
         .env("RUN_ON", "cargo fmt --all")
-        .env(
-            "RUN_COMMAND",
-            format!("echo > '{}'; read _ < '{}'", ready.display(), go.display()),
-        )
+        .env("RUN_COMMAND", wait)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -702,22 +699,26 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         .write(true)
         .open(directory.join("activity.lock"))
         .unwrap();
-    if holding_from.is_none() {
+    let mut clock = Clock::new(repo);
+    let mut command = clocked_merge(repo, &clock);
+    let pause = holding_from.map(|from| {
+        let (ready, go, wait) = fifo_pause(repo);
+        command.env("RUN_ON", from).env("RUN_COMMAND", wait);
+        (ready, go)
+    });
+    if pause.is_none() {
         activity.lock_shared().unwrap();
     }
-    let mut clock = Clock::new(repo);
-    let mut merge = Running::spawn(repo, &mut clocked_merge(repo, &clock));
+    let mut merge = Running::spawn(repo, &mut command);
     clock.connect();
+    if let Some((ready, go)) = pause {
+        common::meet(&ready, false);
+        activity.lock_shared().unwrap();
+        common::meet(&go, true);
+    }
     let waiting = "pending Waiting: the activity lock";
-    let mut holding = holding_from.is_none();
     merge.wait_until("the merge's bench never waited for the lock", |_| {
-        if !holding && holding_from.is_some_and(|from| repo.calls().contains(from)) {
-            activity.lock_shared().unwrap();
-            holding = true;
-        }
-        holding
-            && repo.calls().contains(bench_from)
-            && latest_post(repo).as_deref() == Some(waiting)
+        repo.calls().contains(bench_from) && latest_post(repo).as_deref() == Some(waiting)
     });
     assert_waits_off_the_clock(
         &mut clock,
@@ -836,6 +837,7 @@ fn stopped_during_the_proof(
     env: &[(&str, &str)],
     then: &str,
     stop: fn(u32),
+    clock: Option<&mut Clock>,
 ) -> Waiter {
     let proving = repo.bin.join("proving");
     let mut caller = piped(
@@ -865,6 +867,9 @@ fn stopped_during_the_proof(
             stderr(&output)
         );
     }
+    if let Some(clock) = clock {
+        clock.connect();
+    }
     stop(caller.id());
     drop(caller.stdout.take());
     drop(caller.stderr.take());
@@ -890,7 +895,8 @@ fn assert_goes_on_when_stopped(name: &str, stop: fn(u32)) {
         "n=0; until [ -f '{}' ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n+1)); done",
         go.display()
     );
-    let next = stopped_during_the_proof(&repo, &[], &format!("{}; {wait}", stray(&repo)), stop);
+    let next =
+        stopped_during_the_proof(&repo, &[], &format!("{}; {wait}", stray(&repo)), stop, None);
     fs::write(&go, "").unwrap();
     let output = next.end(&repo);
     assert_merged(&repo, &output);
@@ -941,7 +947,7 @@ fn a_merge_that_goes_on_without_its_command_stops_at_the_timeout() {
         ("HANG_FOR", "600"),
         ("XTASK_MERGE_TIMEOUT_CLOCK", clock_path.as_str()),
     ];
-    let next = stopped_during_the_proof(&repo, &env, "true", stop_session);
+    let next = stopped_during_the_proof(&repo, &env, "true", stop_session, Some(&mut clock));
     expire_on_clock(&mut clock, None);
     let output = next.end(&repo);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));

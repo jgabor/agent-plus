@@ -549,6 +549,7 @@ fn next(
     now: i64,
     host: Host,
     branches: &[LocalBranch],
+    excluded: &HashSet<u64>,
 ) -> Result<Vec<Entry>, Problem> {
     let view = View::read(forge, now, host)?;
     let states = view.states()?;
@@ -559,7 +560,7 @@ fn next(
         if entries.len() == free {
             break;
         }
-        if !state.claimable() || !host.starts(issue) {
+        if excluded.contains(&issue.number) || !state.claimable() || !host.starts(issue) {
             continue;
         }
         let paths = touches(&issue.body);
@@ -646,13 +647,23 @@ pub fn now_seconds() -> Result<i64, Problem> {
     Ok(elapsed.as_secs() as i64)
 }
 
-pub fn run_next() -> Result<Verdict, Problem> {
+pub fn run_next(excluded: &[&str]) -> Result<Verdict, Problem> {
+    let mut skip = HashSet::with_capacity(excluded.len());
+    for number in excluded {
+        let parsed: u64 = number.parse().map_err(|_| {
+            Problem(format!(
+                "`next --exclude` takes an issue number, but got `{number}`"
+            ))
+        })?;
+        skip.insert(parsed);
+    }
     let root = workspace::root()?;
     let entries = next(
         &Gh::new(&root),
         now_seconds()?,
         Host::here()?,
         &local_branches(&root)?,
+        &skip,
     )?;
     println!("{}", render_next(&entries));
     Ok(Verdict::Pass)
@@ -994,6 +1005,7 @@ mod tests {
     use crate::Problem;
     use crate::forge::{Comment, Forge, Issue, LISTED_COMMENTS};
     use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1251,7 +1263,7 @@ mod tests {
             other.number = 2;
             other.body = format!("## Touches\n`{held}`\n");
             let forge = Fake::new(vec![mine, other]);
-            let entries = next(&forge, NOW, Host::Linux, &[]).unwrap();
+            let entries = next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
             assert_eq!(
                 entries.iter().any(|e| e.issue == 7),
                 claimable,
@@ -1592,9 +1604,19 @@ mod tests {
         assert!(claim(&fresh, 7, "7-x", "thread", NOW, Host::Linux, "n").is_err());
         assert!(fresh.body_of(100).contains("**State:** working"));
         assert_eq!(fresh.writes(), ["post 7", "label 7 in-progress"]);
-        assert_eq!(next(&fresh, NOW, Host::Linux, &[]).unwrap(), []);
+        assert_eq!(
+            next(&fresh, NOW, Host::Linux, &[], &HashSet::new()).unwrap(),
+            []
+        );
         // Not parked beside `in-progress`, so it becomes abandoned once the lease expires.
-        let expired = next(&fresh, NOW + 12 * 3600 + 60, Host::Linux, &[]).unwrap();
+        let expired = next(
+            &fresh,
+            NOW + 12 * 3600 + 60,
+            Host::Linux,
+            &[],
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].issue, 7);
 
@@ -1661,7 +1683,7 @@ mod tests {
         };
         let stays_abandoned = |forge: &Fake| {
             assert_eq!(forge.body_of(40), earlier);
-            let entries = next(forge, NOW, Host::Linux, &[]).unwrap();
+            let entries = next(forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].issue, 7);
             assert_eq!(entries[0].branch.as_deref(), Some("b"));
@@ -1762,7 +1784,10 @@ mod tests {
         parked.labels.push("answer-needed".to_string());
         let mut forge = Fake::new(vec![parked]);
         forge.branch_date = Some(stamp(NOW - 7200));
-        assert_eq!(next(&forge, NOW, Host::Linux, &[]).unwrap(), []);
+        assert_eq!(
+            next(&forge, NOW, Host::Linux, &[], &HashSet::new()).unwrap(),
+            []
+        );
 
         forge.issues.borrow_mut()[0]
             .labels
@@ -1771,7 +1796,7 @@ mod tests {
             name: name.to_string(),
             worktree: Some(format!("/w/{name}")),
         });
-        let entries = next(&forge, NOW, Host::Linux, &branches).unwrap();
+        let entries = next(&forge, NOW, Host::Linux, &branches, &HashSet::new()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].branch.as_deref(), Some("b"));
         assert_eq!(entries[0].worktree.as_deref(), Some("/w/b"));
@@ -1810,7 +1835,11 @@ mod tests {
         let mut blocked = issue(vec![]);
         blocked.body.push_str("\nBlocked by #3.\n");
         let forge = Fake::new(vec![blocker, blocked]);
-        let listed = || next(&forge, NOW, Host::Linux, &[]).unwrap().len();
+        let listed = || {
+            next(&forge, NOW, Host::Linux, &[], &HashSet::new())
+                .unwrap()
+                .len()
+        };
         assert_eq!(listed(), 0);
         *forge.interfere.borrow_mut() = Some(Box::new(|issues| issues[0].open = false));
         assert_eq!(listed(), 1);
@@ -2007,7 +2036,9 @@ mod tests {
         let forge = Fake::new(vec![issue(vec![])]);
         let listed = || {
             let branches = local_branches(&main).unwrap();
-            let entry = next(&forge, NOW, Host::Linux, &branches).unwrap().remove(0);
+            let entry = next(&forge, NOW, Host::Linux, &branches, &HashSet::new())
+                .unwrap()
+                .remove(0);
             (entry.branch, entry.worktree)
         };
         let commit = |branch: &str, time: i64| {

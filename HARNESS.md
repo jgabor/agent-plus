@@ -1251,12 +1251,22 @@ Runs every dispatch period.
 
 1. Stop if free disk is below the minimum.
 2. Stop if every worker target is confirmed blocked by a usage limit.
-3. Run `cargo xtask next`.
+3. Run `cargo xtask next`, which falls back to REST when GraphQL quota is
+   exhausted.
 4. For each entry, start one worker with a brief naming the issue: in a new
-   worktree on its `branch`, or from `origin/main` if it has none. When
-   `worktree` is set, the dispatcher never removes it: it skips the entry if
-   an active T3 Code thread already holds that worktree or branch, and
-   otherwise reuses the existing worktree as it is. Workers run
+   worktree on its `branch`, or from `origin/main` if it has none (reading the
+   issue title through REST). When `worktree` is set, the dispatcher never
+   removes it: it skips the entry if an active T3 Code thread already holds
+   that worktree or branch, and re-runs `cargo xtask next --exclude <issue>`
+   for skipped entries so they don't starve other eligible issues when slots
+   are limited. Before reusing a returning local branch, it fetches
+   `origin/<branch>` and compares tips: fast-forwarding a strictly behind
+   local branch, preserving unpublished local commits, and reporting
+   divergence rather than silently choosing either tip. When creating a
+   worktree for a returning local branch, it picks an unused path and verifies
+   creation and the registered path, repository, and branch before binding
+   `existing_worktree`; it verifies existing registrations the same way and
+   reports stale registrations without deleting them. Workers run
    `gemini-4-neon` at `high`, balanced across `antigravity_jg` and
    `antigravity` at a 5:1 ratio (`issue % 6 == 0` uses `antigravity`, and all
    others use `antigravity_jg`), falling back to the other Antigravity
@@ -1270,19 +1280,27 @@ rate_limit_status`, which reads limits from the sign-in it already has. It
 checks all three targets: `--harness antigravity --profile t3-4ffd12` (scope
 `gemini`) for `antigravity_jg`, `--harness antigravity --profile t3-ac0a3d`
 (scope `gemini`) for `antigravity`, and `--harness claude-code` (scope `all`)
-for `claudeAgent`. A target is confirmed blocked when `to11y` exits 0 with no
-`stale` entry and its scope has `"blocked": true`, or when `to11y` exits 0 or 3
-with a `stale` entry whose `local_activity_since` is `false` and the target's
-scope in `last_known.scopes` has `"blocked": true` and a `depleted_until` still
-in the future. The dispatcher skips any confirmed-blocked target and stops only
-when all three are confirmed blocked. A command needs no MCP setup in the
-session that runs it, and it shows in the transcript. When `to11y` is missing,
-exits with any other status, or gives any other stale result, that target isn't
-treated as blocked, and a worker started against a limit stops at its first
-turn, as before. `to11y` gives a `stale` entry when it can't renew a reading.
-Unless no local activity happened since and the old reading stays blocked with a
-future `depleted_until`, the old `blocked` may have ended or changed. Triage
-tells the owner which target's check fails or needs attention.
+for `claudeAgent`. The Antigravity `--profile` names are per-host T3 Code
+profile names validated on each host: when `to11y` exits 1 with an
+unknown-profile error, the dispatcher leaves that target available without
+guessing another profile and reports the mismatch. On macOS, Antigravity
+profiles share one macOS Keychain account rather than isolated per-profile
+credential files as on Linux, so `antigravity_jg` and `antigravity` share one
+quota account there and a confirmed block on that shared account blocks both
+Antigravity targets. A target is confirmed blocked when `to11y` exits 0 with
+no `stale` entry and its scope has `"blocked": true`, or when `to11y` exits 0
+or 3 with a `stale` entry whose `local_activity_since` is `false` and the
+target's scope in `last_known.scopes` has `"blocked": true` and a
+`depleted_until` still in the future. The dispatcher skips any
+confirmed-blocked target and stops only when all three are confirmed blocked.
+A command needs no MCP setup in the session that runs it, and it shows in the
+transcript. When `to11y` is missing, exits with any other status, or gives any
+other stale result, that target isn't treated as blocked, and a worker started
+against a limit stops at its first turn, as before. `to11y` gives a `stale`
+entry when it can't renew a reading. Unless no local activity happened since
+and the old reading stays blocked with a future `depleted_until`, the old
+`blocked` may have ended or changed. Triage tells the owner which target's
+check fails or needs attention.
 
 A Mac runs a dispatcher of its own, with the same brief. `next` there names
 only issues with `host:macos`, against the Mac's own worker slots, and `next`

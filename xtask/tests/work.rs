@@ -710,10 +710,23 @@ fn entries_are_in_number_order_up_to_the_free_slots() {
 }
 
 #[test]
-fn next_takes_no_arguments() {
-    let output = Repo::new("args", &[]).xtask(&["next", "extra"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("takes no arguments"));
+fn next_rejects_bad_arguments() {
+    let repo = Repo::new("args", &[]);
+    for args in [
+        &["next", "extra"][..],
+        &["next", "--exclude"][..],
+        &["next", "--exclude", "abc"][..],
+        &["next", "--exclude", "5", "extra"][..],
+    ] {
+        let output = repo.xtask(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).contains("`next"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+    assert_eq!(repo.calls(), "");
 }
 
 #[test]
@@ -1128,9 +1141,8 @@ fn next_falls_back_to_rest_when_graphql_quota_is_exhausted() {
     let null_body = rest_issue(8, &["auto:merge"], "null", 0, 0);
     let fresh = rest_issue(9, &["auto:pr"], &quoted(&body("`crates/c`", "")), 0, 0);
 
-    let pages = format!(
-        "[[{pr},{live},{overlapping},{parent}],[{returning},{null_body},{fresh}]]\n"
-    );
+    let pages =
+        format!("[[{pr},{live},{overlapping},{parent}],[{returning},{null_body},{fresh}]]\n");
     fs::write(repo.bin.join("rest-issues.json"), pages).unwrap();
     fs::write(
         repo.bin.join("rest-comments-2.json"),
@@ -1153,10 +1165,28 @@ fn next_falls_back_to_rest_when_graphql_quota_is_exhausted() {
     );
     let calls = repo.calls();
     assert!(
-        calls.contains("api --paginate --slurp repos/{owner}/{repo}/issues?state=open&per_page=100"),
+        calls
+            .contains("api --paginate --slurp repos/{owner}/{repo}/issues?state=open&per_page=100"),
         "{calls}"
     );
     assert!(calls.contains("issues/2/comments"), "{calls}");
     assert!(calls.contains("issues/7/comments"), "{calls}");
     assert!(!calls.contains("issues/4/comments"), "{calls}");
+}
+
+#[test]
+fn rest_fallback_rejects_an_issue_without_sub_issues_summary() {
+    let repo = Repo::new("rest-missing-sub-issues", &[]);
+    fs::write(repo.bin.join("graphql-exhausted"), "").unwrap();
+    let bad = format!(
+        "[[{}]]",
+        rest_issue(5, &["auto:merge"], &quoted(&body(T, "")), 0, 0).replace(
+            "\"sub_issues_summary\":{\"completed\":0,\"percent_completed\":0,\"total\":0}",
+            "\"sub_issues_summary\":null"
+        )
+    );
+    fs::write(repo.bin.join("rest-issues.json"), bad).unwrap();
+    let output = repo.xtask(&["next"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stderr(&output).contains("shape"), "{}", stderr(&output));
 }

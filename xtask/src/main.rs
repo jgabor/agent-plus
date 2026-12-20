@@ -65,7 +65,8 @@ commands:
                    nightly job does
   roadmap [--details]
                    print the roadmap, or the owner's view of it
-  next             print the issues that can be claimed, as JSON
+  next [--exclude <issue>...]
+                   print the issues that can be claimed, as JSON
   claim <issue> [--thread <link>]
                    claim an issue for the current branch
   status <issue> --thread <link>
@@ -130,7 +131,25 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["roadmap", ..] => Err(Problem(format!(
             "`roadmap` takes only `--details`\n\n{USAGE}"
         ))),
-        ["next"] => work::run_next(),
+        ["next", rest @ ..] => {
+            let mut excluded = Vec::new();
+            let mut args = rest.iter();
+            while let Some(&arg) = args.next() {
+                if arg == "--exclude" {
+                    let Some(&issue) = args.next() else {
+                        return Err(Problem(format!(
+                            "`next` takes `[--exclude <issue>...]`\n\n{USAGE}"
+                        )));
+                    };
+                    excluded.push(issue);
+                } else {
+                    return Err(Problem(format!(
+                        "`next` takes `[--exclude <issue>...]`\n\n{USAGE}"
+                    )));
+                }
+            }
+            work::run_next(&excluded)
+        }
         ["claim", issue] => work::run_claim(issue, None),
         ["claim", issue, "--thread", thread] => work::run_claim(issue, Some(thread)),
         ["claim", ..] => Err(Problem(format!(
@@ -178,8 +197,8 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         }
         [] => Err(Problem(format!("no command given\n\n{USAGE}"))),
         [
-            command @ ("gate" | "spec" | "score" | "bench" | "next" | "nightly" | "warm"
-            | "refresh" | "remove"),
+            command @ ("gate" | "spec" | "score" | "bench" | "nightly" | "warm" | "refresh"
+            | "remove"),
             extra,
             ..,
         ] => Err(Problem(format!(

@@ -15,9 +15,14 @@
 //!   [`OVERLAP_SHARE`] of their words.
 //!
 //! A text past [`MAX_FILE`] gets the size finding of its rule, and no other
-//! rule reads it.
+//! rule reads it. [`tokens`] estimates the token count of a text for
+//! `ap lint --cost`.
 
 #![forbid(unsafe_code)]
+
+mod tokens;
+
+pub use tokens::{BYTES_PER_TOKEN, tokens};
 
 use std::collections::{HashMap, HashSet};
 

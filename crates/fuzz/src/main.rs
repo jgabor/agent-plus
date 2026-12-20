@@ -1,8 +1,8 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
-//! serde_json, png, tiny-skia, agent-client-protocol, nanocodec, `git`,
-//! `sha1sum`, or `tar` does the same job, a target compares the two.
+//! serde_json, png, tiny-skia, agent-client-protocol, nanocodec, bpe-openai,
+//! `git`, `sha1sum`, or `tar` does the same job, a target compares the two.
 //! miniz_oxide compresses the loose objects that `crates/git` and `git` both
 //! read. Those crates build with no C compiler, so the fuzzer adds no C to
 //! the tree. A run is reproduced by passing its seed again.
@@ -132,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 45] = [
+const TARGETS: [Target; 46] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2699,6 +2699,47 @@ const TARGETS: [Target; 45] = [
             "..",
             "~",
             "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        ],
+    },
+    Target {
+        name: "tokens",
+        check: |input| {
+            tokens_input(input);
+        },
+        corpus: &[
+            "",
+            "a",
+            "abcd",
+            "abcde",
+            "# System\n\nNever push to main. Always run tests first.\n",
+            "---\nname: pdf\ndescription: Extract text and fill forms in PDF files.\n---\nUse pdftotext.\n",
+            r#"{"mcpServers":{"github":{"command":"npx","args":["-y","@modelcontextprotocol/server-github"]}}}"#,
+            "pub fn tokens(text: &[u8]) -> usize { text.len().div_ceil(4) }\n",
+            "请用简洁的中文总结这段代码的主要改动，并指出潜在的边界条件。",
+            "🚀🔥✅❌🐛🎉🛠️📦🔒🌐",
+            "                                                                ",
+        ],
+        words: &[
+            "# ",
+            "## ",
+            "```rust\n",
+            "```\n",
+            "---\n",
+            "name: ",
+            "description: ",
+            "{\"mcpServers\":{",
+            "\"command\":\"",
+            "}}",
+            "Never ",
+            "Always ",
+            "    ",
+            "                ",
+            "é",
+            "🦀",
+            "中文",
+            "日本語",
+            "\r\n",
+            "\0",
         ],
     },
 ];
@@ -7397,6 +7438,64 @@ fn reftable_input(input: &str) -> Option<usize> {
     Some(refs.len())
 }
 
+/// The byte length of the longest single token in `bpe-openai`'s `o200k_base`
+/// vocabulary, computed once from the oracle itself.
+fn o200k_max_token_bytes() -> usize {
+    static MAX: OnceLock<usize> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        let bpe = &bpe_openai::o200k_base().bpe;
+        (0..bpe.num_tokens())
+            .map(|id| bpe.token_bytes(id as u32).len())
+            .max()
+            .expect("o200k_base has at least one token")
+    })
+}
+
+/// Checks that `estimate` satisfies the universal bounds against `exact`,
+/// `o200k_base`'s token count for `input`:
+/// - empty iff zero tokens,
+/// - `exact <= BYTES_PER_TOKEN * estimate` (every BPE token consumes at least
+///   one byte, so `exact <= input.len() <= 4 * estimate`), and
+/// - `estimate <= ceil(max_token_bytes / BYTES_PER_TOKEN) * exact` (no token
+///   in `o200k_base` spans more than `max_token_bytes` bytes).
+fn assert_tokens_match_o200k_base(input: &str, estimate: usize, exact: usize) {
+    assert_eq!(
+        estimate == 0,
+        exact == 0,
+        "o200k_base zero mismatch for {input:?}: estimate={estimate}, exact={exact}"
+    );
+    assert!(
+        exact <= lint::BYTES_PER_TOKEN * estimate,
+        "o200k_base upper bound violated for {input:?}: estimate={estimate}, exact={exact}"
+    );
+    let max_per_token = o200k_max_token_bytes().div_ceil(lint::BYTES_PER_TOKEN);
+    assert!(
+        estimate <= max_per_token * exact,
+        "o200k_base lower bound violated for {input:?}: estimate={estimate}, exact={exact}"
+    );
+}
+
+/// Compares `lint::tokens` against `bpe-openai`'s `o200k_base` oracle on
+/// generated UTF-8 text, and checks determinism and monotonicity.
+fn tokens_input(input: &str) -> (usize, usize) {
+    let bytes = input.as_bytes();
+    let estimate = lint::tokens(bytes);
+    assert_eq!(
+        estimate,
+        lint::tokens(bytes),
+        "lint::tokens not deterministic for {input:?}"
+    );
+    if !bytes.is_empty() {
+        assert!(
+            lint::tokens(&bytes[..bytes.len() - 1]) <= estimate,
+            "lint::tokens not monotonic for {input:?}"
+        );
+    }
+    let exact = bpe_openai::o200k_base().count(input);
+    assert_tokens_match_o200k_base(input, estimate, exact);
+    (estimate, exact)
+}
+
 /// Writes `object` as `crates/git` does, and panics unless it reads back the
 /// same under the name its bytes hash to, from the crate and from `git`.
 fn written_input(repo: &git::Repository, object: &git::Object, input: &str) {
@@ -9694,6 +9793,29 @@ mod tests {
         let wrong_recon = av1::Frame::from_i420(16, 16, &wrong_y, &u, &v).unwrap();
         let mut dec = nanocodec::av1::Decoder::new();
         assert_av1_matches_nanocodec(&mut dec, &bs, &wrong_recon, 0);
+    }
+
+    #[test]
+    fn tokens_corpus_and_mutations_match_o200k_base_bounds() {
+        let target = TARGETS.iter().find(|t| t.name == "tokens").unwrap();
+        for &entry in target.corpus {
+            let (estimate, exact) = tokens_input(entry);
+            assert_eq!(estimate == 0, entry.is_empty());
+            assert_eq!(exact == 0, entry.is_empty());
+        }
+        let mut random = Random::new(7);
+        for _ in 0..32 {
+            let input = generate(target, &mut random);
+            tokens_input(&input);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "o200k_base")]
+    fn a_token_count_outside_o200k_base_bounds_is_found() {
+        let input = "Never push directly to main.";
+        let exact = bpe_openai::o200k_base().count(input);
+        assert_tokens_match_o200k_base(input, 0, exact);
     }
 
     #[test]

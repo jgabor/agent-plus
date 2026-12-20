@@ -11,6 +11,7 @@ agent-client-protocol = { version = "=5.6.1", default-features = false }
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
 av1 = { path = "../av1" }
+bpe-openai = { version = "0.3.3", default-features = false }
 control = { path = "../control" }
 extensions = { path = "../extensions" }
 git = { path = "../git" }
@@ -19,6 +20,7 @@ h2 = { version = "0.4.20", default-features = false }
 httparse = { version = "1", default-features = false }
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 iri-string = { version = "0.7", default-features = false, features = ["alloc"] }
+lint = { path = "../lint" }
 net = { path = "../net" }
 netstack = { path = "../netstack" }
 png = "0.18.1"

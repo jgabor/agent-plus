@@ -1460,50 +1460,68 @@ comment names no raw `to11y` output, usage figure, plan, or reset time.
 
 ### Worker
 
-1. Claim the issue.
+1. Claim the issue. The compatibility `--thread` exit-2 rebase fallback for
+   older checkouts applies only after winning the claim (`status`, `merge`, or
+   `prepare`), never to `claim` itself.
 2. Read the issue, the sentences it names, and the base scores.
 3. Write the check, and record it failing.
 4. Make the smallest change that passes.
 5. Tidy what it changed: one copy of each thing, and nothing left unused.
-6. Push and run `cargo xtask gate --sandbox`, and run the bench on the Linux
-   machine if a budget can be affected. When the gate says the spec count is
-   level, add a `Hill: none, <reason>` line to the PR body before `merge`,
-   unless the journey or a budget rises.
+6. On Linux, push and run `cargo xtask gate --sandbox`, run `cargo xtask
+   journey <step>` for any changed script under `harness/journey/` before the
+   review, and run the bench on the Linux machine if a budget can be affected.
+   When the gate says the spec count is level, add a `Hill: none, <reason>`
+   line to the PR body before `merge`, unless the journey or a budget rises.
 7. If a floor failed, or no count rose and the PR has no `Hill: none` line,
    revert and try again, within the attempt limit. Past the limit, park the
    issue.
 8. Get a review, within the round limit, from the first reviewer that isn't
-   blocked.
+   blocked, delegating asynchronously (`mode: "async"`, omitting `timeoutMs`),
+   following the returned `next` instruction, and never counting a
+   still-running or timed-out review as failed.
 9. Open the PR. `xtask/gate` is its only check, the worker's own `merge` or
    `prepare` posts it, and no bot reviews the repository, so the worker waits
    for neither.
-10. Merge if the label is `auto:merge`. Otherwise park with the PR ready.
-    `merge` and `prepare` run as a background command with the harness's
-    longest limit, because a wait for the slot can take an hour, and the
-    worker waits for it without polling. If the harness stops it all the
-    same, the worker starts it again, and the new command waits for a merge
-    that goes on without it, as the [Merge sequence](#merge-sequence) says.
-    The merge removes `in-progress` from the issue, so a worker that stops
-    once the merge has started leaves no closed issue that looks held. After
-    a merge, the worker checks that the issue closed and lost the label, and
-    removes the label only if the merge couldn't.
+10. Merge if the issue has `auto:merge` and no `auto:pr` (`auto:pr` takes
+    precedence over `auto:merge`, which `xtask/src/accepts.rs` enforces too).
+    Otherwise run `prepare`. `merge` and `prepare` run as a background command
+    with the harness's longest limit, because a wait for the slot can take an
+    hour. The worker waits without polling, reading already-finished output
+    immediately, passing `{"taskIds": ["<id>"]}` to `t3_background_wait` and
+    checking registration when available, and falling back to native background
+    completion on registration failure, as `worker.md` says. On `prepare` exit
+    0, an already-merged PR goes to step 11 after confirming the issue closed
+    and lost `in-progress`. An open PR (whether proven or awaiting the owner to
+    arm auto-merge) is parked with that outcome and has `in-progress` swapped
+    for `land-needed`, including on `auto:merge` fallbacks. If the harness
+    stops the command all the same, the worker starts it again, and the new
+    command waits for a merge that goes on without it, as the
+    [Merge sequence](#merge-sequence) says. The merge removes `in-progress`
+    from the issue, so a worker that stops once the merge has started leaves no
+    closed issue that looks held. After a merge, the worker checks that the
+    issue closed and lost the label, and removes the label only if the merge
+    couldn't.
 11. Remove the worktree and its local branch with `cargo xtask remove`, after
-    a merge, or after parking with `land-needed` because `prepare` passed.
+    a merge, or after parking an open PR's issue with `land-needed` because
+    `prepare` passed.
 
 A worker that another issue blocks, and not a question for the owner, files
 that issue if it doesn't exist, and adds `Blocked by` to its own. It parks
 its status and removes `in-progress`, with no `answer-needed`. The issue is
 Blocked, and the first dispatch after the other issue closes continues it on
-its branch. The planner gives the other issue a label by adopting it.
+its branch. Until #2909 lands, an unlabeled blocker waits for the owner to
+label it.
 
 A worker on a Mac does steps 1 to 5 and 8, with the checks that run there,
-because the gate needs Linux, KVM, and systemd. It then opens the PR with its
-proof and its review, parks its status comment, removes `host:macos` and
-`in-progress`, and removes its worktree as step 11 does. The issue is
-Available on its branch, so the next dispatch on Linux starts a worker that
-takes it over, runs the gate, and merges or prepares the PR. That worker keeps
-the Mac's proof, as AGENTS.md says. Only the gate on Linux decides a merge, so
-no merge slot spans machines.
+because the gate and `cargo xtask journey <step>` need Linux, KVM, and systemd.
+It then opens the PR with its proof, its review, and any outstanding Linux-only
+checks (including changed `harness/journey/` steps), parks its status comment
+noting those checks for the Linux handoff, removes `host:macos` and
+`in-progress`, and removes its worktree as step 11 does. The issue is Available
+on its branch, so the next dispatch on Linux starts a worker that takes it
+over, runs any outstanding journey checks and the gate, and merges or prepares
+the PR. That worker keeps the Mac's proof, as AGENTS.md says. Only the gate on
+Linux decides a merge, so no merge slot spans machines.
 
 A worker runs its gate, and its focused test runs, in a disposable sandbox on
 boat.dev, so that it waits for a place on the Linux machine only when no
@@ -1626,16 +1644,25 @@ provider in `harness/tasks/worker.md` (an Antigravity worker tries
 `claudeAgent`, then the other Antigravity provider with `claude-opus-5-5` and
 then `gemini-4-neon`, then its own Antigravity provider with `claude-opus-5-5`
 and then `gemini-4-neon`; a `claudeAgent` worker tries `antigravity_jg`, then
-`antigravity`, then `claudeAgent`). Before it asks a reviewer, a worker checks
-that target's harness, profile, and scope with `to11y rate_limit_status`, using
-the same confirmed-blocked rule as [Dispatch](#dispatch) (including a stale
-reading with `local_activity_since: false`, `"blocked": true`, and a future
-`depleted_until` in `last_known.scopes`), and skips it while it is confirmed
-blocked. On any other stale result it asks the reviewer anyway, and goes on to
-the next if that fails. The PR names a skipped reviewer, and one it couldn't
-check because a stale result didn't confirm a block, and nothing else from
-`to11y`, so no usage figure, plan, or reset time reaches GitHub. When a stale
-result didn't confirm a block, it never says the reviewer was blocked.
+`antigravity`, then `claudeAgent`). Workers delegate reviews with `mode` set to
+`async` (omitting `timeoutMs`), follow the returned `next` instruction, and
+never count a still-running or timed-out review as failed. Before it asks a
+reviewer, a worker checks that target's harness, profile, and scope with
+`to11y rate_limit_status`, using the same confirmed-blocked rule as
+[Dispatch](#dispatch) (including a stale reading with `local_activity_since:
+false`, `"blocked": true`, and a future `depleted_until` in
+`last_known.scopes`), and skips it while it is confirmed blocked. Antigravity
+`to11y` profile names (`t3-4ffd12`, `t3-ac0a3d` on Linux) are host-specific and
+validated per host: an unknown profile exits 1 and falls through without
+skipping the target. On macOS, Antigravity profiles share one Keychain account,
+so separate `--profile` names there do not represent independent quotas (a
+confirmed block on one profile applies to the other too). On any
+other stale result or non-blocking error it asks the reviewer anyway, and goes
+on to the next only if delegation fails or the finished review returns an
+error. The PR names a skipped reviewer, and one it couldn't check because a
+stale result didn't confirm a block, and nothing else from `to11y`, so no usage
+figure, plan, reset time, profile list, or raw error reaches GitHub. When a
+stale result didn't confirm a block, it never says the reviewer was blocked.
 
 ### Merge sequence
 

@@ -1,6 +1,10 @@
 //! Token count checks for `crates/lint`, including oracle comparisons against
 //! `bpe-openai`'s `o200k_base` encoding on the repository's Markdown files and
 //! extension fixtures.
+//!
+//! Its tests read `AGENTS.md`, `HARNESS.md`, `README.md`, `SPEC.md`, `docs/`,
+//! `harness/tasks/`, `crates/ap/tests/golden/`, and
+//! `crates/extensions/tests/`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -36,14 +36,17 @@ fn body(touches: &str, extra: &str) -> String {
     format!("## Goal\nx\n\n## Definition of done\ny\n\n## Touches\n{touches}\n\n{extra}")
 }
 
-fn status(id: u64, author: &str, state: &str, branch: &str, lease: &str) -> String {
-    let text = format!(
+fn status_text(state: &str, branch: &str, lease: &str) -> String {
+    format!(
         "<!-- status -->\n**State:** {state}\n**Thread:** t\n**Branch:** `{branch}`\n**Lease until:** {lease}\n**Done:** d\n**Next:** n\n**Decisions:** none\n"
-    );
+    )
+}
+
+fn status(id: u64, author: &str, state: &str, branch: &str, lease: &str) -> String {
     format!(
         "{{\"id\":\"IC_x\",\"author\":{{\"login\":{}}},\"body\":{},\"url\":\"https://github.com/o/r/issues/1#issuecomment-{id}\"}}",
         quoted(author),
-        quoted(&text)
+        quoted(&status_text(state, branch, lease))
     )
 }
 
@@ -149,8 +152,15 @@ impl Repo {
             r#"#!/bin/sh
 echo "$*" >> '{bin}/calls'
 case "$1 $2" in
-  "repo view") echo '{{"owner":{{"login":"{OWNER}"}}}}' ;;
+  "repo view")
+    if [ -f '{bin}/graphql-exhausted' ]; then
+      echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; exit 1
+    fi
+    echo '{{"owner":{{"login":"{OWNER}"}}}}' ;;
   "issue list")
+    if [ -f '{bin}/graphql-exhausted' ] || [ -f '{bin}/list-rate-limited' ]; then
+      echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; exit 1
+    fi
     case "$*" in
       *"--state open "*) cat '{bin}/issues.json' ;;
       *) echo "asked for more than the open issues: $*" >&2; exit 3 ;;
@@ -167,10 +177,26 @@ case "$1 $2" in
     echo 'https://github.com/o/r/issues/1#issuecomment-500' ;;
   "api -X") ;;
   api*)
-    name="${{2##*/}}"
-    if [ -f "{bin}/branch-$name" ]; then cat "{bin}/branch-$name"; else
-      echo 'gh: Branch not found (HTTP 404)' >&2; exit 1
-    fi ;;
+    case "$*" in
+      *"repos/{{owner}}/{{repo}}/issues?state=open&per_page=100"*)
+        if [ -f '{bin}/rest-issues.json' ]; then cat '{bin}/rest-issues.json'; else
+          echo 'gh: REST issues missing' >&2; exit 1
+        fi ;;
+      *"repos/{{owner}}/{{repo}}/issues/"*"/comments?per_page=100"*)
+        rest="${{*%/*}}"
+        num="${{rest##*/}}"
+        if [ -f "{bin}/rest-comments-$num.json" ]; then cat "{bin}/rest-comments-$num.json"; else
+          echo '[[]]'
+        fi ;;
+      *"repos/{{owner}}/{{repo}}/branches/"*)
+        name="${{2##*/}}"
+        if [ -f "{bin}/branch-$name" ]; then cat "{bin}/branch-$name"; else
+          echo 'gh: Branch not found (HTTP 404)' >&2; exit 1
+        fi ;;
+      "api repos/{{owner}}/{{repo}}")
+        echo '{{"owner":{{"login":"{OWNER}"}}}}' ;;
+      *) echo "unexpected gh api call: $*" >&2; exit 3 ;;
+    esac ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 "#
@@ -216,13 +242,23 @@ esac
     }
 
     fn next(&self) -> String {
-        let output = self.xtask(&["next"]);
+        self.next_with(&[])
+    }
+
+    fn next_with(&self, args: &[&str]) -> String {
+        let mut full = vec!["next"];
+        full.extend_from_slice(args);
+        let output = self.xtask(&full);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         stdout(&output)
     }
 
     fn numbers(&self) -> Vec<u64> {
-        let text = self.next();
+        self.numbers_with(&[])
+    }
+
+    fn numbers_with(&self, args: &[&str]) -> Vec<u64> {
+        let text = self.next_with(args);
         text.split("\"issue\":")
             .skip(1)
             .map(|rest| {
@@ -668,10 +704,23 @@ fn entries_are_in_number_order_up_to_the_free_slots() {
 }
 
 #[test]
-fn next_takes_no_arguments() {
-    let output = Repo::new("args", &[]).xtask(&["next", "extra"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("takes no arguments"));
+fn next_rejects_bad_arguments() {
+    let repo = Repo::new("args", &[]);
+    for args in [
+        &["next", "extra"][..],
+        &["next", "--exclude"][..],
+        &["next", "--exclude", "abc"][..],
+        &["next", "--exclude", "5", "extra"][..],
+    ] {
+        let output = repo.xtask(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).contains("`next"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+    assert_eq!(repo.calls(), "");
 }
 
 #[test]
@@ -1017,4 +1066,128 @@ fn a_mac_hands_its_issue_over_to_linux_on_its_branch() {
         repo.next(),
         "[{\"issue\":7,\"touches\":[\"crates/a\"],\"autonomy\":\"auto:pr\",\"branch\":\"7-mac\",\"worktree\":null}]\n"
     );
+}
+
+#[test]
+fn next_excludes_active_issues_so_limited_slots_are_not_starved() {
+    let issues = [
+        claimed_on_a_mac(2, "`q2`"),
+        open(5, MAC, "`a`"),
+        open(6, MAC, "`a`"),
+        open(7, MAC, "`b`"),
+        open(8, MAC, "`c`"),
+    ];
+    let repo = Repo::new("exclude-slots", &issues);
+    repo.set_host("Darwin");
+
+    assert_eq!(repo.numbers(), vec![5]);
+    // Excluding #5 frees its slot for #7 while still holding `a` against #6.
+    assert_eq!(repo.numbers_with(&["--exclude", "5"]), vec![7]);
+    assert_eq!(
+        repo.numbers_with(&["--exclude", "5", "--exclude", "7"]),
+        vec![8]
+    );
+}
+
+fn rest_comment(id: u64, author: &str, state: &str, branch: &str, lease: &str) -> String {
+    format!(
+        "{{\"id\":{id},\"user\":{{\"login\":{}}},\"body\":{}}}",
+        quoted(author),
+        quoted(&status_text(state, branch, lease))
+    )
+}
+
+fn rest_issue(
+    number: u64,
+    labels: &[&str],
+    body_json: &str,
+    comments: u64,
+    sub_total: u64,
+) -> String {
+    let labels: Vec<String> = labels
+        .iter()
+        .map(|label| format!("{{\"name\":{}}}", quoted(label)))
+        .collect();
+    format!(
+        "{{\"number\":{number},\"state\":\"open\",\"body\":{body_json},\"labels\":[{}],\"comments\":{comments},\"sub_issues_summary\":{{\"completed\":0,\"percent_completed\":0,\"total\":{sub_total}}}}}",
+        labels.join(",")
+    )
+}
+
+#[test]
+fn next_falls_back_to_rest_when_graphql_quota_is_exhausted() {
+    let repo = Repo::new("graphql-rest-fallback", &[]);
+    fs::write(repo.bin.join("graphql-exhausted"), "").unwrap();
+
+    let pr = "{\"number\":1,\"state\":\"open\",\"body\":\"pr\",\"labels\":[],\"comments\":0,\"pull_request\":{\"url\":\"https://api.github.com/repos/o/r/pulls/1\"},\"sub_issues_summary\":null}";
+    let live = rest_issue(
+        2,
+        &["auto:merge", "in-progress"],
+        &quoted(&body("`crates/a`", "")),
+        1,
+        0,
+    );
+    let overlapping = rest_issue(3, &["auto:merge"], &quoted(&body("`crates/a`", "")), 0, 0);
+    let parent = rest_issue(4, &["auto:merge"], &quoted(&body("`crates/p`", "")), 1, 2);
+    let returning = rest_issue(7, &["auto:merge"], &quoted(&body("`crates/b`", "")), 1, 0);
+    let null_body = rest_issue(8, &["auto:merge"], "null", 0, 0);
+    let fresh = rest_issue(9, &["auto:pr"], &quoted(&body("`crates/c`", "")), 0, 0);
+
+    let pages =
+        format!("[[{pr},{live},{overlapping},{parent}],[{returning},{null_body},{fresh}]]\n");
+    fs::write(repo.bin.join("rest-issues.json"), pages).unwrap();
+    fs::write(
+        repo.bin.join("rest-comments-2.json"),
+        format!("[[{}]]\n", rest_comment(20, OWNER, "working", "2-x", LIVE)),
+    )
+    .unwrap();
+    fs::write(
+        repo.bin.join("rest-comments-7.json"),
+        format!(
+            "[[{}]]\n",
+            rest_comment(70, OWNER, "parked", "7-prev", LIVE)
+        ),
+    )
+    .unwrap();
+    repo.set_branch("7-prev", BEFORE_EXPIRY);
+
+    assert_eq!(
+        repo.next(),
+        "[{\"issue\":7,\"touches\":[\"crates/b\"],\"autonomy\":\"auto:merge\",\"branch\":\"7-prev\",\"worktree\":null},{\"issue\":9,\"touches\":[\"crates/c\"],\"autonomy\":\"auto:pr\",\"branch\":null,\"worktree\":null}]\n"
+    );
+    let calls = repo.calls();
+    assert!(
+        calls
+            .contains("api --paginate --slurp repos/{owner}/{repo}/issues?state=open&per_page=100"),
+        "{calls}"
+    );
+    assert!(calls.contains("issues/2/comments"), "{calls}");
+    assert!(calls.contains("issues/7/comments"), "{calls}");
+    assert!(!calls.contains("issues/4/comments"), "{calls}");
+    assert!(!calls.contains("issue list"), "{calls}");
+
+    // Also test falling back when `repo view` succeeds and only `issue list` hits the limit.
+    fs::remove_file(repo.bin.join("graphql-exhausted")).unwrap();
+    fs::write(repo.bin.join("list-rate-limited"), "").unwrap();
+    assert_eq!(repo.numbers(), vec![7, 9]);
+    let calls = repo.calls();
+    assert!(calls.contains("issue list"), "{calls}");
+    assert!(!calls.contains("issue view"), "{calls}");
+}
+
+#[test]
+fn rest_fallback_rejects_an_issue_without_sub_issues_summary() {
+    let repo = Repo::new("rest-missing-sub-issues", &[]);
+    fs::write(repo.bin.join("graphql-exhausted"), "").unwrap();
+    let bad = format!(
+        "[[{}]]",
+        rest_issue(5, &["auto:merge"], &quoted(&body(T, "")), 0, 0).replace(
+            "\"sub_issues_summary\":{\"completed\":0,\"percent_completed\":0,\"total\":0}",
+            "\"sub_issues_summary\":null"
+        )
+    );
+    fs::write(repo.bin.join("rest-issues.json"), bad).unwrap();
+    let output = repo.xtask(&["next"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stderr(&output).contains("shape"), "{}", stderr(&output));
 }

@@ -109,6 +109,12 @@ pub trait Forge {
     /// The open issues. Reading the closed ones too takes longer with each
     /// issue that closes.
     fn issues(&self) -> Result<Vec<Issue>, Problem>;
+    /// The owner login and open issues for `cargo xtask next`, which may fall
+    /// back to REST when GraphQL quota is exhausted. The boolean says whether
+    /// each issue already holds all of its comments.
+    fn next_snapshot(&self) -> Result<(String, Vec<Issue>, bool), Problem> {
+        Ok((self.owner()?, self.issues()?, false))
+    }
     fn issue(&self, number: u64) -> Result<Issue, Problem>;
     /// The date of the branch's newest commit, or `None` if there's no branch.
     fn branch_date(&self, branch: &str) -> Result<Option<String>, Problem>;
@@ -630,6 +636,39 @@ impl Gh {
             },
         )
     }
+    fn owner_rest(&self) -> Result<String, Problem> {
+        let value = self.json(&["api", "repos/{owner}/{repo}"])?;
+        accepts::read_owner(&value).ok_or_else(|| unexpected("gh api"))
+    }
+
+    fn issues_rest(&self) -> Result<Vec<Issue>, Problem> {
+        let path = format!("{ISSUES}?state=open&per_page=100");
+        let value = self.json(&["api", "--paginate", "--slurp", &path])?;
+        let items = slurped_pages(&value).ok_or_else(|| unexpected("gh api"))?;
+        let mut issues = Vec::new();
+        for item in items {
+            if item.get("pull_request").is_some_and(|pr| *pr != Json::Null) {
+                continue;
+            }
+            let (mut issue, comment_count) =
+                read_rest_issue(item).ok_or_else(|| unexpected("gh api"))?;
+            if comment_count > 0 && work::needs_comments(&issue) {
+                issue.comments = self.rest_comments(issue.number)?;
+            }
+            issues.push(issue);
+        }
+        Ok(issues)
+    }
+
+    fn rest_comments(&self, number: u64) -> Result<Vec<Comment>, Problem> {
+        let path = format!("{ISSUES}/{number}/comments?per_page=100");
+        let value = self.json(&["api", "--paginate", "--slurp", &path])?;
+        let items = slurped_pages(&value).ok_or_else(|| unexpected("gh api"))?;
+        items
+            .into_iter()
+            .map(|item| read_rest_comment(item).ok_or_else(|| unexpected("gh api")))
+            .collect()
+    }
 }
 
 impl Forge for Gh {
@@ -643,6 +682,22 @@ impl Forge for Gh {
             .iter()
             .map(|item| read_issue(item).ok_or_else(|| unexpected("gh issue list")))
             .collect()
+    }
+
+    fn next_snapshot(&self) -> Result<(String, Vec<Issue>, bool), Problem> {
+        let (owner, rest_only) = match self.owner() {
+            Ok(owner) => (owner, false),
+            Err(problem) if is_rate_limited(&problem) => (self.owner_rest()?, true),
+            Err(problem) => return Err(problem),
+        };
+        if rest_only {
+            return Ok((owner, self.issues_rest()?, true));
+        }
+        match self.issues() {
+            Ok(issues) => Ok((owner, issues, false)),
+            Err(problem) if is_rate_limited(&problem) => Ok((owner, self.issues_rest()?, true)),
+            Err(problem) => Err(problem),
+        }
     }
 
     fn issue(&self, number: u64) -> Result<Issue, Problem> {
@@ -752,6 +807,58 @@ fn read_closed_issue(value: &Json) -> Option<ClosedIssue> {
         number: value.get("number")?.as_u64()?,
         body: value.get("body")?.as_str()?.to_string(),
         sub_issues: read_sub_issues(value.get("sub_issues_summary")?)?,
+    })
+}
+
+fn is_rate_limited(problem: &Problem) -> bool {
+    problem.0.contains("failed:") && problem.0.to_ascii_lowercase().contains("rate limit")
+}
+
+/// Flattens the array of page arrays that `gh api --paginate --slurp` prints.
+fn slurped_pages(value: &Json) -> Option<Vec<&Json>> {
+    let mut items = Vec::new();
+    for page in value.as_arr()? {
+        items.extend(page.as_arr()?);
+    }
+    Some(items)
+}
+
+fn read_rest_body(value: &Json) -> Option<String> {
+    match value.get("body") {
+        Some(Json::Null) => Some(String::new()),
+        Some(body) => Some(body.as_str()?.to_string()),
+        None => None,
+    }
+}
+
+fn read_rest_issue(value: &Json) -> Option<(Issue, u64)> {
+    let open = match value.get("state")?.as_str()? {
+        "open" => true,
+        "closed" => false,
+        _ => return None,
+    };
+    let issue = Issue {
+        number: value.get("number")?.as_u64()?,
+        open,
+        body: read_rest_body(value)?,
+        labels: read_labels(value)?,
+        comments: Vec::new(),
+        is_parent: value.get("sub_issues_summary")?.get("total")?.as_u64()? > 0,
+    };
+    Some((issue, value.get("comments")?.as_u64()?))
+}
+
+fn read_rest_comment(value: &Json) -> Option<Comment> {
+    Some(Comment {
+        id: value.get("id")?.as_u64()?,
+        // A deleted account has no user.
+        author: value
+            .get("user")
+            .and_then(|user| user.get("login"))
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        body: read_rest_body(value)?,
     })
 }
 
@@ -893,8 +1000,87 @@ fn retry_squash<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Problem, SQUASH_WAITS, retry_squash};
+    use super::{
+        Issue, Problem, SQUASH_WAITS, is_rate_limited, read_rest_comment, read_rest_issue,
+        retry_squash, slurped_pages,
+    };
+    use crate::{json, work};
     use std::time::Duration;
+
+    #[test]
+    fn rate_limit_detection_matches_only_failed_rate_limit_errors() {
+        for message in [
+            "`gh issue list` failed: GraphQL: API rate limit already exceeded for user ID 1.",
+            "`gh repo view --json owner` failed: gh: API rate limit exceeded",
+            "`gh issue view 7` failed: You have exceeded a secondary rate limit.",
+        ] {
+            assert!(is_rate_limited(&Problem(message.to_string())), "{message}");
+        }
+        for message in [
+            "`gh issue list` failed: HTTP 502",
+            "`gh issue list` failed: nope",
+            "couldn't read `gh issue list` output: rate limit at byte 1",
+        ] {
+            assert!(!is_rate_limited(&Problem(message.to_string())), "{message}");
+        }
+    }
+
+    #[test]
+    fn rest_issue_and_comment_parsing_handle_nulls_and_missing_sub_issues() {
+        let parsed = json::parse(
+            r#"{"number":7,"state":"open","body":null,"labels":[{"name":"auto:merge"}],"comments":2,"sub_issues_summary":{"completed":0,"percent_completed":0,"total":0}}"#,
+        )
+        .unwrap();
+        let (issue, count) = read_rest_issue(&parsed).unwrap();
+        assert_eq!(issue.number, 7);
+        assert!(issue.open);
+        assert_eq!(issue.body, "");
+        assert_eq!(issue.labels, ["auto:merge"]);
+        assert!(!issue.is_parent);
+        assert_eq!(count, 2);
+
+        let missing_summary = json::parse(
+            r#"{"number":7,"state":"open","body":"","labels":[],"comments":0,"sub_issues_summary":null}"#,
+        )
+        .unwrap();
+        assert!(read_rest_issue(&missing_summary).is_none());
+
+        let deleted_user = json::parse(r#"{"id":42,"user":null,"body":"hello"}"#).unwrap();
+        let comment = read_rest_comment(&deleted_user).unwrap();
+        assert_eq!(comment.id, 42);
+        assert_eq!(comment.author, "");
+        assert_eq!(comment.body, "hello");
+
+        let pages = json::parse("[[1,2],[],[3]]").unwrap();
+        assert_eq!(slurped_pages(&pages).unwrap().len(), 3);
+        assert!(slurped_pages(&json::parse("[1,2]").unwrap()).is_none());
+    }
+
+    #[test]
+    fn rest_comment_filter_skips_parked_unlabeled_and_parent_issues() {
+        let make = |items: &[&str], is_parent: bool| Issue {
+            number: 1,
+            open: true,
+            body: String::new(),
+            labels: items.iter().map(|s| (*s).to_string()).collect(),
+            comments: Vec::new(),
+            is_parent,
+        };
+        assert!(work::needs_comments(&make(&["in-progress"], false)));
+        assert!(work::needs_comments(&make(&["in-progress"], true)));
+        assert!(work::needs_comments(&make(&["auto:merge"], false)));
+        assert!(work::needs_comments(&make(&["auto:pr"], false)));
+        assert!(!work::needs_comments(&make(&["auto:merge"], true)));
+        assert!(!work::needs_comments(&make(
+            &["auto:merge", "land-needed"],
+            false
+        )));
+        assert!(!work::needs_comments(&make(
+            &["in-progress", "answer-needed"],
+            false
+        )));
+        assert!(!work::needs_comments(&make(&[], false)));
+    }
 
     #[test]
     fn a_squash_is_tried_again_when_github_is_not_ready() {

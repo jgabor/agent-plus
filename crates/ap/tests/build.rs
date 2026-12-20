@@ -3996,7 +3996,7 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}", common::os_line())
+        format!("LOCK 1\n{harness}\n{}", common::os_line())
     );
 }
 

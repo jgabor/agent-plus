@@ -913,6 +913,19 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_waiver_waives_its_sentence() {
+        let spec = "# A\n\n<!-- waived: policy -->\nCross-release rule. <!-- waived: policy -->Second rule. Next.\n";
+        assert_eq!(
+            waived(spec),
+            [
+                unit("Cross-release rule.", Some("policy")),
+                unit("Second rule.", Some("policy")),
+                unit("Next.", None),
+            ]
+        );
+    }
+
+    #[test]
     fn a_waiver_on_a_line_of_its_own_waives_the_first_sentence_after_it() {
         let spec = "# A\n\nOne.\n<!-- waived: intro -->\nTwo. Three.\n\n<!-- waived: advice -->\n- Four.\n- Five.\n";
         assert_eq!(

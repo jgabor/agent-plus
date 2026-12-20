@@ -36,14 +36,14 @@ fn list() -> Result<(String, Vec<String>), String> {
         home.as_deref(),
     )
     .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
-    let (agents, warnings) =
-        ap::store::list_agents(&root).map_err(|error| format!("ap: {error}"))?;
-    let lines = agents
+    let listed = ap::store::list_agents(&root).map_err(|error| format!("ap: {error}"))?;
+    let lines = listed
+        .agents
         .iter()
-        .map(|(agent, _)| {
-            let directory = agentfile::print_argument(&agent.directory);
-            format!("{} {directory}\n", agent.name)
+        .map(|entry| {
+            let directory = agentfile::print_argument(&entry.agent.directory);
+            format!("{} {directory}\n", entry.agent.name)
         })
         .collect();
-    Ok((lines, warnings))
+    Ok((lines, listed.warnings))
 }

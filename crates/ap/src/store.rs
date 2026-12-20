@@ -51,17 +51,30 @@ pub fn declared(agent: &::store::Agent) -> Result<Vec<agentfile::Instruction>, S
         .collect())
 }
 
+/// A readable, supported agent record with its interpreted Agentfile
+/// declarations.
+pub struct ListedAgent {
+    /// The stored agent record.
+    pub agent: ::store::Agent,
+    /// Its declarations, interpreted under its recorded edition.
+    pub instructions: Vec<agentfile::Instruction>,
+}
+
+/// The result of [`list_agents`]: readable, supported agents and warnings for
+/// skipped records, each in name order.
+pub struct ListedAgents {
+    /// Readable agents built with a supported edition, sorted by name.
+    pub agents: Vec<ListedAgent>,
+    /// Warnings for unreadable or unsupported entries, sorted by name.
+    pub warnings: Vec<String>,
+}
+
 /// Lists the readable, supported agents in the store at `root` with their
 /// interpreted declarations, in name order, together with a warning for each
 /// unreadable or unsupported stored record, in name order.
-pub fn list_agents(
-    root: &Path,
-) -> io::Result<(
-    Vec<(::store::Agent, Vec<agentfile::Instruction>)>,
-    Vec<String>,
-)> {
+pub fn list_agents(root: &Path) -> io::Result<ListedAgents> {
     let listed = ::store::Agents::new(root).list()?;
-    let mut supported = Vec::with_capacity(listed.agents.len());
+    let mut agents = Vec::with_capacity(listed.agents.len());
     let mut warnings: Vec<(String, String)> = listed
         .unreadable
         .into_iter()
@@ -69,7 +82,10 @@ pub fn list_agents(
         .collect();
     for agent in listed.agents {
         match declared(&agent) {
-            Ok(instructions) => supported.push((agent, instructions)),
+            Ok(instructions) => agents.push(ListedAgent {
+                agent,
+                instructions,
+            }),
             Err(error) => warnings.push((agent.name, error)),
         }
     }
@@ -78,7 +94,7 @@ pub fn list_agents(
         .into_iter()
         .map(|(_, error)| warning(error))
         .collect();
-    Ok((supported, warnings))
+    Ok(ListedAgents { agents, warnings })
 }
 
 /// Where the store at `root` keeps `agent`'s persisted state, from SPEC.md's

@@ -247,20 +247,21 @@ impl Host for Api {
     type Run = Session;
 
     fn agents(&self) -> Vec<AgentInfo> {
-        let (agents, warnings) = match ap::store::list_agents(&self.root) {
+        let listed = match ap::store::list_agents(&self.root) {
             Ok(listed) => listed,
             Err(error) => {
                 self.warn(&format!("can't list the agents: {error}"));
                 return Vec::new();
             }
         };
-        for warning in warnings {
+        for warning in listed.warnings {
             self.warn(&warning);
         }
-        agents
+        listed
+            .agents
             .iter()
-            .filter_map(|(agent, instructions)| {
-                let settings = match Settings::read(instructions) {
+            .filter_map(|entry| {
+                let settings = match Settings::read(&entry.instructions) {
                     Ok(settings) => settings,
                     Err(errors) => {
                         let reason = errors
@@ -270,13 +271,13 @@ impl Host for Api {
                             .join("; ");
                         self.warn(&ap::store::warning(format!(
                             "agent {}: {reason}",
-                            agent.name
+                            entry.agent.name
                         )));
                         return None;
                     }
                 };
                 Some(AgentInfo {
-                    name: agent.name.clone(),
+                    name: entry.agent.name.clone(),
                     harness: settings.agent.harness.name().to_owned(),
                 })
             })

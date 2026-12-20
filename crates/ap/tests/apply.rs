@@ -4073,9 +4073,12 @@ fn a_head_with_a_name_git_refuses_stays_pending() {
 /// trees above 13 that each name the one below twice, so that it holds
 /// 2^13 files, each path 829 bytes long, with about 20 MiB of paths in all,
 /// within both limits. Your `.gitignore` has 30 patterns, none of which
-/// matches. A path costs time in its length, not its depth squared, so a
-/// directory the agent deleted, or replaced with a file, lands within a
-/// fixed time.
+/// matches. A directory the agent deleted, or replaced with a file, lands,
+/// and the CPU limit only stops a hang. That each walk matches each path
+/// against the gitignore once, and not once for each of its parents, is for
+/// the unit test
+/// `a_walk_of_the_agent_s_head_matches_each_path_against_gitignore_once`,
+/// which counts them.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
 #[test]
 fn a_deep_tree_within_the_limits_lands_within_a_fixed_time() {
@@ -4111,7 +4114,7 @@ fn a_deep_tree_within_the_limits_lands_within_a_fixed_time() {
         }
         let tree = repository.tree_after(&change);
 
-        let (output, during) = timed(|| repository.apply_within(20));
+        let (output, during) = timed(|| repository.apply_within(600));
 
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stdout(&output), "");
@@ -4183,7 +4186,7 @@ fn each_read_of_the_head_has_the_limit_to_itself() {
     let kept = format!("100644,{readme},{last}");
     let tree = repository.tree_after(&[&["update-index", "--add", "--cacheinfo", &kept]]);
 
-    let (output, during) = timed(|| repository.apply_within(20));
+    let (output, during) = timed(|| repository.apply_within(600));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let why = "it would replace a directory that holds a git-ignored file";

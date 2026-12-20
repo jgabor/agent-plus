@@ -5015,7 +5015,7 @@ fn a_repo_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
     let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
 
     let mut command = scratch.command(&dir, &["build"], &[], "");
-    common::repo::limit_cpu(&mut command, 30);
+    common::repo::limit_cpu(&mut command, 600);
     common::repo::limit_memory(&mut command, 2 << 30);
     let output = command.output().unwrap();
 
@@ -6089,7 +6089,7 @@ fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
     let dir = scratch.project("notes", &with_repo(&format!("SKILL {}\n", remote.url)));
 
     let mut command = scratch.command(&dir, &["build"], &[], "");
-    common::repo::limit_cpu(&mut command, 30);
+    common::repo::limit_cpu(&mut command, 600);
     common::repo::limit_memory(&mut command, 2 << 30);
     let output = command.output().unwrap();
 

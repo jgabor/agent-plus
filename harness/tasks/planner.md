@@ -82,10 +82,12 @@ Drafter targets, in order:
    If it doesn't exit 0, report the error and stop. Check for the line
    `Milestone: <name>.` yourself. Don't use `--search` here, because
    GitHub's search can miss a new issue for minutes, and a missed draft is
-   drafted twice. For each milestone with no such issue, call T3 Code's
-   `delegate_task` tool with `role` set to `design`, `mode` set to `wait`, and
-   `timeoutMs` set to 1800000, using the first Drafter target above that isn't
-   blocked and works.
+   drafted twice.
+
+   Handle each milestone with no such issue one at a time, in order. Before
+   your first `delegate_task` call in this thread, call T3 Code's
+   `orchestrator_capabilities` tool. Then try the Drafter targets above in
+   order until one succeeds or none are left.
 
    Before you ask a target, run `to11y rate_limit_status --harness <harness>`,
    adding `--profile <profile>` when the target names one. Skip that target and
@@ -99,18 +101,31 @@ Drafter targets, in order:
      `depleted_until` that is still in the future.
 
    Otherwise, including when `to11y` isn't on `PATH`, exits with any other
-   status, or gives any other stale result, ask the target anyway, and fall
-   back to the next target if the delegated task fails. Never include any usage
-   figure, plan, or reset time from `to11y` or a harness error in your output.
-
-   Its `task` is:
+   status, or gives any other stale result, ask the target anyway. Call T3
+   Code's `delegate_task` tool with `role` set to `design`, `mode` set to
+   `async`, and no `timeoutMs`, because `wait` mode is capped at 45 seconds.
+   Keep the returned `taskId`. Its `task` is:
 
    ```text
    Draft the parent issue for the milestone `<name>`. Read your brief with
    `git show origin/main:harness/tasks/drafter.md`, and follow it.
    ```
 
-   Go on when it returns, times out, or no Drafter target is available.
+   If T3 Code rejects a target's options, call `orchestrator_capabilities` with
+   `search` set to that target's model, and try the same target once more with
+   only the options it lists for that provider and model, or `{}` if none are
+   left. If `delegate_task` still fails, fall back to the next target.
+
+   Once `delegate_task` starts a Drafter, end your turn and wait for its
+   completion wakeup. Never poll `task_status`, use `sleep`, or call
+   `t3_background_wait` for a delegated task. When woken, read the result with
+   `task_status` for that `taskId`. If `workState` is `working` or
+   `waiting_for_children`, end your turn and wait again. If the Drafter failed,
+   fall back to the next Drafter target. Never include any usage figure, plan,
+   or reset time from `to11y` or a harness error in your output.
+
+   Go on to the next milestone, or to step 5, once the Drafter finishes or no
+   Drafter target is available.
 5. Count the issues that take a worker slot on Linux: the entries of `cargo
    xtask next`, and the issues in progress on Linux, which leaves out those
    with `host:macos`, because the Mac holds them. `next` also lists an

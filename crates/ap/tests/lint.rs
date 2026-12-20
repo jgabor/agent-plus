@@ -1361,7 +1361,7 @@ fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
     scratch.write(&[
         (
             "Agentfile",
-            &format!("AGENT claude\nSYSTEM \"./{system_name}\"\n"),
+            &format!("AGENT claude\nSYSTEM ./{system_name}\n"),
         ),
         (system_name, &format!("{twenty}\n\n{twenty}\n")),
     ]);

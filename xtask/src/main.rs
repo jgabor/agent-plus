@@ -28,6 +28,7 @@ mod refresh;
 mod remove;
 mod report;
 mod roadmap;
+mod rust;
 mod sandbox;
 mod score;
 mod spec;

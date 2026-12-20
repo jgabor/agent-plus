@@ -26,7 +26,7 @@ const WORKFLOWS: &str = ".github/";
 /// what waits for the owner, what a count or a floor is and whether one fell,
 /// which checks a proof runs, what makes a check pass, or what the owner's
 /// approval covers.
-const DECIDES: [&str; 12] = [
+const DECIDES: [&str; 13] = [
     "xtask/src/accepts.rs",
     "xtask/src/base.rs",
     "xtask/src/floors.rs",
@@ -34,6 +34,7 @@ const DECIDES: [&str; 12] = [
     "xtask/src/journey.rs",
     "xtask/src/ledger.rs",
     "xtask/src/readme.rs",
+    "xtask/src/rust.rs",
     "xtask/src/score.rs",
     "xtask/src/spec.rs",
     "xtask/src/testrun.rs",

@@ -7,7 +7,7 @@ use crate::readme::{self, README_FILE};
 use crate::spec::Arrives;
 use crate::testrun::{self, Results};
 use crate::workspace::{self, Package, Part};
-use crate::{Problem, Verdict, accepts, bench, ledger, spec};
+use crate::{Problem, Verdict, accepts, bench, ledger, rust, spec};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
@@ -597,49 +597,7 @@ fn function_name(line: &str) -> Option<&str> {
 /// A parsed Rust source file's spec-check presence and module declarations.
 struct ParsedFile {
     has_checks: bool,
-    items: Vec<ModItem>,
-}
-
-/// Candidate `#[path]` overrides collected on a `mod` item.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct PathAttrs {
-    paths: Vec<String>,
-    /// True when at least one unconditional `#[path = "..."]` was present.
-    unconditional: bool,
-}
-
-/// A module or `include!` declaration extracted from Rust source.
-#[derive(Debug, PartialEq, Eq)]
-enum ModItem {
-    External {
-        name: String,
-        paths: PathAttrs,
-    },
-    Inline {
-        name: String,
-        paths: PathAttrs,
-        items: Vec<ModItem>,
-    },
-    Include(String),
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match normalized.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    normalized.pop();
-                }
-                Some(Component::RootDir) => {}
-                _ => normalized.push(component),
-            },
-            other => normalized.push(other),
-        }
-    }
-    normalized
+    items: Rc<[rust::ModItem]>,
 }
 
 /// Returns whether the target rooted at `root_source` reaches at least one
@@ -654,586 +612,68 @@ fn target_has_checks(
 }
 
 fn parsed_file(
-    path: &Path,
+    normalized: &Path,
     cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
-) -> Result<(PathBuf, Rc<ParsedFile>), Problem> {
-    let normalized = normalize_path(path);
-    if let Some(parsed) = cache.get(&normalized) {
-        return Ok((normalized, Rc::clone(parsed)));
+) -> Result<Rc<ParsedFile>, Problem> {
+    if let Some(parsed) = cache.get(normalized) {
+        return Ok(Rc::clone(parsed));
     }
-    let source = fs::read_to_string(&normalized)
+    let source = fs::read_to_string(normalized)
         .map_err(|e| Problem(format!("couldn't read {}: {e}", normalized.display())))?;
     let parsed = Rc::new(ParsedFile {
         has_checks: !quotes_in(&source).is_empty(),
-        items: parse_mod_items(&lex(&source)),
+        items: Rc::from(rust::parse_mod_items(&rust::tokenize(&source))),
     });
-    cache.insert(normalized.clone(), Rc::clone(&parsed));
-    Ok((normalized, parsed))
+    cache.insert(normalized.to_path_buf(), Rc::clone(&parsed));
+    Ok(parsed)
 }
 
 fn walk_file(
     path: &Path,
     owns_dir: bool,
     cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
-    visited: &mut HashSet<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)>,
+    visited: &mut HashSet<(PathBuf, rust::ModScope)>,
 ) -> Result<bool, Problem> {
-    if !path.is_file() {
+    let normalized = rust::normalize_path(path);
+    if !normalized.is_file() {
         return Ok(false);
     }
-    let (normalized, parsed) = parsed_file(path, cache)?;
-    let parent = normalized
-        .parent()
-        .unwrap_or_else(|| Path::new(""))
-        .to_path_buf();
-    let owns_dir = owns_dir || normalized.file_name().is_some_and(|name| name == "mod.rs");
-    let default_dir = if owns_dir {
-        parent.clone()
-    } else {
-        match normalized.file_stem() {
-            Some(stem) => parent.join(stem),
-            None => parent.clone(),
-        }
-    };
-    let default_dirs = vec![default_dir];
-    let attr_dirs = vec![parent.clone()];
-    if !visited.insert((normalized, default_dirs.clone(), attr_dirs.clone())) {
+    let parsed = parsed_file(&normalized, cache)?;
+    let scope = rust::ModScope::for_file(&normalized, owns_dir, false, false);
+    if !visited.insert((normalized.clone(), scope.clone())) {
         return Ok(false);
     }
     if parsed.has_checks {
         return Ok(true);
     }
-    walk_items(
-        &parsed.items,
-        &parent,
-        &default_dirs,
-        &attr_dirs,
-        cache,
-        visited,
-    )
-}
-
-fn walk_items(
-    items: &[ModItem],
-    file_dir: &Path,
-    default_dirs: &[PathBuf],
-    attr_dirs: &[PathBuf],
-    cache: &mut HashMap<PathBuf, Rc<ParsedFile>>,
-    visited: &mut HashSet<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)>,
-) -> Result<bool, Problem> {
-    for item in items {
-        match item {
-            ModItem::External { name, paths } => {
-                for rel in &paths.paths {
-                    for dir in attr_dirs {
-                        if walk_file(&dir.join(rel), true, cache, visited)? {
-                            return Ok(true);
-                        }
-                    }
-                }
-                if !paths.unconditional {
-                    for dir in default_dirs {
-                        if walk_file(&dir.join(format!("{name}.rs")), false, cache, visited)? {
-                            return Ok(true);
-                        }
-                        if walk_file(&dir.join(name).join("mod.rs"), true, cache, visited)? {
-                            return Ok(true);
-                        }
-                    }
-                }
-            }
-            ModItem::Inline { name, paths, items } => {
-                let mut child_dirs: Vec<PathBuf> = attr_dirs
-                    .iter()
-                    .flat_map(|dir| paths.paths.iter().map(move |rel| dir.join(rel)))
-                    .collect();
-                if !paths.unconditional {
-                    child_dirs.extend(default_dirs.iter().map(|dir| dir.join(name)));
-                }
-                if walk_items(items, file_dir, &child_dirs, &child_dirs, cache, visited)? {
-                    return Ok(true);
-                }
-            }
-            ModItem::Include(rel) => {
-                let included = file_dir.join(rel);
-                if !included.is_file() {
-                    continue;
-                }
-                let (normalized, parsed) = parsed_file(&included, cache)?;
-                if !visited.insert((
-                    normalized.clone(),
-                    default_dirs.to_vec(),
-                    attr_dirs.to_vec(),
-                )) {
-                    continue;
-                }
-                if parsed.has_checks {
-                    return Ok(true);
-                }
-                let inc_dir = normalized
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""))
-                    .to_path_buf();
-                if walk_items(
-                    &parsed.items,
-                    &inc_dir,
-                    default_dirs,
-                    attr_dirs,
-                    cache,
-                    visited,
-                )? {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Token {
-    Ident(String),
-    RawIdent(String),
-    String(String),
-    Punct(char),
-    Other,
-}
-
-fn is_ident_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
-}
-
-fn is_ident_continue(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn lex_ident(source: &str, start: usize) -> (&str, usize) {
-    let mut end = start;
-    for ch in source[start..].chars() {
-        if is_ident_continue(ch) {
-            end += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    (&source[start..end], end)
-}
-
-fn try_raw_string(source: &str, start: usize) -> Option<(&str, usize)> {
-    let bytes = source.as_bytes();
-    let mut i = start;
-    let mut hashes = 0;
-    while bytes.get(i) == Some(&b'#') {
-        hashes += 1;
-        i += 1;
-    }
-    if bytes.get(i) != Some(&b'"') {
-        return None;
-    }
-    i += 1;
-    let content_start = i;
-    while i < bytes.len() {
-        if bytes[i] == b'"'
-            && bytes.len() - (i + 1) >= hashes
-            && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
-        {
-            return Some((&source[content_start..i], i + 1 + hashes));
-        }
-        i += 1;
-    }
-    Some((&source[content_start..], bytes.len()))
-}
-
-fn lex_quoted_string(source: &str, start: usize) -> (String, usize) {
-    let mut out = String::new();
-    let mut i = start + 1;
-    while i < source.len() {
-        let Some(ch) = source[i..].chars().next() else {
-            break;
-        };
-        i += ch.len_utf8();
-        if ch == '"' {
-            return (out, i);
-        }
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        let Some(esc) = source[i..].chars().next() else {
-            break;
-        };
-        i += esc.len_utf8();
-        match esc {
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            't' => out.push('\t'),
-            '0' => out.push('\0'),
-            '\\' => out.push('\\'),
-            '\'' => out.push('\''),
-            '"' => out.push('"'),
-            '\n' | '\r' => {
-                while let Some(ws) = source[i..].chars().next() {
-                    if matches!(ws, ' ' | '\t' | '\n' | '\r') {
-                        i += ws.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-            }
-            'x' => {
-                if let Some(hex) = source.get(i..i + 2)
-                    && let Ok(byte) = u8::from_str_radix(hex, 16)
-                {
-                    out.push(char::from(byte));
-                    i += 2;
-                }
-            }
-            'u' if source.as_bytes().get(i) == Some(&b'{') => {
-                if let Some(close) = source[i + 1..].find('}') {
-                    let hex: String = source[i + 1..i + 1 + close]
-                        .chars()
-                        .filter(|&c| c != '_')
-                        .collect();
-                    if let Ok(code) = u32::from_str_radix(&hex, 16)
-                        && let Some(decoded) = char::from_u32(code)
-                    {
-                        out.push(decoded);
-                    }
-                    i += close + 2;
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    (out, i)
-}
-
-fn lex_char_escape(source: &str, start: usize) -> usize {
-    // `start` points at `\` inside `'...'` or `b'...'`.
-    let mut i = start + 1;
-    if let Some(ch) = source[i..].chars().next() {
-        i += ch.len_utf8();
-    }
-    while i < source.len() {
-        let Some(ch) = source[i..].chars().next() else {
-            break;
-        };
-        i += ch.len_utf8();
-        if ch == '\'' || ch == '\n' {
-            break;
-        }
-    }
-    i
-}
-
-/// Tokenizes Rust source enough to find `mod` items, `#[path]` / `#[cfg_attr]`
-/// attributes, and `include!` directives while ignoring comments, strings,
-/// char literals, and lifetimes.
-fn lex(source: &str) -> Vec<Token> {
-    let bytes = source.as_bytes();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Line comment.
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        // Nested block comment.
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i += 2;
-            let mut depth = 1usize;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        // Raw string `r"..."` / `r#"..."#` or raw identifier `r#ident`.
-        if b == b'r' {
-            if let Some((content, next)) = try_raw_string(source, i + 1) {
-                tokens.push(Token::String(content.to_string()));
-                i = next;
-                continue;
-            }
-            if bytes.get(i + 1) == Some(&b'#')
-                && source[i + 2..].chars().next().is_some_and(is_ident_start)
-            {
-                let (ident, next) = lex_ident(source, i + 2);
-                tokens.push(Token::RawIdent(ident.to_string()));
-                i = next;
-                continue;
-            }
-        }
-        // Byte/C string literals and byte char literals.
-        if b == b'b' || b == b'c' {
-            if bytes.get(i + 1) == Some(&b'"') {
-                let (_, next) = lex_quoted_string(source, i + 1);
-                tokens.push(Token::Other);
-                i = next;
-                continue;
-            }
-            if bytes.get(i + 1) == Some(&b'r')
-                && let Some((_, next)) = try_raw_string(source, i + 2)
-            {
-                tokens.push(Token::Other);
-                i = next;
-                continue;
-            }
-            if b == b'b' && bytes.get(i + 1) == Some(&b'\'') {
-                if bytes.get(i + 2) == Some(&b'\\') {
-                    i = lex_char_escape(source, i + 2);
-                } else if let Some(ch) = source[i + 2..].chars().next() {
-                    let after = i + 2 + ch.len_utf8();
-                    i = if bytes.get(after) == Some(&b'\'') {
-                        after + 1
-                    } else {
-                        after
-                    };
-                } else {
-                    i += 2;
-                }
-                tokens.push(Token::Other);
-                continue;
-            }
-        }
-        if b == b'"' {
-            let (content, next) = lex_quoted_string(source, i);
-            tokens.push(Token::String(content));
-            i = next;
-            continue;
-        }
-        // Char literal or lifetime/label.
-        if b == b'\'' {
-            let after = i + 1;
-            if bytes.get(after) == Some(&b'\\') {
-                i = lex_char_escape(source, after);
-            } else if let Some(ch) = source[after..].chars().next()
-                && ch != '\''
-                && ch != '\n'
-                && ch != '\r'
-                && bytes.get(after + ch.len_utf8()) == Some(&b'\'')
-            {
-                i = after + ch.len_utf8() + 1;
+    let flow = rust::resolve_mod_items(&normalized, &parsed.items, &scope, &mut |edge| match edge
+        .kind
+    {
+        rust::ModEdgeKind::Module { owns_dir } => {
+            if walk_file(&edge.path, owns_dir, cache, visited)? {
+                Ok(rust::ResolveAction::Break(()))
             } else {
-                i = after;
-                if bytes.get(i) == Some(&b'r')
-                    && bytes.get(i + 1) == Some(&b'#')
-                    && source[i + 2..].chars().next().is_some_and(is_ident_start)
-                {
-                    let (_, next) = lex_ident(source, i + 2);
-                    i = next;
-                } else if source[i..].chars().next().is_some_and(is_ident_start) {
-                    let (_, next) = lex_ident(source, i);
-                    i = next;
-                }
-            }
-            tokens.push(Token::Other);
-            continue;
-        }
-        let Some(ch) = source[i..].chars().next() else {
-            break;
-        };
-        if ch.is_whitespace() {
-            i += ch.len_utf8();
-            continue;
-        }
-        if is_ident_start(ch) {
-            let (ident, next) = lex_ident(source, i);
-            tokens.push(Token::Ident(ident.to_string()));
-            i = next;
-            continue;
-        }
-        i += ch.len_utf8();
-        if matches!(
-            ch,
-            '#' | '[' | ']' | '{' | '}' | '(' | ')' | ';' | '=' | ',' | '!'
-        ) {
-            tokens.push(Token::Punct(ch));
-        } else {
-            tokens.push(Token::Other);
-        }
-    }
-    tokens
-}
-
-fn matching_delim(tokens: &[Token], open_idx: usize, open: char, close: char) -> usize {
-    let mut depth = 0usize;
-    for (idx, token) in tokens.iter().enumerate().skip(open_idx) {
-        if *token == Token::Punct(open) {
-            depth += 1;
-        } else if *token == Token::Punct(close) {
-            depth -= 1;
-            if depth == 0 {
-                return idx;
+                Ok(rust::ResolveAction::Continue)
             }
         }
-    }
-    tokens.len()
-}
-
-fn extract_attr_paths(tokens: &[Token], out: &mut PathAttrs, conditional: bool) {
-    let tokens = match tokens.last() {
-        Some(Token::Punct(',')) => &tokens[..tokens.len() - 1],
-        _ => tokens,
-    };
-    if let [Token::Ident(key), Token::Punct('='), Token::String(path)] = tokens
-        && key == "path"
-    {
-        out.paths.push(path.clone());
-        if !conditional {
-            out.unconditional = true;
-        }
-        return;
-    }
-    if tokens.len() >= 4
-        && matches!(&tokens[0], Token::Ident(name) if name == "cfg_attr")
-        && tokens[1] == Token::Punct('(')
-        && tokens.last() == Some(&Token::Punct(')'))
-    {
-        let inner = &tokens[2..tokens.len() - 1];
-        let mut depth = 0usize;
-        let mut start = 0;
-        let mut first = true;
-        for (idx, token) in inner.iter().enumerate() {
-            match token {
-                Token::Punct('(' | '[' | '{') => depth += 1,
-                Token::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
-                Token::Punct(',') if depth == 0 => {
-                    if !first {
-                        extract_attr_paths(&inner[start..idx], out, true);
-                    }
-                    first = false;
-                    start = idx + 1;
-                }
-                _ => {}
+        rust::ModEdgeKind::Include => {
+            if !edge.path.is_file() {
+                return Ok(rust::ResolveAction::Continue);
+            }
+            let inc_parsed = parsed_file(&edge.path, cache)?;
+            if inc_parsed.has_checks {
+                Ok(rust::ResolveAction::Break(()))
+            } else {
+                Ok(rust::ResolveAction::Expand(Rc::clone(&inc_parsed.items)))
             }
         }
-        if !first && start < inner.len() {
-            extract_attr_paths(&inner[start..], out, true);
-        }
-    }
-}
-
-fn ident_name(token: Option<&Token>) -> Option<&str> {
-    match token {
-        Some(Token::Ident(name) | Token::RawIdent(name)) => Some(name.as_str()),
-        _ => None,
-    }
-}
-
-fn parse_mod_items(tokens: &[Token]) -> Vec<ModItem> {
-    parse_items(tokens, 0, false).0
-}
-
-fn parse_items(tokens: &[Token], mut i: usize, stop_at_rbrace: bool) -> (Vec<ModItem>, usize) {
-    let mut items = Vec::new();
-    let mut pending_paths = PathAttrs::default();
-    while i < tokens.len() {
-        if stop_at_rbrace && tokens[i] == Token::Punct('}') {
-            return (items, i + 1);
-        }
-        if tokens[i] == Token::Punct('#') && tokens.get(i + 1) == Some(&Token::Punct('[')) {
-            let end = matching_delim(tokens, i + 1, '[', ']');
-            if i + 2 <= end {
-                extract_attr_paths(&tokens[i + 2..end], &mut pending_paths, false);
-            }
-            i = end.saturating_add(1);
-            continue;
-        }
-        if tokens[i] == Token::Punct('#')
-            && tokens.get(i + 1) == Some(&Token::Punct('!'))
-            && tokens.get(i + 2) == Some(&Token::Punct('['))
-        {
-            let end = matching_delim(tokens, i + 2, '[', ']');
-            i = end.saturating_add(1);
-            continue;
-        }
-        if matches!(&tokens[i], Token::Ident(name) if name == "pub") {
-            i += 1;
-            if tokens.get(i) == Some(&Token::Punct('(')) {
-                let end = matching_delim(tokens, i, '(', ')');
-                i = end.saturating_add(1);
-            }
-            continue;
-        }
-        if matches!(&tokens[i], Token::Ident(name) if name == "mod")
-            && let Some(name) = ident_name(tokens.get(i + 1))
-        {
-            match tokens.get(i + 2) {
-                Some(Token::Punct(';')) => {
-                    let paths = std::mem::take(&mut pending_paths);
-                    items.push(ModItem::External {
-                        name: name.to_string(),
-                        paths,
-                    });
-                    i += 3;
-                    continue;
-                }
-                Some(Token::Punct('{')) => {
-                    let paths = std::mem::take(&mut pending_paths);
-                    let (inner, next) = parse_items(tokens, i + 3, true);
-                    items.push(ModItem::Inline {
-                        name: name.to_string(),
-                        paths,
-                        items: inner,
-                    });
-                    i = next;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        if matches!(&tokens[i], Token::Ident(name) if name == "include")
-            && tokens.get(i + 1) == Some(&Token::Punct('!'))
-            && let Some(Token::Punct(open @ ('(' | '[' | '{'))) = tokens.get(i + 2)
-            && let Some(Token::String(path)) = tokens.get(i + 3)
-        {
-            let close = match open {
-                '(' => ')',
-                '[' => ']',
-                _ => '}',
-            };
-            if tokens.get(i + 4) == Some(&Token::Punct(close)) {
-                pending_paths = PathAttrs::default();
-                items.push(ModItem::Include(path.clone()));
-                i += 5;
-                continue;
-            }
-        }
-        if tokens[i] == Token::Punct('{') {
-            pending_paths = PathAttrs::default();
-            let (inner, next) = parse_items(tokens, i + 1, true);
-            items.extend(inner);
-            i = next;
-            continue;
-        }
-        pending_paths = PathAttrs::default();
-        i += 1;
-    }
-    (items, i)
+    })?;
+    Ok(flow.is_break())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ModItem, PathAttrs, earns_score, lex, parse_mod_items, select_spec_targets,
-        target_has_checks,
-    };
+    use super::{earns_score, select_spec_targets, target_has_checks};
     use crate::workspace::{Package, Part};
     use std::collections::HashMap;
     use std::env;
@@ -1267,62 +707,6 @@ mod tests {
             selects: selects.iter().map(|s| (*s).to_string()).collect(),
             source,
         }
-    }
-
-    #[test]
-    fn parse_mod_items_ignores_comments_strings_chars_and_lifetimes() {
-        let source = r##"
-            // mod ignored_line;
-            /* mod ignored_block; /* mod nested_block; */ mod still_block; */
-            const S: &str = "mod ignored_str; \" { }";
-            const R: &str = r#"mod ignored_raw; { }"#;
-            const B: &[u8] = b"mod ignored_bytes;";
-            const C: char = '{';
-            const Q: char = '\'';
-            fn f<'a>(_: &'a str) { let r#mod = 1; }
-            #[cfg(unix)]
-            #[path = "custom/a.rs"]
-            #[allow(dead_code)]
-            pub(crate) mod alpha;
-            #[cfg_attr(unix, allow(unused), path = r"custom/b.rs")]
-            pub mod beta;
-            #[path = "dir"]
-            mod inline {
-                pub mod r#type;
-            }
-            include!("part.rs");
-        "##;
-        assert_eq!(
-            parse_mod_items(&lex(source)),
-            vec![
-                ModItem::External {
-                    name: "alpha".to_string(),
-                    paths: PathAttrs {
-                        paths: vec!["custom/a.rs".to_string()],
-                        unconditional: true,
-                    },
-                },
-                ModItem::External {
-                    name: "beta".to_string(),
-                    paths: PathAttrs {
-                        paths: vec!["custom/b.rs".to_string()],
-                        unconditional: false,
-                    },
-                },
-                ModItem::Inline {
-                    name: "inline".to_string(),
-                    paths: PathAttrs {
-                        paths: vec!["dir".to_string()],
-                        unconditional: true,
-                    },
-                    items: vec![ModItem::External {
-                        name: "type".to_string(),
-                        paths: PathAttrs::default(),
-                    }],
-                },
-                ModItem::Include("part.rs".to_string()),
-            ]
-        );
     }
 
     #[test]

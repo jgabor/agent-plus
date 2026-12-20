@@ -396,6 +396,8 @@ fn phase_timing_keeps_stdout_and_json_identical_and_reports_phases() {
         assert_phase_line(&lines, "github lookup");
         assert_phase_line(&lines, "place");
         assert_phase_line(&lines, "activity lock");
+        assert_phase_line(&lines, "test compile");
+        assert_phase_line(&lines, "test run");
         assert_phase_line(&lines, "tests");
         assert_phase_line(&lines, "scoring");
         assert_phase_line(&lines, "journey setup");
@@ -437,6 +439,8 @@ fn phase_timing_reports_github_lookup_when_paid_steps_exist() {
     assert_phase_line(&lines, "github lookup");
     assert_phase_line(&lines, "place");
     assert_phase_line(&lines, "activity lock");
+    assert_phase_line(&lines, "test compile");
+    assert_phase_line(&lines, "test run");
     assert_phase_line(&lines, "tests");
     assert_phase_line(&lines, "scoring");
     assert_phase_line(&lines, "journey setup");
@@ -472,8 +476,40 @@ fn phase_timing_preserves_exit_code_and_findings_on_broken_quote() {
     assert_eq!(on.stdout, off.stdout);
     assert!(stderr(&on).contains("spec: "), "{}", stderr(&on));
     let lines = timing_lines(&on);
+    assert_phase_line(&lines, "test compile");
+    assert_phase_line(&lines, "test run");
     assert_phase_line(&lines, "scoring");
     assert_phase_line(&lines, "total");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn phase_timing_reports_compile_with_zero_run_when_build_fails() {
+    let root = repository(
+        "timing-compile-error",
+        &[
+            ("harness/ledger/3.toml", RECORD),
+            (
+                "crates/demo/src/lib.rs",
+                "// spec(A): Yankee.\n#[test]\nfn yankee() {\n    compile_error!(\"intentional compile failure\");\n}\n",
+            ),
+        ],
+    );
+    let off = gaps(&root, &[]);
+    assert_eq!(off.status.code(), Some(0), "{}", stderr(&off));
+    assert!(timing_lines(&off).is_empty(), "{}", stderr(&off));
+
+    let on = gaps_env(&root, &[], &[("XTASK_GAPS_TIMING", "1")]);
+    assert_eq!(on.status.code(), Some(0), "{}", stderr(&on));
+    assert_eq!(on.stdout, off.stdout);
+
+    let lines = timing_lines(&on);
+    assert_phase_line(&lines, "test compile");
+    assert_eq!(
+        assert_phase_line(&lines, "test run"),
+        "gaps timing:   test run 0.0"
+    );
+    assert_phase_line(&lines, "tests");
 }
 
 fn mark_check(sentence: &str) -> String {

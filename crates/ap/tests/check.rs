@@ -1124,6 +1124,7 @@ fn check_warns_on_unbound_mcp_variables_and_read_only_write_rules() {
         (
             "Agentfile",
             "AGENT claude\n\
+             OS minimal\n\
              NETWORK +\n\
              MCP remote https://${UNSET_HOST}/mcp\n\
              MCP ./servers\n\
@@ -1184,14 +1185,14 @@ fn check_warns_on_unbound_mcp_variables_and_read_only_write_rules() {
     });
     assert_eq!(built.len(), 8, "{built:?}");
     for (line, needle) in [
-        (3, "UNSET_HOST"),
-        (4, "UNSET_ROOT"),
-        (4, "DISPLAY"),
-        (5, "UNSET_PLUG"),
-        (9, "+write:~/docs/readme.md"),
-        (10, "+write:Agentfile"),
-        (11, "+write:.git/config"),
-        (12, "+write:.git/hooks/pre-commit"),
+        (4, "UNSET_HOST"),
+        (5, "UNSET_ROOT"),
+        (5, "DISPLAY"),
+        (6, "UNSET_PLUG"),
+        (10, "+write:~/docs/readme.md"),
+        (11, "+write:Agentfile"),
+        (12, "+write:.git/config"),
+        (13, "+write:.git/hooks/pre-commit"),
     ] {
         assert!(
             built

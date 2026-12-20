@@ -7132,7 +7132,10 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
 #[test]
 fn a_variable_in_a_cwd_is_a_warning_on_codex() {
     let scratch = Scratch::new("mcp-cwd-variable");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nENV NOTES_DIR dir\n",
+    );
     let manifest = NOTES_PLUGINS_MCP.replace("${NOTES_ROOT}", "notes").replace(
         "\"type\": \"stdio\",",
         "\"type\": \"stdio\",\n      \"cwd\": \"./${NOTES_DIR}\",",
@@ -7343,7 +7346,7 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     let scratch = Scratch::new("mcp-variable-codex");
     let dir = scratch.project(
         "notes",
-        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\nNETWORK +\n",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\nNETWORK +\nENV NOTES_ROOT /notes\n",
     );
     mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
     let output = scratch.ap(&dir, &["build"]);
@@ -7364,7 +7367,10 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     );
 
     // Claude Code expands it.
-    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nMCP ./servers\nENV NOTES_ROOT /notes\n",
+    );
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
@@ -8508,7 +8514,10 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
 #[test]
 fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     let scratch = Scratch::new("plugin-servers");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nENV KEY val\n",
+    );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::write(
@@ -8593,7 +8602,10 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
 #[test]
 fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     let scratch = Scratch::new("plugin-codex-variables");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nENV KEY val\n",
+    );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::remove_dir_all(tools.join("commands")).unwrap();
@@ -9084,7 +9096,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
     let scratch = Scratch::new("plugin-to-antigravity");
     let dir = scratch.project(
         "notes",
-        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\nNETWORK +\n",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./portable\nPLUGIN ./codex\nNETWORK +\nENV KEY val\n",
     );
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
@@ -10329,7 +10341,9 @@ fn claude_code_shows_a_plugin_s_components_after_its_plugin() {
          SKILL ./helper\n\
          PLUGIN ./tools\n\
          PLUGIN ./more\n\
-         MCP ./servers\n",
+         MCP ./servers\n\
+         ENV NOTES_ROOT /notes\n\
+         ENV NOTES_TOKEN tok\n",
     );
     skill(&dir.join("hello"));
     skill(&dir.join("helper"));

@@ -3444,11 +3444,13 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, GOING, SLOT, TREE_PATH, WAITING, keep_target, left_after, long, spent_on, with_score,
+        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, WAITING, keep_target, left_after, long,
+        spent_on, with_score,
     };
+    use crate::lock::Wait;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_score_replaces_its_section_up_to_a_line_that_a_program_reads() {
@@ -3534,6 +3536,38 @@ mod tests {
         clock.switch(Some("journey"));
         clock.switch(None);
         assert_eq!(clock.spent.last().map(|(name, _)| *name), Some("journey"));
+    }
+
+    #[test]
+    fn the_clock_tracks_lock_waits_and_resumes_the_active_phase() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut clock = Clock::new(&LOCK_WAITS);
+        assert_eq!(clock.seconds_at("place", start), 0.0);
+        assert_eq!(clock.seconds_at("activity_lock", start), 0.0);
+
+        clock.on_wait_at(Some(Wait::Target), ms(125));
+        clock.on_wait_at(Some(Wait::Place), ms(250));
+        clock.on_wait_at(None, ms(500));
+        clock.on_wait_at(Some(Wait::Activity), ms(625));
+        assert_eq!(clock.seconds_at("place", ms(875)), 0.375);
+        assert_eq!(clock.seconds_at("activity_lock", ms(875)), 0.25);
+        clock.on_wait_at(None, ms(1000));
+        assert_eq!(clock.seconds_at("place", ms(1125)), 0.375);
+        assert_eq!(clock.seconds_at("activity_lock", ms(1125)), 0.375);
+
+        clock.phase_at(Some("journey"), ms(1125));
+        clock.on_wait_at(Some(Wait::Activity), ms(1375));
+        clock.on_wait_at(None, ms(1875));
+        clock.phase_at(None, ms(2000));
+        assert_eq!(
+            clock.finish(),
+            vec![
+                ("place".to_string(), 0.375),
+                ("activity_lock".to_string(), 0.875),
+                ("journey".to_string(), 0.375),
+            ]
+        );
     }
 
     #[test]

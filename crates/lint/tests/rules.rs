@@ -260,14 +260,14 @@ Never always format code.
     assert_eq!(
         found,
         [
-            warning(3, "rule-conflict: line 2 of ./system.md contradicts line 1"),
-            warning(3, "rule-conflict: line 4 of ./system.md contradicts line 3"),
-            warning(3, "rule-conflict: line 6 of ./system.md contradicts line 5"),
-            warning(3, "rule-conflict: line 8 of ./system.md contradicts line 7"),
             warning(
                 3,
                 "rule-conflict: line 10 of ./system.md contradicts line 9"
             ),
+            warning(3, "rule-conflict: line 2 of ./system.md contradicts line 1"),
+            warning(3, "rule-conflict: line 4 of ./system.md contradicts line 3"),
+            warning(3, "rule-conflict: line 6 of ./system.md contradicts line 5"),
+            warning(3, "rule-conflict: line 8 of ./system.md contradicts line 7"),
         ]
     );
     for phrase in ["tabs", "secrets", "tests", "force", "format"] {
@@ -410,15 +410,15 @@ fn rule_conflict_flags_across_system_and_skills_and_skips_near_misses() {
         [
             warning(
                 9,
-                "rule-conflict: line 5 of skill checks contradicts line 15 of ./system.md"
-            ),
-            warning(
-                9,
                 "rule-conflict: line 31 of skill style contradicts line 14 of ./system.md"
             ),
             warning(
                 9,
                 "rule-conflict: line 32 of skill style contradicts line 6 of skill checks"
+            ),
+            warning(
+                9,
+                "rule-conflict: line 5 of skill checks contradicts line 15 of ./system.md"
             ),
             warning(
                 10,
@@ -462,14 +462,14 @@ fn rule_conflict_skips_files_past_max_file_and_orders_with_other_rules() {
 
     // At `MAX_FILE`, `SYSTEM` is read by `rule-conflict` and ordered with other findings.
     let twenty = paragraph("word", 20);
-    let mut at_sys = format!("{twenty}\n\n{twenty}\nAlways use tabs.\nNever use tabs.\n");
+    let mut at_sys = format!("{twenty}\n\n{twenty}\n\nAlways use tabs.\nNever use tabs.\n");
     at_sys.push_str(&"#".repeat(MAX_FILE - at_sys.len()));
     let found = check(&[file(3, "./at.md", &at_sys)], at_sys.as_bytes(), &[]);
     assert_eq!(
         found,
         [
             warning(3, "duplicate-text: line 3 of ./at.md repeats line 1"),
-            warning(3, "rule-conflict: line 5 of ./at.md contradicts line 4"),
+            warning(3, "rule-conflict: line 6 of ./at.md contradicts line 5"),
         ]
     );
 }

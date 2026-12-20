@@ -1348,49 +1348,65 @@ The order of the milestones in `harness/journey.toml` is the order of the work.
 
 Runs at the triage time, after the nightly job has written the roadmap. Its
 inbox is the open issues with no parent and no `auto:*`, `answer-needed`,
-`land-needed`, or `in-progress` label, apart from the ones `xtask` writes. An
-issue labeled `action-needed` stays in it. `Roadmap details` lists nearly the
-same issues under "To label or close". An agent that finds other work files it
-this way, so the inbox grows with every review.
+`land-needed`, or `in-progress` label, apart from the ones `xtask` writes. It
+paginates every page of open issues so the oldest issues and `Roadmap details`
+are never truncated. An issue labeled `action-needed` stays in it. `Roadmap
+details` lists nearly the same issues under "To label or close". An agent that
+finds other work files it this way, so the inbox grows with every review.
 
-The task reads each issue against `origin/main`, and closes it only with
-proof. It closes one as completed when its definition of done already holds,
-and names the commit. It closes one as a duplicate when another open issue has
-the same goal, after it copies the owner's decisions to the issue that stays.
-It checks that an issue is still in its inbox before it closes it. It never
-closes a parent, or an issue labeled `action-needed`, because only the owner
-closes those. It never adds or removes a label, and never works an issue.
+The task reads each issue's structured body, author, timestamp, and comments
+against `origin/main`, and closes it only with proof. It classifies
+`action-needed` issues and parents (issues with sub-issues or a `Milestone:`
+line) before checking fixed or covered, and never closes either, because only
+the owner closes those. It closes one as completed when its definition of done
+already holds, and names the commit. It closes one as a duplicate when another
+open issue has the same goal, after verifying owner attribution and dates to
+copy the owner's decisions to the issue that stays; if the surviving issue is
+`action-needed` and lacks `## Touches`, it defers duplicate closure and lists
+the issue under `To answer`. Before each close, it rechecks that the issue is
+still in its inbox, has no `action-needed`, has no sub-issues, and has no
+`Milestone:` line. It never adds or removes a label, and never works an issue.
 
-It says what each of the rest needs in one comment on `Roadmap details`, which
-it replaces on every run: to label, to answer, waiting, or after v0.1.0, each
-with one line of reason, and the most urgent first. The `action-needed` issues
-come first, above all of these. The comment also lists the open parents whose
-sub-issues are all closed, labeled or not, because closing a parent is the
-owner's.
+It says what each of the rest needs in one comment on `Roadmap details`: to
+label, to answer, waiting, or after v0.1.0, each with one line of reason, and
+the most urgent first. The `action-needed` issues come first, above all of
+these. The comment also lists the open parents whose sub-issues are all closed,
+labeled or not, because closing a parent is the owner's. Before publishing,
+triage checks that `Roadmap` is open to detect roadmap shutdown, checks every
+API call's exit status, verifies the repository owner's login alongside the
+`<!-- triage -->` marker before replacing the comment, and stops without
+editing or posting if an API call fails or more than one owner-authored triage
+comment matches.
 
 The comment stays at 65,000 bytes or fewer, because GitHub gives 65,536
 characters as its limit. When it would be longer, it leaves out the last issues
 of the "after v0.1.0" group, then of the waiting ones, then of the ones to
-label, and says in each group how many it left out. It never leaves out an
-owner action, a question, or a parent ready to close.
+label, and says in each group how many it left out, noting that `Roadmap
+details` holds the previous nightly snapshot. It never leaves out an owner
+action, a question, or a parent ready to close. If the comment is still over
+65,000 bytes, triage compacts `Closed:` and those protected lines without
+dropping any of them, and stops without publishing if it still won't fit.
 
 Triage also runs `to11y rate_limit_status` for every `(harness, profile)`
 target that `dispatcher.md`, `worker.md`, and `planner.md` name (`antigravity`
 with `t3-4ffd12`, `antigravity` with `t3-ac0a3d`, and `claude-code`). Under the
-owner's actions, the comment flags a target only when its check exits 1, exits
-2 (which means `to11y` rejects the command line, such as a harness or profile
-name it no longer knows), or returns a `stale` entry (on exit 0 or 3) whose
-`stale.reason` is `sign_in_refused`, `not_signed_in`, `failed`, or starts with
-`keyring_`. It ignores any other stale reason, in particular `stale.reason ==
-"sign_in_expired"` on isolated T3 Antigravity profiles, because Antigravity
-refreshes its own token on the next turn. Until the owner fixes a check that
-exits 1 or 2, nothing skips that target while it is blocked. For a flagged
-`stale` result, the dispatcher, planner, and workers can still skip that target
-while its last known block holds, by the same rule as [Dispatch](#dispatch)
+owner's actions, the comment flags a target only when its check exits 1 (the
+check fails, including an unknown profile, which `to11y` reports on exit 1
+rather than exit 2), exits 2 (which means `to11y` rejects the command line,
+such as an unknown harness name or option), or returns a `stale` entry (on
+exit 0 or 3) whose `stale.reason` is `sign_in_refused`, `not_signed_in`,
+`failed`, or starts with `keyring_`. It ignores any other stale reason, in
+particular `stale.reason == "sign_in_expired"` on isolated T3 Antigravity
+profiles, because Antigravity refreshes its own token on the next turn. On
+exit 1, triage directs the owner to check profile configuration (and sign-in)
+without quoting raw `to11y` output. Until the owner fixes a check that exits 1
+or 2, nothing skips that target while it is blocked. For a flagged `stale`
+result, the dispatcher, planner, and workers can still skip that target while
+its last known block holds, by the same rule as [Dispatch](#dispatch)
 (`local_activity_since: false`, and `"blocked": true` with a future
-`depleted_until` for the target's scope in `last_known.scopes`). They don't skip
-it for new blocks, after local activity, or once that window passes. The
-comment names no usage figure, plan, or reset time.
+`depleted_until` for the target's scope in `last_known.scopes`). They don't
+skip it for new blocks, after local activity, or once that window passes. The
+comment names no raw `to11y` output, usage figure, plan, or reset time.
 
 ### Worker
 

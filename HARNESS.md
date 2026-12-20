@@ -1007,6 +1007,7 @@ The kind is one of these:
 | `intro` | Introduces the page, a section, or what follows |
 | `label` | Is a bold label for what follows |
 | `pointer` | Points to the section that states the behavior |
+| `policy` | States a cross-release compatibility or governance policy that no single-binary test can check |
 | `summary` | Restates what the sentences around it state |
 | `term` | Names or defines a term |
 | `vendor` | Describes another product, not `ap` |

@@ -33,12 +33,14 @@ search to load any T3 Code tool below that isn't already available.
    `merge` or `prepare`, which still prove the PR on the Linux machine. When
    your PR's proof ran in a sandbox, say so in the PR body.
 
-   If the change touches `harness/journey/`, run `cargo xtask journey
-   <step>` for each step whose script it changes, before the review. It
-   runs the step and the steps it needs, and exits 1 unless the step
-   passes, so fix the change until it does. A step that spends money, or
-   needs one that does, is skipped and exits 1, and the merge sequence skips
-   it too, so go on.
+   On Linux, if the change (including one handed off from a Mac) touches
+   `harness/journey/`, run `cargo xtask journey <step>` for each step whose
+   script it changes, before the review. It runs the step and the steps it
+   needs, and exits 1 unless the step passes, so fix the change until it does.
+   A step that spends money, or needs one that does, is skipped and exits 1,
+   and the merge sequence skips it too, so go on. On a Mac, skip `cargo xtask
+   journey <step>` (it requires Linux) and note each changed step as an
+   outstanding Linux check in the PR body and status comment.
 
    A command under `cargo xtask run` on the Linux machine that a bench has
    waited 5 minutes for pauses until the bench ends, which takes about a
@@ -52,53 +54,65 @@ search to load any T3 Code tool below that isn't already available.
 5. For the independent review, call T3 Code's `orchestrator_capabilities` tool
    first to read `inheritedProviderInstanceId`, which names this worker's own
    provider. Then call T3 Code's `delegate_task` tool with `role` set to
-   `review`, `mode` set to `wait`, and `timeoutMs` set to 600000. Ask it to
-   confirm that no decision a user could observe is left only in the PR body,
-   and that the PR moves no deciding code out of the files that HARNESS.md's
-   "What waits for the owner" lists, and adds none to the rest of `xtask/src/`.
+   `review` and `mode` set to `async`, omitting `timeoutMs` (because `wait`
+   mode is capped at 45 seconds). Follow the returned `next` instruction: end
+   your turn to wait for completion without polling `task_status`, sleeping, or
+   calling `t3_background_wait`, read the result with `task_status` once woken
+   (ending your turn again if `workState` is `working` or
+   `waiting_for_children`), and never count a still-running or timed-out review
+   as a failed target. Ask it to confirm that no decision a user could observe
+   is left only in the PR body, and that the PR moves no deciding code out of
+   the files that HARNESS.md's "What waits for the owner" lists, and adds none
+   to the rest of `xtask/src/`.
 
    Pick the first `target` from the list for your own provider that isn't
-   blocked and works, and say in the PR which one ran. `antigravity_jg` uses
-   `to11y` profile `t3-4ffd12`, and `antigravity` uses `t3-ac0a3d`.
+   blocked and works, and say in the PR which one ran. On the Linux host,
+   `antigravity_jg` uses `to11y` profile `t3-4ffd12`, and `antigravity` uses
+   `t3-ac0a3d`. Profile names are host-specific and validated per host: if
+   `to11y` exits 1 because a profile isn't configured on this host, do not
+   treat the target as blocked; try the target directly as below, and never
+   copy profile lists or raw `to11y` errors into the PR. On macOS, Antigravity
+   profiles share one Keychain account, so separate `--profile` names on a Mac
+   read the same account rather than independent quotas.
 
    If `inheritedProviderInstanceId` is `antigravity_jg` or `antigravity`, let
    `<own_provider>` and `<own_profile>` be this worker's provider and `to11y`
    profile, and let `<other_provider>` and `<other_profile>` be the other of
    those two providers and its `to11y` profile:
 
-   1. Claude Code, `to11y --harness claude-code`, scope `all`:
+   1. Claude Code, `to11y rate_limit_status --harness claude-code`, scope `all`:
 
       ```json
       {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
        "options": {"effort": "high"}}
       ```
 
-   2. The other Antigravity provider, `to11y --harness antigravity --profile
-      <other_profile>`, scope `claude-and-gpt`:
+   2. The other Antigravity provider, `to11y rate_limit_status --harness
+      antigravity --profile <other_profile>`, scope `claude-and-gpt`:
 
       ```json
       {"providerInstanceId": "<other_provider>", "model": "claude-opus-5-5",
        "options": {"thought_level": "high"}}
       ```
 
-   3. The other Antigravity provider, `to11y --harness antigravity --profile
-      <other_profile>`, scope `gemini`:
+   3. The other Antigravity provider, `to11y rate_limit_status --harness
+      antigravity --profile <other_profile>`, scope `gemini`:
 
       ```json
       {"providerInstanceId": "<other_provider>", "model": "gemini-4-neon",
        "options": {"thought_level": "high"}}
       ```
 
-   4. Your own Antigravity provider, `to11y --harness antigravity --profile
-      <own_profile>`, scope `claude-and-gpt`:
+   4. Your own Antigravity provider, `to11y rate_limit_status --harness
+      antigravity --profile <own_profile>`, scope `claude-and-gpt`:
 
       ```json
       {"providerInstanceId": "<own_provider>", "model": "claude-opus-5-5",
        "options": {"thought_level": "high"}}
       ```
 
-   5. Your own Antigravity provider, `to11y --harness antigravity --profile
-      <own_profile>`, scope `gemini`:
+   5. Your own Antigravity provider, `to11y rate_limit_status --harness
+      antigravity --profile <own_profile>`, scope `gemini`:
 
       ```json
       {"providerInstanceId": "<own_provider>", "model": "gemini-4-neon",
@@ -107,23 +121,23 @@ search to load any T3 Code tool below that isn't already available.
 
    Otherwise (for a `claudeAgent` worker):
 
-   1. Antigravity (JG), `to11y --harness antigravity --profile t3-4ffd12`,
-      scope `gemini`:
+   1. Antigravity (JG), `to11y rate_limit_status --harness antigravity
+      --profile t3-4ffd12`, scope `gemini`:
 
       ```json
       {"providerInstanceId": "antigravity_jg", "model": "gemini-4-neon",
        "options": {"thought_level": "high"}}
       ```
 
-   2. Antigravity, `to11y --harness antigravity --profile t3-ac0a3d`, scope
-      `gemini`:
+   2. Antigravity, `to11y rate_limit_status --harness antigravity --profile
+      t3-ac0a3d`, scope `gemini`:
 
       ```json
       {"providerInstanceId": "antigravity", "model": "gemini-4-neon",
        "options": {"thought_level": "high"}}
       ```
 
-   3. Claude Code, `to11y --harness claude-code`, scope `all`:
+   3. Claude Code, `to11y rate_limit_status --harness claude-code`, scope `all`:
 
       ```json
       {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
@@ -142,16 +156,19 @@ search to load any T3 Code tool below that isn't already available.
      `depleted_until` that is still in the future.
 
    Otherwise, including when `to11y` isn't on `PATH`, exits with any other
-   status, or gives any other stale result, ask the target as you would without
-   it, and go on to the next if it fails. Any other stale result is an old
-   reading whose `blocked` may have ended or changed. If no target is left,
-   because each was blocked or failed, update your status comment and stop, as
-   for a usage limit. Say in the PR which targets you skipped as blocked, and
-   which you couldn't check because a stale result didn't confirm a block, and
-   nothing else from `to11y`'s output. When a stale result didn't confirm a
-   block, never say in the PR that the target was blocked, even when it then
-   fails. No usage figure, plan, or reset time goes into an issue, a PR, or a
-   status comment, and that holds for a harness's error too.
+   status (such as exit 1 for a profile not configured on this host), or gives
+   any other stale result, ask the target as you would without it, and go on to
+   the next only if `delegate_task` fails or the finished review returns an
+   error (never while a review is still running or timed out). Any other stale
+   result is an old reading whose `blocked` may have ended or changed. If no
+   target is left, because each was blocked or failed, update your status
+   comment and stop, as for a usage limit. Say in the PR which targets you
+   skipped as blocked, and which you couldn't check because a stale result
+   didn't confirm a block, and nothing else from `to11y`'s output. When a stale
+   result didn't confirm a block, never say in the PR that the target was
+   blocked, even when it then fails. No usage figure, plan, reset time, profile
+   list, or raw `to11y` error goes into an issue, a PR, or a status comment,
+   and that holds for a harness's error too.
 
    If T3 Code rejects a target's options, call `orchestrator_capabilities` with
    `search` set to that target's model. Try the same target once more, and keep
@@ -174,34 +191,67 @@ search to load any T3 Code tool below that isn't already available.
    If the change needs an action that only the owner may take, file its
    `action-needed` issue now, and follow Owner actions in AGENTS.md for the
    PR's body, your status comment, and your last message.
-7. If the issue has `auto:merge`, run `cargo xtask merge <pr> --thread <id>`.
+7. If the issue has `auto:merge` and does not have `auto:pr` (`auto:pr` takes
+   precedence over `auto:merge`), run `cargo xtask merge <pr> --thread <id>`.
    If it prints `fail owner`, because the PR waits for the owner, or `fail
-   hills`, `fail journey`, or `fail budgets` because a count fell, run `cargo
-   xtask prepare <pr> --thread <id>` and go on as below. On any other PR, run
-   `cargo xtask prepare <pr> --thread <id>`. If either says the issue is held
-   by another thread, stop and change nothing more. If `prepare` exits 0, park
-   the issue and say that the PR is ready to merge. Never squash it yourself.
+   hills`, `fail journey`, or `fail budgets` because a count fell, or refuses
+   because the issue has `auto:pr` or lacks `auto:merge`, run `cargo xtask
+   prepare <pr> --thread <id>` and go on as below. On any other PR (including
+   one whose issue has `auto:pr`, even alongside `auto:merge`), run `cargo
+   xtask prepare <pr> --thread <id>`. If either says the issue is held by
+   another thread, stop and change nothing more. Never squash a PR yourself.
+
+   When `prepare` exits 0, check its output to distinguish three outcomes:
+
+   - **Already merged** (`merge: PR <pr> is already merged`): do not park the
+     issue or add `land-needed`; go to step 8 to confirm the issue closed and
+     lost `in-progress`, then step 9.
+   - **Proven and ready** (`prepare: PR <pr> is ready to merge at <commit>`):
+     set your status comment's state to `parked`, saying the PR is ready to
+     merge, then swap `in-progress` for `land-needed` (including after an
+     `auto:merge` fallback):
+
+     ```sh
+     gh issue edit <issue> --remove-label in-progress --add-label land-needed
+     ```
+
+     Retry until it succeeds, because a parked status never expires, then go to
+     step 9.
+   - **Awaiting owner arm and proof** (`prepare: PR <pr> isn't proven yet`):
+     set your status comment's state to `parked`, saying the PR isn't proven
+     yet and waits for the owner to arm auto-merge so `refresh` can prove it,
+     then swap `in-progress` for `land-needed` with the same `gh issue edit`
+     command above (including after an `auto:merge` fallback), retrying until
+     it succeeds, and go to step 9.
 
    Start `merge` and `prepare` as a background command, with the longest
    timeout the harness allows (or no timeout if it takes none). A wait for the
    merge slot can take an hour before the proof begins.
 
-   Call T3 Code's `t3_background_wait` tool with the background task's ID, and
-   end your turn. You are woken when the command ends. Never use `sleep` or a
-   polling loop.
+   If the command already finished before you wait, read its output immediately
+   and go on. Otherwise, if T3 Code's `t3_background_wait` tool is available,
+   call it with `{"taskIds": ["<id>"]}` and check whether registration
+   succeeded (the task ID is in `matched`, with no error and not in
+   `unmatched`). If registration succeeded, end your turn; you are woken when
+   the command ends. If registration failed, check whether the command has
+   already finished and read its output immediately if so; if it is still
+   running (or if `t3_background_wait` isn't available), fall back to the
+   harness's native background completion and end your turn without calling
+   `sleep` or a polling loop.
 
    If the harness stops the command all the same, start it again, even if
    the harness says not to. A merge that held the merge slot goes on without
    its command, so the new command waits for it, says what it said, and ends
    as it ended. A merge that didn't stops with its command, and the new one
    waits for the slot again.
-8. After a merge, confirm that the issue closed and lost `in-progress`, which
-   the merge removes. If it still has the label, as when the merge said it
-   couldn't remove it, run `gh issue edit <issue> --remove-label in-progress`.
+8. After a merge (including when `prepare` reports the PR is already merged),
+   confirm that the issue closed and lost `in-progress`, which the merge
+   removes. If it still has the label, as when the merge said it couldn't
+   remove it, run `gh issue edit <issue> --remove-label in-progress`.
 9. Remove your worktree and its local branch after a merge, and also after
-   you park the issue with `land-needed` because `prepare` exited 0. Don't
-   keep it until the owner merges, because nothing removes it then. Do this
-   last, because nothing can run in the worktree afterwards:
+   you park an open PR's issue with `land-needed` because `prepare` exited 0.
+   Don't keep it until the owner merges, because nothing removes it then. Do
+   this last, because nothing can run in the worktree afterwards:
 
    ```sh
    cargo xtask remove
@@ -215,15 +265,18 @@ search to load any T3 Code tool below that isn't already available.
    When you stop in any other way, such as parking before `prepare` passes,
    keep the worktree, except as step 2 says.
 
-On a Mac, which runs only issues with `host:macos`, the gate can't run,
-because it needs Linux, KVM, and systemd. Prove the change with the checks
-that run there. Then, in place of steps 7 to 9:
+On a Mac, which runs only issues with `host:macos`, the gate and `cargo xtask
+journey <step>` can't run, because they need Linux, KVM, and systemd. Prove the
+change with the checks that run there. Then, in place of steps 7 to 9:
 
 1. Make sure the body of the PR from step 6 has your proof and your review,
-   and names the commit you proved.
+   names the commit you proved, and notes any outstanding Linux-only checks
+   (including any changed `harness/journey/` steps that still need `cargo xtask
+   journey <step>` on Linux).
 2. Set your status comment's state to `parked`, and say in `Next` that a
-   worker on Linux takes the branch through the gate. This comes first, so
-   that the issue stays Claimed on both hosts until the labels go.
+   worker on Linux takes the branch through the gate (and any outstanding
+   journey checks you listed). This comes first, so that the issue stays
+   Claimed on both hosts until the labels go.
 3. Run `gh issue edit <issue> --remove-label host:macos --remove-label
    in-progress`, and run it again until it succeeds, because a parked status
    never expires. The issue is then Available on its branch, so the next
@@ -231,9 +284,13 @@ that run there. Then, in place of steps 7 to 9:
 4. Remove your worktree as step 9 says, and stop. Never run `merge` or
    `prepare` on a Mac.
 
-Your checkout's `xtask` may be older than this brief. If `status`, or a command
-given `--thread`, exits 2 with a usage message, rebase your branch onto
-`origin/main`, push it with `--force-with-lease`, and run the command again.
+Your checkout's `xtask` may be older than this brief. Once you hold the claim,
+if `status`, `merge`, or `prepare` given `--thread` exits 2 with a usage
+message, rebase your branch onto `origin/main`, push it with
+`--force-with-lease`, and run the command again. This fallback never applies to
+`claim`: never rebase or force-push an inherited branch before winning the
+claim. If `claim` exits 2, stop without modifying the branch and leave the
+thread unsettled as below.
 
 When what blocks you is another issue, and not a question for the owner, park
 as AGENTS.md says, and add no `answer-needed`. File that issue if it doesn't
@@ -241,8 +298,9 @@ exist, with no parent and no label, and add `Blocked by #<n>.` to the body of
 yours. Name an issue, never a PR. Set your status to parked, then run `gh
 issue edit <issue> --remove-label in-progress`, and run it again until it
 succeeds. `cargo xtask next` offers your issue again on its branch once that
-issue closes, and the planner adopts the one you filed. A new thread continues
-your issue, so settle this one, unless the last paragraph says not to.
+issue closes; until live blocker adoption is enabled, an unlabeled blocker
+waits for the owner to label it. A new thread continues your issue, so settle
+this one, unless the last paragraph says not to.
 
 When you stop for good and this thread has no open PR, as after a lost claim,
 a lost lease, or parking before a PR, settle it, before you remove any

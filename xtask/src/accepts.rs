@@ -24,6 +24,7 @@ use std::fs;
 use std::path::Path;
 
 const AUTO_MERGE: &str = "auto:merge";
+const AUTO_PR: &str = "auto:pr";
 
 pub enum Decision {
     Merged,
@@ -73,20 +74,23 @@ pub fn decide(gh: &Gh, number: u64, mode: Mode, thread: Option<&str>) -> Result<
             "a review of PR {number} requested changes. Address it, or dismiss it on GitHub"
         ));
     }
-    if mode != Mode::Land
-        && let Some(why) = work::refusal(
-            &gh.issue(issue)?,
-            &gh.owner()?,
-            work::now_seconds()?,
-            thread,
-        )
-    {
-        return refused(why);
-    }
-    if !prepare && !gh.issue(issue)?.labels.iter().any(|l| l == AUTO_MERGE) {
-        return refused(format!(
-            "issue {issue} has no `{AUTO_MERGE}` label, so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
-        ));
+    if mode != Mode::Land {
+        let state = gh.issue(issue)?;
+        if let Some(why) = work::refusal(&state, &gh.owner()?, work::now_seconds()?, thread) {
+            return refused(why);
+        }
+        if !prepare {
+            if state.labels.iter().any(|l| l == AUTO_PR) {
+                return refused(format!(
+                    "issue {issue} has `{AUTO_PR}`, so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
+                ));
+            }
+            if !state.labels.iter().any(|l| l == AUTO_MERGE) {
+                return refused(format!(
+                    "issue {issue} has no `{AUTO_MERGE}` label, so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
+                ));
+            }
+        }
     }
     let actions = match waits::owner_actions(gh, number, &pr.body)? {
         Ok(actions) => actions,

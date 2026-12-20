@@ -1213,8 +1213,9 @@ byte-identical. Each line carries a `gaps timing: ` prefix and reports durations
 in seconds for `github lookup`, `place`, `activity lock`, `test compile`
 (`--no-run`), `test run`, `tests`, `scoring`, `journey setup`, `journey`,
 `ledger`, and `total`, followed by each walked journey step and the ten slowest
-test programs. `test compile` and `test run` break down `tests` without lock
-waits, just as `journey setup` and per-step lines break down `journey`.
+test programs. `test compile` and `test run` are parts of `tests`, without lock
+waits (neither adds to `tests` toward `total`), as `journey setup` and per-step
+lines are parts of `journey`.
 
 ## Issue states
 

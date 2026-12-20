@@ -59,8 +59,7 @@ const MODES: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 /// Every test program that this process's runs ran, for the ledger.
 static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
 
-/// Cumulative wall times spent compiling (`--no-run`) and executing tests
-/// across this process's runs, excluding waits in `Hold::between`.
+/// Wall times spent compiling (`--no-run`) and executing tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Phases {
     pub compile: Duration,
@@ -76,7 +75,6 @@ impl Phases {
     }
 }
 
-/// Cumulative compile and execution wall times across this process's runs.
 static PHASES: Mutex<Phases> = Mutex::new(Phases {
     compile: Duration::ZERO,
     run: Duration::ZERO,

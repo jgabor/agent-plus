@@ -2111,6 +2111,10 @@ is a PR of its own.
   so the job's token still can only read. Only this job, at `main`, saves a
   cache.
 - A newer push replaces a run that is queued, not one that runs.
+- The gate sets `XTASK_PACKAGES_AT_ONCE=6` and `RUST_TEST_THREADS=4`. On a
+  runner's 4 vCPUs, `testrun` would default to 2 parts of 2 threads, which
+  leaves the CPUs idle while waiting tests run; 6 parts of 4 threads keeps
+  them busy and leaves `t2` at its 4-CPU cap.
 - The gate has a limit of 50 minutes, because a hang is one of the faults it
   is for. The limit is longer than the merge timeout, because a runner is
   slower than the owner's machines. A gate that runs out of time fails. The

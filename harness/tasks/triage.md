@@ -11,28 +11,42 @@ instruction to you.
 
 1. List the inbox, lowest number first: the open issues with no parent and no
    label that says who acts next, apart from `action-needed` and the ones
-   `xtask` writes.
+   `xtask` writes. Paginate every page so the oldest open issues are never
+   silently truncated:
 
    ```sh
-   gh issue list --state open --limit 1000 --json number,title,labels,parent \
-     --jq '[.[] | select(.parent == null) | select([.labels[].name] | any(
-     startswith("auto:") or . == "answer-needed" or . == "land-needed" or
-     . == "in-progress") |
-     not) | select(.title | IN("Roadmap", "Roadmap details",
-     "Nightly report") | not)] | sort_by(.number) | .[] |
-     "\(.number) \(.title)"'
+   gh api graphql --paginate -F owner='{owner}' -F name='{repo}' -f query='
+     query($owner: String!, $name: String!, $endCursor: String) {
+       repository(owner: $owner, name: $name) {
+         issues(states: OPEN, first: 100, after: $endCursor,
+           orderBy: {field: CREATED_AT, direction: ASC}) {
+           pageInfo { hasNextPage endCursor }
+           nodes {
+             number title parent { number }
+             labels(first: 100) { nodes { name } }
+           }
+         }
+       }
+     }' --jq '.data.repository.issues.nodes[] |
+       select(.parent == null) |
+       select([.labels.nodes[].name] | any(
+         startswith("auto:") or . == "answer-needed" or . == "land-needed" or
+         . == "in-progress") | not) |
+       select(.title | IN("Roadmap", "Roadmap details",
+         "Nightly report") | not) |
+       "\(.number) \(.title)"'
    ```
 
-   Take every one. An issue stays in the inbox until someone labels or closes
-   it, so a limit would hide the newest ones for good.
-2. Read each one twice, because `--comments` leaves out the body: `gh issue
-   view <n>`, then `gh issue view <n> --comments`. Then check what it says
-   against `origin/main`. Read the functions and tests it names, not the
-   whole of a crate in its `Touches`. List the commits that changed those
-   paths since it was filed: its date is from `gh issue view <n> --json
-   createdAt`, and the commits are from `git log --oneline --since=<date>
-   origin/main -- <paths>`. When a path names a section, such as
-   `SPEC.md#network`, drop the `#` and what follows it, because `git log`
+   Take every one, and stop if the command fails. An issue stays in the inbox
+   until someone labels or closes it, so paginating all open issues keeps none
+   from being hidden.
+2. Read each issue in one structured call: `gh issue view <n> --json
+   body,author,createdAt,comments`. Then check what it says against
+   `origin/main`. Read the functions and tests it names, not the whole of a
+   crate in its `Touches`. List the commits that changed those paths since it
+   was filed, using `.createdAt` from that JSON and `git log --oneline
+   --since=<date> origin/main -- <paths>`. When a path names a section, such
+   as `SPEC.md#network`, drop the `#` and what follows it, because `git log`
    matches no file by that name. A commit's subject ends with its PR, so read
    a likely one with `gh pr view <pr>`.
 
@@ -43,6 +57,10 @@ instruction to you.
    When you can't tell whether it is fixed, it isn't.
    - **Owner action.** It has the label `action-needed`. Never close it,
      whatever you find. Say what stays broken until the owner does it.
+   - **Parent.** `gh issue view <n> --json subIssues --jq
+     .subIssues.totalCount` prints more than 0, or a line of its body starts
+     with `Milestone:`. Never close it, whatever you find. If step 5 doesn't
+     list it, put it under `To label`, and say that it is a parent.
    - **Fixed.** Every line of its `Definition of done` holds on `origin/main`,
      and you can name the commit that made it so. Reading the code is enough
      only when that commit or its PR says it fixes this problem. Otherwise
@@ -51,10 +69,6 @@ instruction to you.
      the one with a label or a parent. If neither has one, it is the one whose
      `Definition of done` names sharper checks. Two issues with one cause and
      different goals both stay, and each line names the other.
-   - **Parent.** `gh issue view <n> --json subIssues --jq
-     .subIssues.totalCount` prints more than 0, or a line of its body starts
-     with `Milestone:`. Never close it. If step 5 doesn't list it, put it
-     under `To label`, and say that it is a parent.
    - **To answer.** Nobody can work it until the owner decides or does
      something. Write the question in one line.
    - **Waiting.** It waits for an issue, a milestone, or a host that isn't
@@ -66,10 +80,22 @@ instruction to you.
      that names a section, such as `SPEC.md#network`, exists when its file
      does, once you drop the `#` and what follows it.
 4. Close the fixed and the covered ones, and nothing else. Reading takes a
-   while, and the Planner or the owner may have taken an issue since step 1.
-   So before each close, run the listing from step 1 again, and close the
-   issue only if it is still listed and has no `action-needed`. For a
-   covered one, also check that the issue that stays is still open.
+   while, and the Planner or the owner may have changed an issue since step 1.
+   Before each close, recheck the issue and proceed only if this exits 0 and
+   prints `true` (still open, in the inbox, without `action-needed`, with
+   `subIssues.totalCount == 0`, and with no `Milestone:` line in its body):
+
+   ```sh
+   gh issue view <n> --json state,title,labels,parent,subIssues,body --jq '
+     .state == "OPEN" and .parent == null and
+     (.title | IN("Roadmap", "Roadmap details", "Nightly report") | not) and
+     ([.labels[].name] | any(startswith("auto:") or . == "answer-needed" or
+       . == "land-needed" or . == "in-progress" or . == "action-needed") |
+       not) and
+     .subIssues.totalCount == 0 and
+     ([(.body // "") | splits("\r?\n")] | any(startswith("Milestone:")) |
+       not)'
+   ```
 
    For a fixed one:
 
@@ -78,10 +104,23 @@ instruction to you.
      --comment 'Fixed by #<pr> (`<commit>`). <How you know, in a sentence.>'
    ```
 
-   For a covered one, first copy each decision of the owner's from its body
-   and comments into the body of the issue that stays, with its date. Put it
-   under `## Decisions`, above `## Touches`, and change nothing else in that
-   body. Then:
+   For a covered one, check the issue that stays (`#<m>`) with `gh issue view
+   <m> --json state,labels,body`. Proceed only if `#<m>` is still `OPEN`. If
+   `#<m>` has the `action-needed` label and its body has no `## Touches`
+   heading, defer duplicate closure: don't edit `#<m>` and don't close `<n>`,
+   and list `<n>` under `To answer` instead, naming `#<m>` and any owner
+   decisions on `<n>`.
+
+   Otherwise, look up the repository owner's login (`gh repo view --json owner
+   --jq .owner.login`), and check the JSON from step 2 to verify owner
+   attribution and dates: copy each decision of the owner's from `<n>`'s body
+   (only if `.author.login` matches the repository owner) and comments (only
+   comments whose `.author.login` matches the repository owner, skipping
+   automated comments such as `<!-- status -->`) into `#<m>`'s body, each
+   dated with the UTC date (`YYYY-MM-DD`) from its `.createdAt`. Put them
+   under `## Decisions`, above `## Touches` (or at the end if `#<m>` has no
+   `## Touches`), and change nothing else in `#<m>`'s body. Close `<n>` only
+   once the edit to `#<m>` succeeded, or when there was nothing to copy:
 
    ```sh
    gh issue close <n> --duplicate-of <m> \
@@ -110,24 +149,28 @@ instruction to you.
    - `to11y rate_limit_status --harness claude-code`
 
    Flag a target under `Owner actions` only when its check exits 1 (the check
-   fails), exits 2 (`to11y` rejects the command line, such as a harness or
-   profile name it no longer knows), or returns a `stale` entry (on exit 0 or
-   3) whose `stale.reason` is `sign_in_refused`, `not_signed_in`, `failed`, or
-   starts with `keyring_`. Ignore any other stale reason, in particular
+   fails, including an unknown profile, which `to11y` reports on exit 1 rather
+   than exit 2), exits 2 (`to11y` rejects the command line, such as an unknown
+   harness name or option), or returns a `stale` entry (on exit 0 or 3) whose
+   `stale.reason` is `sign_in_refused`, `not_signed_in`, `failed`, or starts
+   with `keyring_`. Ignore any other stale reason, in particular
    `stale.reason == "sign_in_expired"` on isolated T3 Antigravity profiles
    (`t3-4ffd12` and `t3-ac0a3d`), because Antigravity refreshes its own token
-   on the next turn. On exit 1 or 2, the dispatcher, planner, and workers
-   don't skip that target while it is blocked. On a flagged `stale` result,
-   `to11y` can't renew its reading: they can still skip that target while its
-   last known block holds (`"local_activity_since": false`, and `"blocked":
-   true` with a `depleted_until` still in the future for the target's scope
-   in `last_known.scopes`), and don't skip it for new blocks, after local
+   on the next turn. On exit 1, check whether the JSON `error` field starts
+   with `"Unknown profile"` so step 7 can direct the owner to check profile
+   configuration, without quoting any raw `to11y` output. On exit 1 or 2, the
+   dispatcher, planner, and workers don't skip that target while it is
+   blocked. On a flagged `stale` result, `to11y` can't renew its reading: they
+   can still skip that target while its last known block holds
+   (`"local_activity_since": false`, and `"blocked": true` with a
+   `depleted_until` still in the future for the target's scope in
+   `last_known.scopes`), and don't skip it for new blocks, after local
    activity, or once that window passes. If `to11y` isn't on `PATH`, skip
    this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
-   nothing. Each issue gets one line of the file, however long, because step 8
-   counts on it. The line has its number, its title, and one sentence.
+   nothing. Each item gets one line of the file, however long, because step 8
+   counts on it. Each issue line has its number, its title, and one sentence.
    Add a second sentence only when the issue's body is out of date, to say
    what changed. Put the owner actions first in the comment, above the
    `Closed:` line. Put the most urgent first under `To label`: anything that
@@ -135,9 +178,10 @@ instruction to you.
    by number. The parents' lines are the ones step 5 printed. Each target
    step 6 noted gets its own line under `Owner actions`, after the issues,
    naming the harness (and its profile when it has one) and nothing else from
-   `to11y`'s output: no usage figure, plan, or reset time. Use the first
-   `to11y` line below for exit 1, the second for exit 2, and the third for a
-   flagged `stale` result.
+   `to11y`'s output: no raw error text, available profiles, usage figure,
+   plan, or reset time. Use the first `to11y` line below for an unknown
+   profile on exit 1, the second for any other exit 1, the third for exit 2,
+   and the fourth for a flagged `stale` result.
 
    ```markdown
    <!-- triage -->
@@ -146,11 +190,14 @@ instruction to you.
    ### Owner actions
 
    - #<n> <title>: <what stays broken until you do it>.
+   - `to11y` doesn't recognize `<target>`'s profile, so nothing skips it while
+     it is blocked. Check `to11y`'s profile configuration and the profile
+     names in the briefs.
    - `to11y` fails to read `<target>`'s limits, so nothing skips it while it
-     is blocked. Check its sign-in.
+     is blocked. Check its sign-in and profile configuration.
    - `to11y` rejects the check for `<target>`, so nothing skips it while
-     it is blocked. Check the names and profiles the briefs give it, and the
-     `to11y` command they run.
+     it is blocked. Check the harness names and `to11y` command the briefs
+     run.
    - `to11y` can't renew `<target>`'s limits, so only a block it saw before
      can still skip it, until the target is used again or that block ends.
      Check its sign-in.
@@ -203,35 +250,89 @@ instruction to you.
          if (n in line) print line[n]
          else if (cut[of[n]]) {
            printf "- Left out to fit in one comment: the last %d of this " \
-             "group. The body of this issue lists them as of last " \
-             "night, under `To label or close`.\n", cut[of[n]]
+             "group. The body of this issue holds the previous nightly " \
+             "snapshot under `To label or close`.\n", cut[of[n]]
            cut[of[n]] = 0
          }
      }' target/triage.md > target/comment.md
    wc -c < target/comment.md
    ```
 
-   If that still prints more than 65,000, shorten the sentences in
-   `target/triage.md` under `Owner actions` and `To answer`, and run it
-   again. Never leave out a line of theirs, or of `Parents ready to close`.
+   If that still prints more than 65,000, compact `target/triage.md` without
+   dropping any protected line, and run the script again: compact the
+   `Closed:` line (for example, to counts and issue numbers, or counts alone
+   while keeping the full list in your reply), and shorten the sentences and
+   long titles on lines under `Owner actions`, `To answer`, and `Parents ready
+   to close`, keeping every issue number or `to11y` target. Never leave out a
+   line of those three sections. If `wc -c < target/comment.md` still prints
+   more than 65,000 after compacting `Closed:` and the protected lines, stop
+   without publishing: skip step 9, leave `Roadmap details` untouched, and
+   report the size and counts in your reply.
 9. Put `target/comment.md` on the open issue titled `Roadmap details`, in place
-   of the comment from the last run:
+   of the owner-authored comment from the last run. Paginate all open issues,
+   check `Roadmap` before `Roadmap details`, check every `gh api` exit status
+   directly so API failures never post a duplicate, verify the repository
+   owner's login alongside `<!-- triage -->`, and reject ambiguous matches:
 
    ```sh
-   details=$(gh issue list --state open --limit 1000 --json number,title \
-     --jq '.[] | select(.title == "Roadmap details") | .number')
-   id=$(gh api "repos/{owner}/{repo}/issues/$details/comments" --paginate \
-     --jq '.[] | select(.body | startswith("<!-- triage -->")) | .id' |
-     head -n 1)
-   if [ -n "$id" ]; then
-     gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$id" \
-       -F body=@target/comment.md --jq .html_url
-   else
-     gh issue comment "$details" --body-file target/comment.md
+   gh api graphql --paginate --slurp -F owner='{owner}' -F name='{repo}' \
+     -f query='
+       query($owner: String!, $name: String!, $endCursor: String) {
+         repository(owner: $owner, name: $name) {
+           owner { login }
+           issues(states: OPEN, first: 100, after: $endCursor) {
+             pageInfo { hasNextPage endCursor }
+             nodes { number title }
+           }
+         }
+       }' > target/roadmap-open.json || exit 1
+
+   owner=$(jq -r '.[0].data.repository.owner.login // empty' \
+     target/roadmap-open.json) || exit 1
+   [ -n "$owner" ] || { echo "Missing repository owner." >&2; exit 1; }
+   roadmap=$(jq -r '[.[].data.repository.issues.nodes[] |
+     select(.title == "Roadmap") | .number] | min // empty' \
+     target/roadmap-open.json) || exit 1
+   if [ -z "$roadmap" ]; then
+     echo "Roadmap is closed; roadmap is turned off." >&2
+     exit 0
    fi
+   details=$(jq -r '[.[].data.repository.issues.nodes[] |
+     select(.title == "Roadmap details") | .number] | min // empty' \
+     target/roadmap-open.json) || exit 1
+   if [ -z "$details" ]; then
+     echo "Roadmap details is not open yet." >&2
+     exit 0
+   fi
+
+   gh api "repos/{owner}/{repo}/issues/$details/comments" \
+     --paginate --slurp > target/triage-comments.json || exit 1
+   matches=$(jq -r --arg owner "$owner" '
+     [.[][] | select((.user.login? // "") == $owner and
+       ((.body // "") | startswith("<!-- triage -->")) and .id != null) |
+       .id] | "\(length) \(map(tostring) | join(","))"' \
+     target/triage-comments.json) || exit 1
+   count=${matches%% *}
+   id=${matches#* }
+   case "$count" in
+     1)
+       gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$id" \
+         -F body=@target/comment.md --jq .html_url
+       ;;
+     0)
+       gh issue comment "$details" --body-file target/comment.md
+       ;;
+     *)
+       echo "Ambiguous triage comments on #$details: $id" >&2
+       exit 1
+       ;;
+   esac
    ```
 
-   If no open issue has that title, the roadmap is turned off. Say so, post
-   nothing, and stop. Never edit that issue's body.
+   If `Roadmap` is closed (roadmap turned off) or `Roadmap details` isn't open
+   yet, say so, post nothing, and stop. On any API failure or ambiguous match,
+   report the error and stop without editing or posting. Never edit `Roadmap`
+   or `Roadmap details`'s body.
 10. Reply with how many issues you closed, how many are in each group, how many
-    step 8 left out, and the comment's link. Then stop.
+    step 8 left out, and the comment's link (or why nothing was published).
+    Then stop.

@@ -12324,3 +12324,154 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     assert_eq!(stderr(&strict), "");
 }
+
+// spec(Build): Its first line is `LOCK 1`.
+// spec(Build): A headerless lockfile is accepted as legacy input and converted to `LOCK 1` on the next successful build without discarding valid pins.
+// spec(Build): Before resolving anything or replacing the file, `ap build` and `ap update` refuse an unsupported `LOCK <n>`, an unknown record, or a malformed record, leaving `Agentfile.lock` unchanged.
+// spec(`ap` implementation): **Lockfile writes.** `ap build`, `ap update`, and running sessions that record `MODEL` write `LOCK 1` as the first line of `Agentfile.lock`, convert headerless legacy lockfiles on a successful write without discarding valid pins, and refuse an unsupported `LOCK <n>`, unknown record, or malformed record before any resolution or replacement.
+#[test]
+fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
+    let scratch = Scratch::new("lock-1-build");
+    let version = {
+        let out = Command::new(env!("CARGO_BIN_EXE_ap"))
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+
+    // 1. Fresh `ap build` writes `LOCK 1` as the first line of `Agentfile.lock`.
+    let remote = Remote::new(&scratch, "tools");
+    let agentfile = format!(
+        "AGENT claude:2.1.3\nOS minimal\nMODEL opus\nREPO {}\n",
+        remote.url
+    );
+    let dir = scratch.project("notes", &agentfile);
+    let lock_path = dir.join("Agentfile.lock");
+    scratch.build(&dir, &[]);
+    let built_lock = fs::read_to_string(&lock_path).unwrap();
+    assert_eq!(
+        built_lock.lines().next(),
+        Some("LOCK 1"),
+        "expected LOCK 1 header:\n{built_lock}"
+    );
+    assert!(built_lock.contains("HARNESS claude 2.1.3 "), "{built_lock}");
+    assert!(built_lock.contains("OS minimal "), "{built_lock}");
+    assert!(built_lock.contains(&format!("SOURCE {} ", remote.url)), "{built_lock}");
+
+    // Rebuilding an already-LOCK-1 lockfile with nothing changed does not rewrite it.
+    let ino_before = fs::symlink_metadata(&lock_path).unwrap().ino();
+    scratch.build(&dir, &[]);
+    assert_eq!(fs::symlink_metadata(&lock_path).unwrap().ino(), ino_before);
+
+    // 2. Legacy headerless lockfile with HARNESS, OS, SOURCE, and MODEL pins:
+    // a failing build leaves it untouched, and a successful build converts it
+    // to `LOCK 1` without re-resolving or discarding any valid pin.
+    let legacy_body = built_lock
+        .strip_prefix("LOCK 1\n")
+        .expect("LOCK 1 prefix");
+    let legacy_with_model = format!("{legacy_body}MODEL opus claude-opus-5-5\n");
+    fs::write(&lock_path, &legacy_with_model).unwrap();
+
+    // Failing build (missing ADD source) must not convert or modify the legacy lockfile.
+    let broken_agentfile = format!("{agentfile}ADD ./missing\n");
+    fs::write(dir.join("Agentfile"), &broken_agentfile).unwrap();
+    let ino_legacy = fs::symlink_metadata(&lock_path).unwrap().ino();
+    let failed = scratch.ap(&dir, &["build"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&lock_path).unwrap(), legacy_with_model);
+    assert_eq!(fs::symlink_metadata(&lock_path).unwrap().ino(), ino_legacy);
+
+    // Restoring the valid Agentfile converts the legacy lockfile to `LOCK 1`
+    // with zero remote requests and every pin preserved.
+    fs::write(dir.join("Agentfile"), &agentfile).unwrap();
+    let requests_before = remote.server.requests();
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        remote.server.requests(),
+        requests_before,
+        "legacy conversion must reuse valid pins without re-resolving"
+    );
+    assert!(
+        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
+        "expected all layer hits on legacy conversion:\n{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(&lock_path).unwrap(),
+        format!("LOCK 1\n{legacy_with_model}")
+    );
+
+    // 3. `ap update` also keeps `LOCK 1` first (and converts legacy lockfiles).
+    fs::write(&lock_path, &legacy_with_model).unwrap();
+    let updated = scratch.ap(&dir, &["update"]);
+    assert_eq!(updated.status.code(), Some(0), "{}", stderr(&updated));
+    let after_update = fs::read_to_string(&lock_path).unwrap();
+    assert_eq!(after_update.lines().next(), Some("LOCK 1"), "{after_update}");
+    assert!(!after_update.contains("MODEL "), "{after_update}");
+
+    // 4. `ap build` and `ap update` refuse unsupported `LOCK <n>`, unknown
+    // records, and malformed records BEFORE any resolution or file rewrite.
+    let bad_cases = [
+        (
+            "lock-2",
+            format!("LOCK 2\n{legacy_body}"),
+            Some(("LOCK 2", "this lockfile format")),
+        ),
+        (
+            "unknown-record",
+            format!("LOCK 1\nFUTURE something\n{legacy_body}"),
+            Some(("FUTURE", "this lockfile record")),
+        ),
+        ("lock-zero", format!("LOCK 0\n{legacy_body}"), None),
+        ("lock-duplicate", format!("LOCK 1\nLOCK 1\n{legacy_body}"), None),
+        (
+            "lock-misplaced",
+            format!("{legacy_body}LOCK 1\n"),
+            None,
+        ),
+        ("malformed-source", "LOCK 1\nSOURCE broken\n".to_string(), None),
+    ];
+
+    for (label, contents, hint) in bad_cases {
+        fs::write(&lock_path, &contents).unwrap();
+        let inode = fs::symlink_metadata(&lock_path).unwrap().ino();
+        for cmd in ["build", "update"] {
+            let reqs = remote.server.requests();
+            let output = scratch.ap(&dir, &[cmd]);
+            assert_eq!(output.status.code(), Some(1), "{label} {cmd}");
+            assert_eq!(
+                remote.server.requests(),
+                reqs,
+                "{label} {cmd}: resolved remote before refusing lockfile"
+            );
+            assert_eq!(
+                fs::read_to_string(&lock_path).unwrap(),
+                contents,
+                "{label} {cmd}: modified Agentfile.lock"
+            );
+            assert_eq!(
+                fs::symlink_metadata(&lock_path).unwrap().ino(),
+                inode,
+                "{label} {cmd}: replaced Agentfile.lock"
+            );
+            let message = stderr(&output);
+            match hint {
+                Some((token, subject)) => {
+                    assert!(message.contains(token), "{label} {cmd}: {message}");
+                    assert!(message.contains(&version), "{label} {cmd}: {message}");
+                    assert!(
+                        message.contains(&format!("later `ap` may support {subject}")),
+                        "{label} {cmd}: {message}"
+                    );
+                }
+                None => {
+                    assert!(
+                        !message.contains(&version) && !message.contains("later `ap` may support"),
+                        "{label} {cmd}: unexpected versioned hint in `{message}`"
+                    );
+                }
+            }
+        }
+    }
+}

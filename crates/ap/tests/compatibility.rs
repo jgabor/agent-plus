@@ -2,6 +2,7 @@
 //! from SPEC.md's Compatibility section.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -318,4 +319,129 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
         !line.contains(&version) && !line.contains("later `ap` may support"),
         "session: unexpected compatibility hint in `{line}`"
     );
+}
+
+// spec(Build): A `LOCK` line is valid only as the first record and at most once, with a positive integer version.
+// spec(Build): When a running session adds a `MODEL` line, it writes `LOCK 1` as the first line; when it encounters an unsupported `LOCK <n>`, an unknown record, or a malformed record, it leaves `Agentfile.lock` unchanged, reports the error on standard error, and continues running.
+// spec(Agentfile specification): A `LOCK 1` lockfile starts with `LOCK 1`, and a reader refuses an unsupported `LOCK <n>`, an unknown record, or a malformed record before rewriting the file.
+#[test]
+fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers() {
+    let scratch = Scratch::new("lock-1-session");
+    let version = ap_version(&scratch);
+    let sha = "a".repeat(64);
+    let os_sha = "b".repeat(64);
+    let commit = "1".repeat(40);
+    let lock_path = scratch.agent().join("Agentfile.lock");
+
+    // 1. A `LOCK 1` lockfile without `MODEL` gains `MODEL` while keeping `LOCK 1` first.
+    let v1_body = format!(
+        "HARNESS claude 2.1.3 {sha}\n\
+         OS minimal 13-ap.2 {os_sha}\n\
+         SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 {commit}\n"
+    );
+    let v1_lock = format!("LOCK 1\n{v1_body}");
+    fs::write(&lock_path, &v1_lock).unwrap();
+    let mut recorder = ModelRecorder::new(
+        "run-v1".to_string(),
+        &scratch.agent(),
+        Harness::Claude,
+        Some("opus".to_string()),
+    );
+    let notice = recorder
+        .report(b"claude-opus-5-5")
+        .expect("session should record MODEL in LOCK 1 file");
+    assert!(notice.contains("claude-opus-5-5"), "{notice}");
+    assert_eq!(
+        fs::read_to_string(&lock_path).unwrap(),
+        format!("{v1_lock}MODEL opus claude-opus-5-5\n")
+    );
+
+    // 2. A legacy headerless lockfile without `MODEL` converts to `LOCK 1` on write
+    // without discarding valid pins.
+    fs::write(&lock_path, &v1_body).unwrap();
+    let mut legacy = ModelRecorder::new(
+        "run-legacy".to_string(),
+        &scratch.agent(),
+        Harness::Claude,
+        Some("opus".to_string()),
+    );
+    let notice = legacy
+        .report(b"claude-opus-5-5")
+        .expect("session should record MODEL in legacy file");
+    assert!(notice.contains("claude-opus-5-5"), "{notice}");
+    assert_eq!(
+        fs::read_to_string(&lock_path).unwrap(),
+        format!("LOCK 1\n{v1_body}MODEL opus claude-opus-5-5\n")
+    );
+
+    // 3. Unsupported `LOCK <n>`, unknown records, and misplaced/duplicate/invalid
+    // `LOCK` lines are refused before rewriting the file (same bytes and inode),
+    // with versioned hints for unsupported formats and unknown records only.
+    let cases = [
+        (
+            "lock-2",
+            format!("LOCK 2\n{v1_body}"),
+            Some(("LOCK 2", "this lockfile format")),
+        ),
+        (
+            "lock-99",
+            format!("# comment\n\nlock 99\n{v1_body}"),
+            Some(("LOCK 99", "this lockfile format")),
+        ),
+        (
+            "unknown-record",
+            format!("LOCK 1\nFUTURE foo bar\n{v1_body}"),
+            Some(("FUTURE", "this lockfile record")),
+        ),
+        ("lock-zero", format!("LOCK 0\n{v1_body}"), None),
+        ("lock-leading-zero", format!("LOCK 01\n{v1_body}"), None),
+        ("lock-duplicate", format!("LOCK 1\nLOCK 1\n{v1_body}"), None),
+        (
+            "lock-after-record",
+            format!("HARNESS claude 2.1.3 {sha}\nLOCK 1\n"),
+            None,
+        ),
+        (
+            "lock-2-after-record",
+            format!("HARNESS claude 2.1.3 {sha}\nLOCK 2\n"),
+            None,
+        ),
+        ("malformed-model", "LOCK 1\nMODEL opus\n".to_string(), None),
+    ];
+
+    for (label, contents, hint) in cases {
+        fs::write(&lock_path, &contents).unwrap();
+        let inode = fs::symlink_metadata(&lock_path).unwrap().ino();
+        let mut rec = ModelRecorder::new(
+            format!("run-{label}"),
+            &scratch.agent(),
+            Harness::Claude,
+            Some("opus".to_string()),
+        );
+        let line = rec
+            .report(b"claude-opus-5-5")
+            .unwrap_or_else(|| panic!("{label}: expected error notice"));
+        assert!(!line.contains('\n'), "{label}: {line:?}");
+        assert!(line.contains("Agentfile.lock"), "{label}: {line}");
+        match hint {
+            Some((token, subject)) => {
+                assert!(line.contains(token), "{label}: {line}");
+                assert_versioned_hint(&line, &version, subject, label);
+            }
+            None => {
+                assert!(
+                    !line.contains(&version) && !line.contains("later `ap` may support"),
+                    "{label}: unexpected versioned hint in `{line}`"
+                );
+            }
+        }
+        // Session continues cleanly and never modifies the file.
+        assert_eq!(rec.report(b"claude-opus-5-6"), None, "{label}");
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), contents, "{label}");
+        assert_eq!(
+            fs::symlink_metadata(&lock_path).unwrap().ino(),
+            inode,
+            "{label}: inode changed"
+        );
+    }
 }

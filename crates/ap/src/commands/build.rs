@@ -1923,9 +1923,7 @@ fn plan(
     for (index, one) in names.iter().enumerate() {
         let (name, what) = (&one.name, one.what);
         if one.space == Space::Server && name == guest::mcp::NAME {
-            let of = (one.plugin.as_ref())
-                .map(|plugin| format!(" in the plugin `{plugin}`"))
-                .unwrap_or_default();
+            let of = of_plugin(one.plugin.as_deref());
             errors.push(fail(
                 one.line,
                 format!("the MCP server `{name}`{of} has the name of `ap`'s own MCP server"),
@@ -2008,10 +2006,7 @@ fn plan(
             continue;
         };
         let asked = Asked::url(url);
-        let of = plugin
-            .as_deref()
-            .map(|plugin| format!(" in the plugin `{plugin}`"))
-            .unwrap_or_default();
+        let of = of_plugin(plugin.as_deref());
         if let Some(asked) = &asked {
             let denied = asked.denied(&network_args);
             if let Some(rule) = &denied {
@@ -2103,6 +2098,14 @@ fn remote_transport(transport: &Transport) -> Option<(&str, &BTreeMap<String, St
     }
 }
 
+/// The suffix that names `plugin` in a server diagnostic, or empty for a
+/// server from an `MCP` line.
+fn of_plugin(plugin: Option<&str>) -> String {
+    plugin
+        .map(|plugin| format!(" in the plugin `{plugin}`"))
+        .unwrap_or_default()
+}
+
 /// Each variable name referenced as `${NAME}` or `${NAME:-default}` in `text`,
 /// in order, without duplicates.
 fn header_variables(text: &str) -> Vec<&str> {
@@ -2154,9 +2157,7 @@ fn secret_header_warnings(
     }
     let allowlist = ap::adapter::headers(harness);
     let harness_name = ap::adapter::name(harness);
-    let of = plugin
-        .map(|plugin| format!(" in the plugin `{plugin}`"))
-        .unwrap_or_default();
+    let of = of_plugin(plugin);
     let mut warnings = Vec::new();
     for (header, value) in headers {
         let header_allowed = allowlist

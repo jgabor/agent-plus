@@ -11724,6 +11724,38 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
         assert_eq!(stderr(&strict), "", "{harness}");
     }
 
+    // Codex warns on `${VAR}` expansion itself, so assert zero hidden-secret
+    // header warnings on bound hosts with allowlisted headers.
+    {
+        let dir = scratch.project(
+            "clean-codex",
+            "AGENT codex:0.171.0\nOS minimal\n\
+             NETWORK +\n\
+             SECRET API_TOKEN @api.example.com\n\
+             MCP ./servers\n",
+        );
+        mcp_source(
+            &dir.join("servers"),
+            ".mcp.json",
+            r#"{"mcpServers": {
+              "ok": {
+                "type": "http",
+                "url": "https://api.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${API_TOKEN}", "x-api-key": "${API_TOKEN}"}
+              }
+            }}"#,
+        );
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let warnings = stderr(&output);
+        assert!(
+            !warnings.contains("API_TOKEN")
+                && !warnings.contains("Authorization")
+                && !warnings.contains("x-api-key"),
+            "codex clean case got secret header warning:\n{warnings}"
+        );
+    }
+
     // 3. Unregistered server (`sse` / `ws` on Codex, Antigravity, OpenCode)
     // gets no hidden secret header warning.
     for harness in ["codex:0.171.0", "antigravity:1.5.30", "opencode:2.5.1"] {

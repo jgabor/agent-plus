@@ -204,12 +204,7 @@ impl Asked {
         // reads a request's.
         let (rule, target) = match text.split_once("://") {
             Some((scheme, rest)) => {
-                let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-                let (authority, target) = rest.split_at(at);
-                let target = match target.starts_with('/') {
-                    true => target.to_owned(),
-                    false => format!("/{target}"),
-                };
+                let (authority, target) = split_url_target(rest);
                 (format!("+{scheme}://{authority}"), Some(target))
             }
             None => (format!("+{text}"), None),
@@ -262,8 +257,7 @@ impl Asked {
             "https" | "wss" => Scheme::Https,
             _ => return None,
         };
-        let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, target) = rest.split_at(at);
+        let (authority, target) = split_url_target(rest);
         // Strip at most one trailing dot from a hostname or IPv4 authority so
         // FQDN URLs match as `agentfile::normal_host` does.
         let authority = if !authority.starts_with('[') {
@@ -275,17 +269,11 @@ impl Asked {
             authority.to_owned()
         };
         match Asked::read(&authority).ok()? {
-            Asked::Name { name, port, .. } => {
-                let target = match target.starts_with('/') {
-                    true => target.to_owned(),
-                    false => format!("/{target}"),
-                };
-                Some(Asked::Name {
-                    name,
-                    port: Some(port.unwrap_or(scheme.port())),
-                    request: Some((scheme, target)),
-                })
-            }
+            Asked::Name { name, port, .. } => Some(Asked::Name {
+                name,
+                port: Some(port.unwrap_or(scheme.port())),
+                request: Some((scheme, target)),
+            }),
             Asked::Address { address, port } => Some(Asked::Address {
                 address,
                 port: Some(port.unwrap_or(scheme.port())),
@@ -335,6 +323,18 @@ impl Asked {
         let answer = answer(args, self)?;
         (!answer.allows).then_some(answer.rule)
     }
+}
+
+/// Splits the part of a URL after `<scheme>://` into its authority and its
+/// request target, starting with `/`.
+fn split_url_target(rest: &str) -> (&str, String) {
+    let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, target) = rest.split_at(at);
+    let target = match target.starts_with('/') {
+        true => target.to_owned(),
+        false => format!("/{target}"),
+    };
+    (authority, target)
 }
 
 /// What `ap inspect --network` answers.

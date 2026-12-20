@@ -179,8 +179,22 @@ Drafter targets, in order:
    end your turn. You are woken when the command ends. Never use `sleep` or a
    polling loop. When you wake, if the `exit` line isn't `exit 0`, report the
    error and stop.
-   The file is large, so read only the start of it with `jq '{milestone,
-   steps, budgets, promises: .promises[:40]}' target/gaps.json`.
+
+   The file is large, so summarize its unproven promises by heading instead of
+   reading the whole file:
+
+   ```sh
+   jq '{milestone, steps, budgets, promises_by_heading: (.promises |
+     reduce .[] as $p ({}; .[$p.heading] += 1))}' target/gaps.json
+   ```
+
+   To list the unproven promises for headings that belong to the current
+   milestone, filter `target/gaps.json` by heading:
+
+   ```sh
+   jq -r '.promises[] | select(.heading | IN($ARGS.positional[])) |
+     "\(.heading): \(.sentence)"' target/gaps.json --args '<heading>' ...
+   ```
 
    Take `milestone` from that output. It is the first milestone on the
    roadmap with a step that doesn't pass now. If it is null, every step

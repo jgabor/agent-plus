@@ -82,8 +82,7 @@ fn ask(name: &str, destination: &str) -> u8 {
     };
     let answer = approved(name).and_then(|(agent, _)| {
         // A run with no `--network` flag decides by these rules too.
-        let instructions =
-            ap::store::declared(&agent).map_err(|error| format!("ap: {error}"))?;
+        let instructions = ap::store::declared(&agent).map_err(|error| format!("ap: {error}"))?;
         let unread = || format!("ap: agent {name}'s rules can't be read");
         let settings = agentfile::Settings::read(&instructions).map_err(|_| unread())?;
         let reserved = ap::adapter::reserved(settings.agent.harness, settings.provider());

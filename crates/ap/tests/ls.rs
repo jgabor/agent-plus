@@ -137,7 +137,9 @@ fn ls_isolates_unreadable_and_unsupported_records() {
     // Simulate a legacy pre-v0.1.0 record without `EDITION`.
     let legacy_path = agents_dir.join("legacy");
     let legacy_text = fs::read_to_string(&legacy_path).unwrap();
-    let stripped = legacy_text.strip_prefix("EDITION 1\n").unwrap_or(&legacy_text);
+    let stripped = legacy_text
+        .strip_prefix("EDITION 1\n")
+        .expect("built record starts with EDITION 1");
     fs::write(&legacy_path, stripped).unwrap();
 
     // Add a corrupt record, an invalid filename, and an unsupported edition.

@@ -535,10 +535,13 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
                     ));
                 }
             },
-            _ => raw_declared.push((line_number, Declared {
-                name: word,
-                arguments,
-            })),
+            _ => raw_declared.push((
+                line_number,
+                Declared {
+                    name: word,
+                    arguments,
+                },
+            )),
         }
     }
     let edition = edition.unwrap_or(DEFAULT_EDITION);
@@ -568,9 +571,7 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
 
 /// Whether `value` is a positive base-10 integer without leading zeros.
 fn is_positive_integer(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with('0')
-        && value.bytes().all(|byte| byte.is_ascii_digit())
+    !value.is_empty() && !value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The word a record uses for a `SHARE` source's kind.

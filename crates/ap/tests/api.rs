@@ -464,7 +464,9 @@ fn ap_api_isolates_unreadable_and_unsupported_records() {
     let agents_dir = scratch.store.join("agents");
     let legacy_path = agents_dir.join("legacy");
     let legacy_text = fs::read_to_string(&legacy_path).unwrap();
-    let stripped = legacy_text.strip_prefix("EDITION 1\n").unwrap_or(&legacy_text);
+    let stripped = legacy_text
+        .strip_prefix("EDITION 1\n")
+        .expect("built record starts with EDITION 1");
     fs::write(&legacy_path, stripped).unwrap();
 
     fs::write(agents_dir.join("broken"), "DIRECTORY /work/broken\nBOGUS\n").unwrap();

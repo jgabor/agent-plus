@@ -55,15 +55,13 @@ search to load any T3 Code tool below that isn't already available.
    first to read `inheritedProviderInstanceId`, which names this worker's own
    provider. Then call T3 Code's `delegate_task` tool with `role` set to
    `review` and `mode` set to `async`, omitting `timeoutMs` (because `wait`
-   mode is capped at 45 seconds). Follow the returned `next` instruction: end
-   your turn to wait for completion without polling `task_status`, sleeping, or
-   calling `t3_background_wait`, read the result with `task_status` once woken
-   (ending your turn again if `workState` is `working` or
-   `waiting_for_children`), and never count a still-running or timed-out review
-   as a failed target. Ask it to confirm that no decision a user could observe
-   is left only in the PR body, and that the PR moves no deciding code out of
-   the files that HARNESS.md's "What waits for the owner" lists, and adds none
-   to the rest of `xtask/src/`.
+   mode is capped at 45 seconds). Follow the returned `next` instruction
+   without polling `task_status`, sleeping, or calling `t3_background_wait`,
+   and never count a still-running or timed-out review as a failed target. Ask
+   it to confirm that no decision a user could observe is left only in the PR
+   body, and that the PR moves no deciding code out of the files that
+   HARNESS.md's "What waits for the owner" lists, and adds none to the rest of
+   `xtask/src/`.
 
    Pick the first `target` from the list for your own provider that isn't
    blocked and works, and say in the PR which one ran. On the Linux host,
@@ -73,7 +71,8 @@ search to load any T3 Code tool below that isn't already available.
    treat the target as blocked; try the target directly as below, and never
    copy profile lists or raw `to11y` errors into the PR. On macOS, Antigravity
    profiles share one Keychain account, so separate `--profile` names on a Mac
-   read the same account rather than independent quotas.
+   read the same account rather than independent quotas (a confirmed block on
+   one Antigravity profile applies to the other too).
 
    If `inheritedProviderInstanceId` is `antigravity_jg` or `antigravity`, let
    `<own_provider>` and `<own_profile>` be this worker's provider and `to11y`
@@ -191,38 +190,14 @@ search to load any T3 Code tool below that isn't already available.
    If the change needs an action that only the owner may take, file its
    `action-needed` issue now, and follow Owner actions in AGENTS.md for the
    PR's body, your status comment, and your last message.
-7. If the issue has `auto:merge` and does not have `auto:pr` (`auto:pr` takes
-   precedence over `auto:merge`), run `cargo xtask merge <pr> --thread <id>`.
-   If it prints `fail owner`, because the PR waits for the owner, or `fail
-   hills`, `fail journey`, or `fail budgets` because a count fell, or refuses
-   because the issue has `auto:pr` or lacks `auto:merge`, run `cargo xtask
-   prepare <pr> --thread <id>` and go on as below. On any other PR (including
-   one whose issue has `auto:pr`, even alongside `auto:merge`), run `cargo
-   xtask prepare <pr> --thread <id>`. If either says the issue is held by
-   another thread, stop and change nothing more. Never squash a PR yourself.
-
-   When `prepare` exits 0, check its output to distinguish three outcomes:
-
-   - **Already merged** (`merge: PR <pr> is already merged`): do not park the
-     issue or add `land-needed`; go to step 8 to confirm the issue closed and
-     lost `in-progress`, then step 9.
-   - **Proven and ready** (`prepare: PR <pr> is ready to merge at <commit>`):
-     set your status comment's state to `parked`, saying the PR is ready to
-     merge, then swap `in-progress` for `land-needed` (including after an
-     `auto:merge` fallback):
-
-     ```sh
-     gh issue edit <issue> --remove-label in-progress --add-label land-needed
-     ```
-
-     Retry until it succeeds, because a parked status never expires, then go to
-     step 9.
-   - **Awaiting owner arm and proof** (`prepare: PR <pr> isn't proven yet`):
-     set your status comment's state to `parked`, saying the PR isn't proven
-     yet and waits for the owner to arm auto-merge so `refresh` can prove it,
-     then swap `in-progress` for `land-needed` with the same `gh issue edit`
-     command above (including after an `auto:merge` fallback), retrying until
-     it succeeds, and go to step 9.
+7. If the issue has `auto:merge` and no `auto:pr` (`auto:pr` takes precedence
+   over `auto:merge`), run `cargo xtask merge <pr> --thread <id>`. If it prints
+   `fail owner`, because the PR waits for the owner, or `fail hills`, `fail
+   journey`, or `fail budgets` because a count fell, or refuses on autonomy
+   labels, run `cargo xtask prepare <pr> --thread <id>` and go on as below. On
+   any other PR, run `cargo xtask prepare <pr> --thread <id>`. If either says
+   the issue is held by another thread, stop and change nothing more. Never
+   squash a PR yourself.
 
    Start `merge` and `prepare` as a background command, with the longest
    timeout the harness allows (or no timeout if it takes none). A wait for the
@@ -244,6 +219,25 @@ search to load any T3 Code tool below that isn't already available.
    its command, so the new command waits for it, says what it said, and ends
    as it ended. A merge that didn't stops with its command, and the new one
    waits for the slot again.
+
+   When `prepare` exits 0, check its output to distinguish three outcomes:
+
+   - **Already merged** (`merge: PR <pr> is already merged`): do not park the
+     issue or add `land-needed`; go to step 8 to confirm the issue closed and
+     lost `in-progress`, then step 9.
+   - **Proven and ready** (`prepare: PR <pr> is ready to merge at <commit>`) or
+     **awaiting owner arm and proof** (`prepare: PR <pr> isn't proven yet`):
+     set your status comment's state to `parked`, stating which of those two
+     outcomes applies (ready to merge, or unproven and awaiting the owner
+     arming auto-merge for `refresh` to prove it). Then swap `in-progress` for
+     `land-needed` (including after an `auto:merge` fallback):
+
+     ```sh
+     gh issue edit <issue> --remove-label in-progress --add-label land-needed
+     ```
+
+     Retry until it succeeds, because a parked status never expires, then go to
+     step 9.
 8. After a merge (including when `prepare` reports the PR is already merged),
    confirm that the issue closed and lost `in-progress`, which the merge
    removes. If it still has the label, as when the merge said it couldn't
@@ -289,8 +283,7 @@ if `status`, `merge`, or `prepare` given `--thread` exits 2 with a usage
 message, rebase your branch onto `origin/main`, push it with
 `--force-with-lease`, and run the command again. This fallback never applies to
 `claim`: never rebase or force-push an inherited branch before winning the
-claim. If `claim` exits 2, stop without modifying the branch and leave the
-thread unsettled as below.
+claim.
 
 When what blocks you is another issue, and not a question for the owner, park
 as AGENTS.md says, and add no `answer-needed`. File that issue if it doesn't
@@ -298,9 +291,9 @@ exist, with no parent and no label, and add `Blocked by #<n>.` to the body of
 yours. Name an issue, never a PR. Set your status to parked, then run `gh
 issue edit <issue> --remove-label in-progress`, and run it again until it
 succeeds. `cargo xtask next` offers your issue again on its branch once that
-issue closes; until live blocker adoption is enabled, an unlabeled blocker
-waits for the owner to label it. A new thread continues your issue, so settle
-this one, unless the last paragraph says not to.
+issue closes; until #2909 lands, an unlabeled blocker waits for the owner to
+label it. A new thread continues your issue, so settle this one, unless the
+last paragraph says not to.
 
 When you stop for good and this thread has no open PR, as after a lost claim,
 a lost lease, or parking before a PR, settle it, before you remove any

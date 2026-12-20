@@ -80,12 +80,13 @@ pub fn decide(gh: &Gh, number: u64, mode: Mode, thread: Option<&str>) -> Result<
             return refused(why);
         }
         if !prepare {
-            if state.labels.iter().any(|l| l == AUTO_PR) {
+            let has = |label: &str| state.labels.iter().any(|l| l == label);
+            if has(AUTO_PR) {
                 return refused(format!(
                     "issue {issue} has `{AUTO_PR}`, so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
                 ));
             }
-            if !state.labels.iter().any(|l| l == AUTO_MERGE) {
+            if !has(AUTO_MERGE) {
                 return refused(format!(
                     "issue {issue} has no `{AUTO_MERGE}` label, so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
                 ));

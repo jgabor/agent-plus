@@ -1484,26 +1484,23 @@ comment names no raw `to11y` output, usage figure, plan, or reset time.
    for neither.
 10. Merge if the issue has `auto:merge` and no `auto:pr` (`auto:pr` takes
     precedence over `auto:merge`, which `xtask/src/accepts.rs` enforces too).
-    Otherwise run `prepare`. When `prepare` exits 0, distinguish its three
-    outcomes: if it reports the PR is already merged, confirm the issue closed
-    and lost `in-progress` and continue to step 11 without adding
-    `land-needed`; if it proved the PR or left it unproven waiting for the
-    owner to arm auto-merge, park the status comment with that outcome and swap
-    `in-progress` for `land-needed` (including on `auto:merge` fallbacks).
-    `merge` and `prepare` run as a background command with the harness's
-    longest limit, because a wait for the slot can take an hour. If the command
-    already finished, the worker reads its output immediately; otherwise it
-    passes `{"taskIds": ["<id>"]}` to `t3_background_wait` when available,
-    checks whether registration succeeded, reads already-finished output if
-    registration failed because the command ended, and falls back to the
-    harness's native background completion if registration fails while still
-    running, without polling. If the harness stops the command all the same,
-    the worker starts it again, and the new command waits for a merge that goes
-    on without it, as the [Merge sequence](#merge-sequence) says. The merge
-    removes `in-progress` from the issue, so a worker that stops once the merge
-    has started leaves no closed issue that looks held. After a merge, the
-    worker checks that the issue closed and lost the label, and removes the
-    label only if the merge couldn't.
+    Otherwise run `prepare`. `merge` and `prepare` run as a background command
+    with the harness's longest limit, because a wait for the slot can take an
+    hour. The worker waits without polling, reading already-finished output
+    immediately, passing `{"taskIds": ["<id>"]}` to `t3_background_wait` and
+    checking registration when available, and falling back to native background
+    completion on registration failure, as `worker.md` says. On `prepare` exit
+    0, an already-merged PR goes to step 11 after confirming the issue closed
+    and lost `in-progress`. An open PR (whether proven or awaiting the owner to
+    arm auto-merge) is parked with that outcome and has `in-progress` swapped
+    for `land-needed`, including on `auto:merge` fallbacks. If the harness
+    stops the command all the same, the worker starts it again, and the new
+    command waits for a merge that goes on without it, as the
+    [Merge sequence](#merge-sequence) says. The merge removes `in-progress`
+    from the issue, so a worker that stops once the merge has started leaves no
+    closed issue that looks held. After a merge, the worker checks that the
+    issue closed and lost the label, and removes the label only if the merge
+    couldn't.
 11. Remove the worktree and its local branch with `cargo xtask remove`, after
     a merge, or after parking an open PR's issue with `land-needed` because
     `prepare` passed.
@@ -1512,8 +1509,8 @@ A worker that another issue blocks, and not a question for the owner, files
 that issue if it doesn't exist, and adds `Blocked by` to its own. It parks
 its status and removes `in-progress`, with no `answer-needed`. The issue is
 Blocked, and the first dispatch after the other issue closes continues it on
-its branch. Until live blocker adoption is enabled, an unlabeled blocker waits
-for the owner to label it.
+its branch. Until #2909 lands, an unlabeled blocker waits for the owner to
+label it.
 
 A worker on a Mac does steps 1 to 5 and 8, with the checks that run there,
 because the gate and `cargo xtask journey <step>` need Linux, KVM, and systemd.
@@ -1658,7 +1655,8 @@ false`, `"blocked": true`, and a future `depleted_until` in
 `to11y` profile names (`t3-4ffd12`, `t3-ac0a3d` on Linux) are host-specific and
 validated per host: an unknown profile exits 1 and falls through without
 skipping the target. On macOS, Antigravity profiles share one Keychain account,
-so separate `--profile` names there do not represent independent quotas. On any
+so separate `--profile` names there do not represent independent quotas (a
+confirmed block on one profile applies to the other too). On any
 other stale result or non-blocking error it asks the reviewer anyway, and goes
 on to the next only if delegation fails or the finished review returns an
 error. The PR names a skipped reviewer, and one it couldn't check because a

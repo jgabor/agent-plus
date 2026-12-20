@@ -281,9 +281,11 @@ fn a_record_left_at_the_tip_is_replaced() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pr_without_auto_merge_needs_the_owner() {
-    let repo = Repo::new("auto-pr");
-    repo.set_issue(&["auto:pr"]);
-    assert_refused(&repo, &repo.merge(), "prepare");
+    let repo = Repo::new("no-auto-merge");
+    repo.set_issue(&[]);
+    let output = repo.merge();
+    assert_refused(&repo, &output, "auto:merge");
+    assert!(stderr(&output).contains("prepare"), "{}", stderr(&output));
     assert_prepared(&repo, &repo.prepare());
 }
 

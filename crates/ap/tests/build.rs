@@ -5001,8 +5001,8 @@ fn a_repo_source_with_a_subdirectory_fails() {
 /// From #1057: the remote's tree names one tree from 62 entries, which
 /// names one from 62, and so on, four deep, down to an empty file: about
 /// 15 million entries from a few small objects. Each takes a block, so
-/// `ap build` stops when the clone would take 4 GiB, within a fixed memory
-/// and time.
+/// `ap build` stops when the clone would take 4 GiB, within a fixed memory,
+/// and the CPU limit only stops a hang.
 // spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
 #[cfg(target_os = "linux")]
 #[test]
@@ -6076,7 +6076,7 @@ fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 /// tree from 62 entries, and so on, four deep, down to an empty file. The
 /// search for skills stops at the root's `SKILL.md`, and each entry of the
 /// skill takes a block, so `ap build` stops when the skills would take
-/// 4 GiB, within a fixed memory and time.
+/// 4 GiB, within a fixed memory, and the CPU limit only stops a hang.
 // spec(SKILL): Past any of these limits on a remote `SKILL`, `ap build` fails with an error that names the source.
 // spec(SKILL): | 4 GiB in the skills' layer | Fails when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]

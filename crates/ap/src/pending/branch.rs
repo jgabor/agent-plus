@@ -1094,10 +1094,22 @@ impl Import<'_> {
 mod tests {
     use super::*;
 
-    /// Builds a tree `d`, a chain of 40 trees above 4 that each name the one
-    /// below twice, cached on `agent`, and returns its id. It holds 87 paths:
-    /// `d`, 40 directories below it, 30 branching directories, and 16 files.
-    fn deep_head(agent: &Agent) -> Id {
+    /// `d` and 40 directories below it, then 2, 4, 8, and 16 branching
+    /// directories, and 16 files.
+    const DEEP_ABOVE: usize = 1 + 40;
+    const DEEP_PATHS: usize = DEEP_ABOVE + 30 + 16;
+
+    /// Walks a tree `d` of 40 chained trees above 4 that each name the one
+    /// below twice, through `replacing_in` and `left`, with `record` and
+    /// `ignore`. Returns `(paths_read, records_looked_up)`.
+    fn walk_deep_head(record: &str, ignore: &Gitignore) -> (usize, usize) {
+        let records = Records::read(record.as_bytes()).unwrap();
+        let nowhere = Path::new("/nonexistent");
+        let share = Share {
+            root: nowhere,
+            dir: nowhere,
+        };
+        let mut agent = Agent::new(&share, &records);
         let tree = |names: &[&str], mode, id| {
             let entries = names.iter().map(|name| git::TreeEntry {
                 mode,
@@ -1115,7 +1127,16 @@ mod tests {
             let names: &[&str] = if depth < 4 { &["a", "b"] } else { &["a"] };
             head = tree(names, TREE, head);
         }
-        tree(&["d"], TREE, head)
+        head = tree(&["d"], TREE, head);
+        let host = Host {
+            root: None,
+            journal: None,
+        };
+
+        agent.replacing = agent.replacing_in(ignore, Some(head)).unwrap();
+        agent.left(&host, ignore, Some(head)).unwrap();
+
+        (agent.read.get().0, records.looked_up.get())
     }
 
     /// From #819: the agent's `HEAD` holds `d`, a chain of 40 trees above 4
@@ -1127,32 +1148,15 @@ mod tests {
     #[test]
     fn a_walk_of_the_agent_s_head_looks_up_each_path_once() {
         let deep = format!("d{}", "/a".repeat(40));
-        // `d` and 40 directories, then 2, 4, 8, and 16, and 16 files.
-        let above = 1 + 40;
-        let paths = above + 30 + 16;
         for (record, looked_up) in [
-            (format!("DELETE \"{deep}\"\n"), above),
-            (format!("DIR \"{deep}\" 755 opaque\n"), paths),
+            (format!("DELETE \"{deep}\"\n"), DEEP_ABOVE),
+            (format!("DIR \"{deep}\" 755 opaque\n"), DEEP_PATHS),
         ] {
-            let records = Records::read(record.as_bytes()).unwrap();
-            let nowhere = Path::new("/nonexistent");
-            let share = Share {
-                root: nowhere,
-                dir: nowhere,
-            };
-            let mut agent = Agent::new(&share, &records);
-            let head = deep_head(&agent);
             let ignore = Gitignore::default();
-            let host = Host {
-                root: None,
-                journal: None,
-            };
+            let (read, lookups) = walk_deep_head(&record, &ignore);
 
-            agent.replacing = agent.replacing_in(&ignore, Some(head)).unwrap();
-            agent.left(&host, &ignore, Some(head)).unwrap();
-
-            assert_eq!(agent.read.get().0, 2 * paths, "{record}");
-            assert_eq!(records.looked_up.get(), 2 * looked_up, "{record}");
+            assert_eq!(read, 2 * DEEP_PATHS, "{record}");
+            assert_eq!(lookups, 2 * looked_up, "{record}");
         }
     }
 
@@ -1163,35 +1167,24 @@ mod tests {
     /// for each of its parents.
     #[test]
     fn a_walk_of_the_agent_s_head_matches_each_path_against_gitignore_once() {
-        let paths = 1 + 40 + 30 + 16;
         for (record, read, matched) in [
-            ("DELETE \"d\"\n", 2 * paths, 2 * paths),
+            ("DELETE \"d\"\n", 2 * DEEP_PATHS, 2 * DEEP_PATHS),
             (
                 "DELETE \"d\"\nSYMLINK \"d\" \"target\"\n",
-                paths + 1,
-                paths + 1,
+                DEEP_PATHS + 1,
+                DEEP_PATHS + 1,
             ),
-            ("DELETE \"d\"\nDIR \"d\" 755\n", 2 * paths, 2 * paths),
+            (
+                "DELETE \"d\"\nDIR \"d\" 755\n",
+                2 * DEEP_PATHS,
+                2 * DEEP_PATHS,
+            ),
         ] {
-            let records = Records::read(record.as_bytes()).unwrap();
-            let nowhere = Path::new("/nonexistent");
-            let share = Share {
-                root: nowhere,
-                dir: nowhere,
-            };
-            let mut agent = Agent::new(&share, &records);
-            let head = deep_head(&agent);
             let mut ignore = Gitignore::default();
             ignore.add(Path::new(""), b"*.tmp\n/build/\n**/cache/**\n");
-            let host = Host {
-                root: None,
-                journal: None,
-            };
+            let (paths_read, _) = walk_deep_head(record, &ignore);
 
-            agent.replacing = agent.replacing_in(&ignore, Some(head)).unwrap();
-            agent.left(&host, &ignore, Some(head)).unwrap();
-
-            assert_eq!(agent.read.get().0, read, "{record}");
+            assert_eq!(paths_read, read, "{record}");
             assert_eq!(ignore.matched(), matched, "{record}");
         }
     }

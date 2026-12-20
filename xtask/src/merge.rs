@@ -65,8 +65,10 @@ const POSTED: &str = "XTASK_MERGE_POSTED";
 /// merge waited for each lock, as `slot=12.3 activity_lock=2.1`, which that
 /// xtask's record counts.
 const WAITED: &str = "XTASK_MERGE_WAITED";
+/// Lock waits heard from `lock::watch`, by their key in a `Clock`.
+pub const LOCK_WAITS: [&str; 2] = ["place", "activity_lock"];
 /// What a merge can wait for, by its key in a record.
-const WAITS: [&str; 3] = ["slot", "place", "activity_lock"];
+const WAITS: [&str; 3] = ["slot", LOCK_WAITS[0], LOCK_WAITS[1]];
 /// The key in a record for how long the merge before this one kept the slot
 /// after its verdict, when this one waited for it.
 const HANDOFF: &str = "handoff";
@@ -80,7 +82,7 @@ const TAKEN: &str = "XTASK_MERGE_TAKEN";
 /// it, and removes it.
 const VERDICT: &str = "merge-verdict";
 /// How many test programs the record names, of those that took longest.
-const SLOWEST: usize = 10;
+pub const SLOWEST: usize = 10;
 /// Runs the xtask of `main` in the shell's own process, which it names in
 /// `WORKER_OF`, as it would be named if this merge ran it with `exec`.
 const AS_WORKER: &str = "export XTASK_MERGE_WORKER_OF=$$; exec \"$0\" \"$@\"";
@@ -713,37 +715,106 @@ struct Said {
     verdicts: Option<PathBuf>,
 }
 
-/// Where a merge's time goes: what it waits for, or what its proof is doing,
-/// from what `Status` hears.
-struct Clock {
+/// Where a command's time goes: what it waits for, or what phase it is in.
+pub struct Clock {
     now: Option<(&'static str, Instant)>,
+    /// The active phase to return to when a wait ends.
+    phase: Option<&'static str>,
     /// The seconds of each wait, and then of each phase in the order it began.
     spent: Vec<(&'static str, f64)>,
 }
 
 impl Default for Clock {
     fn default() -> Clock {
-        Clock {
-            now: None,
-            spent: WAITS.into_iter().map(|wait| (wait, 0.0)).collect(),
-        }
+        Clock::new(&WAITS)
     }
 }
 
 impl Clock {
+    /// A clock seeded with these keys at zero seconds.
+    pub fn new(keys: &[&'static str]) -> Clock {
+        Clock {
+            now: None,
+            phase: None,
+            spent: keys.iter().map(|&key| (key, 0.0)).collect(),
+        }
+    }
+
     /// Counts what went before, and goes on with `what`, or stops.
     fn switch(&mut self, what: Option<&'static str>) {
+        self.switch_at(what, Instant::now());
+    }
+
+    fn switch_at(&mut self, what: Option<&'static str>, at: Instant) {
         if let Some((name, start)) = self.now.take() {
-            self.add(name, start.elapsed().as_secs_f64());
+            self.add(name, at.saturating_duration_since(start).as_secs_f64());
         }
-        self.now = what.map(|name| (name, Instant::now()));
+        self.now = what.map(|name| (name, at));
+    }
+
+    /// Starts or clears the active phase, counting what went before.
+    pub fn phase(&mut self, phase: Option<&'static str>) {
+        self.phase_at(phase, Instant::now());
+    }
+
+    pub fn phase_at(&mut self, phase: Option<&'static str>, at: Instant) {
+        self.phase = phase;
+        self.switch_at(phase, at);
+    }
+
+    /// Records a lock wait from `lock::watch`, pausing the active phase until
+    /// `None` resumes it.
+    pub fn on_wait(&mut self, wait: Option<lock::Wait>) {
+        self.on_wait_at(wait, Instant::now());
+    }
+
+    pub fn on_wait_at(&mut self, wait: Option<lock::Wait>, at: Instant) {
+        let next = match wait {
+            Some(wait) => Some(lock_wait(wait).1),
+            None => self.phase,
+        };
+        self.switch_at(next, at);
+    }
+
+    /// Resumes the active phase after a wait ends.
+    fn resume(&mut self) {
+        self.switch(self.phase);
+    }
+
+    /// Credits any running timer up to `at` without stopping it.
+    fn flush_at(&mut self, at: Instant) {
+        let now = self.now.map(|(name, _)| name);
+        self.switch_at(now, at);
+    }
+
+    /// The seconds recorded for `name` so far, crediting any running timer up
+    /// to `at`.
+    pub fn seconds_at(&mut self, name: &str, at: Instant) -> f64 {
+        self.flush_at(at);
+        self.spent
+            .iter()
+            .find(|(spent, _)| *spent == name)
+            .map_or(0.0, |(_, seconds)| *seconds)
+    }
+
+    /// The seconds recorded for `name` so far.
+    pub fn seconds(&mut self, name: &str) -> f64 {
+        self.seconds_at(name, Instant::now())
+    }
+
+    /// Stops the clock and returns each recorded key and its seconds.
+    pub fn finish(&mut self) -> Vec<(String, f64)> {
+        self.phase(None);
+        self.spent
+            .iter()
+            .map(|(name, seconds)| ((*name).to_string(), *seconds))
+            .collect()
     }
 
     /// The seconds of each wait so far, and the handoff, as `WAITED` holds
     /// them.
     fn waited(&mut self) -> String {
-        let now = self.now.map(|(name, _)| name);
-        self.switch(now);
+        self.flush_at(Instant::now());
         let waited = self
             .spent
             .iter()
@@ -766,11 +837,20 @@ impl Clock {
         }
     }
 
-    fn add(&mut self, name: &'static str, seconds: f64) {
+    pub fn add(&mut self, name: &'static str, seconds: f64) {
         match self.spent.iter_mut().find(|(spent, _)| *spent == name) {
             Some((_, total)) => *total += seconds,
             None => self.spent.push((name, seconds)),
         }
+    }
+}
+
+/// What a lock wait is called in GitHub statuses and in a `Clock`.
+fn lock_wait(wait: lock::Wait) -> (&'static str, &'static str) {
+    match wait {
+        // The target directory comes with the place.
+        lock::Wait::Target | lock::Wait::Place => ("a place", LOCK_WAITS[0]),
+        lock::Wait::Activity => ("the activity lock", LOCK_WAITS[1]),
     }
 }
 
@@ -825,8 +905,7 @@ impl Status {
             if let Ok(waited) = env::var(WAITED) {
                 said.clock.add_waited(&waited);
             }
-            let slot = said.clock.spent.iter().find(|(name, _)| *name == "slot");
-            said.queued = slot.map_or(0.0, |(_, seconds)| *seconds);
+            said.queued = said.clock.seconds("slot");
             said.taken = env::var(TAKEN).ok().and_then(|taken| taken.parse().ok());
         }
         let watched = Arc::downgrade(&status);
@@ -835,9 +914,7 @@ impl Status {
                 return;
             };
             match wait {
-                // The target directory comes with the place.
-                Some(lock::Wait::Target | lock::Wait::Place) => status.waits("a place"),
-                Some(lock::Wait::Activity) => status.waits("the activity lock"),
+                Some(wait) => status.waits(lock_wait(wait).0),
                 None => status.goes_on(),
             }
         }));
@@ -894,9 +971,8 @@ impl Status {
         if !std::mem::take(&mut said.waiting) {
             return;
         }
-        let phase = said.phase.clone();
-        said.clock.switch(phase.as_deref().and_then(spent_on));
-        if let Some(phase) = phase {
+        said.clock.resume();
+        if let Some(phase) = said.phase.clone() {
             self.post(&mut said, "pending", &format!("Proving: {phase}"));
         }
     }
@@ -909,7 +985,7 @@ impl Status {
         said.phase = Some(phase.to_string());
         said.waiting = false;
         said.open = true;
-        said.clock.switch(spent_on(phase));
+        said.clock.phase(spent_on(phase));
         self.post(&mut said, "pending", &format!("Proving: {phase}"));
     }
 
@@ -919,12 +995,7 @@ impl Status {
 
     /// The seconds of each wait, and of each phase of the proof.
     fn spent(&self) -> Vec<(String, f64)> {
-        let mut said = self.said();
-        said.clock.switch(None);
-        let spent = said.clock.spent.iter();
-        spent
-            .map(|(name, seconds)| (name.to_string(), *seconds))
-            .collect()
+        self.said().clock.finish()
     }
 
     /// The seconds that this merge has waited for each lock, for `WAITED`.
@@ -1262,7 +1333,7 @@ fn timeout_seconds() -> u64 {
         .unwrap_or(TIMEOUT_SECONDS)
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -3444,11 +3515,13 @@ mod layer {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, GOING, SLOT, TREE_PATH, WAITING, keep_target, left_after, long, spent_on, with_score,
+        Clock, GOING, LOCK_WAITS, SLOT, TREE_PATH, WAITING, keep_target, left_after, long,
+        spent_on, with_score,
     };
+    use crate::lock::Wait;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_score_replaces_its_section_up_to_a_line_that_a_program_reads() {
@@ -3534,6 +3607,38 @@ mod tests {
         clock.switch(Some("journey"));
         clock.switch(None);
         assert_eq!(clock.spent.last().map(|(name, _)| *name), Some("journey"));
+    }
+
+    #[test]
+    fn the_clock_tracks_lock_waits_and_resumes_the_active_phase() {
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        let mut clock = Clock::new(&LOCK_WAITS);
+        assert_eq!(clock.seconds_at("place", start), 0.0);
+        assert_eq!(clock.seconds_at("activity_lock", start), 0.0);
+
+        clock.on_wait_at(Some(Wait::Target), ms(125));
+        clock.on_wait_at(Some(Wait::Place), ms(250));
+        clock.on_wait_at(None, ms(500));
+        clock.on_wait_at(Some(Wait::Activity), ms(625));
+        assert_eq!(clock.seconds_at("place", ms(875)), 0.375);
+        assert_eq!(clock.seconds_at("activity_lock", ms(875)), 0.25);
+        clock.on_wait_at(None, ms(1000));
+        assert_eq!(clock.seconds_at("place", ms(1125)), 0.375);
+        assert_eq!(clock.seconds_at("activity_lock", ms(1125)), 0.375);
+
+        clock.phase_at(Some("journey"), ms(1125));
+        clock.on_wait_at(Some(Wait::Activity), ms(1375));
+        clock.on_wait_at(None, ms(1875));
+        clock.phase_at(None, ms(2000));
+        assert_eq!(
+            clock.finish(),
+            vec![
+                ("place".to_string(), 0.375),
+                ("activity_lock".to_string(), 0.875),
+                ("journey".to_string(), 0.375),
+            ]
+        );
     }
 
     #[test]

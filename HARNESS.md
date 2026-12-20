@@ -2245,12 +2245,16 @@ The command's result is final. The scheduled task waits with
 background completion notification otherwise. If the command fails, the agent
 reads the final nightly summary block as a deduplicated set (ignoring
 `gate.rs`'s earlier `fail t2` line) and skips filing a separate `t2` issue
-when `t2` failed only because the gate stopped before running it. Before
-filing any issue, it checks for an open duplicate by paginating open issues
-and matching the exact title locally instead of using GitHub search. For a
-`harnesses` failure whose log names no repository file, `Touches` maps to the
-failing channel's script (`harness/journey/08-harnesses.sh` for Claude Code
-or Codex, `harness/journey/19-antigravity.sh` for Antigravity,
+when `t2` failed only because the gate stopped before running it. When the
+command times out, exits with a status other than `0` or `1` (such as
+`exit 2` from a reporting error), or exits `1` with no failed step in the
+summary, the agent also files `The nightly job can't finish` alongside any
+remaining failed step. Before filing any issue, it checks for an open
+duplicate by paginating open issues and matching the exact title locally
+instead of using GitHub search. For a `harnesses` failure whose log names no
+repository file, `Touches` maps to the failing channel's script
+(`harness/journey/08-harnesses.sh` for Claude Code or Codex,
+`harness/journey/19-antigravity.sh` for Antigravity,
 `harness/journey/22-opencode.sh` for OpenCode), or all three when the failing
 channel isn't known. Each filed issue has no `auto:*` label. The body stays
 at 60,000 bytes or fewer, under GitHub's limit of 65,536 characters. When it

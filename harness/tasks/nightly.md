@@ -75,9 +75,11 @@ edit those issues.
    `action-needed` issue after two failing nights in a row.
 
 5. For each step left, the issue's title is ``The nightly `<step>` step
-   fails``. If no step failed but the exit wasn't 0, or the command was
-   stopped at its timeout, there is one issue, titled `The nightly job can't
-   finish`.
+   fails``. Also include `The nightly job can't finish` if the command was
+   stopped at its timeout, exited with a status other than `0` or `1` (such
+   as `exit 2` from a reporting or environment error), or exited `1` with no
+   failed step in the final summary. (A normal `exit 1` whose failed steps
+   were all covered in step 4 files nothing.)
 
 6. Before filing, list every open issue with pagination (never `--search`,
    whose index can lag behind new issues, and never an unpaginated list that

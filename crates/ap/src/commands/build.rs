@@ -466,6 +466,9 @@ struct Checked {
     /// The lock the layers were planned with, which for `ap update` has
     /// forgotten what it resolves again.
     lock: Lock,
+    /// Whether `Agentfile.lock` on disk lacked a `LOCK 1` header and should
+    /// be converted to `LOCK 1` on a successful build.
+    legacy_lock: bool,
     /// What the lockfile on disk pins, before `ap update` forgets it.
     on_disk: Vec<lock::Source>,
     /// Whether `lock.model` was dropped from the lockfile on disk, by
@@ -534,9 +537,10 @@ pub fn read(
     };
     let context = &located.context;
     let lockfile = located.path.with_file_name("Agentfile.lock");
-    let (mut lock, unread) = match read_lock(&lockfile, context, &reach)? {
-        ReadLock::Read(lock) => (lock, None),
-        ReadLock::Unread(why) => (Lock::default(), Some(why)),
+    let (mut lock, legacy_lock, unread) = match read_lock(&lockfile, context, &reach)? {
+        ReadLock::Missing => (Lock::default(), false, None),
+        ReadLock::Read(lock, format) => (lock, format == lock::Format::Legacy, None),
+        ReadLock::Unread(why) => (Lock::default(), false, Some(why)),
     };
     let on_disk = lock.sources.clone();
     let had_model = lock.model.is_some();
@@ -600,6 +604,7 @@ pub fn read(
     let checked = plan.map(|plan| Checked {
         instructions,
         lock,
+        legacy_lock,
         on_disk,
         model_dropped,
         image,
@@ -687,6 +692,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let Checked {
         instructions,
         mut lock,
+        legacy_lock,
         on_disk,
         model_dropped,
         image,
@@ -908,7 +914,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // The store has the OS image now, so the lock records it.
     let os_changed = lock.os != image;
     lock.os = image;
-    if marked || os_changed || (model_dropped && !harness_changed && !sources_changed) {
+    if marked
+        || os_changed
+        || ((legacy_lock || model_dropped) && !harness_changed && !sources_changed)
+    {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
@@ -1268,10 +1277,11 @@ struct Cached<'a> {
     cache: Option<&'a Path>,
 }
 
-/// Whether [`read_lock`] read the lockfile, or skipped it with a `not checked`
-/// warning.
+/// Whether [`read_lock`] read the lockfile, found none, or skipped it with a
+/// `not checked` warning.
 enum ReadLock {
-    Read(Lock),
+    Missing,
+    Read(Lock, lock::Format),
     Unread(String),
 }
 
@@ -1284,7 +1294,7 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
     let host = match HostPath::resolve(&name.to_string_lossy(), context, Path::new("/")) {
         Ok(host) => host,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(ReadLock::Read(Lock::default()));
+            return Ok(ReadLock::Missing);
         }
         Err(error) => return Err(format!("ap: {shown}: {error}")),
     };
@@ -1305,8 +1315,8 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
         )));
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Lock::read(&text)
-        .map(ReadLock::Read)
+    Lock::read_with_format(&text)
+        .map(|(lock, format)| ReadLock::Read(lock, format))
         .map_err(|error| error.format_at(shown))
 }
 

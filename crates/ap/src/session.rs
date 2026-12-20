@@ -971,7 +971,7 @@ mod tests {
 
     fn base_lock(harness: &str) -> String {
         let sha = "a".repeat(64);
-        format!("HARNESS {harness} 2.1.3 {sha}\n")
+        format!("LOCK 1\nHARNESS {harness} 2.1.3 {sha}\n")
     }
 
     // spec(MODEL): A [session](#sessions) records the model that its harness reports as the session starts, which is the first model it reports (see [AGENT](#agent)), so that you see when an alias such as `opus`, or the harness's default, moves to another model.

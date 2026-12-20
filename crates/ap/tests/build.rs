@@ -118,9 +118,11 @@ impl Scratch {
         common::pin_harness(&self.home, dir);
         if let Ok(earlier) = earlier {
             let pinned = fs::read_to_string(&path).unwrap();
-            let harness = pinned.lines().next().unwrap();
-            let others = earlier.lines().filter(|line| !line.starts_with("HARNESS "));
-            let lock: String = (std::iter::once(harness).chain(others))
+            let harness = common::locked_harness(&pinned);
+            let others = earlier
+                .lines()
+                .filter(|line| !line.starts_with("LOCK ") && !line.starts_with("HARNESS "));
+            let lock: String = (["LOCK 1", harness].into_iter().chain(others))
                 .map(|line| format!("{line}\n"))
                 .collect();
             fs::write(&path, lock).unwrap();
@@ -648,7 +650,7 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     let new = common::digest(other);
     fs::write(common::cached(&scratch.home, &new), other).unwrap();
     assert!(
-        lock.starts_with(&format!("HARNESS claude 2.1.3 {old}\n")),
+        lock.starts_with(&format!("LOCK 1\nHARNESS claude 2.1.3 {old}\n")),
         "{lock}"
     );
     fs::write(&path, lock.replacen(&old, &new, 1)).unwrap();
@@ -1531,7 +1533,9 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         }
         assert!(lines[images.len()].1.starts_with("AGENT "), "{out}");
         let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-        let (harness, os_lines) = lock.split_once('\n').unwrap();
+        let (header, rest) = lock.split_once('\n').unwrap();
+        assert_eq!(header, "LOCK 1", "{lock}");
+        let (harness, os_lines) = rest.split_once('\n').unwrap();
         assert!(harness.starts_with("HARNESS claude "), "{lock}");
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
     }
@@ -1805,7 +1809,7 @@ fn claude_stable_resolves_downloads_and_writes_the_lock() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -1905,7 +1909,7 @@ fn claude_without_a_version_resolves_latest() {
     assert_eq!(Settling::paths(&server)[0], "/claude-code-releases/latest");
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -1921,7 +1925,7 @@ fn an_exact_version_resolves_without_a_channel() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -1941,7 +1945,7 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS claude 2.1.311 {digest}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n"),
             "{name}"
         );
     }
@@ -1952,15 +1956,7 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
 fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
     let digest = common::digest(common::HARNESS);
     let settling = Settling::new("settle-moves", "AGENT claude\nOS minimal\n");
-    let harness = || {
-        settling
-            .lockfile()
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .to_string()
-    };
+    let harness = || common::locked_harness(&settling.lockfile().unwrap()).to_string();
     assert!(settling.settle(&anthropic(&digest)).unwrap());
     let locked = format!("HARNESS claude 2.1.311 {digest}");
     assert_eq!(harness(), locked);
@@ -2047,7 +2043,7 @@ fn a_harness_layer_in_the_store_is_not_downloaded_again() {
     assert!(settling.cached().is_empty());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -2216,7 +2212,7 @@ fn a_codex_release_with_bubblewrap_locks_downloads_and_installs_it() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2271,7 +2267,7 @@ fn a_codex_lock_from_before_bubblewrap_resolves_its_version_again_and_gets_it() 
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} {bwrap}\n")
     );
     assert_eq!(
         Settling::paths(&server)[0],
@@ -2320,7 +2316,7 @@ fn a_codex_release_with_a_code_mode_host_locks_downloads_and_installs_it() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} -\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2390,7 +2386,7 @@ fn an_old_codex_lock_resolves_its_version_again_and_gets_the_host() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} {host} -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host} -\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2449,7 +2445,7 @@ fn a_code_mode_host_asset_without_a_digest_writes_no_lock() {
 #[test]
 fn a_lock_reads_a_code_mode_host_only_for_codex() {
     let (digest, host) = ("a".repeat(64), "b".repeat(64));
-    let text = format!("HARNESS codex 0.169.0 {digest} {host}\n");
+    let text = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} {host}\n");
     let lock = ap::lock::Lock::read(&text).unwrap();
     let locked = lock.harness.as_ref().unwrap();
     assert_eq!(locked.code_mode_host, Companion::Digest(host.clone()));
@@ -2457,11 +2453,11 @@ fn a_lock_reads_a_code_mode_host_only_for_codex() {
     assert_eq!(locked.bwrap, Companion::Unrecorded);
     for (text, host) in [
         (
-            format!("HARNESS codex 0.169.0 {digest}\n"),
+            format!("LOCK 1\nHARNESS codex 0.169.0 {digest}\n"),
             Companion::Unrecorded,
         ),
         (
-            format!("HARNESS codex 0.169.0 {digest} -\n"),
+            format!("LOCK 1\nHARNESS codex 0.169.0 {digest} -\n"),
             Companion::Unpublished,
         ),
     ] {
@@ -2471,13 +2467,13 @@ fn a_lock_reads_a_code_mode_host_only_for_codex() {
         assert_eq!(locked.bwrap, Companion::Unrecorded, "{text}");
         assert_eq!(lock.text(), text);
     }
-    let none = format!("HARNESS codex 0.169.0 {digest} - -\n");
+    let none = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n");
     let lock = ap::lock::Lock::read(&none).unwrap();
     let locked = lock.harness.as_ref().unwrap();
     assert_eq!(locked.code_mode_host, Companion::Unpublished);
     assert_eq!(locked.bwrap, Companion::Unpublished);
     assert_eq!(lock.text(), none);
-    let both = format!("HARNESS codex 0.169.0 {digest} - {host}\n");
+    let both = format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - {host}\n");
     let lock = ap::lock::Lock::read(&both).unwrap();
     let locked = lock.harness.as_ref().unwrap();
     assert_eq!(locked.bwrap, Companion::Digest(host.clone()));
@@ -2506,7 +2502,7 @@ fn codex_latest_resolves_downloads_and_writes_the_lock() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2540,7 +2536,7 @@ fn codex_without_a_version_resolves_latest() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -2610,7 +2606,7 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     );
     assert_eq!(
         fs::read_to_string(path).unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -2673,7 +2669,7 @@ fn an_exact_codex_version_resolves_its_own_release() {
     );
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -2764,7 +2760,7 @@ fn antigravity_resolves_downloads_locks_and_unpacks_from_oracle_targz() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS antigravity 1.5.30 {digest}\n")
+        format!("LOCK 1\nHARNESS antigravity 1.5.30 {digest}\n")
     );
     assert_eq!(
         Settling::paths(&server),
@@ -2838,7 +2834,7 @@ fn opencode_resolves_downloads_locks_and_ships_as_it_is() {
         assert!(settling.settle(&server).unwrap());
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS opencode 2.5.1 {digest}\n")
+            format!("LOCK 1\nHARNESS opencode 2.5.1 {digest}\n")
         );
         assert_eq!(Settling::paths(&server), [release, OPENCODE_FILE]);
         assert_eq!(settling.cached(), [digest.as_str()]);
@@ -3088,7 +3084,7 @@ fn a_chunked_codex_release_resolves() {
     assert!(settling.settle(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS codex 0.169.0 {digest} - -\n")
+        format!("LOCK 1\nHARNESS codex 0.169.0 {digest} - -\n")
     );
 }
 
@@ -3845,10 +3841,15 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
             remote.url
         )]
     );
-    let harness = |lock: &str| lock.lines().next().unwrap().to_string();
     let updated = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    assert_eq!(harness(&updated), harness(&lock));
-    assert!(updated.starts_with("HARNESS claude 2.1.3 "), "{updated}");
+    assert_eq!(
+        common::locked_harness(&updated),
+        common::locked_harness(&lock)
+    );
+    assert!(
+        updated.starts_with("LOCK 1\nHARNESS claude 2.1.3 "),
+        "{updated}"
+    );
     let image = layer_image(&scratch, "notes", &label);
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/tools"),
@@ -3882,7 +3883,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     };
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = common::locked_harness(&lock);
 
     // A lockfile from before `ap` recorded the OS image gets the one `ap`
     // pins.
@@ -3890,7 +3891,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     scratch.build(&dir, &[]);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}", common::os_line())
+        format!("LOCK 1\n{harness}\n{}", common::os_line())
     );
     assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 
@@ -3898,7 +3899,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
     let locked = format!(
-        "{harness}\nOS minimal {} {older}\n",
+        "LOCK 1\n{harness}\nOS minimal {} {older}\n",
         ap::fetch::os_version("minimal")
     );
     fs::write(&path, &locked).unwrap();
@@ -3937,7 +3938,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}{source}\n", common::os_line())
+        format!("LOCK 1\n{harness}\n{}{source}\n", common::os_line())
     );
     assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 }
@@ -3949,7 +3950,7 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
     let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\n");
     let path = dir.join("Agentfile.lock");
     let lock = fs::read_to_string(&path).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = common::locked_harness(&lock);
     // The store holds the old image, so only the check refuses it.
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
@@ -3975,7 +3976,7 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}", common::os_line())
+        format!("LOCK 1\n{harness}\n{}", common::os_line())
     );
 }
 
@@ -3986,8 +3987,9 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
 #[test]
 fn a_lock_reads_and_writes_the_os_image() {
     let text = common::os_lines(Os::Desktop);
+    let expected = format!("LOCK 1\n{text}");
     let lock = ap::lock::Lock::read(&text).unwrap();
-    assert_eq!(lock.text(), text);
+    assert_eq!(lock.text(), expected);
     assert_eq!(lock.os.len(), 4);
     for image in &lock.os {
         let pin = ap::fetch::os(image.layer.name());
@@ -3996,7 +3998,7 @@ fn a_lock_reads_and_writes_the_os_image() {
         assert_eq!(image.unsupported(), None);
     }
     let reversed: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
-    assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), text);
+    assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), expected);
     let sha256 = ap::fetch::os("minimal").sha256;
     for bad in [
         "OS minimal 13-ap.2\n".to_string(),
@@ -5359,7 +5361,8 @@ fn fetches_within_memory(name: &str, chains: &[&[&str]], size: u64, config: &str
 fn a_lock_reads_and_writes_a_source() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let text = format!(
-        "SOURCE https://localhost/a.git HEAD refs/heads/main {commit}\n\
+        "LOCK 1\n\
+         SOURCE https://localhost/a.git HEAD refs/heads/main {commit}\n\
          SOURCE https://localhost/b.git HEAD refs/heads/main {commit} credentials\n"
     );
     let lock = ap::lock::Lock::read(&text).unwrap();
@@ -6324,11 +6327,11 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     let head = open.head();
     let first = &open.commits[0];
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = common::locked_harness(&lock);
     fs::write(
         dir.join("Agentfile.lock"),
         format!(
-            "{harness}\nSOURCE {url} HEAD refs/heads/main {head}\nSOURCE {url} {first} - {first}\n"
+            "LOCK 1\n{harness}\nSOURCE {url} HEAD refs/heads/main {head}\nSOURCE {url} {first} - {first}\n"
         ),
     )
     .unwrap();
@@ -6378,10 +6381,10 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
     // whole history, finds that the repository needs credentials.
     let head = open.head();
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let harness = lock.lines().next().unwrap();
+    let harness = common::locked_harness(&lock);
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
+        format!("LOCK 1\n{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
     )
     .unwrap();
     scratch.write_agentfile(
@@ -11236,7 +11239,7 @@ fn build_keeps_matching_model_line_across_harness_version_change() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS claude 2.1.311 {digest}\n{model_line}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n{model_line}\n"),
             "{name}"
         );
     }
@@ -11298,7 +11301,7 @@ fn build_drops_nonmatching_model_line() {
         assert!(settling.settle(&server).unwrap(), "{name}");
         assert_eq!(
             settling.lockfile().unwrap(),
-            format!("HARNESS claude 2.1.311 {digest}\n"),
+            format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n"),
             "{name}"
         );
     }
@@ -11350,7 +11353,7 @@ fn update_drops_the_model_line() {
     assert!(settling.update(&server).unwrap());
     assert_eq!(
         settling.lockfile().unwrap(),
-        format!("HARNESS claude 2.1.311 {digest}\n")
+        format!("LOCK 1\nHARNESS claude 2.1.311 {digest}\n")
     );
 }
 
@@ -12323,4 +12326,170 @@ fn permissions_plus_write_warns_on_ro_shares_and_rw_protected_files() {
     let strict = scratch.ap(&clean, &["build", "--strict"]);
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     assert_eq!(stderr(&strict), "");
+}
+
+// spec(Build): Its first line is `LOCK 1`.
+// spec(Build): A headerless lockfile is accepted as legacy input and converted to `LOCK 1` on the next successful build or lockfile write without discarding valid pins.
+// spec(Build): Before resolving anything or replacing the file, `ap build` and `ap update` refuse an unsupported `LOCK <n>`, an unknown record, or a malformed record, leaving `Agentfile.lock` unchanged.
+// spec(`ap` implementation): **Lockfile writes.** `ap build`, `ap update`, and running sessions that record `MODEL` write `LOCK 1` as the first line of `Agentfile.lock`, convert headerless legacy lockfiles on a successful write without discarding valid pins, and refuse an unsupported `LOCK <n>`, unknown record, or malformed record before any resolution or replacement.
+#[test]
+fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
+    let scratch = Scratch::new("lock-1-build");
+    let version = {
+        let out = Command::new(env!("CARGO_BIN_EXE_ap"))
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+
+    // 1. Fresh `ap build` writes `LOCK 1` as the first line of `Agentfile.lock`.
+    let remote = Remote::new(&scratch, "tools");
+    let agentfile = format!(
+        "AGENT claude:2.1.3\nOS minimal\nMODEL opus\nREPO {}\n",
+        remote.url
+    );
+    let dir = scratch.project("notes", &agentfile);
+    let lock_path = dir.join("Agentfile.lock");
+    scratch.build(&dir, &[]);
+    let built_lock = fs::read_to_string(&lock_path).unwrap();
+    assert_eq!(
+        built_lock.lines().next(),
+        Some("LOCK 1"),
+        "expected LOCK 1 header:\n{built_lock}"
+    );
+    assert!(built_lock.contains("HARNESS claude 2.1.3 "), "{built_lock}");
+    assert!(built_lock.contains("OS minimal "), "{built_lock}");
+    assert!(
+        built_lock.contains(&format!("SOURCE {} ", remote.url)),
+        "{built_lock}"
+    );
+
+    // Rebuilding an already-LOCK-1 lockfile with nothing changed does not rewrite it.
+    let ino_before = fs::symlink_metadata(&lock_path).unwrap().ino();
+    scratch.build(&dir, &[]);
+    assert_eq!(fs::symlink_metadata(&lock_path).unwrap().ino(), ino_before);
+
+    // 2. Legacy headerless lockfile with HARNESS, OS, SOURCE, and MODEL pins:
+    // a failing build leaves it untouched, and a successful build converts it
+    // to `LOCK 1` without re-resolving or discarding any valid pin.
+    let legacy_body = built_lock.strip_prefix("LOCK 1\n").expect("LOCK 1 prefix");
+    let legacy_with_model = format!("{legacy_body}MODEL opus claude-opus-5-5\n");
+    fs::write(&lock_path, &legacy_with_model).unwrap();
+
+    // Failing build (missing ADD source) must not convert or modify the legacy lockfile.
+    let broken_agentfile = format!("{agentfile}ADD ./missing\n");
+    fs::write(dir.join("Agentfile"), &broken_agentfile).unwrap();
+    let ino_legacy = fs::symlink_metadata(&lock_path).unwrap().ino();
+    let failed = scratch.ap(&dir, &["build"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&lock_path).unwrap(), legacy_with_model);
+    assert_eq!(fs::symlink_metadata(&lock_path).unwrap().ino(), ino_legacy);
+
+    // Restoring the valid Agentfile converts the legacy lockfile to `LOCK 1`
+    // with zero remote requests and every pin preserved.
+    fs::write(dir.join("Agentfile"), &agentfile).unwrap();
+    let requests_before = remote.server.requests();
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        remote.server.requests(),
+        requests_before,
+        "legacy conversion must reuse valid pins without re-resolving"
+    );
+    assert!(
+        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
+        "expected all layer hits on legacy conversion:\n{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(&lock_path).unwrap(),
+        format!("LOCK 1\n{legacy_with_model}")
+    );
+
+    // 3. `ap update` also keeps `LOCK 1` first (and converts legacy lockfiles).
+    fs::write(&lock_path, &legacy_with_model).unwrap();
+    let updated = scratch.ap(&dir, &["update"]);
+    assert_eq!(updated.status.code(), Some(0), "{}", stderr(&updated));
+    let after_update = fs::read_to_string(&lock_path).unwrap();
+    assert_eq!(
+        after_update.lines().next(),
+        Some("LOCK 1"),
+        "{after_update}"
+    );
+    assert!(!after_update.contains("MODEL "), "{after_update}");
+
+    // 4. `ap build` and `ap update` refuse unsupported `LOCK <n>`, unknown
+    // records, and malformed records BEFORE any resolution or file rewrite.
+    let bad_cases = [
+        (
+            "lock-2",
+            format!("LOCK 2\n{legacy_body}"),
+            Some(("LOCK 2", "this lockfile format")),
+        ),
+        (
+            "unknown-record",
+            format!("LOCK 1\nFUTURE something\n{legacy_body}"),
+            Some(("FUTURE", "this lockfile record")),
+        ),
+        ("lock-zero", format!("LOCK 0\n{legacy_body}"), None),
+        (
+            "lock-duplicate",
+            format!("LOCK 1\nLOCK 1\n{legacy_body}"),
+            None,
+        ),
+        ("lock-misplaced", format!("{legacy_body}LOCK 1\n"), None),
+        (
+            "malformed-source",
+            "LOCK 1\nSOURCE broken\n".to_string(),
+            None,
+        ),
+    ];
+
+    for (label, contents, hint) in bad_cases {
+        fs::write(&lock_path, &contents).unwrap();
+        let inode = fs::symlink_metadata(&lock_path).unwrap().ino();
+        let store_before = snapshot(&scratch.store());
+        for cmd in ["build", "update"] {
+            let reqs = remote.server.requests();
+            let output = scratch.ap(&dir, &[cmd]);
+            assert_eq!(output.status.code(), Some(1), "{label} {cmd}");
+            assert_eq!(
+                remote.server.requests(),
+                reqs,
+                "{label} {cmd}: resolved remote before refusing lockfile"
+            );
+            assert_eq!(
+                snapshot(&scratch.store()),
+                store_before,
+                "{label} {cmd}: modified store before refusing lockfile"
+            );
+            assert_eq!(
+                fs::read_to_string(&lock_path).unwrap(),
+                contents,
+                "{label} {cmd}: modified Agentfile.lock"
+            );
+            assert_eq!(
+                fs::symlink_metadata(&lock_path).unwrap().ino(),
+                inode,
+                "{label} {cmd}: replaced Agentfile.lock"
+            );
+            let message = stderr(&output);
+            match hint {
+                Some((token, subject)) => {
+                    assert!(message.contains(token), "{label} {cmd}: {message}");
+                    assert!(message.contains(&version), "{label} {cmd}: {message}");
+                    assert!(
+                        message.contains(&format!("later `ap` may support {subject}")),
+                        "{label} {cmd}: {message}"
+                    );
+                }
+                None => {
+                    assert!(
+                        !message.contains(&version) && !message.contains("later `ap` may support"),
+                        "{label} {cmd}: unexpected versioned hint in `{message}`"
+                    );
+                }
+            }
+        }
+    }
 }

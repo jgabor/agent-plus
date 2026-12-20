@@ -158,9 +158,19 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     let host = if harness == "codex" { " - -" } else { "" };
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("HARNESS {harness} {version} {sha256}{host}\n{}", os_line()),
+        format!(
+            "LOCK 1\nHARNESS {harness} {version} {sha256}{host}\n{}",
+            os_line()
+        ),
     )
     .unwrap();
+}
+
+/// The `HARNESS` record line in `lock`.
+pub fn locked_harness(lock: &str) -> &str {
+    lock.lines()
+        .find(|line| line.starts_with("HARNESS "))
+        .expect("lockfile has no HARNESS line")
 }
 
 // A self-signed certificate for `localhost` and `github.com`, valid until

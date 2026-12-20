@@ -440,8 +440,19 @@ directory) and writes an image into the local store.
   layer's copy is freed with the layer.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
-  commit for every source, and the digest of every file `ap` downloads. A
-  lockfile from before `ap` recorded the OS image gets the one `ap` pins.
+  commit for every source, and the digest of every file `ap` downloads. Its
+  first line is `LOCK 1`. A headerless lockfile is accepted as legacy input
+  and converted to `LOCK 1` on the next successful build or lockfile write
+  without discarding valid pins. A `LOCK` line is valid only as the first
+  record and at most once, with a positive base-10 integer version without
+  leading zeros. Before resolving anything or replacing the file, `ap build`
+  and `ap update` refuse an unsupported `LOCK <n>`, an unknown record, or a
+  malformed record, leaving `Agentfile.lock` unchanged. When a running session
+  adds a `MODEL` line, it writes `LOCK 1` as the first line; when it
+  encounters an unsupported `LOCK <n>`, an unknown record, or a malformed
+  record, it leaves `Agentfile.lock` unchanged, reports the error on standard
+  error, and continues running. A lockfile from before `ap` recorded the OS
+  image gets the one `ap` pins.
   A lockfile that records another tier's OS image, because `OS` changed,
   gets the image `ap` pins for the new tier. A build refuses a lockfile that
   records an OS image older than the oldest one `ap` builds with, and says to
@@ -5114,7 +5125,10 @@ every implementation.
   version (`LOCK <n>`), independent of Agentfile editions and implementation
   release versions. <!-- waived: term -->`LOCK 1` is the initial lockfile
   format. <!-- waived: policy -->Incompatible schema changes bump `LOCK` so
-  readers can detect an unsupported format without rewriting it.
+  readers can detect an unsupported format without rewriting it. A `LOCK 1`
+  lockfile has `LOCK 1` as its first record, and a reader refuses an
+  unsupported `LOCK <n>`, an unknown record, or a malformed record before
+  rewriting the file.
   <!-- waived: policy -->
 - **Security corrections.** A security correction may refuse previously
   accepted input, and never authorizes wider host access without approval.
@@ -5157,3 +5171,8 @@ These rules govern releases of the `ap` binary and its CLI and control API.
   `ap update`, `ap fmt`, `ap lint`, `ap check`, and running sessions that read
   `Agentfile.lock`; a running session still reports the error on standard error
   and continues without modifying the lockfile.
+- **Lockfile writes.** `ap build`, `ap update`, and running sessions that
+  record `MODEL` write `LOCK 1` as the first line of `Agentfile.lock`,
+  convert headerless legacy lockfiles on a successful write without
+  discarding valid pins, and refuse an unsupported `LOCK <n>`, unknown
+  record, or malformed record before any resolution or replacement.

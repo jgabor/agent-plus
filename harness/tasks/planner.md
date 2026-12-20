@@ -114,7 +114,8 @@ Drafter targets, in order:
    If T3 Code rejects a target's options, call `orchestrator_capabilities` with
    `search` set to that target's model, and try the same target once more with
    only the options it lists for that provider and model, or `{}` if none are
-   left. If `delegate_task` still fails, fall back to the next target.
+   left. If that fails, or if `delegate_task` fails for another reason, fall
+   back to the next target.
 
    Once `delegate_task` starts a Drafter, end your turn and wait for its
    completion wakeup. Never poll `task_status`, use `sleep`, or call
@@ -124,7 +125,7 @@ Drafter targets, in order:
    fall back to the next Drafter target. Never include any usage figure, plan,
    or reset time from `to11y` or a harness error in your output.
 
-   Go on to the next milestone, or to step 5, once the Drafter finishes or no
+   Go on to the next milestone, or to step 5, once a Drafter succeeds or no
    Drafter target is available.
 5. Count the issues that take a worker slot on Linux: the entries of `cargo
    xtask next`, and the issues in progress on Linux, which leaves out those

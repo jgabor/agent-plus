@@ -591,3 +591,50 @@ fn gaps_runs_t2_fallback_when_outside_check_fails() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gaps_skips_doc_tests_and_zero_spec_targets_while_failing_spec_stays_unproven() {
+    let root = repository(
+        "target-scoped",
+        &[
+            ("harness/ledger/3.toml", RECORD),
+            (
+                "crates/demo/src/lib.rs",
+                "/// ```\n\
+                 /// compile_error!(\"doc-test should not run\");\n\
+                 /// ```\n\
+                 pub fn helper() {}\n\
+                 #[cfg(test)]\n\
+                 mod unit {\n\
+                     compile_error!(\"0-spec lib unit tests should not build\");\n\
+                 }\n",
+            ),
+            ("crates/demo/tests/passing.rs", CHECK_YANKEE),
+            (
+                "crates/demo/tests/failing.rs",
+                "// spec(A): Zulu.\n#[test]\nfn zulu() {\n    panic!(\"spec check failed\");\n}\n",
+            ),
+            (
+                "crates/demo/tests/zero_spec.rs",
+                "compile_error!(\"0-spec integration binary should not build\");\n",
+            ),
+        ],
+    );
+
+    let output = gaps(&root, &[]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    assert_eq!(
+        stdout(&output),
+        "milestone Early\n\
+         step 2 fail Later on: second\n\
+         step 3 skip Early: third\n\
+         budget run_ms 2000 of 1000 Run\n\
+         budget boot_ms none of 150 Boot\n\
+         promise A: Zulu.\n\
+         promise B: Alpha.\n"
+    );
+    assert!(!err.contains("Doc-tests"), "{err}");
+    assert!(!err.contains("zero_spec"), "{err}");
+}

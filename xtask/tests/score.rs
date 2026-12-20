@@ -317,3 +317,152 @@ fn score_statically_scans_skipped_packages_for_findings() {
         );
     }
 }
+
+const UNCOMPILABLE_LIB: &str = "\
+/// ```
+/// compile_error!(\"doc-test should not run\");
+/// ```
+pub fn helper() {}
+
+#[cfg(test)]
+mod unit {
+    compile_error!(\"0-spec lib unit tests should not build\");
+}
+";
+
+const UNCOMPILABLE_ZERO_SPEC: &str =
+    "compile_error!(\"0-spec integration target should not build\");\n";
+
+#[test]
+fn score_skips_doc_tests_and_zero_spec_integration_targets() {
+    let lib_with_marker_doctest = format!(
+        "/// ```\n\
+         /// std::fs::write(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"doc-marker\"), \"\").unwrap();\n\
+         /// ```\n\
+         pub fn documented() {{}}\n\
+         {CHECK_ONE}"
+    );
+    let root = with_packages(
+        "target-scoped-basic",
+        &[
+            ("demo", UNCOMPILABLE_LIB),
+            ("lib-spec", &lib_with_marker_doctest),
+        ],
+    );
+    common::write(&root, "demo/tests/spec_pass.rs", CHECK_ONE);
+    common::write(
+        &root,
+        "demo/tests/spec_fail.rs",
+        "// spec(A): Two.\n#[test]\nfn two() {\n    panic!(\"spec check failed\");\n}\n",
+    );
+    common::write(&root, "demo/tests/zero_spec.rs", UNCOMPILABLE_ZERO_SPEC);
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, "spec 1 of 2\n");
+    assert!(!stderr.contains("Doc-tests"), "{stderr}");
+    assert!(!stderr.contains("zero_spec"), "{stderr}");
+    assert!(
+        !root.join("lib-spec/doc-marker").exists(),
+        "doc-test should not have run:\n{stderr}"
+    );
+}
+
+#[test]
+fn score_selects_targets_via_modules_path_attrs_and_dir_targets() {
+    let root = workspace(
+        "target-scoped-discovery",
+        Some("# A\n\nOne. Two.\n\n# B\n\nThree. Four.\n"),
+    );
+    common::crates(&root, &[("demo", UNCOMPILABLE_LIB)]);
+    common::write(
+        &root,
+        "demo/tests/imported.rs",
+        "mod sub;\n#[test]\nfn placeholder() {}\n",
+    );
+    common::write(&root, "demo/tests/sub/mod.rs", "mod inner;\n");
+    common::write(&root, "demo/tests/sub/inner.rs", CHECK_ONE);
+    common::write(
+        &root,
+        "demo/tests/via_path.rs",
+        "#[path = \"../extra/linked.rs\"]\nmod linked;\n",
+    );
+    common::write(&root, "demo/extra/linked.rs", "mod leaf;\n");
+    common::write(
+        &root,
+        "demo/extra/leaf.rs",
+        "// spec(A): Two.\n#[test]\nfn two() {}\n",
+    );
+    common::write(&root, "demo/tests/nested/main.rs", "mod cases;\n");
+    common::write(
+        &root,
+        "demo/tests/nested/cases.rs",
+        "// spec(B): Three.\n#[test]\nfn three() {}\n",
+    );
+    common::write(
+        &root,
+        "demo/src/main.rs",
+        "mod commands {\n    pub mod check;\n}\nfn main() {}\n",
+    );
+    common::write(
+        &root,
+        "demo/src/commands/check.rs",
+        "// spec(B): Four.\n#[test]\nfn four() {}\n",
+    );
+    common::write(&root, "demo/tests/zero_nested/main.rs", "mod helper;\n");
+    common::write(
+        &root,
+        "demo/tests/zero_nested/helper.rs",
+        UNCOMPILABLE_ZERO_SPEC,
+    );
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, "spec 4 of 4\n");
+    assert!(!stderr.contains("Doc-tests"), "{stderr}");
+    assert!(!stderr.contains("zero_nested"), "{stderr}");
+}
+
+#[test]
+fn score_statically_scans_unselected_targets_and_unreferenced_files() {
+    let root = with_packages("target-scoped-static", &[("demo", UNCOMPILABLE_LIB)]);
+    common::write(&root, "demo/tests/spec_pass.rs", CHECK_ONE);
+    common::write(
+        &root,
+        "demo/tests/zero_spec_orphan.rs",
+        "// spec(A): Two.\nfn not_a_test() {}\ncompile_error!(\"orphan-only target should not build\");\n",
+    );
+    common::write(
+        &root,
+        "demo/src/unreferenced.rs",
+        "// spec(A): Gone.\n#[test]\nfn stale() {}\n",
+    );
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout, "spec 1 of 2\n");
+    assert!(
+        stderr.contains("demo/tests/zero_spec_orphan.rs:1"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("demo/src/unreferenced.rs:1"), "{stderr}");
+    assert!(stderr.contains("Gone."), "{stderr}");
+}
+
+#[test]
+fn score_t2_fallback_skips_doc_tests_and_zero_spec_targets() {
+    let root = with_packages(
+        "target-scoped-t2-fallback",
+        &[("demo", FAILING_ONE), ("t2", UNCOMPILABLE_LIB)],
+    );
+    common::write(&root, "t2/tests/spec_t2.rs", CHECK_ONE);
+    common::write(&root, "t2/tests/zero_spec.rs", UNCOMPILABLE_ZERO_SPEC);
+
+    let (code, stdout, stderr) = xtask_in(&root, "score");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout, "spec 1 of 2\n");
+    assert!(stderr.contains("t2/tests/spec_t2.rs:1"), "{stderr}");
+    assert!(stderr.contains("no passing check outside t2"), "{stderr}");
+    assert!(!stderr.contains("Doc-tests"), "{stderr}");
+    assert!(!stderr.contains("zero_spec"), "{stderr}");
+}

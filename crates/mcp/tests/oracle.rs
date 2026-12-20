@@ -4,12 +4,12 @@
 //! legacy `initialize` handshake (`2025-11-25` and `2025-06-18`).
 
 use mcp::{Carried, Offered, Point, Tool, Window};
+use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, ErrorCode,
     Implementation, ProtocolVersion, ServerCapabilities,
 };
 use rmcp::service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt, RunningService};
-use rmcp::RoleClient;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
@@ -129,12 +129,8 @@ async fn exercise_session(
 
     let moved = service
         .call_tool(
-            CallToolRequestParams::new("pointer_move").with_arguments(
-                json!({"x": 1280, "y": 0})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
+            CallToolRequestParams::new("pointer_move")
+                .with_arguments(json!({"x": 1280, "y": 0}).as_object().unwrap().clone()),
         )
         .await
         .expect("pointer_move refusal");

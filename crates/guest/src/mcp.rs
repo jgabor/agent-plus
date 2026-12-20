@@ -1835,9 +1835,7 @@ mod tests {
         for removed in ["initialize", "ping", "logging/setLevel", "unknown/method"] {
             let req = post_with(
                 &h_2026(removed),
-                &format!(
-                    r#"{{"jsonrpc":"2.0","id":30,"method":"{removed}","params":{{{meta}}}}}"#
-                ),
+                &format!(r#"{{"jsonrpc":"2.0","id":30,"method":"{removed}","params":{{{meta}}}}}"#),
             );
             let answers = exchange(&req, &host);
             assert_eq!(answers[0].0, 404, "{removed}: {}", answers[0].1);
@@ -1912,5 +1910,37 @@ mod tests {
         assert_eq!(answers[0].0, 200, "{}", answers[0].1);
         let parsed = json::parse(&answers[0].1).unwrap();
         assert_eq!(text(&parsed, &["result", "resultType"]), "complete");
+
+        // Legacy MCP-Protocol-Version header paired with 2026-07-28 _meta is a header mismatch.
+        let legacy_header_modern_meta = post_with(
+            &[("MCP-Protocol-Version", "2025-11-25")],
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":61,"method":"server/discover","params":{{{meta}}}}}"#
+            ),
+        );
+        let answers = exchange(&legacy_header_modern_meta, &host);
+        assert_eq!(answers[0].0, 400, "{}", answers[0].1);
+        assert_eq!(
+            text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+            "-32020"
+        );
+
+        // Repeated MCP-Protocol-Version headers with differing values are rejected with 400.
+        let dup_version = post_with(
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("MCP-Protocol-Version", "2025-11-25"),
+                ("Mcp-Method", "server/discover"),
+            ],
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":62,"method":"server/discover","params":{{{meta}}}}}"#
+            ),
+        );
+        let answers = exchange(&dup_version, &host);
+        assert_eq!(answers[0].0, 400, "{}", answers[0].1);
+        assert_eq!(
+            text(&json::parse(&answers[0].1).unwrap(), &["error", "code"]),
+            "-32020"
+        );
     }
 }

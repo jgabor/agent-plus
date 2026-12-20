@@ -5,7 +5,7 @@
 //!
 //! [`answer`] and [`answer_http`] read one JSON-RPC 2.0 message, pick the
 //! protocol version from [`VERSIONS`] per request, list the tools that
-//! [`Offered`] enables, validate tool arguments, runs `batch` steps in order,
+//! [`Offered`] enables, validate tool arguments, run `batch` steps in order,
 //! and format each tool's [`Carried`] result or error as JSON. Transport
 //! framing (HTTP in the guest, stdio in `ap mcp`) and tool execution live in
 //! the callers, which supply [`Host`].
@@ -599,7 +599,9 @@ fn validate_client_capabilities(params: Option<&Value>) -> Result<(), &'static s
         .and_then(|meta| meta.get("io.modelcontextprotocol/clientCapabilities"));
     match caps {
         Some(Value::Object(members)) if json::repeated(members).is_none() => Ok(()),
-        Some(Value::Object(_)) => Err("io.modelcontextprotocol/clientCapabilities has a repeated key"),
+        Some(Value::Object(_)) => {
+            Err("io.modelcontextprotocol/clientCapabilities has a repeated key")
+        }
         Some(_) => Err("io.modelcontextprotocol/clientCapabilities is an object"),
         None => Err("params._meta needs io.modelcontextprotocol/clientCapabilities"),
     }
@@ -608,7 +610,9 @@ fn validate_client_capabilities(params: Option<&Value>) -> Result<(), &'static s
 /// Checks that every byte in an HTTP header value is RFC 9110 field-value
 /// visible ASCII (`0x21..=0x7E`), space (`0x20`), or tab (`0x09`).
 fn valid_header_value(value: &str) -> bool {
-    value.bytes().all(|byte| matches!(byte, b'\t' | b' '..=b'~'))
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b'\t' | b' '..=b'~'))
 }
 
 /// Decodes an `Mcp-Name` header value, handling the `=?base64?...?=` sentinel.
@@ -1409,7 +1413,10 @@ mod tests {
                 r#"{{"jsonrpc":"2.0","id":"a","method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"c","version":"1"}}}}}}"#
             ))
         };
-        assert_eq!(text(&asked("2025-11-25"), &["protocolVersion"]), "2025-11-25");
+        assert_eq!(
+            text(&asked("2025-11-25"), &["protocolVersion"]),
+            "2025-11-25"
+        );
         let answer = asked("2025-06-18");
         assert_eq!(text(&answer, &["protocolVersion"]), "2025-06-18");
         assert_eq!(text(&answer, &["serverInfo", "name"]), "ap");

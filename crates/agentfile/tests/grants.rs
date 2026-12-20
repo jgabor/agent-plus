@@ -381,20 +381,13 @@ fn an_agent_line_takes_the_agentfile_s_argument_once() {
     assert_eq!(
         errors_of("AGENT\nAGENT gemini\nAGENT claude\nAGENT codex\nNETWORK -\nPOLICY +\n"),
         [
-            Error {
-                line: 1,
-                message: "`AGENT` needs a harness".to_string(),
-            },
-            Error {
-                line: 2,
-                message:
-                    "`AGENT` takes `claude`, `codex`, `antigravity`, or `opencode`, but found `gemini`"
-                        .to_string(),
-            },
-            Error {
-                line: 4,
-                message: "the grants already have an `AGENT` line".to_string(),
-            },
+            Error::new(1, "`AGENT` needs a harness".to_string()),
+            Error::new(
+                2,
+                "`AGENT` takes `claude`, `codex`, `antigravity`, or `opencode`, but found `gemini`"
+                    .to_string(),
+            ),
+            Error::new(4, "the grants already have an `AGENT` line".to_string()),
         ],
     );
 }
@@ -409,10 +402,7 @@ fn only_an_opencode_agent_line_takes_a_provider() {
     ] {
         assert_eq!(
             errors_of(&format!("{line}\nNETWORK -\nPOLICY +\n")),
-            [Error {
-                line: 1,
-                message: wrong.to_string(),
-            }],
+            [Error::new(1, wrong.to_string())],
             "{line}"
         );
     }

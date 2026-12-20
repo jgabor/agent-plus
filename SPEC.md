@@ -716,7 +716,9 @@ Formatting makes these changes:
 `ap fmt` never changes an argument, a quote, a text value, the content of a
 fenced block, a comment's text, or the order of lines. A file with errors
 isn't changed: `ap fmt` prints the errors and exits 1. Formatting a formatted
-file changes nothing.
+file changes nothing. Errors from `ap fmt` escape control characters and
+bidirectional overrides in text that the Agentfile names, as approval prompts
+do.
 
 ### ap lint
 
@@ -5147,3 +5149,10 @@ These rules govern releases of the `ap` binary and its CLI and control API.
   spec-conformance bug fixes (not changed preferences), errors in SPEC.md,
   upstream harness changes outside `ap`'s control, and features marked
   experimental.
+- **Compatibility diagnostics.** When `ap` refuses an unknown instruction, an
+  unquoted `--` argument (including an `ENV` key), or an unknown lockfile
+  format or record, the error names `ap`'s version as `ap --version` prints it
+  and says that a later `ap` may support it. This holds across `ap build`,
+  `ap update`, `ap fmt`, `ap lint`, `ap check`, and running sessions that read
+  `Agentfile.lock`; a running session still reports the error on standard error
+  and continues without modifying the lockfile.

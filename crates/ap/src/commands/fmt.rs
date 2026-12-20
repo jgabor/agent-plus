@@ -69,7 +69,7 @@ fn format(args: &Args) -> Result<(), String> {
     let formatted = agentfile::format(&source).map_err(|errors| {
         let lines: Vec<String> = errors
             .iter()
-            .map(|error| format!("{shown}:{}: {}", error.line, error.message))
+            .map(|error| ap::format_agentfile_error(&shown, error))
             .collect();
         lines.join("\n")
     })?;

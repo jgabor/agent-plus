@@ -96,7 +96,7 @@ impl Files {
             let line = instruction.line;
             match read(instruction) {
                 None => {}
-                Some(Err(message)) => errors.push(Error { line, message }),
+                Some(Err(message)) => errors.push(Error::new(line, message)),
                 Some(Ok(Read::Share(share))) => files.share.push(share),
                 Some(Ok(Read::Workdir(workdir))) => files.workdir = Some(workdir),
                 Some(Ok(Read::Persist(persist))) => files.persist.push(persist),
@@ -121,9 +121,9 @@ enum Read {
     Port(Port),
 }
 
-pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
+pub(crate) fn check(instruction: &Instruction) -> Result<(), Error> {
     match read(instruction) {
-        Some(Err(message)) => Err(message),
+        Some(Err(message)) => Err(Error::new(instruction.line, message)),
         _ => Ok(()),
     }
 }

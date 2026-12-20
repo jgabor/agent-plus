@@ -49,8 +49,7 @@ pub fn run(args: &Args) -> u8 {
                 "warning: not checked: {}",
                 ap::add::over_limit(&shown.to_string(), lint::MAX_FILE)
             );
-            let message = agentfile::printable(&message);
-            output::eprintln(format_args!("{shown}:1: {message}"));
+            output::eprintln(ap::diagnostic_at(&shown, 1, message));
             return u8::from(args.strict);
         }
         Err(message) => {
@@ -61,8 +60,8 @@ pub fn run(args: &Args) -> u8 {
     let formatted = match agentfile::format(&located.source) {
         Ok(formatted) => formatted,
         Err(errors) => {
-            for error in errors {
-                output::eprintln(format_args!("{shown}:{}: {}", error.line, error.message));
+            for error in &errors {
+                output::eprintln(ap::format_agentfile_error(&shown, error));
             }
             return 1;
         }
@@ -124,7 +123,6 @@ fn print(shown: &impl Display, findings: &[Finding]) {
             Level::Error => finding.message.clone(),
             Level::Warning => format!("warning: {}", finding.message),
         };
-        let message = agentfile::printable(&message);
-        output::eprintln(format_args!("{shown}:{}: {message}", finding.line));
+        output::eprintln(ap::diagnostic_at(shown, finding.line, message));
     }
 }

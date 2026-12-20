@@ -133,10 +133,7 @@ impl Settings {
         for instruction in instructions {
             match setting(instruction) {
                 None => {}
-                Some(Err(message)) => errors.push(Error {
-                    line: instruction.line,
-                    message,
-                }),
+                Some(Err(message)) => errors.push(Error::new(instruction.line, message)),
                 Some(Ok(Setting::Agent(value))) => agent = Some(value),
                 Some(Ok(Setting::Os(value))) => os = value,
                 Some(Ok(Setting::Model(value))) => model = Some(value),
@@ -153,10 +150,10 @@ impl Settings {
             .iter()
             .any(|instruction| instruction.name == "AGENT")
         {
-            errors.push(Error {
-                line: instructions.first().map_or(1, |first| first.line),
-                message: "an Agentfile must start with `AGENT`".to_string(),
-            });
+            errors.push(Error::new(
+                instructions.first().map_or(1, |first| first.line),
+                "an Agentfile must start with `AGENT`".to_string(),
+            ));
         }
         match agent {
             Some(agent) if errors.is_empty() => Ok(Settings {
@@ -199,10 +196,7 @@ fn check_opencode(
         ),
         _ => return None,
     };
-    Some(Error {
-        line: line(name)?,
-        message,
-    })
+    Some(Error::new(line(name)?, message))
 }
 
 /// The error of each `PERSIST` line in `instructions` under OpenCode with no
@@ -217,15 +211,15 @@ fn check_opencode_persist(instructions: &[Instruction]) -> Vec<Error> {
             // Keep the variants named so adding a `State` forces checking OpenCode's rule.
             let state @ (crate::State::Sessions | crate::State::Home) =
                 crate::State::from_name(it.arguments.first()?)?;
-            Some(Error {
-                line: it.line,
-                message: format!(
+            Some(Error::new(
+                it.line,
+                format!(
                     "`PERSIST {}` needs `AUTH {}` under OpenCode, because OpenCode keeps its history and its sign-in in one database. Add `AUTH {}`",
                     state.name(),
                     crate::Auth::Login.name(),
                     crate::Auth::Login.name(),
                 ),
-            })
+            ))
         })
         .collect()
 }
@@ -278,9 +272,9 @@ enum Setting {
     Compression(Compression),
 }
 
-pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
+pub(crate) fn check(instruction: &Instruction) -> Result<(), Error> {
     match setting(instruction) {
-        Some(Err(message)) => Err(message),
+        Some(Err(message)) => Err(Error::new(instruction.line, message)),
         _ => Ok(()),
     }
 }

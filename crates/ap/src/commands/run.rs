@@ -3460,10 +3460,7 @@ pub(super) fn check_permissions(
             }
         };
         if let Some(message) = message {
-            warnings.push(agentfile::Error {
-                line: rule.line,
-                message,
-            });
+            warnings.push(agentfile::Error::new(rule.line, message));
         }
     }
     Ok(warnings)
@@ -3501,10 +3498,7 @@ fn place_rule(
     placed: &mut [Vec<share::Rule>],
 ) -> Result<(), agentfile::Error> {
     let shown = format_rule(rule);
-    let error = |message: String| agentfile::Error {
-        line: rule.line,
-        message: format!("{shown}: {message}"),
-    };
+    let error = |message: String| agentfile::Error::new(rule.line, format!("{shown}: {message}"));
     let (relative, path) = rule_path(rule, directory);
     if relative && typed {
         return Err(error(

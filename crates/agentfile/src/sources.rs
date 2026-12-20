@@ -125,7 +125,7 @@ impl Sources {
             let line = instruction.line;
             match read(instruction) {
                 None => {}
-                Some(Err(message)) => errors.push(Error { line, message }),
+                Some(Err(message)) => errors.push(Error::new(line, message)),
                 Some(Ok(Read::Add(add))) => sources.add.push(add),
                 Some(Ok(Read::Repo(repo))) => sources.repo.push(repo),
                 Some(Ok(Read::Plugin(plugin))) => sources.plugin.push(plugin),
@@ -140,12 +140,12 @@ impl Sources {
                 continue;
             };
             if let Some(first) = named.get(name) {
-                errors.push(Error {
-                    line: repo.line,
-                    message: format!(
+                errors.push(Error::new(
+                    repo.line,
+                    format!(
                         "line {first} already clones a repository named `{name}` into `~/git/{name}`. Give one a destination"
                     ),
-                });
+                ));
             } else {
                 named.insert(name, repo.line);
             }
@@ -156,10 +156,10 @@ impl Sources {
                 continue;
             };
             if let Some(first) = servers.get(name.as_str()) {
-                errors.push(Error {
-                    line: *line,
-                    message: format!("line {first} already names an MCP server `{name}`"),
-                });
+                errors.push(Error::new(
+                    *line,
+                    format!("line {first} already names an MCP server `{name}`"),
+                ));
             } else {
                 servers.insert(name, *line);
             }
@@ -181,9 +181,9 @@ enum Read {
     Mcp(Mcp),
 }
 
-pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
+pub(crate) fn check(instruction: &Instruction) -> Result<(), Error> {
     match read(instruction) {
-        Some(Err(message)) => Err(message),
+        Some(Err(message)) => Err(Error::new(instruction.line, message)),
         _ => Ok(()),
     }
 }

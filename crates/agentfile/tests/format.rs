@@ -262,3 +262,27 @@ fn the_instruction_table_matches_the_spec_overview() {
     assert_eq!(spec.len(), 24);
     assert_eq!(ours, spec);
 }
+
+#[test]
+fn unknown_instructions_return_structured_kind_without_ap_version() {
+    let found = errors("SPEC 2\nAGENT claude\nFUTURE arg\n");
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found[0].line, 1);
+    assert_eq!(found[0].kind, agentfile::ErrorKind::UnknownInstruction);
+    assert!(found[0].may_need_newer());
+    assert!(!found[0].message.contains("ap "), "{}", found[0].message);
+
+    assert_eq!(found[1].line, 2);
+    assert_eq!(found[1].kind, agentfile::ErrorKind::Other);
+    assert!(!found[1].may_need_newer());
+
+    assert_eq!(found[2].line, 3);
+    assert_eq!(found[2].kind, agentfile::ErrorKind::UnknownInstruction);
+    assert!(found[2].may_need_newer());
+    assert!(!found[2].message.contains("ap "), "{}", found[2].message);
+
+    // `format` preserves the same structured error kinds.
+    let fmt_errors = agentfile::format("AGENT claude\nFUTURE arg\n").unwrap_err();
+    assert_eq!(fmt_errors.len(), 1);
+    assert_eq!(fmt_errors[0].kind, agentfile::ErrorKind::UnknownInstruction);
+}

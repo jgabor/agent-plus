@@ -366,11 +366,52 @@ pub enum Companion {
     Unrecorded,
 }
 
+/// What kind of problem a lockfile [`Error`] reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// Any malformed or duplicate record error.
+    #[default]
+    Malformed,
+    /// An unsupported lockfile format header, such as `LOCK 2`.
+    UnsupportedFormat,
+    /// A record name this `ap` doesn't know.
+    UnknownRecord,
+}
+
 /// A lockfile's error, on the line it is on, from 1.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Error {
     pub line: usize,
+    pub kind: ErrorKind,
     pub message: String,
+}
+
+impl Error {
+    /// Whether a later `ap` may support what this error refused.
+    pub fn may_need_newer(&self) -> bool {
+        matches!(
+            self.kind,
+            ErrorKind::UnsupportedFormat | ErrorKind::UnknownRecord
+        )
+    }
+
+    /// The message for `ap`, appending a versioned hint when a later `ap` may
+    /// support what was refused.
+    pub fn formatted_message(&self) -> String {
+        let subject = match self.kind {
+            ErrorKind::UnsupportedFormat => Some("this lockfile format"),
+            ErrorKind::UnknownRecord => Some("this lockfile record"),
+            ErrorKind::Malformed => None,
+        };
+        crate::with_newer_hint(&self.message, subject)
+    }
+
+    /// Formats this error at `shown` (`<path>:<line>: <message>`), escaping
+    /// what the lockfile chose and appending the versioned hint when a later
+    /// `ap` may support it.
+    pub fn format_at(&self, shown: impl std::fmt::Display) -> String {
+        crate::diagnostic_at(shown, self.line, self.formatted_message())
+    }
 }
 
 impl Lock {
@@ -378,10 +419,12 @@ impl Lock {
     pub fn read(text: &str) -> Result<Lock, Error> {
         let mut lock = Lock::default();
         for (index, content) in text.split('\n').enumerate() {
-            let fail = |message: String| Error {
+            let fail_kind = |kind: ErrorKind, message: String| Error {
                 line: index + 1,
+                kind,
                 message,
             };
+            let fail = |message: String| fail_kind(ErrorKind::Malformed, message);
             let content = content.trim();
             if content.is_empty() || content.starts_with('#') {
                 continue;
@@ -389,8 +432,18 @@ impl Lock {
             let (word, rest) = content
                 .split_once(char::is_whitespace)
                 .unwrap_or((content, ""));
+            let name = word.to_ascii_uppercase();
+            if !matches!(
+                name.as_str(),
+                "HARNESS" | "OS" | "SOURCE" | "MODEL" | "LOCK"
+            ) {
+                return Err(fail_kind(
+                    ErrorKind::UnknownRecord,
+                    format!("unknown lockfile record `{word}`"),
+                ));
+            }
             let arguments = read_arguments(rest).map_err(fail)?;
-            match word.to_ascii_uppercase().as_str() {
+            match name.as_str() {
                 "HARNESS" if lock.harness.is_some() => {
                     return Err(fail("a second `HARNESS`".to_string()));
                 }
@@ -526,7 +579,20 @@ impl Lock {
                         ));
                     }
                 },
-                _ => return Err(fail(format!("unknown line `{word}`"))),
+                // `LOCK 1` support lands in #2899; until then, every integer
+                // format header is refused as unsupported.
+                "LOCK" => match arguments.as_slice() {
+                    [version]
+                        if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        return Err(fail_kind(
+                            ErrorKind::UnsupportedFormat,
+                            format!("unsupported lockfile format `LOCK {version}`"),
+                        ));
+                    }
+                    _ => return Err(fail("`LOCK` takes an integer format version".to_string())),
+                },
+                _ => unreachable!("unknown records return before argument parsing"),
             }
         }
         Ok(lock)
@@ -800,16 +866,8 @@ pub fn record_model(
     };
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(failed)?;
-    let mut lock = Lock::read(&text).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "{shown}:{}: {}",
-                error.line,
-                agentfile::printable(&error.message)
-            ),
-        )
-    })?;
+    let mut lock = Lock::read(&text)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.format_at(shown)))?;
     if lock.harness.as_ref().map(|locked| locked.harness) != Some(harness) {
         return Ok(ModelRecord::Unmatched);
     }
@@ -1593,6 +1651,63 @@ pub(crate) mod tests {
 
         let error = Lock::read(&format!("HARNESS bogus 1.2.3 {sha}\n")).unwrap_err();
         assert_eq!(error.line, 1);
+        assert_eq!(error.kind, ErrorKind::Malformed);
         assert_eq!(error.message, "`bogus` isn't a harness");
+    }
+
+    #[test]
+    fn lockfile_compatibility_errors_carry_structured_kinds_and_versioned_hints() {
+        for (input, expected_kind, token, hint_tail) in [
+            (
+                "LOCK 2\n",
+                ErrorKind::UnsupportedFormat,
+                "LOCK 2",
+                "later `ap` may support this lockfile format",
+            ),
+            (
+                "lock 99\n",
+                ErrorKind::UnsupportedFormat,
+                "LOCK 99",
+                "later `ap` may support this lockfile format",
+            ),
+            (
+                "FUTURE foo bar\n",
+                ErrorKind::UnknownRecord,
+                "FUTURE",
+                "later `ap` may support this lockfile record",
+            ),
+            (
+                "FUTURE \"unclosed\n",
+                ErrorKind::UnknownRecord,
+                "FUTURE",
+                "later `ap` may support this lockfile record",
+            ),
+        ] {
+            let error = Lock::read(input).unwrap_err();
+            assert_eq!(error.line, 1, "{input:?}");
+            assert_eq!(error.kind, expected_kind, "{input:?}");
+            assert!(error.may_need_newer(), "{input:?}");
+            let formatted = error.format_at("Agentfile.lock");
+            assert!(formatted.contains(token), "{formatted}");
+            assert!(formatted.contains(crate::VERSION), "{formatted}");
+            assert!(formatted.contains(hint_tail), "{formatted}");
+        }
+
+        for malformed in [
+            "LOCK\n",
+            "LOCK abc\n",
+            "LOCK 1 2\n",
+            "LOCK +2\n",
+            "MODEL opus\n",
+            "MODEL opus claude-opus-5-5\nMODEL opus claude-opus-5-5\n",
+            "MODEL \"unterminated\n",
+        ] {
+            let error = Lock::read(malformed).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Malformed, "{malformed:?}");
+            assert!(!error.may_need_newer(), "{malformed:?}");
+            let formatted = error.format_at("Agentfile.lock");
+            assert!(!formatted.contains(crate::VERSION), "{formatted}");
+            assert!(!formatted.contains("later `ap` may support"), "{formatted}");
+        }
     }
 }

@@ -34,6 +34,49 @@ pub mod unified;
 #[cfg(target_os = "linux")]
 pub mod window;
 
+/// The version string that `ap --version` prints and compatibility diagnostics
+/// name.
+pub const VERSION: &str = concat!("ap ", env!("CARGO_PKG_VERSION"));
+
+/// Formats a line-scoped diagnostic (`<shown>:<line>: <message>`), escaping
+/// control characters and bidirectional overrides in `message`.
+pub fn diagnostic_at(
+    shown: impl std::fmt::Display,
+    line: usize,
+    message: impl std::fmt::Display,
+) -> String {
+    let message = agentfile::printable(&message.to_string());
+    format!("{shown}:{line}: {message}")
+}
+
+/// Formats an [`agentfile::Error`] message for `ap`, appending a versioned
+/// hint when a later `ap` may support what was refused.
+pub fn agentfile_message(error: &agentfile::Error) -> String {
+    let subject = match error.kind {
+        agentfile::ErrorKind::UnknownInstruction => Some("this instruction"),
+        agentfile::ErrorKind::ReservedFlag => Some("this flag"),
+        agentfile::ErrorKind::Other => None,
+    };
+    with_newer_hint(&error.message, subject)
+}
+
+/// Formats an [`agentfile::Error`] at `shown` (`<path>:<line>: <message>`),
+/// escaping what the source chose and appending the versioned hint when a
+/// later `ap` may support it.
+pub fn format_agentfile_error(shown: impl std::fmt::Display, error: &agentfile::Error) -> String {
+    diagnostic_at(shown, error.line, agentfile_message(error))
+}
+
+/// Appends `ap`'s version and upgrade hint when `subject` names what a later
+/// `ap` may support.
+pub(crate) fn with_newer_hint(message: &str, subject: Option<&str>) -> String {
+    let Some(subject) = subject else {
+        return message.to_string();
+    };
+    let message = message.strip_suffix('.').unwrap_or(message);
+    format!("{message}. This is {VERSION}; a later `ap` may support {subject}")
+}
+
 /// Binds `port` on your host's `127.0.0.1` and listens on it, for a `PORT`
 /// line or a sign-in callback. A port that another program holds there, or
 /// on every address, fails with [`io::ErrorKind::AddrInUse`].

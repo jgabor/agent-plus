@@ -315,7 +315,7 @@ fi
 runs="$runs $session"
 seen="$seen $session"
 
-request 3 '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"{session}","prompt":[{"type":"text","text":"text First session reply.\ntool /home/agent/project/work.txt Read work.txt\ntokens {\"inputTokens\":20,\"outputTokens\":5,\"totalTokens\":25}\ncost 0.05 USD"}]}}'
+request 3 '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"{session}","prompt":[{"type":"text","text":"tool /home/agent/project/work.txt Read work.txt\ntext First session reply."}]}}'
 ended_turn 3
 
 # While the session is still active, `ap ps` lists it, `ap trace` prints turn 1,
@@ -327,12 +327,12 @@ fi
 
 trace_ok active1.trace "$session"
 for line in \
-  '> text First session reply.' \
   '> tool /home/agent/project/work.txt Read work.txt' \
-  'First session reply.' \
+  '> text First session reply.' \
   'tool: Read work.txt (completed)' \
-  'turn: 20 in, 5 out, 25 total, model fake-session-model' \
-  'run: 20 in, 5 out, 25 total, cost 0.05 USD'; do
+  'First session reply.' \
+  'turn: - in, - out, - total, model fake-session-model' \
+  'run: - in, - out, - total, cost -'; do
   if ! grep -qxF -- "$line" active1.trace; then
     fail "active ap trace $session is missing line '$line':" active1.trace
   fi
@@ -349,23 +349,30 @@ if ! grep -F '"method":"session/update"' active1.json |
 fi
 
 # Turn 2 on the same active session extends the transcript so far.
-request 4 '{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"{session}","prompt":[{"type":"text","text":"text Second session reply.\ntokens {\"inputTokens\":30,\"outputTokens\":10,\"totalTokens\":40}\ncost 0.09 USD"}]}}'
+request 4 '{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"{session}","prompt":[{"type":"text","text":"tool /home/agent/project/work.txt Check work.txt\ntext Second session reply."}]}}'
 ended_turn 4
 
 trace_ok active2.trace "$session"
 for line in \
+  '> tool /home/agent/project/work.txt Read work.txt' \
   '> text First session reply.' \
+  'tool: Read work.txt (completed)' \
   'First session reply.' \
-  'turn: 20 in, 5 out, 25 total, model fake-session-model' \
+  '> tool /home/agent/project/work.txt Check work.txt' \
   '> text Second session reply.' \
+  'tool: Check work.txt (completed)' \
   'Second session reply.' \
-  'turn: 30 in, 10 out, 40 total, model fake-session-model' \
-  'run: 50 in, 15 out, 65 total, cost 0.09 USD'; do
+  'run: - in, - out, - total, cost -'; do
   if ! grep -qxF -- "$line" active2.trace; then
     fail "active ap trace $session after turn 2 is missing line '$line':" \
       active2.trace
   fi
 done
+if [ "$(grep -cxF 'turn: - in, - out, - total, model fake-session-model' \
+  active2.trace)" -ne 2 ]; then
+  fail "active ap trace $session after turn 2 didn't print two turn lines:" \
+    active2.trace
+fi
 
 request 5 '{"jsonrpc":"2.0","id":5,"method":"session/close","params":{"sessionId":"{session}"}}'
 if [ "$answer" != '{"jsonrpc":"2.0","id":5,"result":{}}' ]; then

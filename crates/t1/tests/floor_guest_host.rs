@@ -2282,14 +2282,14 @@ fn transcript_cases(tripwire: &Path) -> Vec<Case> {
                 said(&controls),
                 called(&controls, &[]),
                 update(cost),
-                // One with such a name doesn't answer the turn.
                 model(&controls),
+                // The turn has its answer.
                 model("claude-opus-5-5"),
             ],
             MAX_TRANSCRIPT_BYTES,
             format!(
                 "> {shown}\n{shown}\ntool: {shown} (completed)\n\
-                 turn: 1 in, 2 out, 3 total, model claude-opus-5-5\n\
+                 turn: 1 in, 2 out, 3 total, model {shown}\n\
                  run: 1 in, 2 out, 3 total, cost 1.5 {shown}\n"
             ),
             "",

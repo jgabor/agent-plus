@@ -820,6 +820,7 @@ impl<W: Write> SessionTranscript<W> {
         if self.ended || self.limited {
             return;
         }
+        let model = model.filter(|model| is_valid_model(model));
         match acp::read(message) {
             Ok(Message::Notification(Notification::Update { update, .. })) => {
                 self.write_update(update);
@@ -959,6 +960,7 @@ impl<W: Write> SessionTranscript<W> {
             return;
         }
         self.ended = true;
+        let model = model.filter(|model| is_valid_model(model));
         let open = std::mem::take(&mut self.open_turns);
         let ended =
             (self.signed_out.clone()).unwrap_or_else(|| format!("the session's run ended: {why}"));
@@ -978,7 +980,6 @@ impl<W: Write> SessionTranscript<W> {
         usage: Option<TurnUsage>,
         model: Option<&str>,
     ) {
-        let model = model.filter(|m| is_valid_model(m)).map(str::to_owned);
         let stored = Message::Response {
             id,
             result: Ok(Answer::Prompt { stop_reason }.value()),
@@ -986,7 +987,7 @@ impl<W: Write> SessionTranscript<W> {
         let meta = TranscriptMeta {
             time: Some((self.now)()),
             usage,
-            model,
+            model: model.map(str::to_owned),
         };
         self.write_message(&stored, &meta);
     }

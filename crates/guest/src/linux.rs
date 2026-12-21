@@ -535,7 +535,7 @@ impl Watch {
         // `inotify_init1`'s and `inotify_add_watch`'s numbers on x86_64.
         const INOTIFY_INIT1: c_long = 294;
         const INOTIFY_ADD_WATCH: c_long = 254;
-        let directory = text(directory)?;
+        let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
         // SAFETY: this call takes no pointers.
         let fd = unsafe { syscall(INOTIFY_INIT1, O_CLOEXEC | O_NONBLOCK) };
         let fd = checked(fd as c_int)?;

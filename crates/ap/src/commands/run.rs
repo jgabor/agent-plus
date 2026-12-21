@@ -4780,7 +4780,7 @@ mod tests {
                             transcript,
                             || {},
                         ),
-                        Box::new(|| {}),
+                        Some(Box::new(|| {})),
                     ),
                 };
                 let mut calls = Calls {

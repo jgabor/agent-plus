@@ -975,8 +975,34 @@ fn a_session_persists_its_transcript_for_ap_trace_and_omits_questions() {
         "{text_after}"
     );
 
-    // `ap rm --force` removes the finished run's transcript, and `ap trace` then exits 1.
+    // When a client hangs up during an in-flight turn, the client receives no
+    // answer, so the transcript ends without an answer for that turn.
     drop(client);
+    let mut client2 = Client::start(&scratch);
+    let session2 = client2.session("traced", &project);
+    client2.prompt(&session2, "await never.txt");
+    let first_update2 = client2.next();
+    assert_eq!(
+        at(&first_update2, &["method"]).as_deref(),
+        Some("session/update"),
+        "{first_update2:?}"
+    );
+    drop(client2);
+    let json_hung_up = scratch.ap(&["trace", "--json", &session2]);
+    assert_eq!(json_hung_up.status.code(), Some(0), "{json_hung_up:?}");
+    let hung_lines: Vec<_> = String::from_utf8(json_hung_up.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| acp::read_with_meta(line.as_bytes()).unwrap())
+        .collect();
+    assert!(
+        !hung_lines
+            .iter()
+            .any(|(msg, _)| matches!(msg, acp::Message::Response { .. })),
+        "hung-up client got no answer, so transcript must hold no response: {hung_lines:?}"
+    );
+
+    // `ap rm --force` removes the finished runs' transcripts, and `ap trace` then exits 1.
     let removed = scratch.ap(&["rm", "--force", "traced"]);
     assert_eq!(removed.status.code(), Some(0), "{removed:?}");
     let missing = scratch.ap(&["trace", &session]);

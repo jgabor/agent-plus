@@ -41,7 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use acp::{
     Answer, Content, Error, Id, Location, Message, Method, Notification, OptionKind, Outcome,
-    PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason,
+    PermissionOption, Request, RequestPermission, Resource, SessionUpdate, StopReason,
     ToolCallUpdate, ToolContent, ToolStatus, TranscriptMeta, TurnUsage,
 };
 use agentfile::{Grants, Harness, Network, Policy, Sign};
@@ -716,7 +716,8 @@ pub struct SessionTranscript<W> {
     on_limit: Box<dyn FnMut() + Send>,
     open_turns: Vec<OpenTurn>,
     signed_out: Option<String>,
-    client_gone: bool,
+    stopped: bool,
+    ended: bool,
     now: Box<dyn FnMut() -> String + Send>,
 }
 
@@ -763,7 +764,8 @@ impl<W: Write> SessionTranscript<W> {
             on_limit: Box::new(on_limit),
             open_turns: Vec::new(),
             signed_out: None,
-            client_gone: false,
+            stopped: false,
+            ended: false,
             now: Box::new(now),
         }
     }
@@ -778,24 +780,28 @@ impl<W: Write> SessionTranscript<W> {
     /// is kept; `session/cancel` marks open turns as cancelled; permission
     /// answers and any other client messages are left out.
     pub fn from_client(&mut self, message: &[u8]) {
+        if self.ended {
+            return;
+        }
         match acp::read(message) {
             Ok(Message::Request {
                 id,
                 request: Request::Prompt { prompt, .. },
             }) => {
-                self.open_turns.push(OpenTurn {
-                    id: id.clone(),
-                    cancelled: false,
-                });
                 let stored = Message::Request {
-                    id,
+                    id: id.clone(),
                     request: Request::Prompt {
                         session_id: self.session_id.clone(),
                         prompt,
                     },
                 };
                 let time = (self.now)();
-                self.write_message(&stored, &TranscriptMeta::at(time));
+                if self.write_message(&stored, &TranscriptMeta::at(time)) {
+                    self.open_turns.push(OpenTurn {
+                        id,
+                        cancelled: false,
+                    });
+                }
             }
             Ok(Message::Notification(Notification::Cancel { .. })) => {
                 for turn in &mut self.open_turns {
@@ -806,10 +812,10 @@ impl<W: Write> SessionTranscript<W> {
         }
     }
 
-    /// Notes that the client disconnected before the run ended, so it received
-    /// no answer for any turn still open.
-    pub fn client_disconnected(&mut self) {
-        self.client_gone = true;
+    /// Notes that the control server asked the run to stop (e.g. client
+    /// hang-up or `session/close`) or closed the session's input.
+    pub fn stop_received(&mut self) {
+        self.stopped = true;
     }
 
     /// Records a message from the guest: `session/update` (excluding
@@ -817,6 +823,9 @@ impl<W: Write> SessionTranscript<W> {
     /// open `session/prompt` turns. Permission requests and any other messages
     /// are left out.
     pub fn from_guest(&mut self, message: &[u8], model: Option<&str>) {
+        if self.ended {
+            return;
+        }
         match acp::read(message) {
             Ok(Message::Notification(Notification::Update { update, .. })) => {
                 if matches!(update, SessionUpdate::UserMessage(_)) {
@@ -835,20 +844,21 @@ impl<W: Write> SessionTranscript<W> {
                     return;
                 };
                 let turn = self.open_turns.remove(pos);
+                let usage_of = |value: &acp::Value| {
+                    value
+                        .get("_meta")
+                        .and_then(|meta| meta.get("ap/usage"))
+                        .and_then(|usage| TurnUsage::read(usage, "result._meta.ap/usage").ok())
+                };
                 if turn.cancelled {
-                    self.write_prompt_answer(id, StopReason::Cancelled, None, model);
+                    let usage = result.as_ref().ok().and_then(usage_of);
+                    self.write_prompt_answer(id, StopReason::Cancelled, usage, model);
                     return;
                 }
                 match result {
                     Ok(value) => match Answer::read(Method::Prompt, &value) {
                         Ok(Answer::Prompt { stop_reason }) => {
-                            let usage = value
-                                .get("_meta")
-                                .and_then(|meta| meta.get("ap/usage"))
-                                .and_then(|usage| {
-                                    TurnUsage::read(usage, "result._meta.ap/usage").ok()
-                                });
-                            self.write_prompt_answer(id, stop_reason, usage, model);
+                            self.write_prompt_answer(id, stop_reason, usage_of(&value), model);
                         }
                         Ok(_) => unreachable!("Method::Prompt only returns Answer::Prompt"),
                         Err(why) => {
@@ -876,18 +886,20 @@ impl<W: Write> SessionTranscript<W> {
     }
 
     /// Finalizes any turns still open when the session's run ends, recording
-    /// the answer the client got (if it was still connected).
+    /// the answer the client got (if it got one). Any subsequent client or
+    /// guest messages are ignored.
     pub fn end(&mut self, why: &str, model: Option<&str>) {
-        let open = std::mem::take(&mut self.open_turns);
-        if self.client_gone {
+        if self.ended {
             return;
         }
+        self.ended = true;
+        let open = std::mem::take(&mut self.open_turns);
         let ended =
             (self.signed_out.clone()).unwrap_or_else(|| format!("the session's run ended: {why}"));
         for turn in open {
             if turn.cancelled {
                 self.write_prompt_answer(turn.id, StopReason::Cancelled, None, model);
-            } else {
+            } else if self.signed_out.is_some() || !self.stopped {
                 self.write_error_answer(turn.id, ended.clone());
             }
         }
@@ -914,6 +926,16 @@ impl<W: Write> SessionTranscript<W> {
     }
 
     fn write_error_answer(&mut self, id: Id, message: String) {
+        if self.limited {
+            return;
+        }
+        let too_long = || {
+            Err(Error {
+                code: Error::INTERNAL,
+                message: format!("the answer is longer than {} bytes", acp::MAX_MESSAGE),
+                data: None,
+            })
+        };
         let stored = Message::Response {
             id: id.clone(),
             result: Err(Error {
@@ -922,30 +944,47 @@ impl<W: Write> SessionTranscript<W> {
                 data: None,
             }),
         };
-        if let Err(Refusal::TooLong) = stored.write() {
-            let fallback = Message::Response {
-                id,
-                result: Err(Error {
-                    code: Error::INTERNAL,
-                    message: format!("the answer is longer than {} bytes", acp::MAX_MESSAGE),
-                    data: None,
-                }),
-            };
-            self.write_message(&fallback, &TranscriptMeta::default());
-            return;
+        let line = stored
+            .write()
+            .or_else(|_| {
+                Message::Response {
+                    id,
+                    result: too_long(),
+                }
+                .write()
+            })
+            .or_else(|_| {
+                Message::Response {
+                    id: Id::Null,
+                    result: too_long(),
+                }
+                .write()
+            });
+        if let Ok(line) = line {
+            self.write_line(line);
         }
-        self.write_message(&stored, &TranscriptMeta::default());
     }
 
-    fn write_message(&mut self, message: &Message, meta: &TranscriptMeta) {
+    /// Serializes `message` with `meta` and appends it if within limits.
+    /// Returns `true` unless the message was refused before size checking
+    /// (for example, exceeding the 4 MiB per-message limit).
+    fn write_message(&mut self, message: &Message, meta: &TranscriptMeta) -> bool {
         if self.limited {
-            return;
+            return true;
         }
         let Ok(line) = message.write_with_meta(meta) else {
             // Messages past the 4 MiB limit (or otherwise unwritable) are
             // dropped without stopping the transcript.
-            return;
+            return false;
         };
+        self.write_line(line);
+        true
+    }
+
+    fn write_line(&mut self, line: String) {
+        if self.limited {
+            return;
+        }
         let needed = (line.len() as u64).saturating_add(1);
         if self.written.saturating_add(needed) > self.max_bytes {
             self.limited = true;
@@ -2196,7 +2235,8 @@ mod tests {
         ));
         assert_eq!(parsed[1].1, TranscriptMeta::default());
 
-        // Case 3: client disconnected (hung up) -> got no answer, so transcript has no answer.
+        // Case 3: client disconnected (hung up via Stop) -> got no answer,
+        // so transcript has no answer, and late messages after end are ignored.
         let buf = Buffer::default();
         let mut t = SessionTranscript::new(
             "r3".to_owned(),
@@ -2206,10 +2246,44 @@ mod tests {
             || {},
         );
         t.from_client(&prompt("work"));
-        t.client_disconnected();
+        t.stop_received();
         t.end("the harness exited with status 0", Some("m1"));
+        t.from_client(&prompt("after end"));
         let parsed = buf.lines();
         assert_eq!(parsed.len(), 1);
+
+        // Case 4: session/close sends Cancel then Stop -> client gets Cancelled.
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::new(
+            "r4".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            || {},
+        );
+        t.from_client(&prompt("work"));
+        let cancel = Message::Notification(Notification::Cancel {
+            session_id: "r4".to_owned(),
+        })
+        .write()
+        .unwrap();
+        t.from_client(cancel.as_bytes());
+        t.stop_received();
+        t.end("the harness exited with status 0", Some("m1"));
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 2);
+        let Message::Response {
+            result: Ok(result), ..
+        } = &parsed[1].0
+        else {
+            panic!("expected cancelled response");
+        };
+        assert_eq!(
+            Answer::read(Method::Prompt, result).unwrap(),
+            Answer::Prompt {
+                stop_reason: StopReason::Cancelled,
+            }
+        );
     }
 
     // spec(ap trace): `ap` keeps no message longer than 4 MiB, as a session drops a longer update (see [Messages](#messages)).

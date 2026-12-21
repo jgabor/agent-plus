@@ -366,15 +366,7 @@ impl Runs {
     }
 
     fn create_transcripts_dir(&self) -> io::Result<()> {
-        if let Some(root) = self.transcripts.parent() {
-            fs::create_dir_all(root)?;
-        }
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&self.transcripts) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-            _ => Ok(()),
-        }
+        create_private_dir(&self.transcripts)
     }
 
     fn transcript_limit_path(&self, name: &str) -> PathBuf {
@@ -386,16 +378,10 @@ impl Runs {
     /// run's changes. It holds what the agent wrote, so it is yours alone.
     pub fn create_pending(&self, name: &str) -> io::Result<PathBuf> {
         check_run_name(name)?;
-        if let Some(root) = self.pending.parent() {
-            fs::create_dir_all(root)?;
-        }
+        create_private_dir(&self.pending)?;
+        let dir = self.pending.join(name);
         let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-        match builder.create(&self.pending) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            _ => {}
-        }
-        let dir = self.pending.join(name);
         builder.create(&dir)?;
         Ok(dir)
     }
@@ -588,6 +574,18 @@ impl Runs {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io::Error::new(error.kind(), format!("run {name}: {error}"))),
         }
+    }
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(root) = dir.parent() {
+        fs::create_dir_all(root)?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(dir) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
     }
 }
 

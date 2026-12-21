@@ -503,57 +503,55 @@ struct SessionLog {
 }
 
 impl SessionLog {
-    /// Records a message from the client in the session's log and transcript.
-    /// As with a run's output, a failed write changes nothing.
-    fn record_client(&self, message: &[u8]) {
+    /// Applies one log update and optional transcript update under the same
+    /// lock so `ap attach` sees entries in the log's order. As with a run's
+    /// output, a failed write changes nothing.
+    fn record(
+        &self,
+        render: impl FnOnce(&mut Transcript) -> Vec<u8>,
+        persist: impl FnOnce(&mut SessionTranscript<File>),
+    ) {
         let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let (log, rendered, transcript) = &mut *held;
-        let added = rendered.from_client(message);
+        let added = render(rendered);
         if !added.is_empty() {
             let _ = runs::write_log(log, false, &added);
-            // Under the same lock, so each `ap attach` gets it in the log's order.
             self.execs.show(false, &added);
         }
         if let Some(transcript) = transcript {
-            transcript.from_client(message);
+            persist(transcript);
         }
     }
 
-    /// Notes that the client disconnected before the run ended.
-    fn client_disconnected(&self) {
+    /// Records a message from the client in the session's log and transcript.
+    fn record_client(&self, message: &[u8]) {
+        self.record(
+            |rendered| rendered.from_client(message),
+            |transcript| transcript.from_client(message),
+        );
+    }
+
+    /// Notes that the control server sent a stop (client hang-up or close) or
+    /// closed the session's input.
+    fn stop_received(&self) {
         let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(transcript) = &mut held.2 {
-            transcript.client_disconnected();
+            transcript.stop_received();
         }
     }
 
     /// Records a message from the guest in the session's log and transcript.
     fn record_guest(&self, message: &[u8], model: Option<&str>) {
-        let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        let (log, rendered, transcript) = &mut *held;
-        let added = rendered.from_guest(message);
-        if !added.is_empty() {
-            let _ = runs::write_log(log, false, &added);
-            self.execs.show(false, &added);
-        }
-        if let Some(transcript) = transcript {
-            transcript.from_guest(message, model);
-        }
+        self.record(
+            |rendered| rendered.from_guest(message),
+            |transcript| transcript.from_guest(message, model),
+        );
     }
 
     /// Flushes open calls in the log and records any cut-short turn answers
     /// the client got when the run ends.
     fn end(&self, why: &str, model: Option<&str>) {
-        let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        let (log, rendered, transcript) = &mut *held;
-        let added = rendered.end();
-        if !added.is_empty() {
-            let _ = runs::write_log(log, false, &added);
-            self.execs.show(false, &added);
-        }
-        if let Some(transcript) = transcript {
-            transcript.end(why, model);
-        }
+        self.record(Transcript::end, |transcript| transcript.end(why, model));
     }
 }
 
@@ -603,9 +601,7 @@ fn pass_client(
                     let _ = runs::send_answer(&mut *to_run, id, &frames);
                 }
                 stop => {
-                    if stop.is_none() {
-                        log.client_disconnected();
-                    }
+                    log.stop_received();
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
                     let _ = runs::send_stop(&mut *to_run);
                     if stop.is_none() {

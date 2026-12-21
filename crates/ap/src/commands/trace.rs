@@ -158,14 +158,20 @@ struct TurnAnswer {
 
 /// Renders the transcript in `reader` to `stdout`, using the shared turn
 /// renderer in [`Transcript`], and writes any omitted-turns notice to `stderr`.
+/// Completed turns and out-of-turn updates stream out as soon as no earlier
+/// turn is still open, and ignored fields (reasoning, plans, tool I/O) are
+/// discarded immediately so memory stays bounded on large transcripts.
 fn show(
     mut reader: impl BufRead,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<()> {
-    let mut items: Vec<Item> = Vec::new();
+    let mut items: VecDeque<Item> = VecDeque::new();
     let mut open_turns: VecDeque<usize> = VecDeque::new();
+    let mut base_index: usize = 0;
     let mut last_cost: Option<Cost> = None;
+    let mut renderer = Transcript::default();
+    let mut totals = Totals::default();
 
     while let Some((line, terminated)) = read_line_bounded(&mut reader)? {
         if line.is_empty() {
@@ -182,8 +188,8 @@ fn show(
                 id,
                 request: Request::Prompt { prompt, .. },
             } => {
-                let index = items.len();
-                items.push(Item::Turn(Turn {
+                let index = base_index + items.len();
+                items.push_back(Item::Turn(Turn {
                     id,
                     prompt,
                     updates: Vec::new(),
@@ -198,25 +204,28 @@ fn show(
                     }
                     continue;
                 }
-                if matches!(update, SessionUpdate::UserMessage(_)) {
+                let Some(slim) = strip_ignored_update(update) else {
                     continue;
-                }
+                };
                 if let Some(&index) = open_turns.front() {
-                    if let Item::Turn(turn) = &mut items[index] {
-                        turn.updates.push(update);
+                    if let Item::Turn(turn) = &mut items[index - base_index] {
+                        turn.updates.push(slim);
+                    }
+                } else if items.is_empty() {
+                    if write_bytes(stdout, &renderer.push_update(&slim)).is_err() {
+                        return Ok(());
                     }
                 } else {
-                    items.push(Item::Loose(update));
+                    items.push_back(Item::Loose(slim));
                 }
             }
             Message::Response { id, .. } => {
-                let found = open_turns.iter().position(|&index| match &items[index] {
-                    Item::Turn(turn) => turn.id == id,
-                    Item::Loose(_) => false,
+                let found = open_turns.iter().position(|&index| {
+                    matches!(&items[index - base_index], Item::Turn(turn) if turn.id == id)
                 });
                 if let Some(pos) = found {
                     let index = open_turns.remove(pos).expect("index came from position");
-                    if let Item::Turn(turn) = &mut items[index] {
+                    if let Item::Turn(turn) = &mut items[index - base_index] {
                         turn.answer = Some(TurnAnswer {
                             usage: meta.usage,
                             model: meta.model,
@@ -226,63 +235,25 @@ fn show(
             }
             _ => {}
         }
+
+        // Flush any front items that are complete (preceding the earliest
+        // still-open turn, or all items when no turn is open).
+        let stop_at = open_turns
+            .front()
+            .copied()
+            .unwrap_or(base_index + items.len());
+        while base_index < stop_at {
+            let item = items.pop_front().expect("base_index < stop_at");
+            base_index += 1;
+            if emit_item(item, &mut renderer, &mut totals, stdout).is_err() {
+                return Ok(());
+            }
+        }
     }
 
-    let mut renderer = Transcript::default();
-    let mut total_input: Option<u128> = None;
-    let mut total_output: Option<u128> = None;
-    let mut total_total: Option<u128> = None;
-    let mut answered_usages: Vec<Option<TurnUsage>> = Vec::new();
-
-    for item in items {
-        match item {
-            Item::Loose(update) => {
-                if write_bytes(stdout, &renderer.push_update(&update)).is_err() {
-                    return Ok(());
-                }
-            }
-            Item::Turn(turn) => {
-                if write_bytes(stdout, &renderer.end()).is_err() {
-                    return Ok(());
-                }
-                if write_bytes(stdout, &renderer.push_prompt(&turn.prompt)).is_err() {
-                    return Ok(());
-                }
-                for update in &turn.updates {
-                    if write_bytes(stdout, &renderer.push_update(update)).is_err() {
-                        return Ok(());
-                    }
-                }
-                if write_bytes(stdout, &renderer.end()).is_err() {
-                    return Ok(());
-                }
-                if let Some(answer) = turn.answer {
-                    if write_bytes(stdout, &renderer.line_start()).is_err() {
-                        return Ok(());
-                    }
-                    let input = answer.usage.and_then(|u| u.input_tokens);
-                    let output = answer.usage.and_then(|u| u.output_tokens);
-                    let total = answer.usage.and_then(|u| u.total_tokens());
-                    let model = answer
-                        .model
-                        .as_deref()
-                        .map(agentfile::printable)
-                        .unwrap_or_else(|| "-".to_owned());
-                    let line = format!(
-                        "turn: {} in, {} out, {} total, model {model}\n",
-                        fmt_u64(input),
-                        fmt_u64(output),
-                        fmt_u64(total),
-                    );
-                    if write_bytes(stdout, line.as_bytes()).is_err() {
-                        return Ok(());
-                    }
-                    add_opt(&mut total_input, input);
-                    add_opt(&mut total_output, output);
-                    add_opt(&mut total_total, total);
-                    answered_usages.push(answer.usage);
-                }
-            }
+    while let Some(item) = items.pop_front() {
+        if emit_item(item, &mut renderer, &mut totals, stdout).is_err() {
+            return Ok(());
         }
     }
 
@@ -300,20 +271,21 @@ fn show(
     };
     let run_line = format!(
         "run: {} in, {} out, {} total, cost {cost}\n",
-        fmt_u128(total_input),
-        fmt_u128(total_output),
-        fmt_u128(total_total),
+        fmt_count(totals.input),
+        fmt_count(totals.output),
+        fmt_count(totals.total),
     );
     if write_bytes(stdout, run_line.as_bytes()).is_err() || stdout.flush().is_err() {
         return Ok(());
     }
 
-    let omitted = answered_usages
+    let omitted = totals
+        .answered_usages
         .iter()
         .filter(|usage| {
-            (total_input.is_some() && usage.and_then(|u| u.input_tokens).is_none())
-                || (total_output.is_some() && usage.and_then(|u| u.output_tokens).is_none())
-                || (total_total.is_some() && usage.and_then(|u| u.total_tokens()).is_none())
+            (totals.input.is_some() && usage.and_then(|u| u.input_tokens).is_none())
+                || (totals.output.is_some() && usage.and_then(|u| u.output_tokens).is_none())
+                || (totals.total.is_some() && usage.and_then(|u| u.total_tokens()).is_none())
         })
         .count();
     if omitted > 0 {
@@ -324,6 +296,81 @@ fn show(
         );
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Totals {
+    input: Option<u128>,
+    output: Option<u128>,
+    total: Option<u128>,
+    answered_usages: Vec<Option<TurnUsage>>,
+}
+
+/// Drops update kinds and tool payload fields that `ap trace` leaves out, so
+/// buffered open turns don't retain reasoning, plans, or large tool I/O.
+fn strip_ignored_update(update: SessionUpdate) -> Option<SessionUpdate> {
+    match update {
+        SessionUpdate::AgentMessage(content @ acp::Content::Text(_)) => {
+            Some(SessionUpdate::AgentMessage(content))
+        }
+        SessionUpdate::ToolCall(mut call) => {
+            call.content.clear();
+            call.locations.clear();
+            call.raw_input = None;
+            call.raw_output = None;
+            Some(SessionUpdate::ToolCall(call))
+        }
+        SessionUpdate::ToolCallUpdate(mut call) => {
+            call.content = None;
+            call.locations = None;
+            call.raw_input = None;
+            call.raw_output = None;
+            Some(SessionUpdate::ToolCallUpdate(call))
+        }
+        _ => None,
+    }
+}
+
+fn emit_item(
+    item: Item,
+    renderer: &mut Transcript,
+    totals: &mut Totals,
+    stdout: &mut impl Write,
+) -> io::Result<()> {
+    match item {
+        Item::Loose(update) => write_bytes(stdout, &renderer.push_update(&update)),
+        Item::Turn(turn) => {
+            write_bytes(stdout, &renderer.end())?;
+            write_bytes(stdout, &renderer.push_prompt(&turn.prompt))?;
+            for update in &turn.updates {
+                write_bytes(stdout, &renderer.push_update(update))?;
+            }
+            write_bytes(stdout, &renderer.end())?;
+            if let Some(answer) = turn.answer {
+                write_bytes(stdout, &renderer.line_start())?;
+                let input = answer.usage.and_then(|u| u.input_tokens);
+                let output = answer.usage.and_then(|u| u.output_tokens);
+                let total = answer.usage.and_then(|u| u.total_tokens());
+                let model = answer
+                    .model
+                    .as_deref()
+                    .map(agentfile::printable)
+                    .unwrap_or_else(|| "-".to_owned());
+                let line = format!(
+                    "turn: {} in, {} out, {} total, model {model}\n",
+                    fmt_count(input),
+                    fmt_count(output),
+                    fmt_count(total),
+                );
+                write_bytes(stdout, line.as_bytes())?;
+                add_opt(&mut totals.input, input);
+                add_opt(&mut totals.output, output);
+                add_opt(&mut totals.total, total);
+                totals.answered_usages.push(answer.usage);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn write_bytes(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
@@ -339,11 +386,7 @@ fn add_opt(acc: &mut Option<u128>, value: Option<u64>) {
     }
 }
 
-fn fmt_u64(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".to_owned(), |n| n.to_string())
-}
-
-fn fmt_u128(value: Option<u128>) -> String {
+fn fmt_count(value: Option<impl std::fmt::Display>) -> String {
     value.map_or_else(|| "-".to_owned(), |n| n.to_string())
 }
 

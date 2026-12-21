@@ -72,9 +72,13 @@ work starts from this label, so treat it as the owner's written permission.
 | `auto:pr` | Work it to a PR that passes the merge gate, and run `cargo xtask prepare <pr>`. The owner merges with any merge button |
 | `auto:merge` | Work it through to merged, once the merge gate passes |
 
-- Only the owner adds these labels. The one exception: a sub-issue you file
-  under a parent inherits the parent's label, and so does an open issue that
-  the Planner adopts under one. Never widen a label.
+- Only the owner adds these labels, with two exceptions. A sub-issue you file
+  under a parent, or an open issue the Planner adopts under one, inherits the
+  parent's label. The Planner may also label an open issue with no label and
+  no parent that the owner's account filed, when one or more open `auto:pr`
+  or `auto:merge` issues name it in `Blocked by`. It gets their narrowest
+  `auto:*` label (`auto:pr` if any has `auto:pr`, otherwise `auto:merge`),
+  without a parent. Never widen a label.
 - Both labels let you push your own branch, force-push it with
   `--force-with-lease` after a rebase, and run the tests the work needs.
 - Neither label lets you merge a PR that waits for the owner, change

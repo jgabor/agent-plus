@@ -1695,6 +1695,7 @@ fn cost_prints_table_for_all_parts_in_order_and_suppresses_rule_findings() {
 
     let agentfile = "\
 AGENT claude
+OS minimal
 POLICY +helper
 SYSTEM ./a.md
 SYSTEM Be concise.
@@ -1811,47 +1812,47 @@ MCP ./local-mcp
     assert_eq!(
         body_rows,
         vec![
-            row(&expected_system.to_string(), "-", "3", "SYSTEM"),
-            row(&expected_prompt.to_string(), "-", "5", "PROMPT"),
+            row(&expected_system.to_string(), "-", "4", "SYSTEM"),
+            row(&expected_prompt.to_string(), "-", "6", "PROMPT"),
             row(
                 &expected_pdf_start.to_string(),
                 &expected_pdf_use.to_string(),
-                "6",
+                "7",
                 "skill pdf",
             ),
             row(
                 &expected_forms_start.to_string(),
                 &expected_forms_use.to_string(),
-                "6",
+                "7",
                 "skill pdf-forms",
             ),
             row(
                 &expected_remote_start.to_string(),
                 &expected_remote_use.to_string(),
-                "7",
+                "8",
                 "skill summary",
             ),
-            row("-", "-", "8", "MCP plugin:tools:api, tools not counted"),
+            row("-", "-", "9", "MCP plugin:tools:api, tools not counted"),
             row(
                 &expected_cmd_start.to_string(),
                 &expected_cmd_use.to_string(),
-                "8",
+                "9",
                 "command tools:status",
             ),
             row(
                 &expected_plug_skill_start.to_string(),
                 &expected_plug_skill_use.to_string(),
-                "8",
+                "9",
                 "skill tools:deploy",
             ),
             row(
                 &expected_agent_start.to_string(),
                 &expected_agent_use.to_string(),
-                "8",
+                "9",
                 "subagent tools:reviewer",
             ),
-            row("-", "-", "9", "MCP github, tools not counted"),
-            row("-", "-", "10", "MCP local, tools not counted"),
+            row("-", "-", "10", "MCP github, tools not counted"),
+            row("-", "-", "11", "MCP local, tools not counted"),
             row(&expected_ap_tools.to_string(), "-", "-", "ap's own tools"),
         ]
     );
@@ -2032,21 +2033,27 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
 
     // Minimal or standard with no allowed agent -> no `ap's own tools` row.
     for agentfile in [
-        "AGENT claude\nSYSTEM Be brief.\n",
+        "AGENT claude\nOS minimal\nSYSTEM Be brief.\n",
         "AGENT claude\nOS standard\nSYSTEM Be brief.\n",
-        "AGENT claude\nPOLICY -\nSYSTEM Be brief.\n",
-        "AGENT claude\nPOLICY +helper -helper\nSYSTEM Be brief.\n",
+        "AGENT claude\nOS minimal\nPOLICY -\nSYSTEM Be brief.\n",
+        "AGENT claude\nOS minimal\nPOLICY +helper -helper\nSYSTEM Be brief.\n",
     ] {
         let out = run(agentfile);
         assert!(
             !out.iter().any(|line| line.contains("ap's own tools")),
             "{agentfile}\n{out:?}"
         );
-        assert!(out.last().unwrap().trim_start().starts_with(&sys_tokens.to_string()));
+        assert!(
+            out.last()
+                .unwrap()
+                .trim_start()
+                .starts_with(&sys_tokens.to_string())
+        );
     }
 
-    // POLICY allows an agent -> agent tools only, after parts and before total.
-    let agent_only = run("AGENT claude\nPOLICY +helper\nSYSTEM Be brief.\n");
+    // `OS minimal` with `POLICY` allowing an agent -> agent tools only, after
+    // parts and before total.
+    let agent_only = run("AGENT claude\nOS minimal\nPOLICY +helper\nSYSTEM Be brief.\n");
     let expected_agents = lint::tokens(
         mcp::Offered {
             computer: false,
@@ -2064,7 +2071,7 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
     assert_eq!(
         rows,
         vec![
-            (sys_str.as_str(), "-", "3", "SYSTEM"),
+            (sys_str.as_str(), "-", "4", "SYSTEM"),
             (expected_agents_str.as_str(), "-", "-", "ap's own tools"),
         ]
     );
@@ -2076,8 +2083,8 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
             .starts_with(&(sys_tokens + expected_agents).to_string())
     );
 
-    // OS desktop alone -> computer-use tools only.
-    let desktop_only = run("AGENT claude\nOS desktop\nSYSTEM Be brief.\n");
+    // Default tier (`OS desktop`) or explicit `OS desktop` alone -> computer-use
+    // tools only.
     let expected_computer = lint::tokens(
         mcp::Offered {
             computer: true,
@@ -2087,17 +2094,23 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
         .as_bytes(),
     );
     let expected_computer_str = expected_computer.to_string();
-    let rows: Vec<_> = desktop_only[1..desktop_only.len() - 1]
-        .iter()
-        .map(|row| parse_cost_row(row))
-        .collect();
-    assert_eq!(
-        rows,
-        vec![
-            (sys_str.as_str(), "-", "3", "SYSTEM"),
-            (expected_computer_str.as_str(), "-", "-", "ap's own tools"),
-        ]
-    );
+    for (agentfile, sys_line) in [
+        ("AGENT claude\nSYSTEM Be brief.\n", "2"),
+        ("AGENT claude\nOS desktop\nSYSTEM Be brief.\n", "3"),
+    ] {
+        let desktop_only = run(agentfile);
+        let rows: Vec<_> = desktop_only[1..desktop_only.len() - 1]
+            .iter()
+            .map(|row| parse_cost_row(row))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (sys_str.as_str(), "-", sys_line, "SYSTEM"),
+                (expected_computer_str.as_str(), "-", "-", "ap's own tools"),
+            ]
+        );
+    }
 
     // OS desktop + POLICY + -> both sets of tools.
     let both = run("AGENT claude\nOS desktop\nPOLICY +\nSYSTEM Be brief.\n");
@@ -2143,6 +2156,7 @@ fn cost_handles_oversized_files_and_not_checked_sources() {
     let agentfile = format!(
         "\
 AGENT claude
+OS minimal
 SYSTEM ./big-sys.md
 PROMPT ./big-prompt.md
 SKILL ./skills
@@ -2176,12 +2190,7 @@ PLUGIN {}
     // `not checked` warnings are printed on stderr.
     assert!(
         err.iter()
-            .any(|line| line.starts_with("Agentfile:3: warning: not checked:")),
-        "{err:?}"
-    );
-    assert!(
-        err.iter()
-            .any(|line| line.starts_with("Agentfile:5: warning: not checked:")),
+            .any(|line| line.starts_with("Agentfile:4: warning: not checked:")),
         "{err:?}"
     );
     assert!(
@@ -2192,6 +2201,11 @@ PLUGIN {}
     assert!(
         err.iter()
             .any(|line| line.starts_with("Agentfile:7: warning: not checked:")),
+        "{err:?}"
+    );
+    assert!(
+        err.iter()
+            .any(|line| line.starts_with("Agentfile:8: warning: not checked:")),
         "{err:?}"
     );
 
@@ -2207,23 +2221,23 @@ PLUGIN {}
     assert_eq!(
         rows,
         vec![
-            ("-", "-", "2", "SYSTEM, over 1 MiB"),
-            ("-", "-", "3", "PROMPT, over 1 MiB"),
-            ("-", "-", "4", "skill big, over 1 MiB"),
+            ("-", "-", "3", "SYSTEM, over 1 MiB"),
+            ("-", "-", "4", "PROMPT, over 1 MiB"),
+            ("-", "-", "5", "skill big, over 1 MiB"),
             (
                 small_start.as_str(),
                 small_use.as_str(),
-                "4",
+                "5",
                 "skill small"
             ),
             (
                 "-",
                 "-",
-                "5",
+                "6",
                 "SKILL https://github.com/skillful/unpinned/alpha@main, not checked"
             ),
-            ("-", "-", "6", outside_mcp_row.as_str()),
-            ("-", "-", "7", outside_plugin_row.as_str()),
+            ("-", "-", "7", outside_mcp_row.as_str()),
+            ("-", "-", "8", outside_plugin_row.as_str()),
         ]
     );
     // Only the readable `small` skill contributes to the total.
@@ -2372,4 +2386,47 @@ fn cost_with_strict_is_bad_usage() {
             stderr(&output)
         );
     }
+}
+
+#[test]
+fn cost_measures_large_command_and_subagent_bodies_past_front_matter_bound() {
+    let scratch = Scratch::new("cost-large-components");
+    let big_cmd_body = format!("{}\n", "c".repeat(80_000));
+    let big_agent_body = format!("{}\n", "a".repeat(90_000));
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nOS minimal\nPLUGIN ./tools\n"),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        (
+            "tools/commands/big.md",
+            &format!("---\ndescription: Big command.\n---\n{big_cmd_body}"),
+        ),
+        (
+            "tools/agents/deep.md",
+            &format!("---\nname: deep\ndescription: Big agent.\n---\n{big_agent_body}"),
+        ),
+    ]);
+    let output = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let out = stdout_lines(&output);
+    let rows: Vec<_> = out[1..out.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    let cmd_start = lint::tokens(b"tools:big: Big command.").to_string();
+    let cmd_use = lint::tokens(big_cmd_body.as_bytes()).to_string();
+    let agent_start = lint::tokens(b"tools:deep: Big agent.").to_string();
+    let agent_use = lint::tokens(big_agent_body.as_bytes()).to_string();
+    assert_eq!(
+        rows,
+        vec![
+            (cmd_start.as_str(), cmd_use.as_str(), "3", "command tools:big"),
+            (
+                agent_start.as_str(),
+                agent_use.as_str(),
+                "3",
+                "subagent tools:deep"
+            ),
+        ]
+    );
 }

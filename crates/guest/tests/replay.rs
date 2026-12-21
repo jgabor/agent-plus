@@ -1022,9 +1022,10 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     assert_eq!(fs::read(&outside).unwrap(), b"secret-root-data");
 
     // 5. Parent-directory symlink safety: a pre-existing parent symlink is left
-    // alone, and a real parent directory swapped for a symlink during replay
-    // restores the original inside the real directory without touching the
-    // symlink target directory.
+    // alone (even when the file behind it changes during replay, nothing is
+    // restored through the symlink), and a real parent directory swapped for a
+    // symlink during replay restores the original inside the real directory
+    // without touching the symlink target directory.
     let outside_dir = dir.join("outside-dir");
     fs::create_dir_all(&outside_dir).unwrap();
     let outside_dir_file = outside_dir.join("state.json");
@@ -1032,7 +1033,14 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     let parent_link = dir.join("parent-link");
     std::os::unix::fs::symlink(&outside_dir, &parent_link).unwrap();
     let res_parent_pre = replay::run(
-        acp_command(&harness, &dir, &[]),
+        acp_command(
+            &harness,
+            &dir,
+            &[(
+                "FAKE_HARNESS_ACP_WRITE_FILE",
+                outside_dir_file.to_str().unwrap(),
+            )],
+        ),
         &Options {
             target_session: Some(sid_img.to_owned()),
             preserve_files: vec![parent_link.join("state.json")],
@@ -1044,8 +1052,9 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     assert!(res_parent_pre.completed, "{res_parent_pre:?}");
     assert_eq!(
         fs::read(&outside_dir_file).unwrap(),
-        b"untouched-dir-secret"
+        br#"{"methodId":"gemini-api-key"}"#
     );
+    fs::write(&outside_dir_file, b"untouched-dir-secret").unwrap();
 
     let real_parent = dir.join("real-parent");
     let moved_parent = dir.join("moved-parent");

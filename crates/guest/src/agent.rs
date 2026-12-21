@@ -810,16 +810,11 @@ fn rewrite(file: &File, contents: &[u8]) -> io::Result<()> {
     file.write_all_at(contents, 0)
 }
 
-/// Writes `contents` at `path`, with `mode`, and gives it to `agent` if it
-/// isn't the agent's already. It is written whole beside `path` first, and
-/// renamed there, so another run that shares the directory never finds it
-/// part written. With `over`, it replaces what is at `path`. Without, it is
-/// placed only if nothing is there, not even a symlink. Returns whether it
-/// was placed.
-/// Writes `contents` with `mode` to a unique sibling beside `path`, hands
-/// ownership to `agent` when running as root, and renames it onto `path`
-/// (replacing any existing entry when `over` is true, or failing with
-/// `Ok(false)` if one already exists when `over` is false).
+/// Writes `contents` at `path`, with `mode`, and gives it to `agent` when
+/// owned by root. It is written whole beside `path` first, and renamed there,
+/// so another run that shares the directory never finds it part written. With
+/// `over`, it replaces what is at `path`. Without, it is placed only if
+/// nothing is there, not even a symlink. Returns whether it was placed.
 pub(crate) fn place_by_rename(
     path: &Path,
     contents: &[u8],

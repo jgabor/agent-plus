@@ -1,9 +1,7 @@
 //! The payloads of the messages that `ap` uses, each with the members that
 //! `ap` reads or writes, and no more.
 
-use crate::fields::{
-    Invalid, Members, Object, finite_number, number, string, strings, unsigned,
-};
+use crate::fields::{Invalid, Members, Object, finite_number, number, string, strings, unsigned};
 use extensions::json::Value;
 
 /// Defines an enum whose variants ACP writes as fixed strings.
@@ -1357,7 +1355,8 @@ pub fn is_rfc3339_utc(text: &str) -> bool {
         return false;
     }
     let frac = &bytes[19..bytes.len() - 1];
-    frac.is_empty() || (frac.len() >= 2 && frac[0] == b'.' && frac[1..].iter().all(u8::is_ascii_digit))
+    frac.is_empty()
+        || (frac.len() >= 2 && frac[0] == b'.' && frac[1..].iter().all(u8::is_ascii_digit))
 }
 
 /// The three keys of `ap`'s own in a transcript message's `_meta`:
@@ -1388,7 +1387,10 @@ impl TranscriptMeta {
         self.time.is_none() && self.usage.is_none() && self.model.is_none()
     }
 
-    pub(crate) fn read(parent: &Object, allow_turn_fields: bool) -> Result<TranscriptMeta, Invalid> {
+    pub(crate) fn read(
+        parent: &Object,
+        allow_turn_fields: bool,
+    ) -> Result<TranscriptMeta, Invalid> {
         let Some(meta) = parent.optional_object("_meta")? else {
             return Ok(TranscriptMeta::default());
         };
@@ -1434,7 +1436,11 @@ impl TranscriptMeta {
         Ok(TranscriptMeta { time, usage, model })
     }
 
-    pub(crate) fn members(&self, parent_path: &str, allow_turn_fields: bool) -> Result<Members, Invalid> {
+    pub(crate) fn members(
+        &self,
+        parent_path: &str,
+        allow_turn_fields: bool,
+    ) -> Result<Members, Invalid> {
         let key_path = |key: &str| format!("{parent_path}._meta.{key}");
         if let Some(time) = &self.time
             && !is_rfc3339_utc(time)

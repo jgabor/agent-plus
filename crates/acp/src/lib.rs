@@ -339,10 +339,7 @@ fn read_inner(bytes: &[u8], with_meta: bool) -> Result<(Message, TranscriptMeta)
             if with_meta && result.is_err() && error_has_meta {
                 return Err(Refusal::NotMessage);
             }
-            return Ok((
-                Message::Response { id, result },
-                TranscriptMeta::default(),
-            ));
+            return Ok((Message::Response { id, result }, TranscriptMeta::default()));
         }
     };
     let Some(known) = Method::from_name(&method) else {
@@ -561,17 +558,18 @@ impl Answer {
     /// The result, as a [`Message::Response`] holds it.
     pub fn value(&self) -> Value {
         let list = |name, items: Vec<Value>| Members::new().with(name, Value::Array(items));
-        let session_setup =
-            |members: Members, modes: &Option<SessionModeState>, config_options: &[ConfigOption]| {
-                members
-                    .maybe("modes", modes.as_ref().map(SessionModeState::value))
-                    .maybe(
-                        "configOptions",
-                        (!config_options.is_empty()).then(|| {
-                            Value::Array(config_options.iter().map(ConfigOption::value).collect())
-                        }),
-                    )
-            };
+        let session_setup = |members: Members,
+                             modes: &Option<SessionModeState>,
+                             config_options: &[ConfigOption]| {
+            members
+                .maybe("modes", modes.as_ref().map(SessionModeState::value))
+                .maybe(
+                    "configOptions",
+                    (!config_options.is_empty()).then(|| {
+                        Value::Array(config_options.iter().map(ConfigOption::value).collect())
+                    }),
+                )
+        };
         match self {
             Answer::Initialize {
                 protocol_version,

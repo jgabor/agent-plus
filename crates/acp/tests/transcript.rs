@@ -115,7 +115,10 @@ fn transcript_meta_keys_live_in_params_meta_and_result_meta() {
     let prompt_line = prompt.write_with_meta(&TranscriptMeta::at(time)).unwrap();
     let prompt_json: serde_json::Value = serde_json::from_str(&prompt_line).unwrap();
     assert_eq!(prompt_json.get("_meta"), None);
-    assert_eq!(prompt_json["params"]["_meta"], serde_json::json!({"ap/time": time}));
+    assert_eq!(
+        prompt_json["params"]["_meta"],
+        serde_json::json!({"ap/time": time})
+    );
 
     let update = Message::Notification(Notification::Update {
         session_id: "r1".to_string(),
@@ -125,7 +128,10 @@ fn transcript_meta_keys_live_in_params_meta_and_result_meta() {
     let update_json: serde_json::Value = serde_json::from_str(&update_line).unwrap();
     assert_eq!(update_json.get("_meta"), None);
     assert_eq!(update_json["params"]["update"].get("_meta"), None);
-    assert_eq!(update_json["params"]["_meta"], serde_json::json!({"ap/time": time}));
+    assert_eq!(
+        update_json["params"]["_meta"],
+        serde_json::json!({"ap/time": time})
+    );
 
     let usage = TurnUsage {
         input_tokens: Some(48210),
@@ -291,7 +297,10 @@ fn ap_time_is_allowed_on_non_error_messages_and_refused_on_error_responses() {
     };
     let ok_line = ok_answer.write_with_meta(&time).unwrap();
     let ok_json: serde_json::Value = serde_json::from_str(&ok_line).unwrap();
-    assert_eq!(ok_json["result"]["_meta"]["ap/time"], "2026-12-01T10:00:00Z");
+    assert_eq!(
+        ok_json["result"]["_meta"]["ap/time"],
+        "2026-12-01T10:00:00Z"
+    );
 
     let err_answer = Message::Response {
         id: Id::Number(1),
@@ -314,7 +323,10 @@ fn ap_time_is_allowed_on_non_error_messages_and_refused_on_error_responses() {
 
     // Reading an error response that carries `_meta` is refused.
     let err_with_meta = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"run ended","_meta":{"ap/time":"2026-12-01T10:00:00Z"}}}"#;
-    assert_eq!(read_with_meta(err_with_meta.as_bytes()), Err(Refusal::NotMessage));
+    assert_eq!(
+        read_with_meta(err_with_meta.as_bytes()),
+        Err(Refusal::NotMessage)
+    );
 }
 
 // spec(ap trace): `ap/usage` and `ap/model` are only on a turn's answer, and never on one that is an error.
@@ -411,7 +423,10 @@ fn ap_usage_and_ap_model_are_only_on_a_turn_s_successful_answer() {
         r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"r1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}},"_meta":{"ap/model":"m"}}}"#,
         r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"fail","_meta":{"ap/usage":{"inputTokens":1},"ap/model":"m"}}}"#,
     ] {
-        assert!(read_with_meta(bad.as_bytes()).is_err(), "should refuse {bad}");
+        assert!(
+            read_with_meta(bad.as_bytes()).is_err(),
+            "should refuse {bad}"
+        );
     }
     for (method, result) in [
         (

@@ -2163,65 +2163,69 @@ fn plan(
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for (index, one) in found.into_iter().enumerate() {
             if !matches!(resolved.reach, Reach::All) {
-                let entry_name = plugin
-                    .names
-                    .get(index)
-                    .map(String::as_str)
-                    .unwrap_or(&one.name);
-                let plugin_root = || -> Option<PathBuf> {
-                    let root = host_root.as_deref()?;
-                    if plugin.names.is_empty() {
-                        Some(root.to_path_buf())
-                    } else {
-                        marketplace_plugin_root(root, harness, entry_name, resolved.limit())
-                    }
+                let limit = resolved.limit();
+                let commands = if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
+                    ap::adapter::plugin::taken_commands(harness, &one)
+                } else {
+                    Vec::new()
                 };
-                let mut cached_root: Option<Option<PathBuf>> = None;
-                let mut root_for = || {
-                    cached_root
-                        .get_or_insert_with(plugin_root)
-                        .as_deref()
+                let subagents = if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Subagent) {
+                    ap::adapter::plugin::taken_agents(harness, &one)
+                } else {
+                    Vec::new()
                 };
-                if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
-                    for command in ap::adapter::plugin::taken_commands(harness, &one) {
-                        let body_bytes = match &command.body {
-                            extensions::plugin::Body::File(file, _) => {
-                                let root = command.body_bytes.is_none().then(&mut root_for).flatten();
-                                component_body_bytes(
-                                    root,
-                                    file,
-                                    command.body_offset,
-                                    command.body_bytes,
-                                    resolved.limit(),
-                                )
-                            }
-                            extensions::plugin::Body::Inline(_) => command.body_bytes,
-                        };
-                        resolved.texts.cost.commands.push(CostComponent {
-                            line,
-                            name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
-                            description: command.summary_description().map(str::to_owned),
-                            body_bytes,
-                        });
-                    }
+                let needs_root = commands
+                    .iter()
+                    .any(|c| matches!(c.body, extensions::plugin::Body::File(..)) && c.body_bytes.is_none())
+                    || subagents.iter().any(|a| a.body_bytes.is_none());
+                let plugin_root = if needs_root {
+                    let entry_name = plugin
+                        .names
+                        .get(index)
+                        .map(String::as_str)
+                        .unwrap_or(&one.name);
+                    host_root.as_deref().and_then(|root| {
+                        if plugin.names.is_empty() {
+                            Some(root.to_path_buf())
+                        } else {
+                            marketplace_plugin_root(root, harness, entry_name, limit)
+                        }
+                    })
+                } else {
+                    None
+                };
+                for command in commands {
+                    let body_bytes = match &command.body {
+                        extensions::plugin::Body::File(file, _) => component_body_bytes(
+                            plugin_root.as_deref(),
+                            file,
+                            command.body_offset,
+                            command.body_bytes,
+                            limit,
+                        ),
+                        extensions::plugin::Body::Inline(_) => command.body_bytes,
+                    };
+                    resolved.texts.cost.commands.push(CostComponent {
+                        line,
+                        name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
+                        description: command.summary_description().map(str::to_owned),
+                        body_bytes,
+                    });
                 }
-                if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Subagent) {
-                    for agent in ap::adapter::plugin::taken_agents(harness, &one) {
-                        let root = agent.body_bytes.is_none().then(&mut root_for).flatten();
-                        let body_bytes = component_body_bytes(
-                            root,
-                            &agent.file,
-                            agent.body,
-                            agent.body_bytes,
-                            resolved.limit(),
-                        );
-                        resolved.texts.cost.subagents.push(CostComponent {
-                            line,
-                            name: ap::adapter::shown_agent(harness, &one.name, agent),
-                            description: agent.description.clone(),
-                            body_bytes,
-                        });
-                    }
+                for agent in subagents {
+                    let body_bytes = component_body_bytes(
+                        plugin_root.as_deref(),
+                        &agent.file,
+                        agent.body,
+                        agent.body_bytes,
+                        limit,
+                    );
+                    resolved.texts.cost.subagents.push(CostComponent {
+                        line,
+                        name: ap::adapter::shown_agent(harness, &one.name, agent),
+                        description: agent.description.clone(),
+                        body_bytes,
+                    });
                 }
             }
             let skills = (one.skills.iter()).map(|skill| (Kind::Skill, skill.name.as_str()));

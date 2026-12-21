@@ -144,8 +144,9 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
     let reach = Reach::Approved(approved.map(Box::new));
     let reading = build::read(located, &places.home, Some(cache), reach, false)?;
     let texts = reading.texts;
+    let mut cost_data = texts.cost;
     let mut findings = texts.errors;
-    for error in texts.cost.errors {
+    for error in std::mem::take(&mut cost_data.errors) {
         if !findings.contains(&error) {
             findings.push(error);
         }
@@ -162,7 +163,6 @@ fn cost(located: &Located) -> Result<(Vec<Finding>, Option<String>), String> {
     }
 
     let mut rows = Vec::new();
-    let cost_data = texts.cost;
 
     // SYSTEM
     if ap::adapter::loading(harness, ContextPart::System).is_some()

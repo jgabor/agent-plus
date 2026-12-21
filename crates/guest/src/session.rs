@@ -1037,33 +1037,30 @@ impl Lines {
 
     /// Each line that `output` ends, without its line feed.
     pub(crate) fn split(&mut self, output: &[u8]) -> Vec<Vec<u8>> {
-        self.split_checked(output).0
+        self.split_checked(output).into_iter().flatten().collect()
     }
 
-    /// Each line that `output` ends, without its line feed, plus whether any
-    /// line exceeded [`MAX_MESSAGE`] and was discarded.
-    pub(crate) fn split_checked(&mut self, mut output: &[u8]) -> (Vec<Vec<u8>>, bool) {
+    /// Each line that `output` ends in stream order, without its line feed:
+    /// `Some(line)` for lines up to [`MAX_MESSAGE`] bytes and `None` at the
+    /// exact position of each discarded oversized line.
+    pub(crate) fn split_checked(&mut self, mut output: &[u8]) -> Vec<Option<Vec<u8>>> {
         let mut lines = Vec::new();
-        let mut dropped = false;
         while !output.is_empty() {
             let end = output.iter().position(|byte| *byte == b'\n');
             let (part, rest) = output.split_at(end.unwrap_or(output.len()));
             if let Some(line) = &mut self.line {
                 match line.len() + part.len() > MAX_MESSAGE {
-                    true => {
-                        self.line = None;
-                        dropped = true;
-                    }
+                    true => self.line = None,
                     false => line.extend_from_slice(part),
                 }
             }
             output = rest;
             if let Some((_, rest)) = output.split_first() {
                 output = rest;
-                lines.extend(self.line.replace(Vec::new()));
+                lines.push(self.line.replace(Vec::new()));
             }
         }
-        (lines, dropped)
+        lines
     }
 }
 

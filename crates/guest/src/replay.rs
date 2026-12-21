@@ -634,25 +634,24 @@ impl Replayer {
     }
 
     fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
-        let (lines, dropped) = self.lines.split_checked(bytes);
         let mut out = Vec::new();
-        for line in lines {
+        for item in self.lines.split_checked(bytes) {
             if self.is_finished() {
                 break;
             }
-            out.extend(self.message(&line, emit));
-        }
-        if dropped && !self.is_finished() {
-            match &self.stage {
-                Stage::Loading { target, .. } => {
-                    self.seen_updates += 1;
-                    if matches!(self.mode, Mode::Replay { .. })
-                        && self.seen_updates > target.skip_updates
-                    {
-                        self.left_out = true;
+            match item {
+                Some(line) => out.extend(self.message(&line, emit)),
+                None => match &self.stage {
+                    Stage::Loading { target, .. } => {
+                        self.seen_updates += 1;
+                        if matches!(self.mode, Mode::Replay { .. })
+                            && self.seen_updates > target.skip_updates
+                        {
+                            self.left_out = true;
+                        }
                     }
-                }
-                _ => self.left_out = true,
+                    _ => self.left_out = true,
+                },
             }
         }
         out
@@ -1576,7 +1575,8 @@ fn content_size(content: &Content) -> usize {
 mod tests {
     use super::*;
     use std::cmp::Ordering;
-    use std::process::Command;
+    use std::io::Read;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn rfc3339_parser_matches_gnu_date_oracle_and_compares_correctly() {
@@ -1591,12 +1591,21 @@ mod tests {
             "2027-01-01T00:00:00+09:00",
         ];
         for sample in samples {
-            let output = Command::new("/bin/date")
-                .args(["-u", "-d", sample, "+%s %N"])
-                .output()
-                .expect("GNU date is available on Linux");
-            assert!(output.status.success(), "{sample}: {output:?}");
-            let text = String::from_utf8(output.stdout).unwrap();
+            let mut cmd = Command::new("/bin/date");
+            cmd.args(["-u", "-d", sample, "+%s %N"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let (mut child, status) = linux::spawn(&mut cmd).expect("GNU date is available");
+            let mut text = String::new();
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            let exit = status.recv().unwrap().unwrap();
+            assert!(exit.success(), "{sample}: {exit:?}");
             let mut parts = text.split_whitespace();
             let expected_secs: i64 = parts.next().unwrap().parse().unwrap();
             let expected_nanos: u32 = parts.next().unwrap().parse().unwrap();
@@ -1629,6 +1638,117 @@ mod tests {
             "2026-06-01T00:00:05+25:00",
         ] {
             assert_eq!(parse_rfc3339_utc(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn oversized_line_position_is_preserved_across_chunk_boundaries() {
+        let sid = "ses-big";
+        let huge = format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{sid}\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"{}\"}}}}}}}}\n",
+            "x".repeat(MAX_MESSAGE + 128)
+        );
+        let init_resp = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n";
+        let list_resp = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessions\":[{{\"sessionId\":\"{sid}\",\"cwd\":\"/w\",\"updatedAt\":\"2026-12-21T12:00:00Z\"}}]}}}}\n"
+        );
+        let load_resp = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n";
+        let user = |t: &str| {
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{sid}\",\"update\":{{\"sessionUpdate\":\"user_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"{t}\"}}}}}}}}\n"
+            )
+        };
+        let agent = |t: &str| {
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{sid}\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"{t}\"}}}}}}}}\n"
+            )
+        };
+
+        // Case 1: oversized update followed immediately by load response in ONE chunk
+        // AND split right after the oversized line's newline — both must set left_out=true.
+        let body1 = format!("{}{huge}{}{load_resp}", user("Hi"), agent("After"));
+        let split1 = user("Hi").len() + huge.len();
+        for chunks in [
+            vec![body1.as_bytes()],
+            vec![&body1.as_bytes()[..split1], &body1.as_bytes()[split1..]],
+        ] {
+            let options = Options {
+                cwd: "/w".to_owned(),
+                auth_method: None,
+                read_model: false,
+                resume: false,
+                target_session: None,
+                preserve_files: Vec::new(),
+            };
+            let (mut r, _) = Replayer::new_replay(options, Snapshot::empty());
+            let mut emitted = Vec::new();
+            let mut sink = |m: Vec<u8>| {
+                emitted.push(m);
+                true
+            };
+            r.feed(init_resp.as_bytes(), &mut sink);
+            r.feed(list_resp.as_bytes(), &mut sink);
+            for chunk in chunks {
+                r.feed(chunk, &mut sink);
+            }
+            r.flush_final(&mut sink);
+            let out = r.into_outcome();
+            assert!(out.completed && out.left_out, "{out:?}");
+            assert_eq!(emitted.len(), 3);
+        }
+
+        // Case 2: resume with skip_updates=3 where update #2 is oversized, followed by
+        // a new prompt + reply + load response — both in one chunk and split across chunks,
+        // the old oversized update is skipped cleanly (left_out=false) and the new turn is kept.
+        let body2 = format!(
+            "{}{huge}{}{}{}{load_resp}",
+            user("Old"),
+            agent("OldEnd"),
+            user("NewPrompt"),
+            agent("NewReply"),
+        );
+        let split2 = user("Old").len() + huge.len();
+        for chunks in [
+            vec![body2.as_bytes()],
+            vec![&body2.as_bytes()[..split2], &body2.as_bytes()[split2..]],
+        ] {
+            let options = Options {
+                cwd: "/w".to_owned(),
+                auth_method: None,
+                read_model: false,
+                resume: true,
+                target_session: Some(sid.to_owned()),
+                preserve_files: Vec::new(),
+            };
+            let snap = Snapshot {
+                prior: BTreeMap::from([(sid.to_owned(), Some("2026-12-21T11:00:00Z".to_owned()))]),
+                resumed: Some((sid.to_owned(), 3)),
+            };
+            let (mut r, _) = Replayer::new_replay(options, snap);
+            let mut emitted = Vec::new();
+            let mut sink = |m: Vec<u8>| {
+                emitted.push(m);
+                true
+            };
+            r.feed(init_resp.as_bytes(), &mut sink);
+            r.feed(list_resp.as_bytes(), &mut sink);
+            for chunk in chunks {
+                r.feed(chunk, &mut sink);
+            }
+            r.flush_final(&mut sink);
+            let out = r.into_outcome();
+            assert!(out.completed && !out.left_out, "{out:?}");
+            assert_eq!(emitted.len(), 3);
+            let joined: String = emitted
+                .iter()
+                .map(|m| String::from_utf8_lossy(m))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                joined.contains("NewPrompt") && joined.contains("NewReply"),
+                "{joined}"
+            );
+            assert!(!joined.contains("Old"), "{joined}");
         }
     }
 }

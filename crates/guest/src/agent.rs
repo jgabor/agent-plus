@@ -816,6 +816,10 @@ fn rewrite(file: &File, contents: &[u8]) -> io::Result<()> {
 /// part written. With `over`, it replaces what is at `path`. Without, it is
 /// placed only if nothing is there, not even a symlink. Returns whether it
 /// was placed.
+/// Writes `contents` with `mode` to a unique sibling beside `path`, hands
+/// ownership to `agent` when running as root, and renames it onto `path`
+/// (replacing any existing entry when `over` is true, or failing with
+/// `Ok(false)` if one already exists when `over` is false).
 pub(crate) fn place_by_rename(
     path: &Path,
     contents: &[u8],
@@ -835,8 +839,7 @@ pub(crate) fn place_by_rename(
         .open(&beside)?;
     let placed = written.write_all(contents).and_then(|()| {
         written.set_permissions(fs::Permissions::from_mode(mode))?;
-        let metadata = written.metadata()?;
-        if metadata.uid() == 0 && (metadata.uid(), metadata.gid()) != (ID, ID) {
+        if written.metadata()?.uid() == 0 {
             fchown(&written, Some(ID), Some(ID))?;
         }
         match over {

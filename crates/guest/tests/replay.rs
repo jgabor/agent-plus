@@ -1021,7 +1021,80 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     assert_eq!(fs::read(&swapped).unwrap(), b"original-auth");
     assert_eq!(fs::read(&outside).unwrap(), b"secret-root-data");
 
-    // 5. FIFO at preserve_files path must neither hang capture nor be removed.
+    // 5. Parent-directory symlink safety: a pre-existing parent symlink is left
+    // alone, and a real parent directory swapped for a symlink during replay
+    // restores the original inside the real directory without touching the
+    // symlink target directory.
+    let outside_dir = dir.join("outside-dir");
+    fs::create_dir_all(&outside_dir).unwrap();
+    let outside_dir_file = outside_dir.join("state.json");
+    fs::write(&outside_dir_file, b"untouched-dir-secret").unwrap();
+    let parent_link = dir.join("parent-link");
+    std::os::unix::fs::symlink(&outside_dir, &parent_link).unwrap();
+    let res_parent_pre = replay::run(
+        acp_command(&harness, &dir, &[]),
+        &Options {
+            target_session: Some(sid_img.to_owned()),
+            preserve_files: vec![parent_link.join("state.json")],
+            ..default_options(cwd)
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(res_parent_pre.completed, "{res_parent_pre:?}");
+    assert_eq!(
+        fs::read(&outside_dir_file).unwrap(),
+        b"untouched-dir-secret"
+    );
+
+    let real_parent = dir.join("real-parent");
+    let moved_parent = dir.join("moved-parent");
+    fs::create_dir_all(&real_parent).unwrap();
+    fs::write(real_parent.join("state.json"), b"real-original").unwrap();
+    let parent_swap_script = dir.join("swap-parent.sh");
+    fs::write(
+        &parent_swap_script,
+        format!(
+            "#!/bin/sh\nprintf 'mutated' > '{}/state.json'\nmv '{}' '{}'\nln -s '{}' '{}'\nexec '{}' acp\n",
+            real_parent.display(),
+            real_parent.display(),
+            moved_parent.display(),
+            outside_dir.display(),
+            real_parent.display(),
+            harness.display(),
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&parent_swap_script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut parent_swap_cmd = Command::new(&parent_swap_script);
+    parent_swap_cmd
+        .env_clear()
+        .env("FAKE_HARNESS_REPLAY_DIR", &dir);
+    let res_parent_swap = replay::run(
+        parent_swap_cmd,
+        &Options {
+            target_session: Some(sid_img.to_owned()),
+            preserve_files: vec![real_parent.join("state.json")],
+            ..default_options(cwd)
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(res_parent_swap.completed, "{res_parent_swap:?}");
+    assert_eq!(
+        fs::read(&outside_dir_file).unwrap(),
+        b"untouched-dir-secret"
+    );
+    assert_eq!(
+        fs::read(moved_parent.join("state.json")).unwrap(),
+        b"real-original"
+    );
+
+    // 6. FIFO at preserve_files path must neither hang capture nor be removed.
     let fifo = dir.join("trap.fifo");
     let mkfifo = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(mkfifo.success());

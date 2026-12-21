@@ -7,10 +7,10 @@ already available.
 
 Drafter targets, in order:
 
-1. Claude Code (primary), `to11y --harness claude-code`, scope `fable`:
+1. Claude Code (primary), `to11y --harness claude-code`, scope `all`:
 
    ```json
-   {"providerInstanceId": "claudeAgent", "model": "claude-fable-5-2",
+   {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6",
     "options": {"effort": "high"}}
    ```
 

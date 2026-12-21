@@ -134,6 +134,7 @@ fn label(agent: &str, run: &str) -> String {
 // spec(Variables): They expand at run time, from the host environment of the `ap` process that starts the run (see [Agents calling agents](#agents-calling-agents)).
 // spec(Grants): A run that another agent starts never rebuilds (see [Agents calling agents](#agents-calling-agents)).
 // spec(Run): A run that another agent started stays open instead (see [Agents calling agents](#agents-calling-agents)).
+// spec(ap trace): Every kind of run has a transcript: a headless run, an interactive run, a session, and a run that another agent called.
 #[test]
 fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
     let scratch = scratch("talk");
@@ -245,6 +246,17 @@ fn a_turn_calls_another_agent_and_talks_with_the_run_it_started() {
     let message = naming(&run, Some("put late.txt x"));
     let why = refused(&scratch, &boss, "message_agent", &message);
     assert_eq!(why, format!("run {run} has stopped"));
+
+    // The called run has a transcript of its own, of the turn it was sent.
+    let traced = scratch.ap(&["trace", &run]);
+    assert_eq!(traced.status.code(), Some(0), "{traced:?}");
+    let traced = String::from_utf8(traced.stdout).unwrap();
+    let sent = label("boss", &boss);
+    assert!(
+        traced.starts_with(&format!("> {}\n", sent.trim_end())) && traced.contains("\nturn: "),
+        "{traced}"
+    );
+
     let updates = client.turn(&format!("call ap stop_agent {}", naming(&run, None)));
     assert_eq!(called(&updates), [stopped]);
 

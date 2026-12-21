@@ -15,7 +15,7 @@ Worker targets:
 - Antigravity: provider `antigravity`, model `gemini-4-neon`, options
   `{"thought_level": "high"}`, `to11y --harness antigravity --profile
   t3-ac0a3d`, scope `gemini`
-- Claude Code (fallback): provider `claudeAgent`, model `claude-opus-5-5`,
+- Claude Code (fallback): provider `claudeAgent`, model `claude-opus-5-6`,
   options `{"effort": "high"}`, `to11y --harness claude-code`, scope `all`
 
 The Antigravity `--profile` names above are per-host T3 Code profile names and
@@ -112,7 +112,7 @@ quota there.
    ```
 
    ```json
-   {"instanceId": "claudeAgent", "model": "claude-opus-5-5",
+   {"instanceId": "claudeAgent", "model": "claude-opus-5-6",
     "options": {"effort": "high"}}
    ```
 

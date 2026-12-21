@@ -2966,6 +2966,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         authority: Vec::new(),
         transcripts: ap::adapter::transcripts(harness, taking).map(Into::into),
         session_files: session_files.map(String::into_bytes),
+        replay: None,
         prompt: prepared.prompt,
         terminal,
     };

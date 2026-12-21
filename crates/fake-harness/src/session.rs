@@ -1,16 +1,20 @@
-//! Codex's structured mode, in which the harness speaks ACP itself on
-//! standard input and output, one message to a line, as an agent that
-//! SPEC.md calls "a harness that speaks ACP itself" does.
+//! Codex's, Antigravity's, and OpenCode's structured mode, in which the
+//! harness speaks ACP itself on standard input and output, one message to a
+//! line, as an agent that SPEC.md calls "a harness that speaks ACP itself"
+//! does.
 //!
-//! It answers `initialize` with ACP's version 1 and none of its
-//! capabilities, and `session/new` with a new session's ID, once it has
-//! moved to the `cwd` that it names. It answers `session/prompt` once it
-//! has taken the steps in the prompt's text, as it takes those in a prompt
-//! outside a session, which [`steps`] says. The turn's first update is the
-//! report it prints outside a session, as an agent's message. Each step is
-//! a tool call, titled by its line: a `tool_call` once the step says
-//! something, asks something, or ends, then a `tool_call_update` with all
-//! it has said for each line it says, and one that says whether it
+//! It answers `initialize` with ACP's version 1 and its `loadSession` and
+//! `session/list` capabilities, `session/new` with a new session's ID once it
+//! has moved to the `cwd` that it names, `session/list` with recorded replay
+//! sessions (and open sessions) filtered by `cwd`, and `session/load` by
+//! replaying the session's recorded `session/update` notifications and
+//! answering with its modes and configuration options. It answers
+//! `session/prompt` once it has taken the steps in the prompt's text, as it
+//! takes those in a prompt outside a session, which [`steps`] says. The turn's
+//! first update is the report it prints outside a session, as an agent's
+//! message. Each step is a tool call, titled by its line: a `tool_call` once
+//! the step says something, asks something, or ends, then a `tool_call_update`
+//! with all it has said for each line it says, and one that says whether it
 //! completed or failed when it ends. A step that fails stops the turn, and
 //! the prompt's answer is an error that says why.
 //!
@@ -35,7 +39,9 @@ use acp::{
 };
 use extensions::json;
 use std::env;
+use std::fs;
 use std::io::{self, BufRead, Write};
+use std::process;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -84,6 +90,7 @@ pub fn serve(arguments: &[String]) {
 /// One open session of the fake harness.
 struct Session {
     id: String,
+    cwd: String,
     mode: Option<String>,
     config_options: Vec<ConfiguredOption>,
 }
@@ -120,12 +127,20 @@ struct Client {
 impl Client {
     fn answer(&mut self, request: Request, arguments: &[String]) -> Result<Value, Error> {
         let answer = match request {
-            Request::Initialize { .. } => Answer::Initialize {
-                protocol_version: VERSION,
-                capabilities: AgentCapabilities::default(),
-                auth_methods: self.auth_methods.clone(),
-            },
+            Request::Initialize { .. } => {
+                maybe_fault("initialize");
+                Answer::Initialize {
+                    protocol_version: VERSION,
+                    capabilities: AgentCapabilities {
+                        load_session: true,
+                        list: true,
+                        ..AgentCapabilities::default()
+                    },
+                    auth_methods: self.auth_methods.clone(),
+                }
+            }
             Request::Authenticate { method_id } => {
+                maybe_fault("authenticate");
                 let allowed = match &self.auth_required {
                     Some(accepted) => accepted.iter().any(|id| id == &method_id),
                     None => self
@@ -156,18 +171,7 @@ impl Client {
                     )
                 })?;
                 let session_id = format!("fake-{}", self.sessions.len() + 1);
-                let modes = (!self.modes.is_empty()).then(|| SessionModeState {
-                    current_mode_id: self.modes[0].clone(),
-                    available_modes: self
-                        .modes
-                        .iter()
-                        .map(|id| SessionMode {
-                            id: id.clone(),
-                            name: id.clone(),
-                            description: None,
-                        })
-                        .collect(),
-                });
+                let modes = self.session_modes();
                 let configured = env_config_options();
                 let config_options: Vec<ConfigOption> = configured
                     .iter()
@@ -175,6 +179,7 @@ impl Client {
                     .collect();
                 self.sessions.push(Session {
                     id: session_id.clone(),
+                    cwd: new.cwd,
                     mode: self.modes.first().cloned(),
                     config_options: configured,
                 });
@@ -183,6 +188,26 @@ impl Client {
                     modes,
                     config_options,
                 }
+            }
+            Request::ListSessions { cwd, .. } => {
+                maybe_fault("list");
+                if self.auth_required.is_some() && self.authenticated.is_none() {
+                    return Err(error(
+                        Error::AUTH_REQUIRED,
+                        "Authentication required".to_owned(),
+                    ));
+                }
+                return Ok(self.list_sessions(cwd.as_deref()));
+            }
+            Request::LoadSession(load) => {
+                maybe_fault("load");
+                if self.auth_required.is_some() && self.authenticated.is_none() {
+                    return Err(error(
+                        Error::AUTH_REQUIRED,
+                        "Authentication required".to_owned(),
+                    ));
+                }
+                return self.load_session(&load.session_id);
             }
             Request::SetMode {
                 session_id,
@@ -270,6 +295,124 @@ impl Client {
             }
         };
         Ok(answer.value())
+    }
+
+    fn session_modes(&self) -> Option<SessionModeState> {
+        (!self.modes.is_empty()).then(|| SessionModeState {
+            current_mode_id: self.modes[0].clone(),
+            available_modes: self
+                .modes
+                .iter()
+                .map(|id| SessionMode {
+                    id: id.clone(),
+                    name: id.clone(),
+                    description: None,
+                })
+                .collect(),
+        })
+    }
+
+    /// Lists recorded replay sessions (from `steps::replay_dir()`) and open
+    /// sessions, filtered by `cwd` when given, newest first.
+    fn list_sessions(&self, cwd: Option<&str>) -> Value {
+        let mut entries: Vec<(String, String, Value)> = Vec::new();
+        if let Ok(read_dir) = fs::read_dir(steps::replay_dir()) {
+            for entry in read_dir.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if !name.ends_with(steps::REPLAY_SUFFIX) {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                let Some(first) = text.lines().next() else {
+                    continue;
+                };
+                let Some(header) = json::parse(first) else {
+                    continue;
+                };
+                let (Some(session_id), Some(session_cwd)) = (
+                    header.get("sessionId").and_then(Value::as_str),
+                    header.get("cwd").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                if cwd.is_some_and(|wanted| session_cwd != wanted) {
+                    continue;
+                }
+                let updated_at = header
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                entries.push((updated_at, session_id.to_owned(), header));
+            }
+        }
+        for session in &self.sessions {
+            if cwd.is_some_and(|wanted| session.cwd != wanted)
+                || entries.iter().any(|(_, id, _)| id == &session.id)
+            {
+                continue;
+            }
+            let item = Value::Object(vec![
+                ("sessionId".to_owned(), Value::String(session.id.clone())),
+                ("cwd".to_owned(), Value::String(session.cwd.clone())),
+            ]);
+            entries.push((String::new(), session.id.clone(), item));
+        }
+        // Newest first by updatedAt, then sessionId.
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let sessions = entries.into_iter().map(|(_, _, value)| value).collect();
+        Value::Object(vec![("sessions".to_owned(), Value::Array(sessions))])
+    }
+
+    /// Replays a recorded session's `session/update` notifications and returns
+    /// `Answer::LoadSession`.
+    fn load_session(&mut self, session_id: &str) -> Result<Value, Error> {
+        let valid_name = !session_id.is_empty()
+            && !session_id.contains('/')
+            && session_id != "."
+            && session_id != "..";
+        let replay_path = valid_name
+            .then(|| steps::replay_dir().join(format!("{session_id}{}", steps::REPLAY_SUFFIX)));
+        if let Some(path) = replay_path.filter(|path| path.is_file()) {
+            let text = fs::read_to_string(&path).map_err(|e| {
+                error(
+                    Error::INTERNAL,
+                    format!("couldn't read {}: {e}", path.display()),
+                )
+            })?;
+            let mut sent_any = false;
+            for line in text.lines().skip(1) {
+                if line.is_empty() {
+                    continue;
+                }
+                write_line(line);
+                if !sent_any {
+                    sent_any = true;
+                    maybe_fault("after_chunk");
+                }
+            }
+        } else if !self.sessions.iter().any(|s| s.id == session_id) {
+            return Err(error(
+                Error::INVALID_PARAMS,
+                format!("{session_id} isn't a session of the harness's"),
+            ));
+        }
+        let configured = env_config_options();
+        let config_options: Vec<ConfigOption> = configured
+            .iter()
+            .map(|entry| entry.option.clone())
+            .collect();
+        let modes = self.session_modes();
+        Ok(Answer::LoadSession {
+            modes,
+            config_options,
+        }
+        .value())
     }
 
     fn session_mut(&mut self, session_id: &str) -> Result<&mut Session, Error> {
@@ -512,6 +655,19 @@ fn error(code: i32, message: String) -> Error {
     }
 }
 
+/// Triggers a test-configured stall or early exit at `point` (`"initialize"`,
+/// `"authenticate"`, `"list"`, `"load"`, or `"after_chunk"`).
+fn maybe_fault(point: &str) {
+    if env::var("FAKE_HARNESS_REPLAY_EXIT_EARLY").ok().as_deref() == Some(point) {
+        process::exit(0);
+    }
+    if env::var("FAKE_HARNESS_REPLAY_STALL").ok().as_deref() == Some(point) {
+        let (hold, wait) = mpsc::channel::<()>();
+        let _ = wait.recv();
+        drop(hold);
+    }
+}
+
 /// A turn as it takes its steps.
 struct Taking<'a> {
     client: &'a mut Client,
@@ -713,6 +869,7 @@ impl Turn for Taking<'_> {
     fn tell(&mut self, told: Told) -> Result<(), String> {
         let update = match told {
             Told::Text(text) => SessionUpdate::AgentMessage(Content::Text(text)),
+            Told::Thought(text) => SessionUpdate::AgentThought(Content::Text(text)),
             Told::Tool { path, title } => {
                 self.client.calls += 1;
                 steps::completed(format!("call-{}", self.client.calls), path, title)

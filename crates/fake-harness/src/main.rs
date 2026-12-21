@@ -106,13 +106,15 @@
 //!
 //! Started in the structured mode of the harness it stands in for, it takes
 //! its prompts there instead. With Codex's `app-server` among its arguments
-//! before any `--`, it speaks ACP itself, as [`session`] says, and with
-//! Claude Code's `--input-format stream-json`, it speaks Claude Code's
-//! `stream-json`, as [`stream`] says. Of the variables, only
-//! `FAKE_HARNESS_IGNORE_TERM`, `FAKE_HARNESS_WAIT`, `FAKE_HARNESS_MODEL_FILE`,
-//! `FAKE_HARNESS_MODEL`, `FAKE_HARNESS_AUTH_METHODS`,
-//! `FAKE_HARNESS_AUTH_REQUIRED`, `FAKE_HARNESS_MODES`,
-//! `FAKE_HARNESS_REFUSE_MODES`, and `FAKE_HARNESS_CONFIG_OPTIONS` steer it
+//! before any `--`, or with `acp` as its first argument before any `--`, it
+//! speaks ACP itself, as [`session`] says, and with Claude Code's
+//! `--input-format stream-json`, it speaks Claude Code's `stream-json`, as
+//! [`stream`] says. Of the variables, only `FAKE_HARNESS_IGNORE_TERM`,
+//! `FAKE_HARNESS_WAIT`, `FAKE_HARNESS_MODEL_FILE`, `FAKE_HARNESS_MODEL`,
+//! `FAKE_HARNESS_AUTH_METHODS`, `FAKE_HARNESS_AUTH_REQUIRED`,
+//! `FAKE_HARNESS_MODES`, `FAKE_HARNESS_REFUSE_MODES`,
+//! `FAKE_HARNESS_CONFIG_OPTIONS`, `FAKE_HARNESS_REPLAY_DIR`,
+//! `FAKE_HARNESS_REPLAY_STALL`, and `FAKE_HARNESS_REPLAY_EXIT_EARLY` steer it
 //! there.
 
 use std::collections::BTreeMap;
@@ -225,7 +227,9 @@ pub(crate) fn reported_model() -> Option<String> {
 fn structured(arguments: &[String]) -> Option<Structured> {
     let options = arguments.split(|argument| argument == "--").next();
     let options = options.unwrap_or_default();
-    if options.iter().any(|option| option == "app-server") {
+    if options.iter().any(|option| option == "app-server")
+        || options.first().is_some_and(|option| option == "acp")
+    {
         return Some(Structured::Acp);
     }
     (options.windows(2))

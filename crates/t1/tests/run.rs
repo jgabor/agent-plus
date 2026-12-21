@@ -4623,6 +4623,132 @@ fn a_turn_that_the_run_s_end_cut_short_has_no_answer() {
     printed(&scratch.ap(&["trace", &name]), cut_short);
 }
 
+#[test]
+fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
+    let scratch = scratch("trace-replay-headless");
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap();
+    scratch.build(
+        "replayed",
+        &fake_antigravity(
+            "PERSIST sessions\n\
+             ENV FAKE_HARNESS_AUTH_METHODS gemini-api-key\n\
+             ENV FAKE_HARNESS_AUTH_REQUIRED gemini-api-key\n",
+        ),
+    );
+    let mut seen = Vec::new();
+    let run = |args: &[&str]| {
+        let mut all = vec!["replayed", "--share", project];
+        all.extend_from_slice(args);
+        scratch.run(&all)
+    };
+
+    let prompt1 = "thought Checking a.txt\ntext First reply.\ntool /home/agent/project/a.txt Read a.txt\ntool /etc/passwd Read passwd";
+    run(&["-p", prompt1]);
+    let (traced, said) = trace_newest(&scratch, &mut seen);
+    let shown1 = prompt1.replace('\n', "\n> ");
+    assert_eq!(
+        traced,
+        format!(
+            "> {shown1}\nFirst reply.\ntool: Read a.txt (completed)\n\
+             tool: Read passwd (completed)\n\
+             turn: - in, - out, - total, model -\n\
+             run: - in, - out, - total, cost -\n"
+        )
+    );
+    assert_eq!(said, "");
+
+    // `ap trace --json` has the prompt, thought, tool call (with host share path
+    // and no guest-only path), agent text, and turn answer.
+    let kept = scratch.ap(&["trace", "--json", &seen[0]]);
+    assert_eq!(kept.status.code(), Some(0), "{kept:?}");
+    let kept = String::from_utf8(kept.stdout).unwrap();
+    assert!(kept.contains("agent_thought_chunk"), "{kept}");
+    let on_host = format!(r#""path":"{project}/a.txt""#);
+    assert!(kept.contains(&on_host), "{kept}");
+    assert!(!kept.contains("/etc/passwd"), "{kept}");
+
+    // Resuming keeps only newly added turns.
+    run(&["--resume", "-p", "text Second reply."]);
+    let (traced2, said2) = trace_newest(&scratch, &mut seen);
+    assert_eq!(
+        traced2,
+        "> text Second reply.\nSecond reply.\n\
+         turn: - in, - out, - total, model -\n\
+         run: - in, - out, - total, cost -\n"
+    );
+    assert_eq!(said2, "");
+    let kept2 = scratch.ap(&["trace", "--json", &seen[1]]);
+    let kept2 = String::from_utf8(kept2.stdout).unwrap();
+    assert!(!kept2.contains("First reply."), "{kept2}");
+    assert!(kept2.contains("Second reply."), "{kept2}");
+}
+
+#[test]
+fn replay_interactive_run_produces_a_full_transcript_after_exit() {
+    let scratch = scratch("trace-replay-interactive");
+    scratch.build(
+        "open-replay",
+        &fake_antigravity(
+            "ENV FAKE_HARNESS_AUTH_METHODS gemini-api-key\n\
+             ENV FAKE_HARNESS_AUTH_REQUIRED gemini-api-key\n",
+        ),
+    );
+    let mut run = Interactive::start(&scratch, &["open-replay"], size(24, 80));
+    run.wait_for_report();
+    for line in ["text alpha", "no step", "text beta"] {
+        run.type_line(line);
+        run.wait_for(&format!("typed {line}"));
+    }
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let mut seen = Vec::new();
+    let (traced, said) = trace_newest(&scratch, &mut seen);
+    let turn = "turn: - in, - out, - total, model -\n";
+    assert_eq!(
+        traced,
+        format!(
+            "> text alpha\nalpha\n{turn}> text beta\nbeta\n{turn}\
+             run: - in, - out, - total, cost -\n"
+        )
+    );
+    assert_eq!(said, "");
+    let kept = scratch.ap(&["trace", "--json", &seen[0]]);
+    assert_eq!(kept.status.code(), Some(0), "{kept:?}");
+    let kept = String::from_utf8(kept.stdout).unwrap();
+    assert!(kept.contains("alpha") && kept.contains("beta"), "{kept}");
+}
+
+#[test]
+fn replay_killed_run_leaves_no_transcript() {
+    let scratch = scratch("trace-replay-killed");
+    scratch.build("killed-replay", &fake_antigravity(""));
+    let command = run_command(&scratch, "killed-replay", "text one\nawait never.txt", &[]);
+    let (mut run, name, _) = start_run(&scratch, command);
+    // Wait until the harness has written its report and started waiting.
+    let deadline = Instant::now() + SHOWN_WITHIN;
+    loop {
+        let logs = scratch.ap(&["logs", &name]);
+        if String::from_utf8_lossy(&logs.stdout).contains("one\n") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{logs:?}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    printed(
+        &scratch.ap(&["trace", &name]),
+        "run: - in, - out, - total, cost -\n",
+    );
+    printed(&scratch.ap(&["trace", "--json", &name]), "");
+}
+
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn ap_run_resume_starts_codex_with_its_latest_session() {

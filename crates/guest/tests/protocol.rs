@@ -3,7 +3,7 @@
 use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
-    Servers, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    Replay, Servers, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -121,6 +121,7 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
         transcripts: Some(b"/home/agent/.harness/runs".to_vec()),
         session_files: Some(b"/home/agent/.harness/sessions".to_vec()),
+        replay: None,
         prompt: prompt.map(<[u8]>::to_vec),
         terminal: None,
     })
@@ -527,6 +528,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         authority: b"a".to_vec(),
         transcripts: Some(b"/t".to_vec()),
         session_files: Some(b"/n".to_vec()),
+        replay: None,
         prompt: Some(b"p".to_vec()),
         terminal: None,
     })
@@ -544,6 +546,8 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         &4u32.to_le_bytes(),
         &1u32.to_le_bytes(),
         &1u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/n\0p\0",
     ]
     .concat();
@@ -567,6 +571,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             authority: b"a".to_vec(),
             transcripts: Some(b"/t".to_vec()),
             session_files: Some(b"/n".to_vec()),
+            replay: None,
             prompt: Some(b"p".to_vec()),
             terminal: None,
         }),
@@ -602,6 +607,7 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         authority: Vec::new(),
         transcripts: None,
         session_files: None,
+        replay: None,
         prompt: None,
         terminal: None,
     };
@@ -865,12 +871,39 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
     }
     // Transcripts whose directory isn't absolute, and none at all.
     for strings in [&b"h\0/d\0\0t\0"[..], b"h\0/d\0\0"] {
-        let body = [&[START][..], &1u32.to_le_bytes(), &[0; 16], strings].concat();
+        let body = [&[START][..], &1u32.to_le_bytes(), &[0; 24], strings].concat();
         assert!(
             matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
             "{strings:?}"
         );
     }
+    // Replay counts with zero replay args and non-zero replay env, or invalid flags.
+    let bad_replay_counts = [
+        &[START][..],
+        &1u32.to_le_bytes(),
+        &[0; 16],
+        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
+        b"h\0/d\0\0\0\0",
+    ]
+    .concat();
+    assert!(matches!(
+        to_guest(frame(&bad_replay_counts)),
+        Err(ProtocolError::Malformed)
+    ));
+    let bad_replay_flags = [
+        &[START][..],
+        &1u32.to_le_bytes(),
+        &[0; 16],
+        &1u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        b"h\0/d\0\0\0\0r\0x\0\0\0",
+    ]
+    .concat();
+    assert!(matches!(
+        to_guest(frame(&bad_replay_flags)),
+        Err(ProtocolError::Malformed)
+    ));
     // A size that is cut short.
     for body in [
         &[START_IN_TERMINAL, 1, 0, 0][..],
@@ -1965,5 +1998,133 @@ fn arbitrary_bytes_never_panic() {
         let _ = to_compositor(bytes.clone());
         let _ = from_compositor(bytes.clone());
         let _ = to_host(bytes);
+    }
+}
+
+#[test]
+fn replay_round_trips_and_validates() {
+    let base = Start {
+        argv: vec![b"/usr/local/bin/agy".to_vec()],
+        env: vec![(b"HOME".to_vec(), b"/home/agent".to_vec())],
+        directory: b"/work".to_vec(),
+        shares: Vec::new(),
+        files: Vec::new(),
+        absent_files: Vec::new(),
+        authority: Vec::new(),
+        transcripts: None,
+        session_files: None,
+        replay: None,
+        prompt: Some(b"hello".to_vec()),
+        terminal: None,
+    };
+    let valid = [
+        Replay {
+            argv: vec![b"/usr/local/bin/agy".to_vec(), b"acp".to_vec()],
+            env: vec![
+                (b"GEMINI_API_KEY".to_vec(), Some(b"placeholder".to_vec())),
+                (b"OPENCODE_DISABLE_FREE_MODELS".to_vec(), None),
+            ],
+            auth_method: Some("gemini-api-key".to_owned()),
+            read_model: false,
+            resume: true,
+            resumed_session: Some("11111111-2222-3333-4444-555555555555".to_owned()),
+        },
+        Replay {
+            argv: vec![b"/usr/local/bin/opencode".to_vec(), b"acp".to_vec()],
+            env: Vec::new(),
+            auth_method: None,
+            read_model: true,
+            resume: false,
+            resumed_session: None,
+        },
+        Replay {
+            argv: vec![b"/usr/local/bin/opencode".to_vec(), b"acp".to_vec()],
+            env: Vec::new(),
+            auth_method: None,
+            read_model: true,
+            resume: true,
+            resumed_session: None,
+        },
+    ];
+    for replay in valid {
+        let message = ToGuest::Start(Start {
+            replay: Some(replay),
+            ..base.clone()
+        });
+        assert_eq!(to_guest(wire_of(message.clone())).unwrap(), Some(message));
+    }
+
+    // `session_files` and `replay` together are refused, as is `replay` on a session,
+    // empty replay argv, bad env key, NUL bytes, or `resumed_session` without `resume`.
+    let invalid = [
+        ToGuest::Start(Start {
+            session_files: Some(b"/sessions".to_vec()),
+            replay: Some(Replay {
+                argv: vec![b"h".to_vec()],
+                env: Vec::new(),
+                auth_method: None,
+                read_model: false,
+                resume: false,
+                resumed_session: None,
+            }),
+            ..base.clone()
+        }),
+        ToGuest::Session(
+            Start {
+                prompt: None,
+                replay: Some(Replay {
+                    argv: vec![b"h".to_vec()],
+                    env: Vec::new(),
+                    auth_method: None,
+                    read_model: false,
+                    resume: false,
+                    resumed_session: None,
+                }),
+                ..base.clone()
+            },
+            Driver::PassThrough(PassThroughConfig::default()),
+        ),
+        ToGuest::Start(Start {
+            replay: Some(Replay {
+                argv: Vec::new(),
+                env: Vec::new(),
+                auth_method: None,
+                read_model: false,
+                resume: false,
+                resumed_session: None,
+            }),
+            ..base.clone()
+        }),
+        ToGuest::Start(Start {
+            replay: Some(Replay {
+                argv: vec![b"h".to_vec()],
+                env: vec![(b"BAD=KEY".to_vec(), Some(b"1".to_vec()))],
+                auth_method: None,
+                read_model: false,
+                resume: false,
+                resumed_session: None,
+            }),
+            ..base.clone()
+        }),
+        ToGuest::Start(Start {
+            replay: Some(Replay {
+                argv: vec![b"h".to_vec()],
+                env: Vec::new(),
+                auth_method: None,
+                read_model: false,
+                resume: false,
+                resumed_session: Some("sess-1".to_owned()),
+            }),
+            ..base
+        }),
+    ];
+    for message in invalid {
+        assert!(
+            matches!(
+                message.write(&mut Vec::new()),
+                Err(ProtocolError::Malformed)
+            ),
+            "{message:?}"
+        );
     }
 }

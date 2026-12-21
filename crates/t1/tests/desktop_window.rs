@@ -203,6 +203,7 @@ impl Machine {
                 authority: Vec::new(),
                 transcripts: None,
                 session_files: None,
+                replay: None,
                 prompt: Some(b"go".to_vec()),
                 terminal: None,
             })),

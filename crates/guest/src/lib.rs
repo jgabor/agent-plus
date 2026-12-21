@@ -8,6 +8,7 @@ pub mod linux;
 pub mod mcp;
 pub mod net;
 pub mod protocol;
+pub mod replay;
 pub mod root;
 pub mod session;
 pub mod share;

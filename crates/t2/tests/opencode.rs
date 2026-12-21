@@ -21,8 +21,8 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, MAX_VMS, Scratch, Slots, UPSTREAM_LINES, event_kinds, extensions, forget_requests,
-    listed, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
-    reaching, requests, start_recording_session, start_upstream,
+    listed, padded_system, peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn,
+    prompt_params, reaching, requests, start_recording_session, start_upstream,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2808,4 +2808,51 @@ fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
         assert!(!ps.contains(&session), "run should have ended: {ps}");
         client.hang_up();
     }
+}
+
+#[test]
+fn opencode_skips_global_system_text_past_512_kib() {
+    let scratch = Scratch::new("opencode-system-limit");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let start = "OPENCODE_SYSTEM_START_MARKER";
+    let end = "OPENCODE_SYSTEM_END_MARKER";
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+
+    let run_case = |size: usize| -> Vec<String> {
+        fs::write(dir.join("system.md"), padded_system(start, end, size)).unwrap();
+        build_with_provider(
+            &scratch,
+            port,
+            "anthropic",
+            "MODEL anthropic/claude-haiku-5-5\nSYSTEM ./system.md\n",
+        );
+        forget_requests(&upstream);
+        let run = scratch.ap_command(&["run", "opencode", "-p", "Say hi."]);
+        let ran = reaching(run, &upstream).output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        requests(&upstream)
+    };
+
+    // At exactly 512 KiB (524,288 bytes), OpenCode 2.5.1 reads the whole
+    // `~/.config/opencode/AGENTS.md` and sends both markers.
+    let at_requests = run_case(512 * 1024);
+    assert!(
+        at_requests
+            .iter()
+            .any(|r| r.contains(start) && r.contains(end)),
+        "expected both markers at 512 KiB"
+    );
+
+    // At 512 KiB + 1 byte (524,289 bytes), OpenCode 2.5.1 skips the file
+    // completely, so neither marker reaches the model.
+    let over_requests = run_case(512 * 1024 + 1);
+    assert!(!over_requests.is_empty());
+    assert!(
+        !over_requests
+            .iter()
+            .any(|r| r.contains(start) || r.contains(end)),
+        "expected oversized AGENTS.md to be skipped past 512 KiB"
+    );
 }

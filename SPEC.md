@@ -846,6 +846,17 @@ Its rules:
 | `rule-conflict` | Two lines contradict each other | No limit |
 
 - `system-size` and `system-unread` have the line of the first `SYSTEM`.
+
+For `system-unread`, each harness's limit on the `SYSTEM` text, as the
+adapter writes it:
+
+| Harness | Limit | Source |
+|---|---|---|
+| `claude` | 4 MiB (4,194,304 bytes) | [Claude Code](https://code.claude.com/docs/en/memory) skips `~/.claude/CLAUDE.md` past 4 MiB |
+| `codex` | None | [Codex](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-home/src/instructions/mod.rs) reads `~/.codex/AGENTS.md` whole; the 32 KiB `project_doc_max_bytes` cap in [Codex's `AGENTS.md` guide](https://developers.openai.com/codex/guides/agents-md) applies only to project files |
+| `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
+| `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
+
 - `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body
   of each skill that the harness takes, because those can be in one context
   together.

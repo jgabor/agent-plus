@@ -59,14 +59,14 @@ fn warning(line: usize, message: &str) -> Finding {
 #[test]
 fn system_size_flags_a_system_text_of_more_than_200_lines() {
     let long = numbered(201);
-    let found = check(&[file(3, "./system.md", &long)], long.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", &long)], long.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [warning(3, "system-size: SYSTEM has 201 lines, over 200")]
     );
 
     let near = numbered(200);
-    let found = check(&[file(3, "./system.md", &near)], near.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", &near)], near.as_bytes(), None, &[]);
     assert_eq!(found, []);
 }
 
@@ -77,10 +77,49 @@ fn system_size_counts_the_text_as_the_adapter_writes_it() {
     let (a, b) = (lines("A", 100), lines("B", 100));
     let values = [file(3, "./a.md", &a), file(5, "./b.md", &b)];
     let written = format!("{a}\n{b}");
-    let found = check(&values, written.as_bytes(), &[]);
+    let found = check(&values, written.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [warning(3, "system-size: SYSTEM has 201 lines, over 200")]
+    );
+}
+
+#[test]
+fn system_unread_flags_written_text_over_the_limit_and_skips_near_misses() {
+    let text = "a".repeat(24_001);
+    let values = [file(3, "./a.md", "a"), file(5, "./b.md", "b")];
+    let found = check(&values, text.as_bytes(), Some(24_000), &[]);
+    assert_eq!(
+        found,
+        [warning(
+            3,
+            "system-unread: SYSTEM has 24001 bytes, over 24000"
+        )]
+    );
+
+    // Near miss at the exact limit: no finding.
+    let near = "a".repeat(24_000);
+    assert_eq!(check(&values, near.as_bytes(), Some(24_000), &[]), []);
+
+    // No limit: no finding.
+    assert_eq!(check(&values, text.as_bytes(), None, &[]), []);
+
+    // No `SYSTEM` values: no finding even if `written` is non-empty.
+    assert_eq!(check(&[], text.as_bytes(), Some(24_000), &[]), []);
+
+    // A `SYSTEM` file past `MAX_FILE` gets only `system-size`, not `system-unread`.
+    let huge = "a".repeat(MAX_FILE + 1);
+    assert_eq!(
+        check(
+            &[file(3, "./huge.md", &huge)],
+            huge.as_bytes(),
+            Some(24_000),
+            &[]
+        ),
+        [warning(
+            3,
+            "system-size: ./huge.md is over 1 MiB, the most that `ap lint` reads"
+        )]
     );
 }
 
@@ -89,7 +128,7 @@ fn skill_size_flags_a_skill_md_of_more_than_500_lines() {
     let long = skill_md("report", &numbered(497));
     let near = skill_md("notes", &numbered(496));
     let skills = [skill(9, "report", &long), skill(10, "notes", &near)];
-    let found = check(&[], b"", &skills);
+    let found = check(&[], b"", None, &skills);
     assert_eq!(
         found,
         [warning(
@@ -110,7 +149,7 @@ fn a_text_past_the_size_gets_its_size_finding_and_no_other() {
         file(4, "./small.md", &repeated),
         file(5, "./also.md", &big),
     ];
-    let found = check(&values, b"", &[]);
+    let found = check(&values, b"", None, &[]);
     assert_eq!(
         found,
         [
@@ -126,7 +165,7 @@ fn a_text_past_the_size_gets_its_size_finding_and_no_other() {
     );
 
     let big = skill_md("big", &big);
-    let found = check(&[], b"", &[skill(9, "big", &big)]);
+    let found = check(&[], b"", None, &[skill(9, "big", &big)]);
     assert_eq!(
         found,
         [warning(
@@ -137,7 +176,7 @@ fn a_text_past_the_size_gets_its_size_finding_and_no_other() {
 
     // At the size, a text is read.
     let at = padded(repeated.repeat(2), MAX_FILE);
-    let found = check(&[file(3, "./at.md", &at)], at.as_bytes(), &[]);
+    let found = check(&[file(3, "./at.md", &at)], at.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [warning(
@@ -152,7 +191,7 @@ fn duplicate_text_flags_a_paragraph_of_20_words_twice() {
     let twenty = paragraph("word", 20);
     let nineteen = paragraph("other", 19);
     let text = format!("{twenty}\n\n{nineteen}\n\n{twenty}\n\n{nineteen}\n");
-    let found = check(&[file(3, "./system.md", &text)], text.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", &text)], text.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [warning(
@@ -170,7 +209,7 @@ fn duplicate_text_flags_only_the_same_paragraph() {
     let changed = twenty.replace("word7", "changed7");
     let longer = format!("{twenty} word21");
     let text = format!("{twenty}\n\n{changed}\n\n{longer}\n");
-    let found = check(&[file(3, "./system.md", &text)], text.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", &text)], text.as_bytes(), None, &[]);
     assert_eq!(found, []);
 }
 
@@ -186,7 +225,7 @@ fn duplicate_text_names_the_first_place_from_the_later_one() {
     let review = skill_md("review", &format!("# Review\n\n{twenty}\n"));
     let values = [file(3, "./system.md", &system)];
     let skills = [skill(9, "review", &review)];
-    let found = check(&values, system.as_bytes(), &skills);
+    let found = check(&values, system.as_bytes(), None, &skills);
     assert_eq!(
         found,
         [warning(
@@ -202,7 +241,7 @@ fn duplicate_text_names_the_first_place_from_the_later_one() {
 fn duplicate_text_reads_a_skill_body_and_not_its_front_matter() {
     let twenty = paragraph("word", 20);
     let text = format!("---\nname: pdf\ndescription: {twenty}\n---\n{twenty}\n");
-    let found = check(&[], b"", &[skill(9, "pdf", &text)]);
+    let found = check(&[], b"", None, &[skill(9, "pdf", &text)]);
     assert_eq!(found, []);
 }
 
@@ -222,7 +261,7 @@ fn findings_come_in_the_order_of_their_lines_then_their_messages() {
     ];
     let long = skill_md("long", &format!("{twenty}\n\n{}", numbered(500)));
     let skills = [skill(6, "long", &long)];
-    let found = check(&values, inline.as_bytes(), &skills);
+    let found = check(&values, inline.as_bytes(), None, &skills);
     assert_eq!(
         found,
         [
@@ -260,7 +299,7 @@ Do push force.
 Always format code.
 Never always format code.
 ";
-    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [
@@ -304,7 +343,7 @@ Never 5 gamma
 Always use C.
 Never use C++.
 ";
-    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [
@@ -356,7 +395,7 @@ Always format imports.
         "---\nname: front\ndescription: Never format imports.\n---\nAlways format imports.\n";
     let values = [file(3, "./system.md", system)];
     let skills = [skill(8, "front", front), skill(9, "style", &style)];
-    let found = check(&values, system.as_bytes(), &skills);
+    let found = check(&values, system.as_bytes(), None, &skills);
     assert_eq!(
         found,
         [warning(
@@ -414,7 +453,7 @@ fn rule_conflict_flags_across_system_and_skills_and_skips_near_misses() {
         skill(9, "checks", &checks),
         skill(10, "later", &later),
     ];
-    let found = check(&values, system.as_bytes(), &skills);
+    let found = check(&values, system.as_bytes(), None, &skills);
     assert_eq!(
         found,
         [
@@ -452,7 +491,7 @@ Always use spaces.
 Never do not commit secrets.
 Do not commit secrets.
 ";
-    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), &[]);
+    let found = check(&[file(3, "./system.md", text)], text.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [
@@ -476,7 +515,7 @@ fn rule_conflict_skips_files_past_max_file_and_orders_with_other_rules() {
         file(3, "./small.md", small_sys),
     ];
     let skills = [skill(5, "big", &big_skill), skill(6, "at", &at_skill)];
-    let found = check(&values, b"", &skills);
+    let found = check(&values, b"", None, &skills);
     assert_eq!(
         found,
         [
@@ -498,7 +537,7 @@ fn rule_conflict_skips_files_past_max_file_and_orders_with_other_rules() {
         format!("{twenty}\n\n{twenty}\n\nAlways use tabs.\nNever use tabs.\n"),
         MAX_FILE,
     );
-    let found = check(&[file(3, "./at.md", &at_sys)], at_sys.as_bytes(), &[]);
+    let found = check(&[file(3, "./at.md", &at_sys)], at_sys.as_bytes(), None, &[]);
     assert_eq!(
         found,
         [
@@ -552,7 +591,7 @@ fn trigger_overlap_flags_pairs_at_two_thirds_and_skips_near_misses() {
         skill(15, "one-a", &one_a),
         skill(16, "one-b", &one_b),
     ];
-    let found = check(&[], b"", &skills);
+    let found = check(&[], b"", None, &skills);
     assert_eq!(
         found,
         [
@@ -602,7 +641,7 @@ fn trigger_overlap_counts_lowercase_alphanumeric_words_once_and_handles_yaml() {
         skill(11, "punct-b", &punct_b),
         skill(12, "no-front", no_front),
     ];
-    let found = check(&[], b"", &skills);
+    let found = check(&[], b"", None, &skills);
     assert_eq!(
         found,
         [warning(
@@ -620,7 +659,7 @@ fn trigger_overlap_escapes_control_and_bidi_characters_in_both_skill_names() {
         skill(3, "pdf\x1b[31m\n", &a),
         skill(6, "pdf\u{202e}forms\u{2066}\t", &b),
     ];
-    let found = check(&[], b"", &skills);
+    let found = check(&[], b"", None, &skills);
     assert_eq!(
         found,
         [warning(
@@ -641,7 +680,7 @@ fn trigger_overlap_skips_skills_past_max_file_and_reports_on_later_line() {
         skill(4, "big", &big),
         skill(5, "zeta", &earlier),
     ];
-    let found = check(&[], b"", &skills);
+    let found = check(&[], b"", None, &skills);
     assert_eq!(
         found,
         [

@@ -5,6 +5,8 @@
 //!
 //! - `system-size` flags a `SYSTEM` text, as the adapter writes it, of more
 //!   than [`SYSTEM_LINES`] lines.
+//! - `system-unread` flags a `SYSTEM` text, as the adapter writes it, of more
+//!   bytes than the harness reads.
 //! - `skill-size` flags a skill whose `SKILL.md` has more than
 //!   [`SKILL_LINES`] lines.
 //! - `duplicate-text` flags a paragraph of [`PARAGRAPH_WORDS`] words or more
@@ -84,11 +86,17 @@ pub struct Finding {
 }
 
 /// What the rules find in an agent whose `SYSTEM` values are `system`,
-/// which the adapter writes as `written`, and whose skills are `skills`, in
+/// which the adapter writes as `written` (with the harness reading at most
+/// `system_limit` bytes, if it has a limit), and whose skills are `skills`, in
 /// the order of their lines, then of their messages. Leave out every
 /// `SYSTEM` value when one of them wasn't read, so that no rule reads a part
 /// of the `SYSTEM` text.
-pub fn check(system: &[Value], written: &[u8], skills: &[Skill]) -> Vec<Finding> {
+pub fn check(
+    system: &[Value],
+    written: &[u8],
+    system_limit: Option<usize>,
+    skills: &[Skill],
+) -> Vec<Finding> {
     let mut found = Vec::new();
     // Each value past the size gets a finding, and stands for the `SYSTEM`
     // text, which no other rule reads.
@@ -107,6 +115,17 @@ pub fn check(system: &[Value], written: &[u8], skills: &[Skill]) -> Vec<Finding>
                 found.push(Finding {
                     line: first.line,
                     message: format!("system-size: SYSTEM has {lines} lines, over {SYSTEM_LINES}"),
+                });
+            }
+            if let Some(limit) = system_limit
+                && written.len() > limit
+            {
+                found.push(Finding {
+                    line: first.line,
+                    message: format!(
+                        "system-unread: SYSTEM has {} bytes, over {limit}",
+                        written.len()
+                    ),
                 });
             }
             system

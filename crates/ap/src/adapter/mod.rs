@@ -1528,6 +1528,85 @@ pub fn system(values: &[Vec<u8>]) -> Vec<u8> {
     text
 }
 
+/// Where a harness stops reading the `SYSTEM` text, as the adapter writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemLimit {
+    /// The harness reads the whole `SYSTEM` text, with no fixed size limit.
+    None,
+    /// The harness stops reading or skips the `SYSTEM` text past this many
+    /// bytes.
+    Bytes(usize),
+    /// The limit depends on the harness's version, which wasn't known.
+    NeedsVersion,
+}
+
+/// Where `harness` at `version` stops reading the `SYSTEM` text, as the
+/// adapter writes it. `version` is `None` when neither `Agentfile.lock` nor
+/// `AGENT` gives an exact version.
+pub fn system_limit(harness: Harness, version: Option<&str>) -> SystemLimit {
+    match harness {
+        Harness::Claude => claude::system_limit(version),
+        Harness::Codex => codex::system_limit(version),
+        Harness::Antigravity => antigravity::system_limit(version),
+        Harness::OpenCode => opencode::system_limit(version),
+    }
+}
+
+/// A part of an agent's context that `ap lint` accounts for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextPart {
+    System,
+    Prompt,
+    Skill,
+    Command,
+    Subagent,
+    McpServer,
+}
+
+impl ContextPart {
+    /// Every kind of context part, in the order SPEC.md's `ap lint --cost`
+    /// lists them.
+    pub const ALL: [ContextPart; 6] = [
+        ContextPart::System,
+        ContextPart::Prompt,
+        ContextPart::Skill,
+        ContextPart::Command,
+        ContextPart::Subagent,
+        ContextPart::McpServer,
+    ];
+}
+
+/// When a harness loads a part of an agent's context, if it takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loading {
+    /// Loaded in full when a session begins.
+    Start,
+    /// Its name and description are listed at session start, and its body
+    /// loads when used.
+    SummaryAtStart,
+    /// Loaded only when invoked.
+    OnUse,
+    /// Its tools load when the server connects, so `ap lint` counts neither
+    /// start nor on-use text offline.
+    Runtime,
+}
+
+/// When `harness` loads `part`, or `None` when `harness` doesn't take that
+/// kind of component.
+pub fn loading(harness: Harness, part: ContextPart) -> Option<Loading> {
+    match harness {
+        Harness::Claude => claude::loading(part),
+        Harness::Codex => codex::loading(part),
+        Harness::Antigravity => antigravity::loading(part),
+        Harness::OpenCode => opencode::loading(part),
+    }
+}
+
+/// Whether `harness` takes components of kind `part`.
+pub fn takes_part(harness: Harness, part: ContextPart) -> bool {
+    loading(harness, part).is_some()
+}
+
 /// An exact version, as numbers to compare. A part that isn't a number, such
 /// as a pre-release suffix, ends it.
 fn version(text: &str) -> Vec<u64> {

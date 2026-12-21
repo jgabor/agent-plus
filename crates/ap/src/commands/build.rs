@@ -427,6 +427,16 @@ pub struct Reading {
 /// What `ap lint`'s rules read, as [`read`] read it, whatever else it found.
 #[derive(Default)]
 pub struct Texts {
+    /// The harness that `AGENT` names, when `Settings::read` succeeded.
+    pub harness: Option<Harness>,
+    /// The line of `AGENT`, or 1 when there is none.
+    pub agent_line: usize,
+    /// The harness's exact version from `Agentfile.lock`, or from `AGENT`
+    /// when `AGENT` names an exact version.
+    pub harness_version: Option<String>,
+    /// Whether `Agentfile.lock` wasn't read (so its `not checked` warning is
+    /// already in [`Reading::unread`]).
+    pub lock_unread: bool,
     /// Each `SYSTEM` value, in file order, or none when one of them wasn't
     /// read.
     pub system: Vec<SystemText>,
@@ -549,7 +559,19 @@ pub fn read(
     // image it records until the store has this one. Without settings,
     // planning fails before it needs one.
     let mut image = Vec::new();
+    let mut texts_harness = None;
+    let mut texts_version = None;
     if let Ok(settings) = Settings::read(&instructions) {
+        let exact = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
+        texts_harness = Some(settings.agent.harness);
+        texts_version = if exact(&settings.agent.version) {
+            Some(settings.agent.version.clone())
+        } else {
+            lock.harness
+                .as_ref()
+                .filter(|locked| locked.harness == settings.agent.harness)
+                .map(|locked| locked.version.clone())
+        };
         if update {
             lock.forget(&settings.agent);
         } else {
@@ -585,10 +607,15 @@ pub fn read(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
+    let lock_unread = unread.is_some();
     let planned = plan(&instructions, &mut resolved, &cached, dir_name);
     let unread: Vec<Finding> =
         found(Level::Warning, std::mem::take(&mut resolved.unread)).collect();
     let mut texts = std::mem::take(&mut resolved.texts);
+    texts.harness = texts_harness;
+    texts.agent_line = agent_line(&instructions);
+    texts.harness_version = texts_version;
+    texts.lock_unread = lock_unread;
     if texts.system_unread {
         texts.system.clear();
     }

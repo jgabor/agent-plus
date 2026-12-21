@@ -4706,3 +4706,117 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
         assert!(!text.contains("list_agents"), "{mode:?}: {text}");
     }
 }
+
+#[test]
+fn each_adapter_reports_its_system_limit_loading_and_accepted_components() {
+    use adapter::{ContextPart, Loading, SystemLimit};
+    use agentfile::Harness;
+
+    // `SYSTEM` read limits, including OpenCode's version boundary at 2.4.4.
+    assert_eq!(
+        adapter::system_limit(Harness::Claude, None),
+        SystemLimit::Bytes(claude::SYSTEM_MAX_BYTES)
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::Claude, Some("2.1.323")),
+        SystemLimit::Bytes(4 * 1024 * 1024)
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::Codex, None),
+        SystemLimit::None
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::Codex, Some("0.137.0")),
+        SystemLimit::None
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::Codex, Some("0.171.0")),
+        SystemLimit::None
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::Antigravity, None),
+        SystemLimit::Bytes(antigravity::SYSTEM_MAX_BYTES)
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::Antigravity, Some("1.5.30")),
+        SystemLimit::Bytes(24_000)
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::OpenCode, None),
+        SystemLimit::NeedsVersion
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::OpenCode, Some("2.4.3")),
+        SystemLimit::None
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::OpenCode, Some("2.4.4")),
+        SystemLimit::Bytes(opencode::SYSTEM_MAX_BYTES)
+    );
+    assert_eq!(
+        adapter::system_limit(Harness::OpenCode, Some("2.5.1")),
+        SystemLimit::Bytes(512 * 1024)
+    );
+
+    // Loading behavior and accepted components for every harness and part.
+    let expected = [
+        (
+            Harness::Claude,
+            [
+                Some(Loading::Start),
+                Some(Loading::Start),
+                Some(Loading::SummaryAtStart),
+                Some(Loading::SummaryAtStart),
+                Some(Loading::SummaryAtStart),
+                Some(Loading::Runtime),
+            ],
+        ),
+        (
+            Harness::Codex,
+            [
+                Some(Loading::Start),
+                Some(Loading::Start),
+                Some(Loading::SummaryAtStart),
+                None,
+                None,
+                Some(Loading::Runtime),
+            ],
+        ),
+        (
+            Harness::Antigravity,
+            [
+                Some(Loading::Start),
+                Some(Loading::Start),
+                Some(Loading::SummaryAtStart),
+                None,
+                Some(Loading::SummaryAtStart),
+                Some(Loading::Runtime),
+            ],
+        ),
+        (
+            Harness::OpenCode,
+            [
+                Some(Loading::Start),
+                Some(Loading::Start),
+                Some(Loading::SummaryAtStart),
+                Some(Loading::OnUse),
+                Some(Loading::SummaryAtStart),
+                Some(Loading::Runtime),
+            ],
+        ),
+    ];
+    for (harness, parts) in expected {
+        for (part, want) in ContextPart::ALL.into_iter().zip(parts) {
+            assert_eq!(
+                adapter::loading(harness, part),
+                want,
+                "{harness:?} {part:?}"
+            );
+            assert_eq!(
+                adapter::takes_part(harness, part),
+                want.is_some(),
+                "{harness:?} {part:?}"
+            );
+        }
+    }
+}

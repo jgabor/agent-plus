@@ -17,8 +17,8 @@ use t1::client::{Client, at};
 mod common;
 use common::{
     Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, event_kinds, forget_requests, listed,
-    peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn, requests, start_recording_session,
-    start_upstream,
+    padded_system, peak_kib, peak_kib_script, pin, plain_text, prompt_end_turn, requests,
+    start_recording_session, start_upstream,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -2170,4 +2170,49 @@ fn antigravity_resumes_a_kept_conversation_with_only_its_history() {
         !fresh.iter().any(|r| r.contains("The first turn's marker.")),
         "{fresh:?}"
     );
+}
+
+#[test]
+fn antigravity_truncates_global_system_text_past_24000_bytes() {
+    let scratch = Scratch::new("antigravity-system-limit");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let start = "AGY_SYSTEM_START_MARKER";
+    let end = "AGY_SYSTEM_END_MARKER";
+
+    // At 24,000 bytes, Antigravity sends the whole `~/.gemini/AGENTS.md`.
+    let at_dir = scratch.root.join("at-limit");
+    fs::create_dir_all(&at_dir).unwrap();
+    fs::write(at_dir.join("system.md"), padded_system(start, end, 24_000)).unwrap();
+    build_antigravity(
+        &scratch,
+        port,
+        "at-limit",
+        "MODE full\nSYSTEM ./system.md\n",
+    );
+    let at = headless(&scratch, &upstream, "at-limit");
+    assert_eq!(at.code, Some(0), "{at:?}");
+    assert!(at.requests.iter().any(|r| r.contains(start)), "{at:?}");
+    assert!(at.requests.iter().any(|r| r.contains(end)), "{at:?}");
+
+    // Over 24,000 bytes after trimming the trailing newline (24,002 bytes on
+    // disk -> 24,001 trimmed), Antigravity truncates `~/.gemini/AGENTS.md` on
+    // a line boundary, so the end marker never reaches the model.
+    let over_dir = scratch.root.join("over-limit");
+    fs::create_dir_all(&over_dir).unwrap();
+    fs::write(
+        over_dir.join("system.md"),
+        padded_system(start, end, 24_002),
+    )
+    .unwrap();
+    build_antigravity(
+        &scratch,
+        port,
+        "over-limit",
+        "MODE full\nSYSTEM ./system.md\n",
+    );
+    let over = headless(&scratch, &upstream, "over-limit");
+    assert_eq!(over.code, Some(0), "{over:?}");
+    assert!(over.requests.iter().any(|r| r.contains(start)), "{over:?}");
+    assert!(!over.requests.iter().any(|r| r.contains(end)), "{over:?}");
 }

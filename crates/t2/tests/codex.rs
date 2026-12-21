@@ -27,8 +27,8 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
-    UPSTREAM_LINES, extensions, listed, native_hook, pin, plugin, requests, run_with_upstream,
-    start_upstream,
+    UPSTREAM_LINES, extensions, listed, native_hook, padded_system, pin, plugin, requests,
+    run_with_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -1225,4 +1225,25 @@ impl Drop for Driven {
         let _ = self.pass(sent);
         drop(self.input.take());
     }
+}
+
+#[test]
+fn codex_reads_global_system_text_past_32_kib_without_truncating() {
+    let scratch = Scratch::new("codex-system-limit");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let start = "CODEX_SYSTEM_START_MARKER";
+    let end = "CODEX_SYSTEM_END_MARKER";
+    let dir = scratch.root.join("codex");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("system.md"), padded_system(start, end, 36 * 1024)).unwrap();
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "SYSTEM ./system.md\n");
+    let arguments =
+        ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
+    let shown = exec_codex(&scratch, &name, port, arguments);
+    let kept = requests(&upstream);
+    assert!(
+        kept.iter().any(|r| r.contains(start) && r.contains(end)),
+        "expected global ~/.codex/AGENTS.md past 32 KiB to arrive whole: {shown}"
+    );
 }

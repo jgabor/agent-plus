@@ -126,9 +126,36 @@ pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
             text: &skill.text,
         })
         .collect();
-    let found = lint::check(&system, &written, &skills);
     let mut findings = texts.errors;
     findings.extend(reading.unread);
+    let system_read = !system.is_empty()
+        && system
+            .iter()
+            .all(|value| value.text.len() <= lint::MAX_FILE);
+    let system_limit = match texts.harness {
+        Some(harness) if system_read => {
+            match ap::adapter::system_limit(harness, texts.harness_version.as_deref()) {
+                ap::adapter::SystemLimit::None => None,
+                ap::adapter::SystemLimit::Bytes(limit) => Some(limit),
+                ap::adapter::SystemLimit::NeedsVersion => {
+                    if !texts.lock_unread {
+                        findings.push(Finding {
+                            line: texts.agent_line,
+                            level: Level::Warning,
+                            message: format!(
+                                "not checked: neither Agentfile.lock nor AGENT gives an exact \
+                                 version of {}. Run `ap build` to lock one",
+                                ap::adapter::name(harness)
+                            ),
+                        });
+                    }
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let found = lint::check(&system, &written, system_limit, &skills);
     findings.extend(found.into_iter().map(|finding| Finding {
         line: finding.line,
         level: Level::Warning,

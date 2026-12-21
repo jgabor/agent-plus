@@ -385,13 +385,17 @@ pub fn write(root: &Path, path: &str, content: &str) {
     fs::write(path, content).unwrap();
 }
 
-/// Writes the lockfile of the workspace in `root`.
+/// Writes the lockfile of the workspace in `root`. Clears `rustc-wrapper` so
+/// a confined test creating a workspace inside `target/` doesn't inherit a
+/// worker worktree's `.cargo/worktree.toml` wrapper when Landlock blocks it.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn lockfile(root: &Path) {
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(root)
         .env("CARGO_HOME", cargo_home())
+        .env_remove("RUSTC_WRAPPER")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .env("PATH", path(&[]))
         .output()
         .unwrap();

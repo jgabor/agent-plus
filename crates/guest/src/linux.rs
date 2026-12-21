@@ -7,6 +7,7 @@ use std::ffi::{
     CStr, CString, OsStr, OsString, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void,
 };
 use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
@@ -18,7 +19,7 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use std::{env, fs, io, mem, ptr, thread};
+use std::{env, fs, mem, ptr, thread};
 
 const WNOHANG: c_int = 1;
 const ECHILD: i32 = 10;

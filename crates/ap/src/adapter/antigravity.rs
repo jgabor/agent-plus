@@ -37,6 +37,7 @@
 //! Codex), and refuses `--mode auto` with a Gemini API key (`AUTH key`), so
 //! the adapter falls back to `edit`'s settings with a build warning.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
@@ -828,4 +829,40 @@ pub fn loading(part: ContextPart) -> Option<Loading> {
         ContextPart::Command => None,
         ContextPart::McpServer => Some(Loading::Runtime),
     }
+}
+
+/// The sanitized server name Antigravity uses in `mcp_<server>_<tool>`:
+/// `<plugin>_<server>` for a plugin's server (as
+/// [`guest::session::plugin_server`] names it) and `<server>` for an `MCP`
+/// server, each with characters outside `[A-Za-z0-9_-]` replaced by `_`.
+pub fn mcp_server_name(plugin: Option<&str>, server: &str) -> String {
+    match plugin {
+        Some(plugin) => super::mcp_sanitize_chars(&guest::session::plugin_server(plugin, server)),
+        None => super::mcp_sanitize_chars(server),
+    }
+}
+
+/// The tool name Antigravity exposes when loading `tool` of `server` eagerly.
+pub fn mcp_tool_name(plugin: Option<&str>, server: &str, tool: &str) -> String {
+    format!(
+        "mcp_{}_{}",
+        mcp_server_name(plugin, server),
+        super::mcp_sanitize_chars(tool)
+    )
+}
+
+/// Checks an allowed tool written in Antigravity's `mcp_<server>_<tool>` form
+/// against `registered` and `offered`. Tools starting with `mcp__` are in
+/// Claude Code / Codex form, not Antigravity's, and are ignored.
+pub(super) fn check_mcp_tool(
+    tool: &str,
+    registered: &BTreeSet<String>,
+    offered: mcp::Offered,
+) -> Option<super::McpToolIssue> {
+    let rest = super::strip_tool_rule(tool).strip_prefix("mcp_")?;
+    let candidates: Vec<(&str, Option<&str>)> = super::single_underscore_candidates(rest)
+        .into_iter()
+        .map(|(server, tool)| (server, Some(tool)))
+        .collect();
+    super::evaluate_mcp_candidates(&candidates, registered, offered)
 }

@@ -81,7 +81,7 @@
 //! 0.15.0 `SYSTEM` would go to another file. So the adapter starts at
 //! 0.137.0, where every mode means what SPEC.md says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::mcp::{Server, Transport};
@@ -828,4 +828,31 @@ pub fn loading(part: ContextPart) -> Option<Loading> {
         ContextPart::Command | ContextPart::Subagent => None,
         ContextPart::McpServer => Some(Loading::Runtime),
     }
+}
+
+/// The sanitized server name Codex uses in `mcp__<server>__<tool>` for both
+/// `MCP` and plugin MCP servers.
+pub fn mcp_server_name(server: &str) -> String {
+    super::mcp_sanitize_utf16(server)
+}
+
+/// The tool name Codex exposes for `tool` of `server`.
+pub fn mcp_tool_name(server: &str, tool: &str) -> String {
+    format!(
+        "mcp__{}__{}",
+        mcp_server_name(server),
+        super::mcp_sanitize_utf16(tool)
+    )
+}
+
+/// Checks an allowed tool written in Codex's `mcp__<server>[__<tool>]` form
+/// against `registered` and `offered`.
+pub(super) fn check_mcp_tool(
+    tool: &str,
+    registered: &BTreeSet<String>,
+    offered: mcp::Offered,
+) -> Option<super::McpToolIssue> {
+    let rest = super::strip_tool_rule(tool).strip_prefix("mcp__")?;
+    let candidates = super::double_underscore_candidates(rest);
+    super::evaluate_mcp_candidates(&candidates, registered, offered)
 }

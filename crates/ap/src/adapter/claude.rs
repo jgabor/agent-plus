@@ -24,7 +24,7 @@
 //! `--permission-mode` takes `auto` from 2.1.71, and a session asks for a
 //! summary of the model's thinking with `--thinking-display` from 2.1.94.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::string as json_string;
@@ -713,4 +713,36 @@ pub fn loading(part: ContextPart) -> Option<Loading> {
         }
         ContextPart::McpServer => Loading::Runtime,
     })
+}
+
+/// The sanitized server name Claude Code uses in `mcp__<server>__<tool>`:
+/// `plugin_<plugin>_<server>` for a plugin's server (`plugin:<plugin>:<server>`),
+/// and `<server>` for an `MCP` server, each with non-`[A-Za-z0-9_-]` UTF-16
+/// units replaced by `_`.
+pub fn mcp_server_name(plugin: Option<&str>, server: &str) -> String {
+    match plugin {
+        Some(plugin) => super::mcp_sanitize_utf16(&format!("plugin:{plugin}:{server}")),
+        None => super::mcp_sanitize_utf16(server),
+    }
+}
+
+/// The tool name Claude Code exposes for `tool` of `server`.
+pub fn mcp_tool_name(plugin: Option<&str>, server: &str, tool: &str) -> String {
+    format!(
+        "mcp__{}__{}",
+        mcp_server_name(plugin, server),
+        super::mcp_sanitize_utf16(tool)
+    )
+}
+
+/// Checks an allowed tool written in Claude Code's `mcp__<server>[__<tool>]`
+/// form against `registered` and `offered`.
+pub(super) fn check_mcp_tool(
+    tool: &str,
+    registered: &BTreeSet<String>,
+    offered: mcp::Offered,
+) -> Option<super::McpToolIssue> {
+    let rest = super::strip_tool_rule(tool).strip_prefix("mcp__")?;
+    let candidates = super::double_underscore_candidates(rest);
+    super::evaluate_mcp_candidates(&candidates, registered, offered)
 }

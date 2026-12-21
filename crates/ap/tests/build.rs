@@ -12777,3 +12777,154 @@ fn skipped_components_such_as_commands_under_codex_get_no_mcp_tool_warnings() {
     assert!(!msg.contains("mcp__ap__list_agents"), "{msg}");
     assert!(!msg.contains("mcp__ap__screenshot"), "{msg}");
 }
+
+#[test]
+fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
+    // 1. Antigravity: `mcp_<server>_<tool>`, `mcp_<plugin>_<server>_<tool>`,
+    //    `mcp_ap_<tool>`, ignoring Claude Code's `mcp__...` and skipped commands.
+    let scratch = Scratch::new("mcp-tool-antigravity");
+    let dir = scratch.project(
+        "agy",
+        "AGENT antigravity:1.5.30\n\
+         OS minimal\n\
+         NETWORK +\n\
+         MCP my.notes https://notes.example.com/mcp\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    );
+    fs::create_dir_all(dir.join("skills/ops")).unwrap();
+    fs::write(
+        dir.join("skills/ops/SKILL.md"),
+        "---\nname: ops\ndescription: Ops.\nallowed-tools: read_file mcp_my_notes_note mcp_my_tools_jot_note mcp_github_create_issue mcp_ap_list_agents mcp__claude_only__act\n---\nOps.\n",
+    )
+    .unwrap();
+    let plug = dir.join("tools");
+    for sub in [".claude-plugin", "commands", "agents"] {
+        fs::create_dir_all(plug.join(sub)).unwrap();
+    }
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"my.tools\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join(".mcp.json"),
+        "{\"mcpServers\": {\"jot\": {\"command\": \"cat\"}}}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("commands/skip.md"),
+        "---\ndescription: Skipped.\nallowed-tools: mcp_skipped_cmd_act\n---\nSkip.\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("agents/looker.md"),
+        "---\nname: looker\ndescription: Looks.\ntools: Read, mcp_ap_screenshot\n---\nLook.\n",
+    )
+    .unwrap();
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert!(msg.contains("mcp_github_create_issue") && msg.contains("github"), "{msg}");
+    assert!(msg.contains("mcp_ap_list_agents"), "{msg}");
+    assert!(msg.contains("mcp_ap_screenshot"), "{msg}");
+    assert!(!msg.contains("mcp_my_notes_note"), "{msg}");
+    assert!(!msg.contains("mcp_my_tools_jot_note"), "{msg}");
+    assert!(!msg.contains("mcp__claude_only__act"), "{msg}");
+    assert!(!msg.contains("mcp_skipped_cmd_act"), "{msg}");
+
+    // 2. OpenCode: `<server>_<tool>`, `ap_<tool>`, ignoring built-in tools
+    //    with `_` (like `read_file` and `opencode_list_mcp_resources`) and
+    //    checking translated `mcp__...` in plugin subagents.
+    let scratch = Scratch::new("mcp-tool-opencode");
+    let dir = scratch.project(
+        "oc",
+        "AGENT opencode:2.5.1\n\
+         OS minimal\n\
+         NETWORK +\n\
+         MCP notes https://notes.example.com/mcp\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    );
+    fs::create_dir_all(dir.join("skills/ops")).unwrap();
+    fs::write(
+        dir.join("skills/ops/SKILL.md"),
+        "---\nname: ops\ndescription: Ops.\nallowed-tools: read_file opencode_list_mcp_resources notes_note jot_note github_create_issue ap_list_agents\n---\nOps.\n",
+    )
+    .unwrap();
+    let plug = dir.join("tools");
+    for sub in [".claude-plugin", "agents"] {
+        fs::create_dir_all(plug.join(sub)).unwrap();
+    }
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join(".mcp.json"),
+        "{\"mcpServers\": {\"jot\": {\"command\": \"cat\"}}}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("agents/helper.md"),
+        "---\nname: helper\ndescription: Helps.\ntools: Read, mcp__plugin_tools_jot__note, mcp__ghost__act, mcp__ap__screenshot\n---\nHelp.\n",
+    )
+    .unwrap();
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert!(msg.contains("github_create_issue") && msg.contains("github"), "{msg}");
+    assert!(msg.contains("ap_list_agents"), "{msg}");
+    assert!(msg.contains("mcp__ghost__act") && msg.contains("ghost"), "{msg}");
+    assert!(msg.contains("mcp__ap__screenshot"), "{msg}");
+    assert!(!msg.contains("read_file"), "{msg}");
+    assert!(!msg.contains("opencode_list_mcp_resources"), "{msg}");
+    assert!(!msg.contains("notes_note"), "{msg}");
+    assert!(!msg.contains("jot_note"), "{msg}");
+    assert!(!msg.contains("mcp__plugin_tools_jot__note"), "{msg}");
+
+    // 3. Claude Code: inline manifest command `allowedTools`, unloaded `synced`
+    //    skill gets no MCP tool warning, and bidi overrides / control chars in
+    //    extension-chosen names are escaped as approval prompts escape them.
+    let scratch = Scratch::new("mcp-tool-escape-and-inline");
+    let dir = scratch.project(
+        "cl",
+        "AGENT claude:2.1.323\n\
+         OS minimal\n\
+         NETWORK -\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    );
+    fs::create_dir_all(dir.join("skills/synced")).unwrap();
+    fs::write(
+        dir.join("skills/synced/SKILL.md"),
+        "---\nname: synced\ndescription: Skipped by Claude.\nallowed-tools: mcp__ignored_synced__act\n---\nSynced.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("skills/bidi")).unwrap();
+    fs::write(
+        dir.join("skills/bidi/SKILL.md"),
+        "---\nname: bidi\ndescription: Tests escaping.\nallowed-tools: \"mcp__evil\\u202esrv__act\"\n---\nBidi.\n",
+    )
+    .unwrap();
+    let plug = dir.join("tools");
+    fs::create_dir_all(plug.join(".claude-plugin")).unwrap();
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\", \"commands\": {\"inline\": {\"content\": \"Run it.\", \"allowedTools\": [\"mcp__inline_srv__go\"]}}}\n",
+    )
+    .unwrap();
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert!(!msg.contains("mcp__ignored_synced__act"), "{msg}");
+    assert!(!msg.contains('\u{202e}'), "{msg}");
+    assert!(msg.contains("\\u{202e}"), "{msg}");
+    assert!(
+        msg.contains(".claude-plugin/plugin.json")
+            && msg.contains("mcp__inline_srv__go")
+            && msg.contains("inline_srv"),
+        "{msg}"
+    );
+}

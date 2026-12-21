@@ -907,3 +907,71 @@ fn claude_code_reads_system_text_at_4_mib_and_skips_past_it() {
         "expected ~/.claude/CLAUDE.md past 4 MiB to be skipped"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_lists_registered_mcp_and_plugin_and_ap_tool_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("claude-mcp-names");
+    let pin = pin("claude");
+    let dir = scratch.root.join("mcp-names");
+    let mcp = dir.join("mcp");
+    let plug = dir.join("plugin");
+    fs::create_dir_all(&mcp).unwrap();
+    fs::create_dir_all(plug.join(".claude-plugin")).unwrap();
+    for server_dir in [&mcp, &plug] {
+        let script = server_dir.join("server.sh");
+        fs::write(&script, common::MCP_SERVER).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        mcp.join(".mcp.json"),
+        r#"{"mcpServers": {"my.notes": {"command": "./server.sh"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        r#"{"name": "my.tools"}"#,
+    )
+    .unwrap();
+    fs::write(
+        plug.join(".mcp.json"),
+        r#"{"mcpServers": {"jot": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"}}}"#,
+    )
+    .unwrap();
+    scratch.build(
+        "mcp-names",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\nPOLICY +helper\nMCP ./mcp\nPLUGIN ./plugin\n",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("mcp-names"));
+    let name = listed(&scratch, &mut run);
+    let mut flags = ap::adapter::claude::mcp_arguments();
+    flags.extend(ap::adapter::claude::plugin_arguments(1));
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let init = init_event(&scratch, &name, &flags);
+    for expected in [
+        ap::adapter::mcp_tool_name(agentfile::Harness::Claude, None, "my.notes", "note"),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::Claude,
+            Some("my.tools"),
+            "jot",
+            "note",
+        ),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::Claude,
+            None,
+            guest::mcp::NAME,
+            "list_agents",
+        ),
+    ] {
+        assert!(
+            init.contains(&format!(r#""{expected}""#)),
+            "missing {expected} in Claude init: {init}"
+        );
+    }
+}

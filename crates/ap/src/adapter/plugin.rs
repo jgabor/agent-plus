@@ -115,7 +115,7 @@ const ANTIGRAVITY_TOOLS: [(&str, &[&str]); 9] = [
 /// Claude Code's tools, and then Antigravity's, whose `read_file` and
 /// `search_web` are each what [`ANTIGRAVITY_TOOLS`] says. Its tools that edit
 /// share one.
-const OPENCODE_TOOLS: [(&str, &[&str]); 36] = [
+pub(super) const OPENCODE_TOOLS: [(&str, &[&str]); 36] = [
     ("Read", &["read"]),
     ("NotebookRead", &["read"]),
     ("LS", &["read"]),
@@ -205,7 +205,7 @@ const ANTIGRAVITY_MCP_TOOL: &str = "call_mcp_tool";
 /// `codex-rs/core/src/tools/registry.rs` at tag `rust-v0.171.0` names its
 /// tools for a hook. Its tool `run` in the namespace `web` both searches the
 /// web and opens a page.
-const ANTIGRAVITY_OWN_TOOLS: [(&str, Option<&str>, Option<&str>); 27] = [
+pub(super) const ANTIGRAVITY_OWN_TOOLS: [(&str, Option<&str>, Option<&str>); 27] = [
     ("ask_question", None, None),
     ("browser_subagent", None, None),
     (ANTIGRAVITY_MCP_TOOL, Some(MCP_TOOLS), Some(MCP_TOOLS)),
@@ -779,6 +779,31 @@ pub fn registers(harness: Harness, plugin: &Plugin, server: &Server) -> bool {
     }
 }
 
+/// The commands of `plugin` that `harness` takes.
+pub fn taken_commands<'a>(harness: Harness, plugin: &'a Plugin) -> Vec<&'a Command> {
+    match harness {
+        Harness::Claude => plugin.commands.iter().collect(),
+        Harness::Codex | Harness::Antigravity => Vec::new(),
+        Harness::OpenCode => plugin
+            .commands
+            .iter()
+            .filter(|command| names_file(&command.name))
+            .collect(),
+    }
+}
+
+/// The subagents of `plugin` that `harness` takes.
+pub fn taken_agents<'a>(harness: Harness, plugin: &'a Plugin) -> Vec<&'a Agent> {
+    match harness {
+        Harness::Codex => Vec::new(),
+        Harness::Claude if own(harness, plugin.format) => plugin.agents.iter().collect(),
+        _ => agents(harness, plugin)
+            .filter(|(_, why)| why.is_none())
+            .map(|(agent, _)| agent)
+            .collect(),
+    }
+}
+
 /// The names that `harness` shows for the subagents of `plugin`, after the
 /// plugin's own where it shows that. Antigravity and OpenCode show none for one
 /// that they don't load.
@@ -1031,55 +1056,40 @@ fn once_each<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
 /// ends, or for a name longer than any tool's. Claude Code reads no more than the name of a tool with a rule in
 /// parentheses, such as `Bash(git:*)`.
 fn opencode_actions(tool: &str, plugin: &str) -> Vec<opencode::Action> {
-    let name = tool.split('(').next().unwrap_or_default();
+    let name = super::strip_tool_rule(tool);
     let Some(of_server) = name.strip_prefix("mcp__") else {
         let found = OPENCODE_TOOLS.iter().find(|(one, _)| *one == name);
         return found.map_or(Vec::new(), |(_, actions)| {
             actions.iter().map(|&action| action.into()).collect()
         });
     };
-    let own = format!("plugin_{}_", opencode_name(plugin));
+    let own = format!("plugin_{}_", super::mcp_sanitize_utf16(plugin));
     let of_server = match of_server.strip_prefix(&own) {
         Some(own) => own,
         None if of_server.starts_with("plugin_") => return Vec::new(),
         None => of_server,
     };
-    if of_server.is_empty() || of_server.starts_with('*') || of_server.len() > 256 {
+    let candidates = super::double_underscore_candidates(of_server);
+    if candidates.is_empty() {
         return Vec::new();
     }
-    let ends = (1..of_server.len()).filter_map(|at| {
-        let (server, rest) = of_server.split_at_checked(at)?;
-        Some((server, rest.strip_prefix("__")?))
-    });
-    let mut actions: Vec<opencode::Action> = ends
-        .map(|(server, tool)| {
-            opencode_server_action(server, if tool.is_empty() { "*" } else { tool })
-        })
+    let actions: Vec<opencode::Action> = candidates
+        .iter()
+        .filter(|(server, _)| *server != of_server)
+        .map(|(server, tool)| opencode_server_action(server, tool.unwrap_or("*")))
         .collect();
     if actions.is_empty() {
-        actions.push(opencode_server_action(of_server, "*"));
+        vec![opencode_server_action(of_server, "*")]
+    } else {
+        actions
     }
-    actions
 }
 
 /// The permission that OpenCode 2.5.1 asks for `tool` of the MCP server named
 /// `server`, where a `*` stands for any text.
 fn opencode_server_action(server: &str, tool: &str) -> opencode::Action {
-    let tool: Vec<String> = tool.split('*').map(opencode_name).collect();
-    format!("{}_{}", opencode_name(server), tool.join("*")).into()
-}
-
-/// `name` as OpenCode 2.5.1, and Claude Code, have it in the name of a tool:
-/// with a `_` for each UTF-16 unit but ASCII letters, digits, `_`, and `-`.
-fn opencode_name(name: &str) -> String {
-    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-    name.encode_utf16()
-        .map(|unit| {
-            char::from_u32(unit.into())
-                .filter(|&c| kept(c))
-                .unwrap_or('_')
-        })
-        .collect()
+    let tool: Vec<String> = tool.split('*').map(super::mcp_sanitize_utf16).collect();
+    format!("{}_{}", super::mcp_sanitize_utf16(server), tool.join("*")).into()
 }
 
 /// The front matter of `agent`, from the plugin named `plugin`, as
@@ -1091,8 +1101,8 @@ fn opencode_name(name: &str) -> String {
 /// server's tools, even with its `inheritMcp: false`.
 fn antigravity_front(agent: &Agent, plugin: &str) -> (String, Vec<String>) {
     let known = |tool: &str| {
-        let name = tool.split('(').next();
-        (ANTIGRAVITY_TOOLS.iter()).find_map(|(one, tools)| (Some(*one) == name).then_some(*tools))
+        let name = super::strip_tool_rule(tool);
+        (ANTIGRAVITY_TOOLS.iter()).find_map(|(one, tools)| (*one == name).then_some(*tools))
     };
     let denied: Vec<&str> = (agent.disallowed_tools.iter())
         .filter_map(|tool| known(tool))

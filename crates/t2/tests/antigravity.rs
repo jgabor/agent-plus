@@ -2216,3 +2216,79 @@ fn antigravity_truncates_global_system_text_past_24000_bytes() {
     assert!(over.requests.iter().any(|r| r.contains(start)), "{over:?}");
     assert!(!over.requests.iter().any(|r| r.contains(end)), "{over:?}");
 }
+
+#[test]
+fn antigravity_lists_registered_mcp_and_plugin_tool_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("antigravity-mcp-names");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    set_tool(&upstream, None);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+
+    // Mark `note` with `_meta["antigravity/alwaysLoad"]: true` so Antigravity
+    // registers it directly in `functionDeclarations` under its eager MCP tool
+    // naming form (`mcp_<server>_<tool>` and `mcp_<plugin>_<server>_<tool>`).
+    let eager_server = RECORDING_MCP_SERVER.replace(
+        r#""inputSchema":{"type":"object"}"#,
+        r#""inputSchema":{"type":"object"},"_meta":{"antigravity/alwaysLoad":true}"#,
+    );
+    let dir = scratch.root.join("agy-names");
+    let mcp = dir.join("mcp");
+    let plug = dir.join("plugin");
+    fs::create_dir_all(&mcp).unwrap();
+    fs::create_dir_all(plug.join(".antigravity-plugin")).unwrap();
+    for server_dir in [&mcp, &plug] {
+        let script = server_dir.join("server.sh");
+        fs::write(&script, &eager_server).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        mcp.join("mcp.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": {"my.notes": {"type": "stdio", "command": "./server.sh"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        plug.join(".antigravity-plugin/plugin.json"),
+        r#"{"name": "my.tools", "version": "1.0.0"}"#,
+    )
+    .unwrap();
+    fs::write(
+        plug.join("mcp_config.json"),
+        r#"{"mcpServers": {"jot": {"command": "/bin/sh", "args": ["${PLUGIN_ROOT}/server.sh"]}}}"#,
+    )
+    .unwrap();
+    build_antigravity(
+        &scratch,
+        port,
+        "agy-names",
+        "MODE full\nPOLICY +helper\nMCP ./mcp\nPLUGIN ./plugin\n",
+    );
+    forget_requests(&upstream);
+    let mut client = Client::start(&mut acp_command(&scratch, &upstream, "agy-names"));
+    let session = client.new_session("agy-names", &project);
+    prompt_end_turn(&mut client, &session, "Say done.");
+    let all = requests(&upstream).concat();
+    for expected in [
+        ap::adapter::mcp_tool_name(agentfile::Harness::Antigravity, None, "my.notes", "note"),
+        ap::adapter::mcp_tool_name(
+            agentfile::Harness::Antigravity,
+            Some("my.tools"),
+            "jot",
+            "note",
+        ),
+    ] {
+        assert!(
+            all.contains(&format!(r#""name":"{expected}""#))
+                || all.contains(&format!(r#""name": "{expected}""#)),
+            "missing eager tool {expected} in Antigravity model requests: {all}"
+        );
+    }
+    // `ap`'s own server is loaded lazily under its server name `ap`.
+    assert!(lists_server(&all, guest::mcp::NAME), "{all}");
+    assert!(all.contains("list_agents"), "{all}");
+    client.hang_up();
+}

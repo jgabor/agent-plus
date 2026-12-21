@@ -1303,4 +1303,59 @@ fn check_warns_on_unregistered_and_unoffered_mcp_tools_like_build() {
     let checked = printed(&scratch.ap(&["check"]), 0);
     assert_eq!(checked, built);
     assert_eq!(printed(&scratch.ap(&["check", "--strict"]), 1), built);
+
+    // Clean tree: every named server is registered and `ap` offers both
+    // agent and desktop tools -> no warnings at all.
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS desktop\n\
+             NETWORK +\n\
+             POLICY +helper\n\
+             MCP known https://mcp.example.com/mcp\n\
+             MCP github https://github.example.com/mcp\n\
+             MCP ghost https://ghost.example.com/mcp\n\
+             SKILL ./skills\n\
+             PLUGIN ./tools\n",
+        ),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["check"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["check", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+
+    // Remote cached `SKILL` also emits MCP tool warnings in `ap check`.
+    let remote_url = "https://github.com/example/remote-skills";
+    let commits = cached(
+        &scratch,
+        remote_url,
+        &[&[(
+            "deploy/SKILL.md",
+            "---\nname: deploy\ndescription: Remote deploy.\nallowed-tools: mcp__remote_missing__ship\n---\nShip.\n",
+        )]],
+        false,
+    );
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS minimal\n\
+             SKILL example/remote-skills@main\n",
+        ),
+        (
+            "Agentfile.lock",
+            &format!("LOCK 1\nSOURCE {remote_url} main refs/heads/main {}\n", commits[0]),
+        ),
+    ]);
+    let remote_checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(remote_checked.len(), 1, "{remote_checked:?}");
+    assert!(
+        remote_checked[0].starts_with("Agentfile:3: warning: ")
+            && remote_checked[0].contains("deploy/SKILL.md")
+            && remote_checked[0].contains("mcp__remote_missing__ship")
+            && remote_checked[0].contains("remote_missing"),
+        "{remote_checked:?}"
+    );
 }

@@ -52,6 +52,54 @@ pub struct Skill {
     pub fields: Vec<String>,
 }
 
+impl Skill {
+    /// The tools that `allowed-tools` allows, split at commas or whitespace
+    /// outside parentheses, or empty when absent or `*`.
+    pub fn allowed_tools(&self) -> Vec<String> {
+        let Some(raw) = &self.allowed_tools else {
+            return Vec::new();
+        };
+        let tools = split_tools(raw);
+        if tools.iter().any(|tool| tool == "*") {
+            Vec::new()
+        } else {
+            tools
+        }
+    }
+}
+
+/// Splits a tool list such as `Bash(git:*), Read mcp__github__create_issue` at
+/// commas or whitespace outside parentheses.
+pub fn split_tools(text: &str) -> Vec<String> {
+    let mut tools = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => {
+                start.get_or_insert(at);
+                depth += 1;
+            }
+            ')' => {
+                start.get_or_insert(at);
+                depth = depth.saturating_sub(1);
+            }
+            c if depth == 0 && (c == ',' || c.is_whitespace()) => {
+                if let Some(from) = start.take() {
+                    tools.push(text[from..at].to_string());
+                }
+            }
+            _ => {
+                start.get_or_insert(at);
+            }
+        }
+    }
+    if let Some(from) = start {
+        tools.push(text[from..].to_string());
+    }
+    tools
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// No directory in the tree holds a `SKILL.md`.
@@ -329,6 +377,21 @@ pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
 /// front matter that this reader takes, and a `description` in it.
 pub fn description(bytes: &[u8]) -> Option<String> {
     keys(bytes)?.description
+}
+
+/// The tools that `allowed-tools` in the front matter at the start of `bytes`
+/// allows, split as [`Skill::allowed_tools`] splits them, or empty when absent,
+/// `*`, or unreadable.
+pub fn allowed_tools(bytes: &[u8]) -> Vec<String> {
+    let Some(raw) = keys(bytes).and_then(|keys| keys.allowed_tools) else {
+        return Vec::new();
+    };
+    let tools = split_tools(&raw);
+    if tools.iter().any(|tool| tool == "*") {
+        Vec::new()
+    } else {
+        tools
+    }
 }
 
 /// What a key in the front matter of a Claude Code component's file holds.

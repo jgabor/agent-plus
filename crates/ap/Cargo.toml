@@ -16,6 +16,7 @@ erofs = { path = "../erofs" }
 git = { path = "../git" }
 guest = { path = "../guest" }
 lint = { path = "../lint" }
+mcp = { path = "../mcp" }
 net = { path = "../net" }
 netstack = { path = "../netstack" }
 share = { path = "../share" }

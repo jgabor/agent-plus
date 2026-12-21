@@ -180,6 +180,56 @@ const COMPUTER_TOOLS: &str = concat!(
     r#""required":["steps"],"additionalProperties":false}}"#,
 );
 
+/// The names of the tools that call an agent, in `tools/list` order.
+pub const AGENT_TOOL_NAMES: &[&str] = &[
+    "list_agents",
+    "start_agent",
+    "message_agent",
+    "wait_agent",
+    "stop_agent",
+];
+
+/// The names of the computer-use tools, in `tools/list` order.
+pub const COMPUTER_TOOL_NAMES: &[&str] = &[
+    "screenshot",
+    "pointer_move",
+    "click",
+    "drag",
+    "scroll",
+    "key",
+    "type",
+    "windows",
+    "launch",
+    "focus",
+    "move",
+    "close",
+    "capture",
+    "ui_tree",
+    "ui_act",
+    "batch",
+];
+
+/// Which category a tool of `ap`'s own MCP server belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    /// A tool for calling agents (`POLICY` allows an agent).
+    Agent,
+    /// A computer-use tool (`OS desktop`).
+    Computer,
+}
+
+/// Which category `name` belongs to on `ap`'s own MCP server, or `None` when
+/// the server has no tool with that name.
+pub fn tool_kind(name: &str) -> Option<ToolKind> {
+    if AGENT_TOOL_NAMES.contains(&name) {
+        Some(ToolKind::Agent)
+    } else if COMPUTER_TOOL_NAMES.contains(&name) {
+        Some(ToolKind::Computer)
+    } else {
+        None
+    }
+}
+
 /// Which tools the server offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offered {
@@ -188,6 +238,31 @@ pub struct Offered {
     /// The tools that call an agent, which an agent whose `POLICY` allows
     /// an agent has.
     pub agents: bool,
+}
+
+impl Offered {
+    /// Whether the server offers the tool `name` under `self`.
+    pub fn offers(self, name: &str) -> bool {
+        match tool_kind(name) {
+            Some(ToolKind::Agent) => self.agents,
+            Some(ToolKind::Computer) => self.computer,
+            None => false,
+        }
+    }
+
+    /// Whether the server offers any tool at all under `self`.
+    pub fn any(self) -> bool {
+        self.agents || self.computer
+    }
+
+    /// Every tool name offered under `self`, in `tools/list` order.
+    pub fn tool_names(self) -> impl Iterator<Item = &'static str> {
+        AGENT_TOOL_NAMES
+            .iter()
+            .filter(move |_| self.agents)
+            .chain(COMPUTER_TOOL_NAMES.iter().filter(move |_| self.computer))
+            .copied()
+    }
 }
 
 /// The tools a step of a batch can be.
@@ -2808,6 +2883,39 @@ mod tests {
                 code.to_string(),
                 "{sent}"
             );
+        }
+    }
+
+    #[test]
+    fn offered_tool_names_match_tools_list_for_every_combination() {
+        let host = FakeHost::default();
+        for agents in [false, true] {
+            for computer in [false, true] {
+                let offered = Offered { computer, agents };
+                let Answer::Result(body) = answer_offering(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    offered,
+                    &|tool| host.carry_out(tool),
+                ) else {
+                    panic!("expected tools/list result");
+                };
+                let parsed = json::parse(&body).unwrap();
+                let listed: Vec<&str> = parsed
+                    .get("result")
+                    .and_then(|r| r.get("tools"))
+                    .and_then(Value::as_array)
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.get("name").and_then(Value::as_str).unwrap())
+                    .collect();
+                let names: Vec<&str> = offered.tool_names().collect();
+                assert_eq!(names, listed, "{offered:?}");
+                assert_eq!(offered.any(), !listed.is_empty(), "{offered:?}");
+                for &name in AGENT_TOOL_NAMES.iter().chain(COMPUTER_TOOL_NAMES) {
+                    assert_eq!(offered.offers(name), listed.contains(&name), "{name}");
+                }
+                assert!(!offered.offers("no_such_tool"));
+            }
         }
     }
 }

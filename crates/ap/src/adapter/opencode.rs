@@ -33,7 +33,7 @@
 //! the guest which session is the latest.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
@@ -1098,4 +1098,86 @@ pub fn loading(part: ContextPart) -> Option<Loading> {
         ContextPart::Command => Loading::OnUse,
         ContextPart::McpServer => Loading::Runtime,
     })
+}
+
+/// Built-in tool names with `_` across OpenCode and other harnesses that must
+/// not be misread as `<server>_<tool>` MCP tool references under OpenCode.
+const BUILTIN_UNDERSCORE_TOOLS: [&str; 17] = [
+    "opencode_list_mcp_resources",
+    "opencode_read_mcp_resource",
+    "opencode_list_mcp_events",
+    "opencode_watch_mcp_event",
+    "opencode_api",
+    "apply_patch",
+    "external_directory",
+    "shell_command",
+    "update_plan",
+    "view_image",
+    "spawn_agent",
+    "send_input",
+    "wait_agent",
+    "close_agent",
+    "resume_agent",
+    "write_stdin",
+    "exec_command",
+];
+
+fn is_builtin_tool(name: &str) -> bool {
+    BUILTIN_UNDERSCORE_TOOLS.contains(&name)
+        || super::plugin::OPENCODE_TOOLS
+            .iter()
+            .any(|(tool, _)| *tool == name)
+        || super::plugin::ANTIGRAVITY_OWN_TOOLS
+            .iter()
+            .any(|(tool, ..)| *tool == name)
+}
+
+/// The sanitized server name OpenCode uses in `<server>_<tool>` for both
+/// `MCP` and plugin MCP servers.
+pub fn mcp_server_name(server: &str) -> String {
+    super::mcp_sanitize_utf16(server)
+}
+
+/// The tool name OpenCode exposes for `tool` of `server`.
+pub fn mcp_tool_name(server: &str, tool: &str) -> String {
+    format!(
+        "{}_{}",
+        mcp_server_name(server),
+        super::mcp_sanitize_utf16(tool)
+    )
+}
+
+/// Checks an allowed tool under OpenCode against `registered` and `offered`.
+/// In OpenCode's native `<server>_<tool>` form, built-in underscore tools and
+/// `mcp__...` strings (Claude Code / Codex form) are ignored. Inside a
+/// translated plugin subagent (`plugin_subagent == Some(plugin)`), `mcp__...`
+/// references that OpenCode's plugin adapter translates into `<server>_<tool>`
+/// permissions are also checked.
+pub(super) fn check_mcp_tool(
+    tool: &str,
+    plugin_subagent: Option<&str>,
+    registered: &BTreeSet<String>,
+    offered: mcp::Offered,
+) -> Option<super::McpToolIssue> {
+    let name = super::strip_tool_rule(tool);
+    if let Some(plugin) = plugin_subagent
+        && let Some(rest) = name.strip_prefix("mcp__")
+    {
+        let own = format!("plugin_{}_", super::mcp_sanitize_utf16(plugin));
+        let of_server = match rest.strip_prefix(&own) {
+            Some(own) => own,
+            None if rest.starts_with("plugin_") => return None,
+            None => rest,
+        };
+        let candidates = super::double_underscore_candidates(of_server);
+        return super::evaluate_mcp_candidates(&candidates, registered, offered);
+    }
+    if name.starts_with("mcp__") || is_builtin_tool(name) {
+        return None;
+    }
+    let candidates: Vec<(&str, Option<&str>)> = super::single_underscore_candidates(name)
+        .into_iter()
+        .map(|(server, tool)| (server, Some(tool)))
+        .collect();
+    super::evaluate_mcp_candidates(&candidates, registered, offered)
 }

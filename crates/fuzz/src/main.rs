@@ -132,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 46] = [
+const TARGETS: [Target; 47] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2742,6 +2742,41 @@ const TARGETS: [Target; 46] = [
             "\0",
         ],
     },
+    Target {
+        name: "mcp-tools",
+        check: |input| {
+            mcp_tools_input(input);
+        },
+        corpus: &[
+            "",
+            "Read, Bash(git:*), mcp__github__create_issue",
+            "mcp__plugin_tools_jot__note mcp__ap__list_agents mcp__ap__screenshot mcp__ap__bogus",
+            "mcp__* mcp__ mcp__ap mcp__ap__* mcp__a__b__c",
+            "mcp_github_create_issue mcp_my_tools_jot_note mcp_ap_list_agents mcp_ap_batch mcp__notes__add",
+            "notes_note jot_note ap_list_agents ap_screenshot github_create_issue read_file opencode_list_mcp_resources",
+            "mcp__github__create_issue(repo:*, branch:main) mcp__ap__*_agent",
+        ],
+        words: &[
+            "mcp__",
+            "mcp_",
+            "plugin_",
+            "ap",
+            "notes",
+            "list_agents",
+            "screenshot",
+            "batch",
+            "__",
+            "_",
+            "*",
+            "(",
+            ")",
+            ",",
+            " ",
+            "read_file",
+            "\u{202e}",
+            "\0",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2781,6 +2816,81 @@ const PLUGIN_FILES: [(&str, &str); 14] = [
 
 /// The TLS client hello in the name check's corpus.
 const HELLO: &str = "\x16\x03\x01\x00\x57\x01\x00\x00\x53\x03\x03\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x00\x00\x02\x13\x01\x01\x00\x00\x28\x00\x00\x00\x15\x00\x13\x00\x00\x10\x68\x6f\x73\x74\x2e\x61\x70\x2e\x69\x6e\x74\x65\x72\x6e\x61\x6c\x00\x0d\x00\x04\x00\x02\x04\x03\x00\x2b\x00\x03\x02\x03\x04";
+
+/// Feeds `input` through the allowed-tool splitter and the per-harness MCP
+/// tool-reference checker across all harnesses, registered sets, and `ap`
+/// offerings, asserting that formatted tool names round-trip cleanly.
+fn mcp_tools_input(input: &str) -> usize {
+    let harnesses = [
+        agentfile::Harness::Claude,
+        agentfile::Harness::Codex,
+        agentfile::Harness::Antigravity,
+        agentfile::Harness::OpenCode,
+    ];
+    let offerings = [
+        Offered {
+            computer: false,
+            agents: false,
+        },
+        Offered {
+            computer: true,
+            agents: false,
+        },
+        Offered {
+            computer: false,
+            agents: true,
+        },
+        Offered {
+            computer: true,
+            agents: true,
+        },
+    ];
+    let split = extensions::skill::split_tools(input);
+    let mut checked = 0usize;
+    for harness in harnesses {
+        let mut registered = BTreeSet::new();
+        for (plugin, server) in [
+            (None, "notes"),
+            (None, "my.notes"),
+            (None, "a__b"),
+            (Some("tools"), "jot"),
+            (Some("my.tools"), "jot"),
+        ] {
+            registered.insert(ap::adapter::mcp_server_name(harness, plugin, server));
+        }
+        // Round-trip invariant: a tool name formatted for a registered server
+        // never triggers an issue, and an `ap` tool triggers one iff unoffered.
+        let sample = ap::adapter::mcp_tool_name(harness, Some("my.tools"), "jot", "note");
+        assert_eq!(
+            ap::adapter::check_mcp_tool(harness, &sample, None, &registered, offerings[0]),
+            None,
+            "registered tool {sample:?} flagged under {harness:?}"
+        );
+        let ap_agent = ap::adapter::mcp_tool_name(harness, None, guest::mcp::NAME, "list_agents");
+        assert!(
+            ap::adapter::check_mcp_tool(harness, &ap_agent, None, &registered, offerings[0])
+                .is_some(),
+            "unoffered {ap_agent:?} missed under {harness:?}"
+        );
+        assert_eq!(
+            ap::adapter::check_mcp_tool(harness, &ap_agent, None, &registered, offerings[2]),
+            None,
+            "offered {ap_agent:?} flagged under {harness:?}"
+        );
+        for offered in offerings {
+            let _ = ap::adapter::check_mcp_tool(harness, input, None, &registered, offered);
+            let _ =
+                ap::adapter::check_mcp_tool(harness, input, Some("tools"), &registered, offered);
+            for tool in &split {
+                let _ = ap::adapter::check_mcp_tool(harness, tool, None, &registered, offered);
+                let _ =
+                    ap::adapter::check_mcp_tool(harness, tool, Some("tools"), &registered, offered);
+                checked += 1;
+            }
+        }
+    }
+    checked
+}
 
 /// Reads `input` as a whole `SKILL.md`, and again as the YAML of its front
 /// matter. Returns whether the reader took that YAML, and so whether it was
@@ -9823,6 +9933,19 @@ mod tests {
                 caught.is_err(),
                 "expected o200k_base bound check to reject estimate={bad} for exact={exact}"
             );
+        }
+    }
+
+    #[test]
+    fn mcp_tools_corpus_and_mutations_round_trip() {
+        let target = TARGETS.iter().find(|t| t.name == "mcp-tools").unwrap();
+        for &entry in target.corpus {
+            mcp_tools_input(entry);
+        }
+        let mut random = Random::new(11);
+        for _ in 0..64 {
+            let input = generate(target, &mut random);
+            mcp_tools_input(&input);
         }
     }
 

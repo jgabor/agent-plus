@@ -145,7 +145,7 @@ pub const CLEANUP: &str = "ap-run-cleanup";
 /// suspended doesn't count, as [`vmm::deadline`] says.
 pub const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The largest body either side reads, but for a session's ACP message.
+/// The largest body either side reads, but for a harness's ACP message.
 const MAX_BODY: usize = 1 << 20;
 
 const LAYER: u8 = 1;
@@ -188,7 +188,7 @@ const ATTACHED: u8 = 22;
 /// The layout of your keymap that you selected, from a window, for the
 /// desktop.
 const LAYOUT: u8 = 23;
-/// One of a session's ACP messages, as long as [`MAX_ACP`].
+/// One of a harness's ACP messages, as long as [`MAX_ACP`].
 pub(crate) const ACP: u8 = 24;
 /// A session's run has started, as [`crate::session`] says.
 pub(crate) const STARTED: u8 = 25;
@@ -202,6 +202,8 @@ const CALL: u8 = 27;
 pub(crate) const ANSWER: u8 = 28;
 /// The model that a session's harness reported as the session started.
 const MODEL: u8 = 29;
+/// The guest left out something of the harness's session file.
+const LEFT_OUT: u8 = 30;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -282,8 +284,12 @@ pub enum FromRun {
     /// `ap run` has taken an `ap attach`, and says whether the run is
     /// interactive. Only `ap attach` reads it, first.
     Attached(bool),
-    /// One of the harness's ACP messages, which only a session's run sends.
+    /// One of the harness's ACP messages: of its session, or in any other
+    /// run, one that the guest read in the harness's session file.
     Acp(Vec<u8>),
+    /// The guest left out something of that file, because it doesn't know
+    /// what it is.
+    LeftOut,
     /// A program in the guest calls an agent, as the call with this id,
     /// whose answer [`send_answer`] sends. The guest chose every byte of
     /// the call.
@@ -708,7 +714,7 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
         FromRun::Acp(message) => push_frame(&mut frame, ACP, message),
         FromRun::Call(id, call) => push_call_frame(&mut frame, *id, call)?,
         FromRun::Model(model) => push_frame(&mut frame, MODEL, model),
-        FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
+        FromRun::ForExec(..) | FromRun::Open(_) | FromRun::LeftOut => return Err(bad_message()),
     }
     stream.write_all(&frame)
 }
@@ -749,6 +755,7 @@ pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         (OPEN, _) => FromRun::Open(body),
         (ATTACHED, [interactive @ (0 | 1)]) => FromRun::Attached(*interactive == 1),
         (ACP, _) => FromRun::Acp(body),
+        (LEFT_OUT, []) => FromRun::LeftOut,
         (MODEL, _) => FromRun::Model(body),
         (CALL, [a, b, c, d, call @ ..]) => {
             let mut rest = call;
@@ -1686,8 +1693,7 @@ fn serve(
         .map_err(lost)?;
     let input = Arc::new(Input::new([source.as_raw_fd(), keys.as_raw_fd()]));
     pass_input(source, Arc::clone(&input), Arc::clone(output));
-    let session = driver.is_some();
-    if session {
+    if driver.is_some() {
         pass_session(keys, Arc::clone(&input));
     } else if start.terminal.is_some() {
         pass_keys(keys, Arc::clone(&input));
@@ -1702,18 +1708,19 @@ fn serve(
         let mut message = Vec::new();
         let report = match from_guest {
             FromGuest::Report(report) => report,
-            FromGuest::Acp(acp) if session => {
+            // The machine hands on only what the run's kind has.
+            FromGuest::Acp(acp) => {
                 push_frame(&mut message, ACP, acp);
-                output.send(&message);
-                return;
+                return output.send(&message);
             }
-            FromGuest::Acp(_) => return,
-            FromGuest::Model(model) if session => {
+            FromGuest::LeftOut => {
+                push_frame(&mut message, LEFT_OUT, &[]);
+                return output.send(&message);
+            }
+            FromGuest::Model(model) => {
                 push_frame(&mut message, MODEL, model);
-                output.send(&message);
-                return;
+                return output.send(&message);
             }
-            FromGuest::Model(_) => return,
         };
         match report {
             Report::Ready(_) => {
@@ -1743,6 +1750,7 @@ fn serve(
                 | ToHost::Open(_)
                 | ToHost::Computer(_)
                 | ToHost::Acp(_)
+                | ToHost::LeftOut
                 | ToHost::Call(_)
                 | ToHost::Model(_),
             ) => return,
@@ -2633,6 +2641,7 @@ mod tests {
         push_frame(&mut stream, FAILED, b"\x7cthe guest didn't finish");
         push_frame(&mut stream, OPEN, b"-x\x1b");
         push_frame(&mut stream, MODEL, b"claude-opus-5-5");
+        push_frame(&mut stream, LEFT_OUT, b"");
         push_frame(&mut stream, EXITED, &[3]);
         let mut reader = stream.as_slice();
         let mut read = || read_from_run(&mut reader).unwrap();
@@ -2647,6 +2656,7 @@ mod tests {
         );
         assert_eq!(read(), Some(FromRun::Open(b"-x\x1b".to_vec())));
         assert_eq!(read(), Some(FromRun::Model(b"claude-opus-5-5".to_vec())));
+        assert_eq!(read(), Some(FromRun::LeftOut));
         assert_eq!(read(), Some(FromRun::End(End::Exited(3))));
         assert_eq!(read(), None);
     }

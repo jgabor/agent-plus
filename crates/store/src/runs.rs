@@ -23,8 +23,9 @@
 //!
 //! A run's log is kept apart from its record, under `logs` with the run's
 //! name, and only `ap run` writes it. Its transcript is kept beside it under
-//! `transcripts` with the run's name, and a `<name>.limit` marker beside it
-//! records when the transcript reached its 256 MiB limit. The changes a
+//! `transcripts` with the run's name, where a `<name>.limit` marker beside it
+//! says that the transcript reached its 256 MiB limit, and a `<name>.left-out`
+//! one that something that the harness kept isn't in it. The changes a
 //! run's agent made to its copy-on-write shares wait under `pending` with
 //! the run's name, until you apply or discard them. That directory holds one
 //! directory for each copy-on-write share, numbered from 1 in share order:
@@ -54,6 +55,16 @@ use std::os::unix::ffi::OsStringExt;
 
 use crate::agents::{Agents, valid_name};
 use crate::layers::{create_partial, sync_up_from};
+
+/// Why a transcript lacks some of its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptMark {
+    /// It reached its size limit, and takes no more messages.
+    Limited,
+    /// What reads the harness's own files left out something that it doesn't
+    /// know.
+    LeftOut,
+}
 
 /// In a share's pending directory, the file that names its root.
 const ROOT: &str = "root";
@@ -341,9 +352,8 @@ impl Runs {
         }
     }
 
-    /// Marks that the transcript of the run with this name reached its size
-    /// limit and stopped accepting messages.
-    pub fn mark_transcript_limited(&self, name: &str) -> io::Result<()> {
+    /// Marks the transcript of the run with this name.
+    pub fn mark_transcript(&self, name: &str, mark: TranscriptMark) -> io::Result<()> {
         check_run_name(name)?;
         self.create_transcripts_dir()?;
         OpenOptions::new()
@@ -351,14 +361,14 @@ impl Runs {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(self.transcript_limit_path(name))?;
+            .open(self.transcript_mark_path(name, mark))?;
         Ok(())
     }
 
-    /// Whether the transcript of the run with this name reached its size limit.
-    pub fn transcript_limited(&self, name: &str) -> io::Result<bool> {
+    /// Whether the transcript of the run with this name has `mark`.
+    pub fn transcript_has(&self, name: &str, mark: TranscriptMark) -> io::Result<bool> {
         check_run_name(name)?;
-        match fs::metadata(self.transcript_limit_path(name)) {
+        match fs::metadata(self.transcript_mark_path(name, mark)) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
@@ -369,8 +379,12 @@ impl Runs {
         create_private_dir(&self.transcripts)
     }
 
-    fn transcript_limit_path(&self, name: &str) -> PathBuf {
-        self.transcripts.join(format!("{name}.limit"))
+    fn transcript_mark_path(&self, name: &str, mark: TranscriptMark) -> PathBuf {
+        let ending = match mark {
+            TranscriptMark::Limited => "limit",
+            TranscriptMark::LeftOut => "left-out",
+        };
+        self.transcripts.join(format!("{name}.{ending}"))
     }
 
     /// Makes the directory that holds the pending changes of the run with
@@ -482,7 +496,8 @@ impl Runs {
     pub fn remove(&self, name: &str) -> io::Result<()> {
         check_run_name(name)?;
         for path in [
-            self.transcript_limit_path(name),
+            self.transcript_mark_path(name, TranscriptMark::Limited),
+            self.transcript_mark_path(name, TranscriptMark::LeftOut),
             self.transcripts.join(name),
             self.logs.join(name),
             self.dir.join(name),

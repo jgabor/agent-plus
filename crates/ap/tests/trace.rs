@@ -790,7 +790,10 @@ fn trace_prints_limit_notice_on_stderr_and_exits_0() {
         prompt_line(1, "r1", vec![Content::Text("before limit".to_owned())]),
         answer_line(1, StopReason::EndTurn, None, None),
     ]);
-    scratch.runs().mark_transcript_limited(&run).unwrap();
+    scratch
+        .runs()
+        .mark_transcript(&run, store::TranscriptMark::Limited)
+        .unwrap();
 
     let output = scratch.ap(&["trace", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

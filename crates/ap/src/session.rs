@@ -688,6 +688,11 @@ impl Transcript {
 /// The most bytes a run's transcript holds: 256 MiB.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 << 20;
 
+/// How many of a run's turns can wait for their answers. A harness has one
+/// open, or a few, but a guest could open them without end, and each answer
+/// looks for its turn among them.
+const MAX_OPEN_TURNS: usize = 1024;
+
 /// One open turn waiting for its prompt answer.
 struct OpenTurn {
     id: Id,
@@ -702,6 +707,8 @@ struct OpenTurn {
 /// - rewrites every session ID to the run's name
 /// - maps share paths in updates to host paths and drops guest paths outside
 ///   every share
+/// - in a run that is no session, takes each turn from what the guest read in
+///   the harness's session file, in place of a client
 /// - leaves out `session/request_permission` requests and answers,
 ///   `user_message_chunk`, and non-turn messages
 /// - enforces the 4 MiB per-message limit and the 256 MiB per-transcript limit
@@ -788,20 +795,7 @@ impl<W: Write> SessionTranscript<W> {
                 id,
                 request: Request::Prompt { prompt, .. },
             }) => {
-                let stored = Message::Request {
-                    id: id.clone(),
-                    request: Request::Prompt {
-                        session_id: self.session_id.clone(),
-                        prompt,
-                    },
-                };
-                let time = (self.now)();
-                if self.write_message(&stored, &TranscriptMeta::at(time)) {
-                    self.open_turns.push(OpenTurn {
-                        id,
-                        cancelled: false,
-                    });
-                }
+                self.open_turn(id, prompt);
             }
             Ok(Message::Notification(Notification::Cancel { .. })) => {
                 for turn in &mut self.open_turns {
@@ -828,16 +822,7 @@ impl<W: Write> SessionTranscript<W> {
         }
         match acp::read(message) {
             Ok(Message::Notification(Notification::Update { update, .. })) => {
-                if matches!(update, SessionUpdate::UserMessage(_)) {
-                    return;
-                }
-                let update = update_on_host(update, &self.shares);
-                let stored = Message::Notification(Notification::Update {
-                    session_id: self.session_id.clone(),
-                    update,
-                });
-                let time = (self.now)();
-                self.write_message(&stored, &TranscriptMeta::at(time));
+                self.write_update(update);
             }
             Ok(Message::Response { id, result }) => {
                 let Some(pos) = self.open_turns.iter().position(|turn| turn.id == id) else {
@@ -876,13 +861,94 @@ impl<W: Write> SessionTranscript<W> {
                         self.open_turns.insert(pos, turn);
                     }
                     Err(failed) => {
-                        let message = format!("the agent's turn failed: {}", failed.message);
-                        self.write_error_answer(id, message);
+                        self.write_failed_turn(id, &failed);
                     }
                 }
             }
             _ => {}
         }
+    }
+
+    /// Records a message of a turn that the guest read in the file that its
+    /// harness keeps its session in: the turn's prompt, an update, or the
+    /// answer, with the turn's tokens and its model. The guest chose every
+    /// byte, so what `crates/acp` refuses is dropped, and so is an answer to
+    /// no open turn. Nothing here answers a turn that the run's end cut short.
+    pub fn from_file(&mut self, message: &[u8]) {
+        if self.ended || self.limited {
+            return;
+        }
+        match acp::read(message) {
+            Ok(Message::Request {
+                id,
+                request: Request::Prompt { prompt, .. },
+            }) if self.open_turns.len() < MAX_OPEN_TURNS => self.open_turn(id, prompt),
+            Ok(Message::Notification(Notification::Update { update, .. })) => {
+                self.write_update(update);
+            }
+            Ok(Message::Response { id, result }) => {
+                let Some(turn) = self.open_turns.iter().position(|turn| turn.id == id) else {
+                    return;
+                };
+                let answer = result.map(|value| Answer::read_with_meta(Method::Prompt, &value));
+                if matches!(answer, Ok(Err(_))) {
+                    return;
+                }
+                self.open_turns.remove(turn);
+                match answer {
+                    Ok(Ok((Answer::Prompt { stop_reason }, meta))) => {
+                        self.write_prompt_answer(
+                            id,
+                            stop_reason,
+                            meta.usage,
+                            meta.model.as_deref(),
+                        );
+                    }
+                    Ok(_) => unreachable!("Method::Prompt only returns Answer::Prompt"),
+                    Err(failed) => self.write_failed_turn(id, &failed),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Writes a turn's prompt, and opens the turn, unless the prompt can't be
+    /// written.
+    fn open_turn(&mut self, id: Id, prompt: Vec<Content>) {
+        let stored = Message::Request {
+            id: id.clone(),
+            request: Request::Prompt {
+                session_id: self.session_id.clone(),
+                prompt,
+            },
+        };
+        let time = (self.now)();
+        if self.write_message(&stored, &TranscriptMeta::at(time)) && !self.limited {
+            self.open_turns.push(OpenTurn {
+                id,
+                cancelled: false,
+            });
+        }
+    }
+
+    /// Writes an update, with its paths as your host has them. An update that
+    /// repeats what the user said isn't one that a turn has.
+    fn write_update(&mut self, update: SessionUpdate) {
+        if matches!(update, SessionUpdate::UserMessage(_)) {
+            return;
+        }
+        let update = update_on_host(update, &self.shares);
+        let stored = Message::Notification(Notification::Update {
+            session_id: self.session_id.clone(),
+            update,
+        });
+        let time = (self.now)();
+        self.write_message(&stored, &TranscriptMeta::at(time));
+    }
+
+    /// Writes the answer of a turn that the harness says `failed`.
+    fn write_failed_turn(&mut self, id: Id, failed: &Error) {
+        self.write_error_answer(id, format!("the agent's turn failed: {}", failed.message));
     }
 
     /// Finalizes any turns still open when the session's run ends, recording

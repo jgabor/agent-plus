@@ -1321,6 +1321,19 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
     }
 }
 
+/// The guest directory that `harness` keeps the session file of a run in the
+/// guest directory `directory` in, when the guest reads the run's turns from
+/// it, as [`guest::transcript`] says.
+pub fn session_files(harness: Harness, directory: &str) -> Option<String> {
+    match harness {
+        Harness::Claude => {
+            let name = claude::session_directory(directory);
+            Some(format!("{}/{name}", claude::SESSIONS))
+        }
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
+    }
+}
+
 /// The command name in `/usr/local/bin` that `harness`'s adapter starts.
 pub fn binary(harness: Harness) -> &'static str {
     match harness {

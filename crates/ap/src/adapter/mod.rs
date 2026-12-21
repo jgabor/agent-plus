@@ -1334,6 +1334,41 @@ pub fn session_files(harness: Harness, directory: &str) -> Option<String> {
     }
 }
 
+/// How the guest replays a finished headless or interactive run's transcript
+/// through the harness's ACP server (`session/list` and `session/load`), as
+/// [`guest::replay`] says. `has_env` reports whether a variable is already set
+/// in the run's environment.
+pub fn replay(
+    harness: Harness,
+    resume: bool,
+    resumed_session: Option<String>,
+    has_env: impl Fn(&str) -> bool,
+) -> Option<guest::protocol::Replay> {
+    match harness {
+        Harness::Antigravity => {
+            let mut env = Vec::new();
+            if !has_env(antigravity::KEY) {
+                env.push((
+                    antigravity::KEY.as_bytes().to_vec(),
+                    Some(b"ap-replay-offline".to_vec()),
+                ));
+            }
+            Some(guest::protocol::Replay {
+                argv: vec![
+                    binary_path(Harness::Antigravity).into_bytes(),
+                    b"acp".to_vec(),
+                ],
+                env,
+                auth_method: Some(antigravity::AUTH_KEY_METHOD.to_owned()),
+                read_model: false,
+                resume,
+                resumed_session,
+            })
+        }
+        Harness::Claude | Harness::Codex | Harness::OpenCode => None,
+    }
+}
+
 /// The command name in `/usr/local/bin` that `harness`'s adapter starts.
 pub fn binary(harness: Harness) -> &'static str {
     match harness {

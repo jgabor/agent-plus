@@ -740,8 +740,8 @@ fn replay_enforces_time_limit_and_handles_early_exit_without_hanging() {
         assert!(!outcome.completed, "stall at {stage}: {outcome:?}");
         assert!(outcome.messages.is_empty(), "stall at {stage}: {outcome:?}");
         assert!(
-            elapsed < Duration::from_secs(3),
-            "stall at {stage} took too long: {elapsed:?}"
+            elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(3),
+            "stall at {stage} took unexpected time: {elapsed:?}"
         );
     }
 

@@ -124,8 +124,9 @@ use crate::linux::{
 use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
-    PassThroughConfig, ProtocolError, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
+    PassThroughConfig, ProtocolError, Replay, Servers, Size, Start, ToCompositor, ToGuest, ToHost,
 };
+use crate::replay;
 use crate::session::{self, Drive, Out};
 use crate::transcript::Follower;
 use extensions::json::Value;
@@ -395,6 +396,10 @@ pub fn serve(
                     })
                     .ok()
             });
+        let replay = match (&started, start.replay.clone()) {
+            (Ok((_, context)), Some(config)) => prepare_replay(config, Arc::clone(context)),
+            _ => None,
+        };
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
             offer_exec(Arc::clone(context), connect);
         }
@@ -411,6 +416,7 @@ pub fn serve(
                     transcripts: (start.transcripts.as_deref())
                         .map(|path| Transcripts::before_run(Path::new(OsStr::from_bytes(path)))),
                     follower,
+                    replay,
                 };
                 return run(command, channel, from_host, harness_refused, relays, kept);
             }
@@ -435,6 +441,7 @@ pub fn serve(
                     harness_refused,
                     Some(&context.relays),
                     follower,
+                    replay,
                 );
             }
             (Err(reason), ..) => ToHost::Failed(reason.into_bytes()).write(channel)?,
@@ -518,6 +525,11 @@ impl Relays {
     /// Where [`feed`] records a stop.
     fn stops(&self) -> Arc<OnceLock<Instant>> {
         Arc::clone(&self.stopped)
+    }
+
+    /// Whether the host asked the harness to stop with [`ToGuest::Terminate`].
+    fn was_stopped(&self) -> bool {
+        self.stopped.get().is_some()
     }
 
     fn running(&self) -> MutexGuard<'_, Option<(PipeWriter, Sender<()>)>> {
@@ -657,7 +669,17 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
         }
         Some(size) => {
             let keys = channel.split_reader()?;
-            run_in_terminal(command, size, channel, keys, None, exec_refused, None, None)
+            run_in_terminal(
+                command,
+                size,
+                channel,
+                keys,
+                None,
+                exec_refused,
+                None,
+                None,
+                None,
+            )
         }
     }
 }
@@ -1581,13 +1603,94 @@ fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
     }
 }
 
-/// What the guest reads in the files that a harness keeps of its run.
+/// What the guest reads in the files that a harness keeps of its run, or
+/// replays through its ACP server once it exits.
 #[derive(Default)]
 struct Kept {
     /// What it left out of its output.
     transcripts: Option<Transcripts>,
     /// The run's turns.
     follower: Option<Follower>,
+    /// ACP replay configuration and optional `--resume` baseline.
+    replay: Option<ReplayRun>,
+}
+
+/// Prepared ACP replay state for a headless or interactive run.
+struct ReplayRun {
+    config: Replay,
+    context: Arc<Context>,
+    cwd: String,
+    target_session: Option<String>,
+    skip_turns: usize,
+}
+
+/// Builds the ACP server command for `replay` as `agent` in `context`.
+fn replay_command(replay: &Replay, context: &Context) -> Command {
+    let mut command = beside_harness(
+        replay.argv.iter().map(|arg| OsStr::from_bytes(arg)),
+        context,
+    );
+    for (key, value) in &replay.env {
+        let key = OsStr::from_bytes(key);
+        match value {
+            Some(value) => command.env(key, OsStr::from_bytes(value)),
+            None => command.env_remove(key),
+        };
+    }
+    command
+}
+
+/// Prepares ACP replay before the harness starts, capturing a pre-run baseline
+/// when resuming an existing session so only newly added turns are emitted.
+fn prepare_replay(config: Replay, context: Arc<Context>) -> Option<ReplayRun> {
+    let dir = Path::new(OsStr::from_bytes(&context.directory));
+    let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let cwd = resolved.to_string_lossy().into_owned();
+    if !config.resume {
+        return Some(ReplayRun {
+            config,
+            context,
+            cwd,
+            target_session: None,
+            skip_turns: 0,
+        });
+    }
+    let options = replay::Options {
+        cwd: cwd.clone(),
+        auth_method: config.auth_method.clone(),
+        read_model: false,
+        target_session: config.resumed_session.clone(),
+        skip_turns: usize::MAX,
+    };
+    let (session_id, skip_turns) =
+        replay::baseline(replay_command(&config, &context), &options, replay::TIMEOUT)?;
+    Some(ReplayRun {
+        config,
+        context,
+        cwd,
+        target_session: Some(session_id),
+        skip_turns,
+    })
+}
+
+/// Runs post-exit ACP replay and streams each emitted message to the host.
+fn emit_replay(replay_run: &ReplayRun, channel: &mut impl Write) -> Result<(), ProtocolError> {
+    let options = replay::Options {
+        cwd: replay_run.cwd.clone(),
+        auth_method: replay_run.config.auth_method.clone(),
+        read_model: replay_run.config.read_model,
+        target_session: replay_run.target_session.clone(),
+        skip_turns: replay_run.skip_turns,
+    };
+    let outcome = replay::run(
+        replay_command(&replay_run.config, &replay_run.context),
+        &options,
+        replay::TIMEOUT,
+    );
+    for message in outcome.messages {
+        ToHost::Acp(message).write(channel)?;
+    }
+    Ok(())
 }
 
 /// Passes the turns that `follower` reads to `updates`, until the program
@@ -1677,7 +1780,13 @@ fn run(
     drop(ended);
     wait(status, updates, ended_writer);
     match session {
-        None => report(&received, channel, relays, kept.transcripts.as_ref()),
+        None => report(
+            &received,
+            channel,
+            relays,
+            kept.transcripts.as_ref(),
+            kept.replay.as_ref(),
+        ),
         Some((driver, passed, to_harness, added)) => {
             let harness = (&to_harness, added);
             converse(&received, channel, driver, passed, harness, relays)
@@ -2065,6 +2174,7 @@ fn run_in_terminal(
     refused: fn(&io::Error) -> ToHost,
     relays: Option<&Relays>,
     follower: Option<Follower>,
+    replay: Option<ReplayRun>,
 ) -> Result<(), ProtocolError> {
     let (controller, terminal) = match linux::open_terminal(size) {
         Ok(pair) => pair,
@@ -2104,7 +2214,7 @@ fn run_in_terminal(
         feed(stops, Input::Empty, child.id(), relays.map(Relays::stops));
     }
     wait(status, updates, ended_writer);
-    report(&received, channel, relays, None)
+    report(&received, channel, relays, None, replay.as_ref())
 }
 
 /// Passes what the host types to the terminal, and resizes it, until the
@@ -2137,6 +2247,7 @@ fn report(
     channel: &mut impl Write,
     relays: Option<&Relays>,
     transcripts: Option<&Transcripts>,
+    replay: Option<&ReplayRun>,
 ) -> Result<(), ProtocolError> {
     let mut printed = Vec::new();
     let mut send = |output: ToHost| {
@@ -2160,6 +2271,12 @@ fn report(
         for rest in transcripts.unprinted(&printed).chunks(MAX_OUTPUT) {
             ToHost::Stdout(rest.to_vec()).write(channel)?;
         }
+    }
+    let killed = status.signal().is_some() || relays.is_some_and(Relays::was_stopped);
+    if !killed
+        && let Some(replay_run) = replay
+    {
+        emit_replay(replay_run, channel)?;
     }
     if let Some(relays) = relays {
         relays.end();
@@ -2445,6 +2562,7 @@ mod tests {
                 Kept {
                     transcripts: Some(transcripts),
                     follower: None,
+                    replay: None,
                 },
             )
             .unwrap();
@@ -2508,13 +2626,14 @@ mod tests {
                     let keys = Box::new(io::empty());
                     let refused = harness_refused;
                     run_in_terminal(
-                        command, size, &mut host, keys, None, refused, None, follower,
+                        command, size, &mut host, keys, None, refused, None, follower, None,
                     )
                 }
                 false => {
                     let kept = Kept {
                         transcripts: None,
                         follower,
+                        replay: None,
                     };
                     let from_host = FromHost::Nothing;
                     run(command, &mut host, from_host, harness_refused, None, kept)
@@ -2812,6 +2931,7 @@ mod tests {
                         harness_refused,
                         relays,
                         None,
+                        None,
                     )
                 }
                 "session" => {
@@ -2936,6 +3056,7 @@ mod tests {
             keys,
             None,
             harness_refused,
+            None,
             None,
             None,
         )

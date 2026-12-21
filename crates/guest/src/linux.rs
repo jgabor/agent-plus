@@ -836,6 +836,18 @@ pub fn terminate(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Sends every process in process group `group` `SIGTERM` (or `SIGKILL` when
+/// `force` is true).
+pub fn kill_group(group: u32, force: bool) -> io::Result<()> {
+    const SIGKILL: c_int = 9;
+    const SIGTERM: c_int = 15;
+    let group = c_int::try_from(group).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let signal = if force { SIGKILL } else { SIGTERM };
+    // SAFETY: `kill` takes no pointer.
+    checked(unsafe { kill(-group, signal) })?;
+    Ok(())
+}
+
 /// Whether the process group `group` holds a process, which includes one
 /// that has ended and isn't reaped yet.
 pub fn group_runs(group: u32) -> bool {

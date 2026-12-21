@@ -1102,12 +1102,14 @@ pub fn loading(part: ContextPart) -> Option<Loading> {
 
 /// Built-in tool names with `_` across OpenCode and other harnesses that must
 /// not be misread as `<server>_<tool>` MCP tool references under OpenCode.
-const BUILTIN_UNDERSCORE_TOOLS: [&str; 17] = [
+const BUILTIN_UNDERSCORE_TOOLS: [&str; 19] = [
     "opencode_list_mcp_resources",
     "opencode_read_mcp_resource",
     "opencode_list_mcp_events",
     "opencode_watch_mcp_event",
     "opencode_api",
+    "opencode_worktree_create",
+    "opencode_session_move",
     "apply_patch",
     "external_directory",
     "shell_command",
@@ -1147,6 +1149,23 @@ pub fn mcp_tool_name(server: &str, tool: &str) -> String {
     )
 }
 
+/// Candidate `(server, tool)` pairs for `rest` (the text after `mcp__`) of a
+/// Claude Code tool reference inside a plugin subagent of `plugin`, translated
+/// for OpenCode. Returns empty for another plugin's `plugin_<other>_...`
+/// server or an unparseable reference.
+pub(super) fn plugin_mcp_candidates<'a>(
+    rest: &'a str,
+    plugin: &str,
+) -> Vec<(&'a str, Option<&'a str>)> {
+    let own = format!("plugin_{}_", super::mcp_sanitize_utf16(plugin));
+    let of_server = match rest.strip_prefix(&own) {
+        Some(own) => own,
+        None if rest.starts_with("plugin_") => return Vec::new(),
+        None => rest,
+    };
+    super::double_underscore_candidates(of_server)
+}
+
 /// Checks an allowed tool under OpenCode against `registered` and `offered`.
 /// In OpenCode's native `<server>_<tool>` form, built-in underscore tools and
 /// `mcp__...` strings (Claude Code / Codex form) are ignored. Inside a
@@ -1163,13 +1182,7 @@ pub(super) fn check_mcp_tool(
     if let Some(plugin) = plugin_subagent
         && let Some(rest) = name.strip_prefix("mcp__")
     {
-        let own = format!("plugin_{}_", super::mcp_sanitize_utf16(plugin));
-        let of_server = match rest.strip_prefix(&own) {
-            Some(own) => own,
-            None if rest.starts_with("plugin_") => return None,
-            None => rest,
-        };
-        let candidates = super::double_underscore_candidates(of_server);
+        let candidates = plugin_mcp_candidates(rest, plugin);
         return super::evaluate_mcp_candidates(&candidates, registered, offered);
     }
     if name.starts_with("mcp__") || is_builtin_tool(name) {

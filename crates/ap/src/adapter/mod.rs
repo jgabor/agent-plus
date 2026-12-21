@@ -1775,9 +1775,12 @@ pub(crate) fn evaluate_mcp_candidates(
     if candidates.is_empty() {
         return None;
     }
-    for &(server, _) in candidates {
+    for &(server, tool) in candidates {
         if server.contains('*') {
             if registered.iter().any(|reg| wildcard_match(server, reg)) {
+                return None;
+            }
+            if wildcard_match(server, mcp::NAME) && check_ap_tool(tool, offered).is_none() {
                 return None;
             }
         } else if registered.contains(server) {

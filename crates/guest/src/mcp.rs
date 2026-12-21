@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use mcp::{NAME, Offered, ToolKind};
+pub use mcp::{NAME, Offered};
 
 const _: () = assert!(mcp::MAX_TEXT == MAX_TEXT);
 const _: () = assert!(mcp::MAX_PROMPT == MAX_PROMPT);

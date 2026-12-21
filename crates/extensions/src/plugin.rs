@@ -199,6 +199,9 @@ pub struct Command {
     pub model: Option<String>,
     /// What only an entry in the manifest's `commands` object sets.
     pub argument_hint: Option<String>,
+    /// What an entry in the manifest's `commands` object sets, or else, for
+    /// Claude Code and OpenCode, what the front matter of its file or inline
+    /// content does (`None` when unrestricted or unset).
     pub allowed_tools: Option<Vec<String>>,
     /// Each field that the command has, read as `description` is: the file
     /// that sets it, and its name there.
@@ -223,8 +226,8 @@ impl Command {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     /// A file, relative to the plugin's root, and where its text starts in
-    /// it, after its front matter. Only for OpenCode is the file read, and
-    /// for any other harness that is 0.
+    /// it, after its front matter. That offset is read for OpenCode, and is 0
+    /// for any other harness (Claude Code reads only the file's front matter).
     File(String, usize),
     /// Text in the manifest.
     Inline(String),
@@ -1019,16 +1022,17 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             _ => return Err(wrong()),
         };
         let owned = |key| text(entry, key).map(|value| value.map(str::to_string));
-        let tools = Problem::Kind("allowedTools", "a list of text");
+        let tools_err = Problem::Kind("allowedTools", "a list of text");
         let allowed_tools = match entry.get("allowedTools") {
             None => None,
-            Some(Value::Array(values)) => Some(
-                (values.iter())
+            Some(Value::Array(values)) => {
+                let raw: Vec<String> = (values.iter())
                     .map(|tool| tool.as_str().map(str::to_string))
                     .collect::<Option<_>>()
-                    .ok_or(tools)?,
-            ),
-            Some(_) => return Err(tools),
+                    .ok_or(tools_err)?;
+                tools(&Field::List(raw))
+            }
+            Some(_) => return Err(tools_err),
         };
         let fields = (entry.as_object().unwrap_or_default().iter())
             .filter(|(key, _)| !matches!(key.as_str(), "source" | "content"))
@@ -1089,13 +1093,14 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             Harness::Claude => skill::MAX_FRONT_MATTER,
             Harness::Codex | Harness::Antigravity => return Ok(()),
         };
+        let manifest_sets_tools = command.fields.iter().any(|(_, key)| key == "allowedTools");
         let (file, start) = match &mut command.body {
             Body::File(file, start) => (file, start),
             Body::Inline(text) => {
                 if self.target == Harness::OpenCode {
                     command.runs_shell = runs_shell(text);
                 }
-                if command.allowed_tools.is_none() {
+                if !manifest_sets_tools && command.allowed_tools.is_none() {
                     let (fields, _) = skill::fields(text.as_bytes());
                     command.allowed_tools = fields
                         .get("allowed-tools")
@@ -1125,7 +1130,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             let given: Vec<_> = given.map(|key| (file.clone(), key)).collect();
             command.fields.extend(given);
         }
-        if command.allowed_tools.is_none() {
+        if !manifest_sets_tools && command.allowed_tools.is_none() {
             command.allowed_tools = fields
                 .get("allowed-tools")
                 .or_else(|| fields.get("allowedTools"))

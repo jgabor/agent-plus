@@ -1063,25 +1063,17 @@ fn opencode_actions(tool: &str, plugin: &str) -> Vec<opencode::Action> {
             actions.iter().map(|&action| action.into()).collect()
         });
     };
-    let own = format!("plugin_{}_", super::mcp_sanitize_utf16(plugin));
-    let of_server = match of_server.strip_prefix(&own) {
-        Some(own) => own,
-        None if of_server.starts_with("plugin_") => return Vec::new(),
-        None => of_server,
-    };
-    let candidates = super::double_underscore_candidates(of_server);
-    if candidates.is_empty() {
+    let candidates = opencode::plugin_mcp_candidates(of_server, plugin);
+    let Some((whole, split)) = candidates.split_last() else {
         return Vec::new();
-    }
-    let actions: Vec<opencode::Action> = candidates
-        .iter()
-        .filter(|(server, _)| *server != of_server)
-        .map(|(server, tool)| opencode_server_action(server, tool.unwrap_or("*")))
-        .collect();
-    if actions.is_empty() {
-        vec![opencode_server_action(of_server, "*")]
+    };
+    if split.is_empty() {
+        vec![opencode_server_action(whole.0, "*")]
     } else {
-        actions
+        split
+            .iter()
+            .map(|(server, tool)| opencode_server_action(server, tool.unwrap_or("*")))
+            .collect()
     }
 }
 

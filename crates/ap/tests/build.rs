@@ -12852,7 +12852,7 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
     fs::create_dir_all(dir.join("skills/ops")).unwrap();
     fs::write(
         dir.join("skills/ops/SKILL.md"),
-        "---\nname: ops\ndescription: Ops.\nallowed-tools: read_file opencode_list_mcp_resources notes_note jot_note github_create_issue ap_list_agents\n---\nOps.\n",
+        "---\nname: ops\ndescription: Ops.\nallowed-tools: read_file opencode_list_mcp_resources opencode_worktree_create opencode_session_move notes_note jot_note github_create_issue ap_list_agents\n---\nOps.\n",
     )
     .unwrap();
     let plug = dir.join("tools");
@@ -12889,6 +12889,8 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
     assert!(msg.contains("mcp__ap__screenshot"), "{msg}");
     assert!(!msg.contains("read_file"), "{msg}");
     assert!(!msg.contains("opencode_list_mcp_resources"), "{msg}");
+    assert!(!msg.contains("opencode_worktree_create"), "{msg}");
+    assert!(!msg.contains("opencode_session_move"), "{msg}");
     assert!(!msg.contains("notes_note"), "{msg}");
     assert!(!msg.contains("jot_note"), "{msg}");
     assert!(!msg.contains("mcp__plugin_tools_jot__note"), "{msg}");
@@ -12901,7 +12903,9 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
         "cl",
         "AGENT claude:2.1.323\n\
          OS minimal\n\
-         NETWORK -\n\
+         NETWORK +\n\
+         POLICY +helper\n\
+         MCP known https://known.example.com/mcp\n\
          SKILL ./skills\n\
          PLUGIN ./tools\n",
     );
@@ -12914,20 +12918,32 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
     fs::create_dir_all(dir.join("skills/bidi")).unwrap();
     fs::write(
         dir.join("skills/bidi/SKILL.md"),
-        "---\nname: bidi\ndescription: Tests escaping.\nallowed-tools: \"mcp__evil\\u202esrv__act\"\n---\nBidi.\n",
+        "---\nname: bidi\ndescription: Tests escaping.\nallowed-tools: \"mcp__ap* mcp__evil\\u202esrv__act\"\n---\nBidi.\n",
     )
     .unwrap();
     let plug = dir.join("tools");
     fs::create_dir_all(plug.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(plug.join("commands")).unwrap();
+    fs::write(
+        plug.join("commands/unrestricted.md"),
+        "---\ndescription: Unrestricted by manifest.\nallowed-tools: mcp__overridden__act\n---\nGo.\n",
+    )
+    .unwrap();
     fs::write(
         plug.join(".claude-plugin/plugin.json"),
-        "{\"name\": \"tools\", \"commands\": {\"inline\": {\"content\": \"Run it.\", \"allowedTools\": [\"mcp__inline_srv__go\"]}}}\n",
+        "{\"name\": \"tools\", \"commands\": {\
+            \"inline\": {\"content\": \"Run it.\", \"allowedTools\": [\"mcp__known__ok, mcp__inline_srv__go\"]},\
+            \"unrestricted\": {\"source\": \"./commands/unrestricted.md\", \"allowedTools\": [\"*\"]}\
+        }}\n",
     )
     .unwrap();
     let out = scratch.ap(&dir, &["build"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let msg = stderr(&out);
     assert!(!msg.contains("mcp__ignored_synced__act"), "{msg}");
+    assert!(!msg.contains("mcp__ap*"), "{msg}");
+    assert!(!msg.contains("mcp__known__ok"), "{msg}");
+    assert!(!msg.contains("mcp__overridden__act"), "{msg}");
     assert!(!msg.contains('\u{202e}'), "{msg}");
     assert!(msg.contains("\\u{202e}"), "{msg}");
     assert!(

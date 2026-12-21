@@ -379,21 +379,6 @@ pub fn description(bytes: &[u8]) -> Option<String> {
     keys(bytes)?.description
 }
 
-/// The tools that `allowed-tools` in the front matter at the start of `bytes`
-/// allows, split as [`Skill::allowed_tools`] splits them, or empty when absent,
-/// `*`, or unreadable.
-pub fn allowed_tools(bytes: &[u8]) -> Vec<String> {
-    let Some(raw) = keys(bytes).and_then(|keys| keys.allowed_tools) else {
-        return Vec::new();
-    };
-    let tools = split_tools(&raw);
-    if tools.iter().any(|tool| tool == "*") {
-        Vec::new()
-    } else {
-        tools
-    }
-}
-
 /// What a key in the front matter of a Claude Code component's file holds.
 pub(crate) enum Field {
     Text(String),

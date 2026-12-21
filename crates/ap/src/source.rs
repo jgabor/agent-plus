@@ -727,6 +727,9 @@ pub struct Skills {
     /// The name of each skill, those inside the others last, with as much
     /// of its `SKILL.md` as `ap lint` reads.
     texts: Vec<(String, Vec<u8>)>,
+    /// Each skill with `allowed-tools`: its name, the path of its `SKILL.md`
+    /// in the repository, and the tools it allows.
+    allowed_tools: Vec<(String, String, Vec<String>)>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
     /// The harness's skills directory, where the layer puts them.
@@ -923,6 +926,19 @@ impl Skills {
             }
         }
         crate::add::one_name_each(&kept, &shown)?;
+        let allowed_tools = kept
+            .iter()
+            .filter_map(|one| {
+                let tools = one.allowed_tools();
+                (!tools.is_empty()).then(|| {
+                    (
+                        one.name.clone(),
+                        at(&extensions::skill::skill_md(&one.directory)),
+                        tools,
+                    )
+                })
+            })
+            .collect();
         let inner = (kept.split_off(kept_installed).into_iter())
             .map(|one| one.name)
             .collect();
@@ -946,6 +962,7 @@ impl Skills {
             found,
             inner,
             texts,
+            allowed_tools,
             fetched: fetched.to_path_buf(),
             skills: skills.to_string(),
             key: key(fields),
@@ -961,6 +978,12 @@ impl Skills {
     /// of its `SKILL.md` as `ap lint` reads.
     pub fn texts(&self) -> &[(String, Vec<u8>)] {
         &self.texts
+    }
+
+    /// Each skill with `allowed-tools`: its name, the path of its `SKILL.md`
+    /// in the repository, and the tools it allows.
+    pub fn allowed_tools(&self) -> &[(String, String, Vec<String>)] {
+        &self.allowed_tools
     }
 
     /// The name of each skill it installs, in the order of their

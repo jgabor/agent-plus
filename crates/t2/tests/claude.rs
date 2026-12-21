@@ -843,9 +843,9 @@ fn claude_code_reads_system_text_at_4_mib_and_skips_past_it() {
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
 
-    // Each turn has a VM of its own. Two Claude Codes that both read 4 MiB
-    // leave the guest too little memory for its page cache, so one of them
-    // stalls, or the kernel kills it.
+    // Each turn is the run's own, with no other Claude Code in its VM. Two that
+    // both read 4 MiB leave the guest too little memory for its page cache, so
+    // one of them stalls, or the kernel kills it.
     let run_case = |agent: &str, start: &str, end: &str, size: usize| -> Vec<String> {
         let dir = scratch.root.join(agent);
         fs::create_dir_all(&dir).unwrap();

@@ -2050,8 +2050,8 @@ pub fn ignored_line(count: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    // spec(SHARE): If a file the agent wrote is gone, or is now a directory, when `ap diff` gets to it, `ap diff` reads the share again at least once before it fails.
     /// No patience stands in for a first read that takes longer than it.
+    // spec(SHARE): If a file the agent wrote is gone, or is now a directory, when `ap diff` gets to it, `ap diff` reads the share again at least once before it fails.
     #[test]
     fn a_share_that_changed_while_it_was_read_is_always_read_again() {
         let mut reads = 0;

@@ -268,10 +268,7 @@ impl Offered {
     /// `self`, without the response envelope (`"[]"` when no tools are
     /// offered). Single source of truth for `tools/list` and `ap lint --cost`.
     pub fn tools_json(self) -> String {
-        let lists = [
-            (self.agents, AGENT_TOOLS),
-            (self.computer, COMPUTER_TOOLS),
-        ];
+        let lists = [(self.agents, AGENT_TOOLS), (self.computer, COMPUTER_TOOLS)];
         let listed: Vec<&str> = (lists.into_iter())
             .filter(|(offered, tools)| *offered && !tools.is_empty())
             .map(|(_, tools)| tools)

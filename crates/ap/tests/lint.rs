@@ -1676,8 +1676,7 @@ fn cost_prints_table_for_all_parts_in_order_and_suppresses_rule_findings() {
         format!("---\nname: pdf-forms\ndescription: {pdf_forms_desc}\n---\n{pdf_forms_body}");
     let remote_desc = "Summarize changes.";
     let remote_body = "Write a concise changelog.\n";
-    let remote_md =
-        format!("---\nname: summary\ndescription: {remote_desc}\n---\n{remote_body}");
+    let remote_md = format!("---\nname: summary\ndescription: {remote_desc}\n---\n{remote_body}");
 
     let url = "https://github.com/skillful/remote-skills";
     let commits = cached(&scratch, url, &[&[("summary/SKILL.md", &remote_md)]], false);
@@ -1871,8 +1870,7 @@ MCP ./local-mcp
     assert_eq!(last_words.next(), Some(total.to_string().as_str()));
     assert!(!last.contains(" - "), "total row holds no dashes: {last:?}");
     assert!(
-        last.contains("estimated")
-            && last.contains("without the harness's own prompt and tools"),
+        last.contains("estimated") && last.contains("without the harness's own prompt and tools"),
         "{last:?}"
     );
 
@@ -1920,7 +1918,12 @@ fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
         );
         scratch.write(&[("Agentfile", &agentfile)]);
         let output = scratch.ap(&["lint", "--cost"]);
-        assert_eq!(output.status.code(), Some(0), "{harness}: {}", stderr(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{harness}: {}",
+            stderr(&output)
+        );
         assert!(
             output.stderr.is_empty(),
             "{harness}: unexpected stderr: {}",
@@ -1950,11 +1953,31 @@ fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
             .any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use)
     );
     assert!(!claude_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
-    assert!(claude_rows.iter().any(|(s, u, _, w)| *w == "command tools:status" && *s != "-" && *u == cmd_use));
-    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "subagent tools:reviewer"));
-    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "subagent tools:self"));
-    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "MCP plugin:tools:http_srv, tools not counted"));
-    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "MCP plugin:tools:sse_srv, tools not counted"));
+    assert!(
+        claude_rows
+            .iter()
+            .any(|(s, u, _, w)| *w == "command tools:status" && *s != "-" && *u == cmd_use)
+    );
+    assert!(
+        claude_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "subagent tools:reviewer")
+    );
+    assert!(
+        claude_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "subagent tools:self")
+    );
+    assert!(
+        claude_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "MCP plugin:tools:http_srv, tools not counted")
+    );
+    assert!(
+        claude_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "MCP plugin:tools:sse_srv, tools not counted")
+    );
 
     // Codex takes SYSTEM, PROMPT, both alpha and synced, plugin skill, and
     // HTTP MCP server only — NO command, NO subagent, NO SSE MCP server.
@@ -1963,14 +1986,42 @@ fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
         .iter()
         .map(|row| parse_cost_row(row))
         .collect();
-    assert!(codex_rows.iter().any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens));
-    assert!(codex_rows.iter().any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens));
-    assert!(codex_rows.iter().any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use));
+    assert!(
+        codex_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens)
+    );
+    assert!(
+        codex_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens)
+    );
+    assert!(
+        codex_rows
+            .iter()
+            .any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use)
+    );
     assert!(codex_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
-    assert!(codex_rows.iter().any(|(_, _, _, w)| *w == "skill tools:deploy"));
-    assert!(!codex_rows.iter().any(|(_, _, _, w)| w.starts_with("command ")));
-    assert!(!codex_rows.iter().any(|(_, _, _, w)| w.starts_with("subagent ")));
-    assert!(codex_rows.iter().any(|(_, _, _, w)| *w == "MCP http_srv, tools not counted"));
+    assert!(
+        codex_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "skill tools:deploy")
+    );
+    assert!(
+        !codex_rows
+            .iter()
+            .any(|(_, _, _, w)| w.starts_with("command "))
+    );
+    assert!(
+        !codex_rows
+            .iter()
+            .any(|(_, _, _, w)| w.starts_with("subagent "))
+    );
+    assert!(
+        codex_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "MCP http_srv, tools not counted")
+    );
     assert!(!codex_rows.iter().any(|(_, _, _, w)| w.contains("sse_srv")));
 
     // Antigravity takes SYSTEM, PROMPT, alpha + synced, plugin skill, non-reserved
@@ -1981,15 +2032,43 @@ fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
         .iter()
         .map(|row| parse_cost_row(row))
         .collect();
-    assert!(agy_rows.iter().any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens));
-    assert!(agy_rows.iter().any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens));
-    assert!(agy_rows.iter().any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use));
+    assert!(
+        agy_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens)
+    );
+    assert!(
+        agy_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens)
+    );
+    assert!(
+        agy_rows
+            .iter()
+            .any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use)
+    );
     assert!(agy_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
-    assert!(agy_rows.iter().any(|(_, _, _, w)| *w == "skill tools:deploy"));
-    assert!(!agy_rows.iter().any(|(_, _, _, w)| w.starts_with("command ")));
-    assert!(agy_rows.iter().any(|(s, _, _, w)| *w == "subagent reviewer" && *s != "-"));
+    assert!(
+        agy_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "skill tools:deploy")
+    );
+    assert!(
+        !agy_rows
+            .iter()
+            .any(|(_, _, _, w)| w.starts_with("command "))
+    );
+    assert!(
+        agy_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "subagent reviewer" && *s != "-")
+    );
     assert!(!agy_rows.iter().any(|(_, _, _, w)| *w == "subagent self"));
-    assert!(agy_rows.iter().any(|(_, _, _, w)| *w == "MCP tools_http_srv, tools not counted"));
+    assert!(
+        agy_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "MCP tools_http_srv, tools not counted")
+    );
     assert!(!agy_rows.iter().any(|(_, _, _, w)| w.contains("sse_srv")));
 
     // OpenCode takes SYSTEM, PROMPT, alpha + synced, plugin skill (`deploy`),
@@ -2000,9 +2079,21 @@ fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
         .iter()
         .map(|row| parse_cost_row(row))
         .collect();
-    assert!(oc_rows.iter().any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens));
-    assert!(oc_rows.iter().any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens));
-    assert!(oc_rows.iter().any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use));
+    assert!(
+        oc_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens)
+    );
+    assert!(
+        oc_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens)
+    );
+    assert!(
+        oc_rows
+            .iter()
+            .any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use)
+    );
     assert!(oc_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
     assert!(oc_rows.iter().any(|(_, _, _, w)| *w == "skill deploy"));
     assert!(
@@ -2011,8 +2102,16 @@ fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
             .any(|(s, u, _, w)| *w == "command tools/status" && *s == "-" && *u == cmd_use),
         "{oc_rows:?}"
     );
-    assert!(oc_rows.iter().any(|(s, _, _, w)| *w == "subagent tools/reviewer" && *s != "-"));
-    assert!(oc_rows.iter().any(|(_, _, _, w)| *w == "MCP http_srv, tools not counted"));
+    assert!(
+        oc_rows
+            .iter()
+            .any(|(s, _, _, w)| *w == "subagent tools/reviewer" && *s != "-")
+    );
+    assert!(
+        oc_rows
+            .iter()
+            .any(|(_, _, _, w)| *w == "MCP http_srv, tools not counted")
+    );
     assert!(!oc_rows.iter().any(|(_, _, _, w)| w.contains("sse_srv")));
 }
 
@@ -2036,7 +2135,7 @@ fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
         "AGENT claude\nOS minimal\nSYSTEM Be brief.\n",
         "AGENT claude\nOS standard\nSYSTEM Be brief.\n",
         "AGENT claude\nOS minimal\nPOLICY -\nSYSTEM Be brief.\n",
-        "AGENT claude\nOS minimal\nPOLICY +helper -helper\nSYSTEM Be brief.\n",
+        "AGENT claude\nOS minimal\nPOLICY +helper\nPOLICY -helper\nSYSTEM Be brief.\n",
     ] {
         let out = run(agentfile);
         assert!(
@@ -2169,7 +2268,10 @@ PLUGIN {}
     );
     scratch.write(&[
         ("Agentfile", &agentfile),
-        ("big-sys.md", &padded("Be brief.\n".to_string(), MAX_FILE + 1)),
+        (
+            "big-sys.md",
+            &padded("Be brief.\n".to_string(), MAX_FILE + 1),
+        ),
         ("big-prompt.md", &padded("Go.\n".to_string(), MAX_FILE + 1)),
         (
             "skills/big/SKILL.md",
@@ -2224,12 +2326,7 @@ PLUGIN {}
             ("-", "-", "3", "SYSTEM, over 1 MiB"),
             ("-", "-", "4", "PROMPT, over 1 MiB"),
             ("-", "-", "5", "skill big, over 1 MiB"),
-            (
-                small_start.as_str(),
-                small_use.as_str(),
-                "5",
-                "skill small"
-            ),
+            (small_start.as_str(), small_use.as_str(), "5", "skill small"),
             (
                 "-",
                 "-",
@@ -2241,12 +2338,7 @@ PLUGIN {}
         ]
     );
     // Only the readable `small` skill contributes to the total.
-    assert!(
-        out.last()
-            .unwrap()
-            .trim_start()
-            .starts_with(&small_start)
-    );
+    assert!(out.last().unwrap().trim_start().starts_with(&small_start));
 
     // An oversized Agentfile itself gets a `not checked` row beside its warning.
     scratch.write(&[(
@@ -2420,7 +2512,12 @@ fn cost_measures_large_command_and_subagent_bodies_past_front_matter_bound() {
     assert_eq!(
         rows,
         vec![
-            (cmd_start.as_str(), cmd_use.as_str(), "3", "command tools:big"),
+            (
+                cmd_start.as_str(),
+                cmd_use.as_str(),
+                "3",
+                "command tools:big"
+            ),
             (
                 agent_start.as_str(),
                 agent_use.as_str(),

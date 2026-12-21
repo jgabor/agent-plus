@@ -2110,16 +2110,19 @@ fn plan(
             resolved.cost_not_checked(line, "PLUGIN", path);
             continue;
         };
-        let layer = host.as_ref().map_err(|e| io::Error::other(e.to_string())).and_then(|host| {
-            add::Layer::plugins_limited(
-                path,
-                &plugin.names,
-                host,
-                harness,
-                first,
-                resolved.limit(),
-            )
-        });
+        let layer = host
+            .as_ref()
+            .map_err(|e| io::Error::other(e.to_string()))
+            .and_then(|host| {
+                add::Layer::plugins_limited(
+                    path,
+                    &plugin.names,
+                    host,
+                    harness,
+                    first,
+                    resolved.limit(),
+                )
+            });
         let host_root = host.as_ref().ok().map(|host| host.path().to_path_buf());
         let (layer, found) = match layer {
             Ok(read) => read,
@@ -2164,20 +2167,21 @@ fn plan(
         for (index, one) in found.into_iter().enumerate() {
             if !matches!(resolved.reach, Reach::All) {
                 let limit = resolved.limit();
-                let commands = if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
-                    ap::adapter::plugin::taken_commands(harness, &one)
-                } else {
-                    Vec::new()
-                };
-                let subagents = if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Subagent) {
-                    ap::adapter::plugin::taken_agents(harness, &one)
-                } else {
-                    Vec::new()
-                };
-                let needs_root = commands
-                    .iter()
-                    .any(|c| matches!(c.body, extensions::plugin::Body::File(..)) && c.body_bytes.is_none())
-                    || subagents.iter().any(|a| a.body_bytes.is_none());
+                let commands =
+                    if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Command) {
+                        ap::adapter::plugin::taken_commands(harness, &one)
+                    } else {
+                        Vec::new()
+                    };
+                let subagents =
+                    if ap::adapter::takes_part(harness, ap::adapter::ContextPart::Subagent) {
+                        ap::adapter::plugin::taken_agents(harness, &one)
+                    } else {
+                        Vec::new()
+                    };
+                let needs_root = commands.iter().any(|c| {
+                    matches!(c.body, extensions::plugin::Body::File(..)) && c.body_bytes.is_none()
+                }) || subagents.iter().any(|a| a.body_bytes.is_none());
                 let plugin_root = if needs_root {
                     let entry_name = plugin
                         .names

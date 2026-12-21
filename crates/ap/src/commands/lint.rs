@@ -64,10 +64,8 @@ pub fn run(args: &Args) -> u8 {
             );
             output::eprintln(ap::diagnostic_at(&shown, 1, message));
             if args.cost {
-                let table = lint::cost::table(
-                    &[lint::cost::Row::not_checked(1, &shown.to_string())],
-                    None,
-                );
+                let table =
+                    lint::cost::table(&[lint::cost::Row::not_checked(1, &shown.to_string())], None);
                 output::print(table);
             }
             return u8::from(args.strict);

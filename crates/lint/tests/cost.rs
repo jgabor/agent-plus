@@ -161,7 +161,9 @@ fn table_escapes_control_and_bidi_characters_and_widens_columns() {
     ];
     let rendered = table(&rows, None);
     assert!(
-        !rendered.contains('\x1b') && !rendered.contains('\u{202e}') && !rendered.contains('\u{2066}'),
+        !rendered.contains('\x1b')
+            && !rendered.contains('\u{202e}')
+            && !rendered.contains('\u{2066}'),
         "{rendered:?}"
     );
     assert!(

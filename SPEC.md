@@ -1282,8 +1282,13 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 - A replayed turn that finished without a harness stop reason is recorded with
   stop reason `end_turn`, while the run's last turn has no answer if it has no
   agent update or an unfinished tool call.
+- An unfinished replayed turn followed by another turn is recorded with stop
+  reason `cancelled`.
 - A run that creates or changes no session leaves no replayed transcript, even
   when `PERSIST sessions` holds earlier sessions.
+- When a non-resumed run modifies an earlier persisted session, `ap` skips that
+  session and `ap trace` says on standard error that the transcript leaves
+  something out.
 
 Where `ap` keeps a transcript, and for how long:
 

@@ -4814,8 +4814,10 @@ fn replay_killed_run_leaves_no_transcript() {
     let status = wait_and_stop("stopped-clean", "two");
     assert_eq!(status.code(), Some(0), "{status:?}");
 
-    // 3. `ap stop` ends a stalled pre-run replay snapshot cleanly without
-    // waiting for the 10-second host grace poweroff (exit 137).
+    // 3. `ap stop` ends a stalled pre-run replay snapshot and delivers SIGTERM
+    // to the harness once it starts (exiting with SIGTERM status 143, not
+    // poweroff 137; early cancellation is proven deterministically in
+    // `crates/guest/tests/replay.rs`).
     let mark_dir = scratch.root.join("stop-mark");
     fs::create_dir_all(&mark_dir).unwrap();
     let mark_file = mark_dir.join("stalled");

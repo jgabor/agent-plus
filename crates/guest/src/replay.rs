@@ -22,11 +22,13 @@ use acp::{
 };
 use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs;
+use std::ffi::OsString;
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -50,6 +52,10 @@ const MAX_REPLAY_BYTES: usize = 256 << 20;
 /// Maximum `session/list` pages to follow via `nextCursor` so a looping server
 /// cannot spin indefinitely.
 const MAX_LIST_PAGES: usize = 64;
+
+/// Maximum bytes read when capturing a file listed in
+/// [`Options::preserve_files`]. Larger files are left untouched.
+const MAX_PRESERVE_BYTES: u64 = 64 << 10;
 
 /// Read chunk size from the ACP server's standard output.
 const READ_CHUNK: usize = 64 << 10;
@@ -207,29 +213,141 @@ pub fn stream_with_stop(
     }
 }
 
-/// Saved pre-pass state of files in [`Options::preserve_files`].
+/// Saved pre-pass state of files in [`Options::preserve_files`]. Every path
+/// lookup walks parent directories from `/` with `O_NOFOLLOW | O_NONBLOCK` and
+/// anchors an open directory descriptor so an agent-controlled symlink or FIFO
+/// can never trick root into writing outside the target directory or hanging.
 struct PreservedFiles {
-    entries: Vec<(PathBuf, Option<Vec<u8>>)>,
+    entries: Vec<PreservedEntry>,
+}
+
+enum PreservedEntry {
+    Regular {
+        dir: File,
+        name: OsString,
+        bytes: Vec<u8>,
+        mode: u32,
+    },
+    Absent {
+        path: PathBuf,
+        anchored: Option<(File, OsString)>,
+    },
+    LeaveAlone,
+}
+
+/// Walks every directory component of `dir` from `/` without following any
+/// symlink. Returns `Ok(None)` when a component does not exist yet, and
+/// `Err(())` if any component is a symlink, not a directory, or unreadable.
+fn open_dir_unfollowed(dir: &Path) -> Result<Option<File>, ()> {
+    let mut current = agent::open_unfollowed(Path::new("/")).map_err(|_| ())?;
+    for component in dir.components() {
+        match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::Normal(name) => {
+                let next =
+                    PathBuf::from(format!("/proc/self/fd/{}", current.as_raw_fd())).join(name);
+                match agent::open_unfollowed(&next) {
+                    Ok(file) => {
+                        if !file.metadata().is_ok_and(|m| m.is_dir()) {
+                            return Err(());
+                        }
+                        current = file;
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(()),
+                }
+            }
+            Component::ParentDir | Component::Prefix(_) => return Err(()),
+        }
+    }
+    Ok(Some(current))
+}
+
+fn anchored_path(dir: &File, name: &OsString) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
 }
 
 impl PreservedFiles {
     fn capture(paths: &[PathBuf]) -> Self {
-        let entries = paths
-            .iter()
-            .map(|path| (path.clone(), fs::read(path).ok()))
-            .collect();
+        let entries = paths.iter().map(|path| Self::capture_one(path)).collect();
         Self { entries }
     }
 
+    fn capture_one(path: &Path) -> PreservedEntry {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return PreservedEntry::LeaveAlone;
+        };
+        let name = name.to_os_string();
+        let dir = match open_dir_unfollowed(parent) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => {
+                return PreservedEntry::Absent {
+                    path: path.to_path_buf(),
+                    anchored: None,
+                };
+            }
+            Err(()) => return PreservedEntry::LeaveAlone,
+        };
+        let target = anchored_path(&dir, &name);
+        match agent::open_unfollowed(&target) {
+            Ok(file) => {
+                let Ok(metadata) = file.metadata() else {
+                    return PreservedEntry::LeaveAlone;
+                };
+                if !metadata.is_file() {
+                    return PreservedEntry::LeaveAlone;
+                }
+                let mut bytes = Vec::new();
+                if file
+                    .take(MAX_PRESERVE_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .is_err()
+                    || bytes.len() as u64 > MAX_PRESERVE_BYTES
+                {
+                    return PreservedEntry::LeaveAlone;
+                }
+                PreservedEntry::Regular {
+                    dir,
+                    name,
+                    bytes,
+                    mode: metadata.mode() & 0o777,
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => PreservedEntry::Absent {
+                path: path.to_path_buf(),
+                anchored: Some((dir, name)),
+            },
+            Err(_) => PreservedEntry::LeaveAlone,
+        }
+    }
+
     fn restore(self) {
-        for (path, before) in self.entries {
-            match before {
-                Some(bytes) => {
-                    let _ = fs::write(&path, bytes);
+        for entry in self.entries {
+            match entry {
+                PreservedEntry::Regular {
+                    dir,
+                    name,
+                    bytes,
+                    mode,
+                } => {
+                    let target = anchored_path(&dir, &name);
+                    let _ = agent::place_by_rename(&target, &bytes, mode, true);
                 }
-                None => {
-                    let _ = fs::remove_file(&path);
+                PreservedEntry::Absent { path, anchored } => {
+                    let resolved = anchored.or_else(|| {
+                        let parent = path.parent()?;
+                        let name = path.file_name()?.to_os_string();
+                        let dir = open_dir_unfollowed(parent).ok()??;
+                        Some((dir, name))
+                    });
+                    if let Some((dir, name)) = resolved {
+                        let target = anchored_path(&dir, &name);
+                        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
+                            let _ = fs::remove_file(&target);
+                        }
+                    }
                 }
+                PreservedEntry::LeaveAlone => {}
             }
         }
     }
@@ -497,7 +615,7 @@ impl Replayer {
 
     fn into_snapshot(self) -> Option<Snapshot> {
         match self.stage {
-            Stage::Done { completed: true } => self.snapshot_result,
+            Stage::Done { completed: true } if !self.left_out => self.snapshot_result,
             _ => None,
         }
     }
@@ -517,15 +635,25 @@ impl Replayer {
 
     fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
         let (lines, dropped) = self.lines.split_checked(bytes);
-        if dropped {
-            self.left_out = true;
-        }
         let mut out = Vec::new();
         for line in lines {
             if self.is_finished() {
                 break;
             }
             out.extend(self.message(&line, emit));
+        }
+        if dropped && !self.is_finished() {
+            match &self.stage {
+                Stage::Loading { target, .. } => {
+                    self.seen_updates += 1;
+                    if matches!(self.mode, Mode::Replay { .. })
+                        && self.seen_updates > target.skip_updates
+                    {
+                        self.left_out = true;
+                    }
+                }
+                _ => self.left_out = true,
+            }
         }
         out
     }
@@ -566,7 +694,10 @@ impl Replayer {
             return;
         };
         let Ok(value) = json::object(line, MAX_MESSAGE) else {
-            self.left_out = true;
+            self.seen_updates += 1;
+            if matches!(self.mode, Mode::Replay { .. }) && self.seen_updates > target.skip_updates {
+                self.left_out = true;
+            }
             return;
         };
         if value.get("method").and_then(Value::as_str) != Some(Method::Update.name()) {
@@ -739,28 +870,18 @@ impl Replayer {
 
     fn send_list(&mut self, cursor: Option<String>) -> Vec<Vec<u8>> {
         let id = self.alloc_id();
-        let mut params = Vec::new();
-        if let Some(ref c) = cursor {
-            params.push(("cursor".to_owned(), Value::String(c.clone())));
-        }
-        let payload = Value::Object(vec![
-            ("jsonrpc".to_owned(), Value::String("2.0".to_owned())),
-            ("id".to_owned(), Value::Number(id.to_string())),
-            (
-                "method".to_owned(),
-                Value::String("session/list".to_owned()),
-            ),
-            ("params".to_owned(), Value::Object(params)),
-        ]);
-        let Some(mut text) = json::line(&payload) else {
+        let request = Message::Request {
+            id: Id::Number(id),
+            request: Request::ListSessions {
+                cwd: None,
+                cursor: cursor.clone(),
+            },
+        };
+        let Some(line) = encode_line(&request) else {
             return self.fail();
         };
-        if text.len() > MAX_MESSAGE {
-            return self.fail();
-        }
-        text.push('\n');
         self.stage = Stage::Listing { id, cursor };
-        vec![text.into_bytes()]
+        vec![line]
     }
 
     fn handle_list_page(&mut self, result: &Value) -> Vec<Vec<u8>> {
@@ -1088,8 +1209,13 @@ impl Replayer {
     /// Flushes the final held turn after the replay loop exits.
     fn flush_final(&mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) {
         if let Some(held) = self.held_last.take() {
-            let cut_short = held.overflowed || !self.is_completed();
-            self.emit_turn(held.turn, held.model.as_deref(), true, cut_short, emit);
+            self.emit_turn(
+                held.turn,
+                held.model.as_deref(),
+                true,
+                held.overflowed,
+                emit,
+            );
         }
     }
 
@@ -1446,7 +1572,7 @@ fn content_size(content: &Content) -> usize {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::cmp::Ordering;

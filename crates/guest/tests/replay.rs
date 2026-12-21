@@ -573,6 +573,8 @@ fn replay_keeps_only_newly_added_turns_on_resume_including_after_unanswered_prom
     assert!(text.contains("Second reply"), "{text}");
 }
 
+// spec(ap trace): An unfinished replayed turn followed by another turn is recorded with stop reason `cancelled`.
+// spec(ap trace): When a non-resumed run modifies an earlier persisted session, `ap` skips that session and `ap trace` says on standard error that the transcript leaves something out.
 #[test]
 fn replay_handles_pagination_cross_cwd_resume_reopened_prior_and_multiple_new_sessions() {
     let (_turn, harness) = turn();
@@ -927,13 +929,14 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     assert!(res.completed, "{res:?}");
     assert_eq!(fs::read(&existing).unwrap(), original);
 
-    let absent = dir.join("created-by-replay.json");
+    let absent = dir.join("nested").join("created-by-replay.json");
     assert!(!absent.exists());
     let opts_remove = Options {
         target_session: Some(sid_img.to_owned()),
         preserve_files: vec![absent.clone()],
         ..default_options(cwd)
     };
+    fs::create_dir_all(absent.parent().unwrap()).unwrap();
     let res2 = replay::run(
         acp_command(
             &harness,
@@ -946,6 +949,97 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
     );
     assert!(res2.completed, "{res2:?}");
     assert!(!absent.exists(), "created file should have been removed");
+
+    // 4. Symlink safety: a pre-existing symlink is left alone (its target is
+    // untouched), and a regular file replaced by a symlink during replay is
+    // restored by rename without touching the symlink's target.
+    let outside = dir.join("outside-target.txt");
+    fs::write(&outside, b"secret-root-data").unwrap();
+    let pre_link = dir.join("pre-existing-link");
+    std::os::unix::fs::symlink(&outside, &pre_link).unwrap();
+    let res_link = replay::run(
+        acp_command(&harness, &dir, &[]),
+        &Options {
+            target_session: Some(sid_img.to_owned()),
+            preserve_files: vec![pre_link.clone()],
+            ..default_options(cwd)
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(res_link.completed, "{res_link:?}");
+    assert!(
+        fs::symlink_metadata(&pre_link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"secret-root-data");
+
+    // Regular file replaced with a symlink during the pass: capture original,
+    // swap to symlink via shell wrapper, verify restore replaces symlink by
+    // rename and leaves `outside` untouched.
+    let swapped = dir.join("swapped-to-symlink");
+    fs::write(&swapped, b"original-auth").unwrap();
+    let swap_script = dir.join("swap-and-acp.sh");
+    fs::write(
+        &swap_script,
+        format!(
+            "#!/bin/sh\nrm -f '{}'\nln -s '{}' '{}'\nexec '{}' acp\n",
+            swapped.display(),
+            outside.display(),
+            swapped.display(),
+            harness.display(),
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&swap_script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut swap_cmd = Command::new(&swap_script);
+    swap_cmd.env_clear().env("FAKE_HARNESS_REPLAY_DIR", &dir);
+    let res_swap = replay::run(
+        swap_cmd,
+        &Options {
+            target_session: Some(sid_img.to_owned()),
+            preserve_files: vec![swapped.clone()],
+            ..default_options(cwd)
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(res_swap.completed, "{res_swap:?}");
+    assert!(
+        !fs::symlink_metadata(&swapped)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "symlink should have been replaced by regular file"
+    );
+    assert_eq!(fs::read(&swapped).unwrap(), b"original-auth");
+    assert_eq!(fs::read(&outside).unwrap(), b"secret-root-data");
+
+    // 5. FIFO at preserve_files path must neither hang capture nor be removed.
+    let fifo = dir.join("trap.fifo");
+    let mkfifo = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(mkfifo.success());
+    let res_fifo = replay::run(
+        acp_command(&harness, &dir, &[]),
+        &Options {
+            target_session: Some(sid_img.to_owned()),
+            preserve_files: vec![fifo.clone()],
+            ..default_options(cwd)
+        },
+        &Snapshot::empty(),
+        HANG_GUARD,
+    );
+    assert!(res_fifo.completed, "{res_fifo:?}");
+    assert!(
+        fs::symlink_metadata(&fifo).is_ok(),
+        "FIFO should stay intact"
+    );
 }
 
 // spec(ap trace): A transcript replayed through a harness's ACP server gives each replay pass at most 8 seconds and ends early on `ap stop`, so a stalled server can't hang the run.

@@ -414,12 +414,6 @@ pub fn serve(
             }
             _ => None,
         };
-        if let Ok((_, context)) = &started
-            && context.relays.was_stopped()
-        {
-            context.relays.end();
-            return ToHost::Exited(128 + 15).write(channel);
-        }
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
             offer_exec(Arc::clone(context), connect);
         }
@@ -822,7 +816,12 @@ fn rewrite(file: &File, contents: &[u8]) -> io::Result<()> {
 /// part written. With `over`, it replaces what is at `path`. Without, it is
 /// placed only if nothing is there, not even a symlink. Returns whether it
 /// was placed.
-fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::Result<bool> {
+pub(crate) fn place_by_rename(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    over: bool,
+) -> io::Result<bool> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let unique = fs::read_to_string(RANDOM_UUID)?;
     let mut beside = OsString::from(".");
@@ -837,7 +836,7 @@ fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::R
     let placed = written.write_all(contents).and_then(|()| {
         written.set_permissions(fs::Permissions::from_mode(mode))?;
         let metadata = written.metadata()?;
-        if (metadata.uid(), metadata.gid()) != (ID, ID) {
+        if metadata.uid() == 0 && (metadata.uid(), metadata.gid()) != (ID, ID) {
             fchown(&written, Some(ID), Some(ID))?;
         }
         match over {
@@ -2208,10 +2207,10 @@ fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
 }
 
 /// Passes what the host sends to the program's input, as `input` says, and
-/// sends the program `pid` `SIGTERM` when the host asks, until the host
-/// hangs up. Once the program stops reading, the rest of its input is
-/// dropped, so the host is never held back. When the host first asks,
-/// `stopped` records it.
+/// signals `target` with `SIGTERM` when the host asks, until the host hangs
+/// up. Once the program stops reading, the rest of its input is dropped, so
+/// the host is never held back. When the host first asks, `stopped` records
+/// it.
 fn feed(
     mut from_host: Box<dyn Read + Send>,
     mut input: Input,

@@ -396,17 +396,20 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(1);
 
 /// What `read` returns once it can, or why it couldn't once `patience` ends.
+/// That counts from the first read that fails, so another always follows it,
+/// however long a read takes.
 fn again<T>(
     patience: Duration,
     mut read: impl FnMut() -> io::Result<Result<T, String>>,
 ) -> io::Result<T> {
-    let start = Instant::now();
+    let mut end = None;
     loop {
         let why = match read()? {
-            Ok(shown) => return Ok(shown),
+            Ok(read) => return Ok(read),
             Err(why) => why,
         };
-        if start.elapsed() > patience {
+        let now = Instant::now();
+        if now > *end.get_or_insert(now + patience) {
             return Err(io::Error::other(why));
         }
         #[expect(

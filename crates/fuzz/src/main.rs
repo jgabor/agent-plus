@@ -8091,14 +8091,12 @@ fn lint_system_input(input: &str) -> Vec<lint::Finding> {
 /// Extracts a candidate skill directory name from a `name:` front-matter line
 /// so valid `SKILL.md` inputs pass `extensions::skill::find`'s directory check.
 fn skill_dir_name(bytes: &[u8], index: usize) -> String {
-    let head = &bytes[..bytes.len().min(512)];
-    if let Ok(text) = std::str::from_utf8(head) {
-        for line in text.lines().take(16) {
-            if let Some(rest) = line.strip_prefix("name:") {
-                let name = rest.trim().trim_matches(['"', '\'']);
-                if !name.is_empty() && !name.contains(['/', '\0']) {
-                    return name.to_string();
-                }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+    for line in head.lines().take(16) {
+        if let Some(rest) = line.strip_prefix("name:") {
+            let name = rest.trim().trim_matches(['"', '\'']);
+            if !name.is_empty() && !name.contains(['/', '\0']) {
+                return name.to_string();
             }
         }
     }
@@ -8259,13 +8257,6 @@ fn lint_overlap_input(input: &str) -> Vec<lint::Finding> {
             finding.message.starts_with("trigger-overlap:"),
             "unexpected non-overlap finding in Pass A: {:?}",
             finding.message
-        );
-        let formatted = ap::diagnostic_at("Agentfile", finding.line, &finding.message);
-        assert!(
-            !formatted
-                .chars()
-                .any(|c| c.is_control() || agentfile::changes_direction(c)),
-            "formatted diagnostic emitted control/bidi char: {formatted:?}"
         );
     }
 

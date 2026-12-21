@@ -1614,3 +1614,762 @@ fn system_unread_resolves_version_from_lockfile_or_exact_agent_and_warns_without
         ]
     );
 }
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The lines `output` printed on standard output.
+fn stdout_lines(output: &Output) -> Vec<String> {
+    stdout(output).lines().map(str::to_string).collect()
+}
+
+/// Parses one non-header, non-total row of `ap lint --cost` into
+/// `(start, on_use, line, what)`.
+fn parse_cost_row(row: &str) -> (&str, &str, &str, &str) {
+    let mut parts = row.split_whitespace();
+    let start = parts.next().expect("START column");
+    let on_use = parts.next().expect("ON USE column");
+    let line = parts.next().expect("LINE column");
+    // Locate `what` after the three numeric/dash columns.
+    let line_end = {
+        let mut offset = 0;
+        for token in [start, on_use, line] {
+            let rel = row[offset..].find(token).expect("column in row");
+            offset += rel + token.len();
+        }
+        offset
+    };
+    let what = row[line_end..].trim_start();
+    (start, on_use, line, what)
+}
+
+// spec(ap lint): `ap lint [--strict] [--cost] [dir]` reads the Agentfile in `dir`, its instructions, and its extensions, without building the agent, and flags what wastes the agent's context or contradicts itself.
+// spec(ap lint): `ap lint` reads the Agentfile and `Agentfile.lock`, each `SYSTEM` and `PROMPT` value and the file that a bare path names, and each `SKILL`, `PLUGIN`, and `MCP` source, as `ap build` reads them.
+// spec(ap lint): **Cost.** `ap lint --cost` prints no rule's finding.
+// spec(ap lint): In their place, it prints a table on standard output of what each part of the agent adds to its context, in tokens.
+// spec(ap lint): The table's columns are `START`, `ON USE`, `LINE`, and `WHAT`, in that order.
+// spec(ap lint): `START` is what the harness loads when a session begins, and `ON USE` is what it loads only when the agent uses the part.
+// spec(ap lint): `LINE` is the line of the part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and `WHAT` names the part.
+// spec(ap lint): The table has a row for each part that the harness takes, in the order of their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each skill, command, and subagent, and each MCP server.
+// spec(ap lint): An MCP server's row counts nothing, and says that its tools aren't counted, because a server lists its tools only when it runs.
+// spec(ap lint): The last row is the total of `START`.
+// spec(ap lint): It says that the counts are estimates, and that they leave out the harness's own prompt and tools.
+// spec(ap lint): A cell with nothing to show holds `-`, except in the last row, which holds only the total and its note.
+// spec(ap lint): No count gives a finding, and neither does the total.
+// spec(ap lint): `ap lint --cost` exits 0 unless it found an error.
+#[test]
+fn cost_prints_table_for_all_parts_in_order_and_suppresses_rule_findings() {
+    let scratch = Scratch::new("cost-all");
+    let twenty = paragraph("word", 20);
+    // Over 200 lines + duplicate paragraph -> plain `ap lint` flags `system-size`
+    // and `duplicate-text`, while `--cost` prints no rule's finding.
+    let system_a = format!("{twenty}\n\n{}\n{twenty}\n", numbered("Rule", 200));
+    let system_b = "Be concise.";
+    let prompt_text = "Review the pull request carefully.\n";
+    let pdf_desc = "Read, extract, merge, split, and inspect PDF files.";
+    let pdf_body = numbered("PDF step", 500); // > 500 lines -> triggers `skill-size`
+    let pdf_md = format!("---\nname: pdf\ndescription: {pdf_desc}\n---\n{pdf_body}");
+    let pdf_forms_desc = "Read, extract, merge, split, and fill PDF forms.";
+    let pdf_forms_body = "Fill forms accurately.\n";
+    let pdf_forms_md =
+        format!("---\nname: pdf-forms\ndescription: {pdf_forms_desc}\n---\n{pdf_forms_body}");
+    let remote_desc = "Summarize changes.";
+    let remote_body = "Write a concise changelog.\n";
+    let remote_md =
+        format!("---\nname: summary\ndescription: {remote_desc}\n---\n{remote_body}");
+
+    let url = "https://github.com/skillful/remote-skills";
+    let commits = cached(&scratch, url, &[&[("summary/SKILL.md", &remote_md)]], false);
+
+    let cmd_desc = "Show current status.";
+    let cmd_body = "Check repository and service status.\n";
+    let cmd_md = format!("---\ndescription: {cmd_desc}\n---\n{cmd_body}");
+    let agent_desc = "Reviews pull requests.";
+    let agent_body = "Inspect diffs for correctness and security.\n";
+    let agent_md = format!("---\nname: reviewer\ndescription: {agent_desc}\n---\n{agent_body}");
+    let plug_skill_desc = "Deploy services safely.";
+    let plug_skill_body = "Run deployment checks.\n";
+    let plug_skill_md =
+        format!("---\nname: deploy\ndescription: {plug_skill_desc}\n---\n{plug_skill_body}");
+
+    let agentfile = "\
+AGENT claude
+POLICY +helper
+SYSTEM ./a.md
+SYSTEM Be concise.
+PROMPT ./prompt.md
+SKILL ./skills
+SKILL skillful/remote-skills/summary@main
+PLUGIN ./tools
+MCP github https://mcp.example.com/mcp
+MCP ./local-mcp
+";
+    scratch.write(&[
+        ("Agentfile", agentfile),
+        (
+            "Agentfile.lock",
+            &format!("LOCK 1\nSOURCE {url} main refs/heads/main {}\n", commits[0]),
+        ),
+        ("a.md", &system_a),
+        ("prompt.md", prompt_text),
+        ("skills/pdf-forms/SKILL.md", &pdf_forms_md),
+        ("skills/pdf/SKILL.md", &pdf_md),
+        (
+            "skills/synced/SKILL.md",
+            &skill_md("synced", "Ignored by Claude.\n"),
+        ),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        ("tools/skills/deploy/SKILL.md", &plug_skill_md),
+        ("tools/commands/status.md", &cmd_md),
+        ("tools/agents/reviewer.md", &agent_md),
+        (
+            "tools/.mcp.json",
+            "{\"mcpServers\":{\"api\":{\"type\":\"http\",\"url\":\"https://api.example.com/mcp\"}}}\n",
+        ),
+        (
+            "local-mcp/.mcp.json",
+            "{\"mcpServers\":{\"local\":{\"command\":\"node\",\"args\":[\"srv.js\"]}}}\n",
+        ),
+    ]);
+
+    // Plain `ap lint` flags rule findings and writes nothing on stdout.
+    let plain = scratch.ap(&["lint"]);
+    let plain_warnings = printed(&plain, 0);
+    assert!(
+        plain_warnings
+            .iter()
+            .any(|line| line.contains("system-size:")),
+        "{plain_warnings:?}"
+    );
+    assert!(
+        plain_warnings
+            .iter()
+            .any(|line| line.contains("skill-size:")),
+        "{plain_warnings:?}"
+    );
+    assert!(
+        plain_warnings
+            .iter()
+            .any(|line| line.contains("duplicate-text:")),
+        "{plain_warnings:?}"
+    );
+
+    // `ap lint --cost` prints no rule's finding and prints the cost table on stdout.
+    let cost = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(cost.status.code(), Some(0), "{}", stderr(&cost));
+    assert!(cost.stderr.is_empty(), "{}", stderr(&cost));
+
+    // Passing `[dir]` explicitly prints the exact same table.
+    let by_dir = scratch.ap_in(&scratch.root, &["lint", "--cost", "agent"]);
+    assert_eq!(by_dir.status.code(), Some(0), "{}", stderr(&by_dir));
+    assert!(by_dir.stderr.is_empty(), "{}", stderr(&by_dir));
+    assert_eq!(by_dir.stdout, cost.stdout);
+
+    let out = stdout_lines(&cost);
+    assert_eq!(
+        out[0].split_whitespace().collect::<Vec<_>>(),
+        ["START", "ON", "USE", "LINE", "WHAT"]
+    );
+    assert!(out[0].starts_with("START") && out[0].contains("ON USE") && out[0].ends_with("WHAT"));
+
+    let written_system = format!("{system_a}\n{system_b}\n");
+    let expected_system = lint::tokens(written_system.as_bytes());
+    let expected_prompt = lint::tokens(prompt_text.as_bytes());
+    let expected_pdf_start = lint::tokens(format!("pdf: {pdf_desc}").as_bytes());
+    let expected_pdf_use = lint::tokens(pdf_body.as_bytes());
+    let expected_forms_start = lint::tokens(format!("pdf-forms: {pdf_forms_desc}").as_bytes());
+    let expected_forms_use = lint::tokens(pdf_forms_body.as_bytes());
+    let expected_remote_start = lint::tokens(format!("summary: {remote_desc}").as_bytes());
+    let expected_remote_use = lint::tokens(remote_body.as_bytes());
+    let expected_cmd_start = lint::tokens(format!("tools:status: {cmd_desc}").as_bytes());
+    let expected_cmd_use = lint::tokens(cmd_body.as_bytes());
+    let expected_plug_skill_start =
+        lint::tokens(format!("tools:deploy: {plug_skill_desc}").as_bytes());
+    let expected_plug_skill_use = lint::tokens(plug_skill_body.as_bytes());
+    let expected_agent_start = lint::tokens(format!("tools:reviewer: {agent_desc}").as_bytes());
+    let expected_agent_use = lint::tokens(agent_body.as_bytes());
+    let expected_ap_tools = lint::tokens(
+        mcp::Offered {
+            computer: false,
+            agents: true,
+        }
+        .tools_json()
+        .as_bytes(),
+    );
+
+    let body_rows: Vec<(String, String, String, String)> = out[1..out.len() - 1]
+        .iter()
+        .map(|row| {
+            let (s, u, l, w) = parse_cost_row(row);
+            (s.to_owned(), u.to_owned(), l.to_owned(), w.to_owned())
+        })
+        .collect();
+    let row = |s: &str, u: &str, l: &str, w: &str| {
+        (s.to_owned(), u.to_owned(), l.to_owned(), w.to_owned())
+    };
+    assert_eq!(
+        body_rows,
+        vec![
+            row(&expected_system.to_string(), "-", "3", "SYSTEM"),
+            row(&expected_prompt.to_string(), "-", "5", "PROMPT"),
+            row(
+                &expected_pdf_start.to_string(),
+                &expected_pdf_use.to_string(),
+                "6",
+                "skill pdf",
+            ),
+            row(
+                &expected_forms_start.to_string(),
+                &expected_forms_use.to_string(),
+                "6",
+                "skill pdf-forms",
+            ),
+            row(
+                &expected_remote_start.to_string(),
+                &expected_remote_use.to_string(),
+                "7",
+                "skill summary",
+            ),
+            row("-", "-", "8", "MCP plugin:tools:api, tools not counted"),
+            row(
+                &expected_cmd_start.to_string(),
+                &expected_cmd_use.to_string(),
+                "8",
+                "command tools:status",
+            ),
+            row(
+                &expected_plug_skill_start.to_string(),
+                &expected_plug_skill_use.to_string(),
+                "8",
+                "skill tools:deploy",
+            ),
+            row(
+                &expected_agent_start.to_string(),
+                &expected_agent_use.to_string(),
+                "8",
+                "subagent tools:reviewer",
+            ),
+            row("-", "-", "9", "MCP github, tools not counted"),
+            row("-", "-", "10", "MCP local, tools not counted"),
+            row(&expected_ap_tools.to_string(), "-", "-", "ap's own tools"),
+        ]
+    );
+
+    let total = expected_system
+        + expected_prompt
+        + expected_pdf_start
+        + expected_forms_start
+        + expected_remote_start
+        + expected_cmd_start
+        + expected_plug_skill_start
+        + expected_agent_start
+        + expected_ap_tools;
+    let last = out.last().unwrap();
+    let mut last_words = last.split_whitespace();
+    assert_eq!(last_words.next(), Some(total.to_string().as_str()));
+    assert!(!last.contains(" - "), "total row holds no dashes: {last:?}");
+    assert!(
+        last.contains("estimated")
+            && last.contains("without the harness's own prompt and tools"),
+        "{last:?}"
+    );
+
+    // An error (such as a broken `SKILL.md`) makes `ap lint --cost` exit 1.
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nSKILL ./broken\n"),
+        ("broken/SKILL.md", "# No front matter\n"),
+    ]);
+    let failed = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert!(stderr(&failed).starts_with("Agentfile:2: "), "{failed:?}");
+}
+
+// spec(ap lint): A part that the harness doesn't take, such as a command under `AGENT codex`, has no row.
+#[test]
+fn cost_matches_each_harness_loaded_parts_and_omits_untaken_parts() {
+    let scratch = Scratch::new("cost-harnesses");
+    let sys = "Follow every rule.\n";
+    let prompt = "Start now.\n";
+    let alpha = "---\nname: alpha\ndescription: Does alpha.\n---\nAlpha body.\n";
+    let synced = "---\nname: synced\ndescription: Synced skill.\n---\nSynced body.\n";
+    let cmd = "---\ndescription: Check status.\n---\nRun checks now.\n";
+    let reviewer = "---\nname: reviewer\ndescription: Reviews code.\n---\nReview body.\n";
+    let reserved_self = "---\nname: self\ndescription: Reserved.\n---\nSelf body.\n";
+    let plug_skill = "---\nname: deploy\ndescription: Deploys.\n---\nDeploy body.\n";
+    let plug_mcp = r#"{"mcpServers":{"http_srv":{"type":"http","url":"https://h.example.com/mcp"},"sse_srv":{"type":"sse","url":"https://s.example.com/sse"}}}"#;
+
+    scratch.write(&[
+        ("sys.md", sys),
+        ("prompt.md", prompt),
+        ("skills/alpha/SKILL.md", alpha),
+        ("skills/synced/SKILL.md", synced),
+        ("tools/.claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        ("tools/skills/deploy/SKILL.md", plug_skill),
+        ("tools/commands/status.md", cmd),
+        ("tools/agents/reviewer.md", reviewer),
+        ("tools/agents/self.md", reserved_self),
+        ("tools/.mcp.json", plug_mcp),
+    ]);
+
+    let run_for = |harness: &str| {
+        let agentfile = format!(
+            "AGENT {harness}\nSYSTEM ./sys.md\nPROMPT ./prompt.md\nSKILL ./skills\nPLUGIN ./tools\n"
+        );
+        scratch.write(&[("Agentfile", &agentfile)]);
+        let output = scratch.ap(&["lint", "--cost"]);
+        assert_eq!(output.status.code(), Some(0), "{harness}: {}", stderr(&output));
+        assert!(
+            output.stderr.is_empty(),
+            "{harness}: unexpected stderr: {}",
+            stderr(&output)
+        );
+        stdout_lines(&output)
+    };
+
+    let sys_tokens = lint::tokens(sys.as_bytes()).to_string();
+    let prompt_tokens = lint::tokens(prompt.as_bytes()).to_string();
+    let alpha_start = lint::tokens(b"alpha: Does alpha.").to_string();
+    let alpha_use = lint::tokens(b"Alpha body.\n").to_string();
+    let cmd_use = lint::tokens(b"Run checks now.\n").to_string();
+
+    // Claude takes SYSTEM, PROMPT, alpha (not synced), plugin skill, command
+    // (SummaryAtStart), both subagents, and both HTTP and SSE MCP servers.
+    let claude = run_for("claude");
+    let claude_rows: Vec<_> = claude[1..claude.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "SYSTEM"));
+    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "PROMPT"));
+    assert!(
+        claude_rows
+            .iter()
+            .any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use)
+    );
+    assert!(!claude_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
+    assert!(claude_rows.iter().any(|(s, u, _, w)| *w == "command tools:status" && *s != "-" && *u == cmd_use));
+    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "subagent tools:reviewer"));
+    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "subagent tools:self"));
+    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "MCP plugin:tools:http_srv, tools not counted"));
+    assert!(claude_rows.iter().any(|(_, _, _, w)| *w == "MCP plugin:tools:sse_srv, tools not counted"));
+
+    // Codex takes SYSTEM, PROMPT, both alpha and synced, plugin skill, and
+    // HTTP MCP server only — NO command, NO subagent, NO SSE MCP server.
+    let codex = run_for("codex");
+    let codex_rows: Vec<_> = codex[1..codex.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert!(codex_rows.iter().any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens));
+    assert!(codex_rows.iter().any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens));
+    assert!(codex_rows.iter().any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use));
+    assert!(codex_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
+    assert!(codex_rows.iter().any(|(_, _, _, w)| *w == "skill tools:deploy"));
+    assert!(!codex_rows.iter().any(|(_, _, _, w)| w.starts_with("command ")));
+    assert!(!codex_rows.iter().any(|(_, _, _, w)| w.starts_with("subagent ")));
+    assert!(codex_rows.iter().any(|(_, _, _, w)| *w == "MCP http_srv, tools not counted"));
+    assert!(!codex_rows.iter().any(|(_, _, _, w)| w.contains("sse_srv")));
+
+    // Antigravity takes SYSTEM, PROMPT, alpha + synced, plugin skill, non-reserved
+    // subagent `reviewer` (omitting reserved `self`), HTTP MCP server only —
+    // NO command, NO SSE MCP server.
+    let agy = run_for("antigravity");
+    let agy_rows: Vec<_> = agy[1..agy.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert!(agy_rows.iter().any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens));
+    assert!(agy_rows.iter().any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens));
+    assert!(agy_rows.iter().any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use));
+    assert!(agy_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
+    assert!(agy_rows.iter().any(|(_, _, _, w)| *w == "skill tools:deploy"));
+    assert!(!agy_rows.iter().any(|(_, _, _, w)| w.starts_with("command ")));
+    assert!(agy_rows.iter().any(|(s, _, _, w)| *w == "subagent reviewer" && *s != "-"));
+    assert!(!agy_rows.iter().any(|(_, _, _, w)| *w == "subagent self"));
+    assert!(agy_rows.iter().any(|(_, _, _, w)| *w == "MCP tools_http_srv, tools not counted"));
+    assert!(!agy_rows.iter().any(|(_, _, _, w)| w.contains("sse_srv")));
+
+    // OpenCode takes SYSTEM, PROMPT, alpha + synced, plugin skill (`deploy`),
+    // command (`tools/status`, loaded OnUse only so START is `-`), subagents,
+    // and HTTP MCP server only — NO SSE MCP server and NO missing-version warning.
+    let oc = run_for("opencode");
+    let oc_rows: Vec<_> = oc[1..oc.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert!(oc_rows.iter().any(|(s, _, _, w)| *w == "SYSTEM" && *s == sys_tokens));
+    assert!(oc_rows.iter().any(|(s, _, _, w)| *w == "PROMPT" && *s == prompt_tokens));
+    assert!(oc_rows.iter().any(|(s, u, _, w)| *w == "skill alpha" && *s == alpha_start && *u == alpha_use));
+    assert!(oc_rows.iter().any(|(_, _, _, w)| *w == "skill synced"));
+    assert!(oc_rows.iter().any(|(_, _, _, w)| *w == "skill deploy"));
+    assert!(
+        oc_rows
+            .iter()
+            .any(|(s, u, _, w)| *w == "command tools/status" && *s == "-" && *u == cmd_use),
+        "{oc_rows:?}"
+    );
+    assert!(oc_rows.iter().any(|(s, _, _, w)| *w == "subagent tools/reviewer" && *s != "-"));
+    assert!(oc_rows.iter().any(|(_, _, _, w)| *w == "MCP http_srv, tools not counted"));
+    assert!(!oc_rows.iter().any(|(_, _, _, w)| w.contains("sse_srv")));
+}
+
+// spec(ap lint): After the parts comes a row for the tools of `ap`'s own server.
+// spec(ap lint): It counts the tools that the server offers this agent, and is missing when the server offers none (see [MCP](#mcp)).
+#[test]
+fn cost_counts_ap_own_tools_by_policy_and_desktop_tier() {
+    let scratch = Scratch::new("cost-ap-tools");
+    let sys_tokens = lint::tokens(b"Be brief.\n");
+
+    let run = |agentfile: &str| {
+        scratch.write(&[("Agentfile", agentfile)]);
+        let output = scratch.ap(&["lint", "--cost"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+        stdout_lines(&output)
+    };
+
+    // Minimal or standard with no allowed agent -> no `ap's own tools` row.
+    for agentfile in [
+        "AGENT claude\nSYSTEM Be brief.\n",
+        "AGENT claude\nOS standard\nSYSTEM Be brief.\n",
+        "AGENT claude\nPOLICY -\nSYSTEM Be brief.\n",
+        "AGENT claude\nPOLICY +helper -helper\nSYSTEM Be brief.\n",
+    ] {
+        let out = run(agentfile);
+        assert!(
+            !out.iter().any(|line| line.contains("ap's own tools")),
+            "{agentfile}\n{out:?}"
+        );
+        assert!(out.last().unwrap().trim_start().starts_with(&sys_tokens.to_string()));
+    }
+
+    // POLICY allows an agent -> agent tools only, after parts and before total.
+    let agent_only = run("AGENT claude\nPOLICY +helper\nSYSTEM Be brief.\n");
+    let expected_agents = lint::tokens(
+        mcp::Offered {
+            computer: false,
+            agents: true,
+        }
+        .tools_json()
+        .as_bytes(),
+    );
+    let sys_str = sys_tokens.to_string();
+    let expected_agents_str = expected_agents.to_string();
+    let rows: Vec<_> = agent_only[1..agent_only.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (sys_str.as_str(), "-", "3", "SYSTEM"),
+            (expected_agents_str.as_str(), "-", "-", "ap's own tools"),
+        ]
+    );
+    assert!(
+        agent_only
+            .last()
+            .unwrap()
+            .trim_start()
+            .starts_with(&(sys_tokens + expected_agents).to_string())
+    );
+
+    // OS desktop alone -> computer-use tools only.
+    let desktop_only = run("AGENT claude\nOS desktop\nSYSTEM Be brief.\n");
+    let expected_computer = lint::tokens(
+        mcp::Offered {
+            computer: true,
+            agents: false,
+        }
+        .tools_json()
+        .as_bytes(),
+    );
+    let expected_computer_str = expected_computer.to_string();
+    let rows: Vec<_> = desktop_only[1..desktop_only.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (sys_str.as_str(), "-", "3", "SYSTEM"),
+            (expected_computer_str.as_str(), "-", "-", "ap's own tools"),
+        ]
+    );
+
+    // OS desktop + POLICY + -> both sets of tools.
+    let both = run("AGENT claude\nOS desktop\nPOLICY +\nSYSTEM Be brief.\n");
+    let expected_both = lint::tokens(
+        mcp::Offered {
+            computer: true,
+            agents: true,
+        }
+        .tools_json()
+        .as_bytes(),
+    );
+    assert!(expected_both > expected_computer && expected_both > expected_agents);
+    let expected_both_str = expected_both.to_string();
+    let rows: Vec<_> = both[1..both.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (sys_str.as_str(), "-", "4", "SYSTEM"),
+            (expected_both_str.as_str(), "-", "-", "ap's own tools"),
+        ]
+    );
+}
+
+// spec(ap lint): A part with a file past the size that `ap lint` reads has a row that says so, with `-` for its counts.
+// spec(ap lint): A source that is not checked has a row that says so, beside its `not checked` warning.
+#[test]
+fn cost_handles_oversized_files_and_not_checked_sources() {
+    let scratch = Scratch::new("cost-oversized-unchecked");
+    let outside_dir = scratch.root.join("outside-mcp");
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::write(outside_dir.join(".mcp.json"), "{\"mcpServers\":{}}\n").unwrap();
+    let outside_plugin = scratch.root.join("outside-plugin");
+    fs::create_dir_all(outside_plugin.join(".claude-plugin")).unwrap();
+    fs::write(
+        outside_plugin.join(".claude-plugin/plugin.json"),
+        "{\"name\":\"ext\"}\n",
+    )
+    .unwrap();
+
+    let agentfile = format!(
+        "\
+AGENT claude
+SYSTEM ./big-sys.md
+PROMPT ./big-prompt.md
+SKILL ./skills
+SKILL skillful/unpinned/alpha@main
+MCP {}
+PLUGIN {}
+",
+        outside_dir.display(),
+        outside_plugin.display(),
+    );
+    scratch.write(&[
+        ("Agentfile", &agentfile),
+        ("big-sys.md", &padded("Be brief.\n".to_string(), MAX_FILE + 1)),
+        ("big-prompt.md", &padded("Go.\n".to_string(), MAX_FILE + 1)),
+        (
+            "skills/big/SKILL.md",
+            &padded(skill_md("big", "Too big.\n"), MAX_FILE + 1),
+        ),
+        ("skills/small/SKILL.md", &skill_md("small", "Fits.\n")),
+    ]);
+
+    let output = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = lines(&output);
+    // No rule findings (`system-size`, `skill-size`) on stderr.
+    assert!(
+        !err.iter()
+            .any(|line| line.contains("system-size:") || line.contains("skill-size:")),
+        "{err:?}"
+    );
+    // `not checked` warnings are printed on stderr.
+    assert!(
+        err.iter()
+            .any(|line| line.starts_with("Agentfile:3: warning: not checked:")),
+        "{err:?}"
+    );
+    assert!(
+        err.iter()
+            .any(|line| line.starts_with("Agentfile:5: warning: not checked:")),
+        "{err:?}"
+    );
+    assert!(
+        err.iter()
+            .any(|line| line.starts_with("Agentfile:6: warning: not checked:")),
+        "{err:?}"
+    );
+    assert!(
+        err.iter()
+            .any(|line| line.starts_with("Agentfile:7: warning: not checked:")),
+        "{err:?}"
+    );
+
+    let out = stdout_lines(&output);
+    let rows: Vec<_> = out[1..out.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    let small_start = lint::tokens(b"small: Does small things.").to_string();
+    let small_use = lint::tokens(b"Fits.\n").to_string();
+    let outside_mcp_row = format!("MCP {}, not checked", outside_dir.display());
+    let outside_plugin_row = format!("PLUGIN {}, not checked", outside_plugin.display());
+    assert_eq!(
+        rows,
+        vec![
+            ("-", "-", "2", "SYSTEM, over 1 MiB"),
+            ("-", "-", "3", "PROMPT, over 1 MiB"),
+            ("-", "-", "4", "skill big, over 1 MiB"),
+            (
+                small_start.as_str(),
+                small_use.as_str(),
+                "4",
+                "skill small"
+            ),
+            (
+                "-",
+                "-",
+                "5",
+                "SKILL https://github.com/skillful/unpinned/alpha@main, not checked"
+            ),
+            ("-", "-", "6", outside_mcp_row.as_str()),
+            ("-", "-", "7", outside_plugin_row.as_str()),
+        ]
+    );
+    // Only the readable `small` skill contributes to the total.
+    assert!(
+        out.last()
+            .unwrap()
+            .trim_start()
+            .starts_with(&small_start)
+    );
+
+    // An oversized Agentfile itself gets a `not checked` row beside its warning.
+    scratch.write(&[(
+        "Agentfile",
+        &padded("AGENT claude\n".to_string(), MAX_FILE + 1),
+    )]);
+    let huge_af = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(huge_af.status.code(), Some(0), "{}", stderr(&huge_af));
+    assert_eq!(
+        lines(&huge_af),
+        [
+            "Agentfile:1: warning: not checked: Agentfile is over 1 MiB, the most that `ap lint` reads"
+        ]
+    );
+    let huge_rows = stdout_lines(&huge_af);
+    assert_eq!(
+        parse_cost_row(&huge_rows[1]),
+        ("-", "-", "1", "Agentfile, not checked")
+    );
+}
+
+// spec(ap lint): It reads no secret's value, no credential that `AUTH` reads, and no host variable that an `ENV` value reads.
+#[test]
+fn cost_escapes_source_chosen_names_reads_no_secrets_and_writes_nothing() {
+    let scratch = Scratch::new("cost-safety-escape");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    // Secret command writes a marker if anything executes it.
+    let marker = scratch.root.join("secret-read");
+    let command = scratch.root.join("secret.sh");
+    fs::write(
+        &command,
+        format!("#!/bin/sh\n: > '{}'\necho top-secret\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+    let set = scratch.ap(&[
+        "secret",
+        "set",
+        "API_TOKEN",
+        "--command",
+        command.to_str().unwrap(),
+    ]);
+    assert_eq!(set.status.code(), Some(0), "{set:?}");
+
+    // Plugin with control characters and bidi override in chosen names.
+    let bad_cmd = "bad\x1b[31m\u{202e}cmd";
+    let bad_agent = "ag\x1b[32m\u{202e}ent";
+    let bad_mcp = "srv\x1b[33m\u{202e}name";
+    let manifest = format!(
+        r#"{{"name":"tools","commands":{{"{}":{{"content":"Run.\n"}}}}}}"#,
+        bad_cmd.replace('\x1b', "\\u001b")
+    );
+    let agent_md = format!("---\nname: \"{bad_agent}\"\ndescription: Escaped.\n---\nGo.\n");
+    let mcp_json = format!(
+        r#"{{"mcpServers":{{"{}":{{"type":"http","url":"https://mcp.example.com/mcp"}}}}}}"#,
+        bad_mcp.replace('\x1b', "\\u001b")
+    );
+
+    let agentfile = format!(
+        "\
+AGENT claude
+AUTH key
+SECRET API_TOKEN visible
+ENV REGION $REGION
+SYSTEM Be brief.
+PLUGIN ./tools
+MCP ./local-mcp
+SKILL https://127.0.0.1:{port}/skills.git
+"
+    );
+    scratch.write(&[
+        ("Agentfile", &agentfile),
+        ("tools/.claude-plugin/plugin.json", &manifest),
+        ("tools/agents/one.md", &agent_md),
+        ("local-mcp/.mcp.json", &mcp_json),
+    ]);
+    let before = snapshot(&scratch.root);
+
+    let output = scratch
+        .command(&scratch.agent(), &["lint", "--cost"])
+        .env("ANTHROPIC_API_KEY", "sk-should-not-be-read")
+        .env("REGION", "should-not-be-read")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let out = stdout(&output);
+    assert!(
+        !out.contains('\x1b') && !out.contains('\u{202e}'),
+        "raw control/bidi bytes in stdout: {out:?}"
+    );
+    assert!(
+        out.contains(r"command tools:bad\u{1b}[31m\u{202e}cmd"),
+        "{out}"
+    );
+    assert!(
+        out.contains(r"subagent tools:ag\u{1b}[32m\u{202e}ent"),
+        "{out}"
+    );
+    assert!(
+        out.contains(r"MCP srv\u{1b}[33m\u{202e}name, tools not counted"),
+        "{out}"
+    );
+    assert!(!out.contains("sk-should-not-be-read"), "{out}");
+    assert!(!out.contains("should-not-be-read"), "{out}");
+    assert!(!out.contains("top-secret"), "{out}");
+
+    // Nothing written to disk/store/cache, no secret read, no network connection.
+    assert_eq!(snapshot(&scratch.root), before);
+    assert!(!marker.exists());
+    let accepted = listener.accept().map(|_| ());
+    assert_eq!(
+        accepted.map_err(|error| error.kind()),
+        Err(io::ErrorKind::WouldBlock)
+    );
+}
+
+// spec(ap lint): `--cost` with `--strict` is bad usage.
+#[test]
+fn cost_with_strict_is_bad_usage() {
+    let scratch = Scratch::new("cost-strict-usage");
+    scratch.write(&[("Agentfile", "AGENT claude\n")]);
+    for args in [
+        &["lint", "--cost", "--strict"][..],
+        &["lint", "--strict", "--cost"][..],
+        &["lint", "--cost", "--cost"][..],
+    ] {
+        let output = scratch.ap(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            stderr(&output).contains("ap lint [--strict] [--cost] [dir]"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}

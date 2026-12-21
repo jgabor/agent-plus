@@ -263,6 +263,21 @@ impl Offered {
             .chain(COMPUTER_TOOL_NAMES.iter().filter(move |_| self.computer))
             .copied()
     }
+
+    /// The JSON array of tool definitions that `tools/list` returns for
+    /// `self`, without the response envelope (`"[]"` when no tools are
+    /// offered). Single source of truth for `tools/list` and `ap lint --cost`.
+    pub fn tools_json(self) -> String {
+        let lists = [
+            (self.agents, AGENT_TOOLS),
+            (self.computer, COMPUTER_TOOLS),
+        ];
+        let listed: Vec<&str> = (lists.into_iter())
+            .filter(|(offered, tools)| *offered && !tools.is_empty())
+            .map(|(_, tools)| tools)
+            .collect();
+        format!("[{}]", listed.join(","))
+    }
 }
 
 /// The tools a step of a batch can be.
@@ -808,22 +823,14 @@ fn initialize(params: Option<&Value>) -> String {
 /// What `tools/list` answers: the tools `offered`, those that call an agent
 /// first.
 fn tools(offered: Offered, modern: bool) -> String {
-    let lists = [
-        (offered.agents, AGENT_TOOLS),
-        (offered.computer, COMPUTER_TOOLS),
-    ];
-    let listed: Vec<&str> = (lists.into_iter())
-        .filter(|(offered, tools)| *offered && !tools.is_empty())
-        .map(|(_, tools)| tools)
-        .collect();
+    let listed = offered.tools_json();
     if modern {
         format!(
-            r#"{{"resultType":"complete","tools":[{}],"ttlMs":0,"cacheScope":"private","_meta":{}}}"#,
-            listed.join(","),
+            r#"{{"resultType":"complete","tools":{listed},"ttlMs":0,"cacheScope":"private","_meta":{}}}"#,
             server_info_meta()
         )
     } else {
-        format!(r#"{{"tools":[{}]}}"#, listed.join(","))
+        format!(r#"{{"tools":{listed}}}"#)
     }
 }
 

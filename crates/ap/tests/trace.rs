@@ -454,7 +454,9 @@ fn trace_escapes_control_characters_and_bidirectional_overrides_keeping_newlines
         prompt_line(
             1,
             "r1",
-            vec![Content::Text("line1\x1b[2J\nline2\u{202e}\t\r\x07".to_owned())],
+            vec![Content::Text(
+                "line1\x1b[2J\nline2\u{202e}\t\r\x07".to_owned(),
+            )],
         ),
         update_line(
             "r1",
@@ -761,7 +763,9 @@ fn trace_fails_with_status_1_for_unknown_or_deleted_transcript() {
     // Run name shorter or longer than 8 characters works.
     for name in ["k3x", "k3x9q2mfa1b2c3d4e5f6g7h8"] {
         let mut picks = vec![Ok(name.to_owned())];
-        let run = runs.create_with("notes", 1, || picks.pop().unwrap()).unwrap();
+        let run = runs
+            .create_with("notes", 1, || picks.pop().unwrap())
+            .unwrap();
         let mut file = runs.create_transcript(&run.name).unwrap();
         writeln!(
             file,

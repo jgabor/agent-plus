@@ -1,7 +1,8 @@
 //! `ap reset <agent>`, from SPEC.md's `ap reset` and PERSIST sections. It
 //! deletes what `ap rm` deletes beside the agent: the persisted state, with
-//! the sign-in, and the finished runs, with their logs and, given `--force`,
-//! their pending changes. It keeps the agent's record and its layers.
+//! the sign-in, and the finished runs, with their logs, their transcripts,
+//! and, given `--force`, their pending changes. It keeps the agent's record
+//! and its layers.
 //!
 //! It refuses while a run of the agent is active, even with `--force`,
 //! because the run reads and writes the state. It holds the lock on the

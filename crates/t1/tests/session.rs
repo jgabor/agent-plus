@@ -828,3 +828,157 @@ fn a_recorded_model_changes_nothing_passed_to_the_harness_and_headless_run_leave
         "{session_args:?}"
     );
 }
+
+// spec(ap trace): `ap trace` takes a session's ID as it takes any run's name, because a session's ID is its run's name (see [Sessions](#sessions)).
+// spec(ap trace): A session's transcript holds the messages of each turn that its client sent and got.
+// spec(ap trace): It leaves out the questions that the session asked, and their answers (see [Questions](#questions)).
+// spec(ap trace): In a session, a turn that its run's end cut short has the answer that its client got, if it got one (see [Turns](#turns)).
+#[test]
+fn a_session_persists_its_transcript_for_ap_trace_and_omits_questions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch("trace");
+    let agentfile = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nMODE edit\nENV FAKE_HARNESS_MODEL claude-opus-5-5\n";
+    scratch.build("traced", agentfile);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(&scratch);
+    let session = client.session("traced", &project);
+
+    // Turn 1 asks a permission question and completes.
+    let step = "put hello.txt hi\nask to run make";
+    let id1 = client.prompt(&session, step);
+    let question = loop {
+        let message = client.next();
+        if at(&message, &["method"]).as_deref() == Some("session/request_permission") {
+            break message;
+        }
+    };
+    client.choose(&question, "allow_once");
+    let (_, answer1) = client.answer(id1);
+    assert_eq!(
+        at(&answer1, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{answer1:?}"
+    );
+
+    // While the session is active, `ap trace` and `ap trace --json` print turn 1,
+    // omit the permission request/answer, stamp ap/time and ap/model, and store
+    // the transcript with mode 0600.
+    let path = scratch
+        .home
+        .join(".local/share/ap/transcripts")
+        .join(&session);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{}", path.display());
+
+    let traced = scratch.ap(&["trace", &session]);
+    assert_eq!(traced.status.code(), Some(0), "{traced:?}");
+    let text = String::from_utf8(traced.stdout).unwrap();
+    assert!(
+        text.contains("> put hello.txt hi\n> ask to run make\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("tool: put hello.txt hi (completed)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("tool: ask to run make (completed)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("turn: - in, - out, - total, model claude-opus-5-5\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("run: - in, - out, - total, cost -\n"),
+        "{text}"
+    );
+    assert!(
+        traced.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&traced.stderr)
+    );
+
+    let json_out = scratch.ap(&["trace", "--json", &session]);
+    assert_eq!(json_out.status.code(), Some(0), "{json_out:?}");
+    let json_text = String::from_utf8(json_out.stdout).unwrap();
+    assert!(
+        !json_text.contains("session/request_permission"),
+        "{json_text}"
+    );
+    let mut saw_prompt = false;
+    let mut saw_answer = false;
+    for line in json_text.lines() {
+        let (msg, meta) = acp::read_with_meta(line.as_bytes())
+            .unwrap_or_else(|e| panic!("invalid transcript line {line}: {e:?}"));
+        assert!(
+            meta.time.as_deref().is_some_and(acp::is_rfc3339_utc),
+            "{line}"
+        );
+        match msg {
+            acp::Message::Request {
+                request: acp::Request::Prompt { session_id, .. },
+                ..
+            } => {
+                assert_eq!(session_id, session);
+                saw_prompt = true;
+            }
+            acp::Message::Notification(acp::Notification::Update { session_id, .. }) => {
+                assert_eq!(session_id, session);
+            }
+            acp::Message::Response { result: Ok(_), .. } => {
+                assert_eq!(meta.model.as_deref(), Some("claude-opus-5-5"));
+                saw_answer = true;
+            }
+            other => panic!("unexpected transcript message: {other:?}"),
+        }
+    }
+    assert!(saw_prompt && saw_answer, "{json_text}");
+
+    // Turn 2 is cut short by `ap stop` while in flight; the client gets an
+    // error answer, and the transcript records that answer with no `_meta`.
+    let id2 = client.prompt(&session, "await never.txt");
+    // Wait deterministically for the turn's first update before stopping.
+    let first_update = client.next();
+    assert_eq!(
+        at(&first_update, &["method"]).as_deref(),
+        Some("session/update"),
+        "{first_update:?}"
+    );
+    let stopped = scratch.ap(&["stop", &session]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let (_, answer2) = client.answer(id2);
+    assert!(answer2.get("error").is_some(), "{answer2:?}");
+
+    let json_after = scratch.ap(&["trace", "--json", &session]);
+    assert_eq!(json_after.status.code(), Some(0), "{json_after:?}");
+    let after_lines: Vec<_> = String::from_utf8(json_after.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| acp::read_with_meta(line.as_bytes()).unwrap())
+        .collect();
+    let last = after_lines.last().unwrap();
+    assert!(
+        matches!(last.0, acp::Message::Response { result: Err(_), .. }),
+        "{last:?}"
+    );
+    assert_eq!(last.1, acp::TranscriptMeta::default());
+
+    let traced_after = scratch.ap(&["trace", &session]);
+    assert_eq!(traced_after.status.code(), Some(0), "{traced_after:?}");
+    let text_after = String::from_utf8(traced_after.stdout).unwrap();
+    assert!(text_after.contains("> await never.txt\n"), "{text_after}");
+    assert!(
+        text_after.contains("turn: - in, - out, - total, model -\n"),
+        "{text_after}"
+    );
+
+    // `ap rm --force` removes the finished run's transcript, and `ap trace` then exits 1.
+    drop(client);
+    let removed = scratch.ap(&["rm", "--force", "traced"]);
+    assert_eq!(removed.status.code(), Some(0), "{removed:?}");
+    let missing = scratch.ap(&["trace", &session]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+}

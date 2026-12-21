@@ -2458,7 +2458,9 @@ fn mcp_tool_warnings(
                         format!("{owner} allows `{shown_tool}`, which `ap` doesn't have")
                     }
                     UnofferedReason::NoToolsOffered => {
-                        format!("{owner} allows `{shown_tool}`, and `ap` offers no tools to this agent")
+                        format!(
+                            "{owner} allows `{shown_tool}`, and `ap` offers no tools to this agent"
+                        )
                     }
                 },
             };

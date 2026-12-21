@@ -12825,7 +12825,10 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
     let out = scratch.ap(&dir, &["build"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let msg = stderr(&out);
-    assert!(msg.contains("mcp_github_create_issue") && msg.contains("github"), "{msg}");
+    assert!(
+        msg.contains("mcp_github_create_issue") && msg.contains("github"),
+        "{msg}"
+    );
     assert!(msg.contains("mcp_ap_list_agents"), "{msg}");
     assert!(msg.contains("mcp_ap_screenshot"), "{msg}");
     assert!(!msg.contains("mcp_my-notes_note"), "{msg}");
@@ -12874,9 +12877,15 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
     let out = scratch.ap(&dir, &["build"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let msg = stderr(&out);
-    assert!(msg.contains("github_create_issue") && msg.contains("github"), "{msg}");
+    assert!(
+        msg.contains("github_create_issue") && msg.contains("github"),
+        "{msg}"
+    );
     assert!(msg.contains("ap_list_agents"), "{msg}");
-    assert!(msg.contains("mcp__ghost__act") && msg.contains("ghost"), "{msg}");
+    assert!(
+        msg.contains("mcp__ghost__act") && msg.contains("ghost"),
+        "{msg}"
+    );
     assert!(msg.contains("mcp__ap__screenshot"), "{msg}");
     assert!(!msg.contains("read_file"), "{msg}");
     assert!(!msg.contains("opencode_list_mcp_resources"), "{msg}");

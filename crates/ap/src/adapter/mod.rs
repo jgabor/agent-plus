@@ -1800,7 +1800,10 @@ fn check_ap_tool(tool: Option<&str>, offered: mcp::Offered) -> Option<McpToolIss
             reason: UnofferedReason::NoToolsOffered,
         }),
         Some(pattern) if pattern.contains('*') => {
-            if offered.tool_names().any(|name| wildcard_match(pattern, name)) {
+            if offered
+                .tool_names()
+                .any(|name| wildcard_match(pattern, name))
+            {
                 return None;
             }
             let matches_agent = mcp::AGENT_TOOL_NAMES

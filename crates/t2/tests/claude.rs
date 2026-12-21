@@ -956,12 +956,7 @@ fn claude_code_lists_registered_mcp_and_plugin_and_ap_tool_names() {
     let init = init_event(&scratch, &name, &flags);
     for expected in [
         ap::adapter::mcp_tool_name(agentfile::Harness::Claude, None, "my.notes", "note"),
-        ap::adapter::mcp_tool_name(
-            agentfile::Harness::Claude,
-            Some("my.tools"),
-            "jot",
-            "note",
-        ),
+        ap::adapter::mcp_tool_name(agentfile::Harness::Claude, Some("my.tools"), "jot", "note"),
         ap::adapter::mcp_tool_name(
             agentfile::Harness::Claude,
             None,

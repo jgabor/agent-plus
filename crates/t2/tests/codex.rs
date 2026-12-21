@@ -1301,11 +1301,14 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         CATALOG,
     ]);
     assert_eq!(set_up.status.code(), Some(0), "{set_up:?}");
-    let mut arguments =
-        ap::adapter::codex::arguments(pin("codex").version, Some("catalog-model"), None, Mode::Full, false);
-    arguments.extend(
-        ["-c", "model_catalog_json=\"/tmp/catalog.json\""].map(str::to_owned),
+    let mut arguments = ap::adapter::codex::arguments(
+        pin("codex").version,
+        Some("catalog-model"),
+        None,
+        Mode::Full,
+        false,
     );
+    arguments.extend(["-c", "model_catalog_json=\"/tmp/catalog.json\""].map(str::to_owned));
     let shown = exec_codex(&scratch, &name, port, arguments);
     let mut listed = Vec::new();
     for request in requests(&upstream) {
@@ -1315,7 +1318,10 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         let Some(parsed) = extensions::json::parse(body) else {
             continue;
         };
-        let Some(tools) = parsed.get("tools").and_then(extensions::json::Value::as_array) else {
+        let Some(tools) = parsed
+            .get("tools")
+            .and_then(extensions::json::Value::as_array)
+        else {
             continue;
         };
         for tool in tools {
@@ -1324,7 +1330,10 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
                 continue;
             };
             if kind == Some("namespace") {
-                if let Some(inner) = tool.get("tools").and_then(extensions::json::Value::as_array) {
+                if let Some(inner) = tool
+                    .get("tools")
+                    .and_then(extensions::json::Value::as_array)
+                {
                     for nested in inner {
                         if let Some(nested_name) =
                             nested.get("name").and_then(extensions::json::Value::as_str)
@@ -1340,12 +1349,7 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
     }
     for expected in [
         ap::adapter::mcp_tool_name(agentfile::Harness::Codex, None, "my.notes", "note"),
-        ap::adapter::mcp_tool_name(
-            agentfile::Harness::Codex,
-            Some("my.tools"),
-            "jot",
-            "note",
-        ),
+        ap::adapter::mcp_tool_name(agentfile::Harness::Codex, Some("my.tools"), "jot", "note"),
         ap::adapter::mcp_tool_name(
             agentfile::Harness::Codex,
             None,

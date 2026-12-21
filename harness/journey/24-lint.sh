@@ -65,6 +65,15 @@ write_mcp() {
   write_server "$1/server.sh"
 }
 
+# Pins `$1` from `$pins` into `$2/Agentfile.lock` and prints its version.
+pin_harness() {
+  if ! grep "^HARNESS $1 " "$pins" >"$2/Agentfile.lock"; then
+    echo "$pins pins no $1" >&2
+    exit 1
+  fi
+  cut -d ' ' -f 3 "$2/Agentfile.lock"
+}
+
 # Verifies that `$1` is a valid `ap lint --cost` table whose header has
 # `START`, `ON USE`, `LINE`, `WHAT`, whose total row equals the sum of numeric
 # `START` cells, and whose body rows match the expected rows file `$2`
@@ -75,6 +84,7 @@ check_cost_table() {
   expected_rows=$2
   if ! awk '
     function fail(msg) {
+      failed = 1
       print msg > "/dev/stderr"
       exit 1
     }
@@ -86,6 +96,9 @@ check_cost_table() {
     }
     { lines[NR] = $0; last = NR }
     END {
+      if (failed) {
+        exit 1
+      }
       if (last < 2) {
         fail("cost table has no total row")
       }
@@ -99,7 +112,7 @@ check_cost_table() {
         s = f[1]; u = f[2]; l = f[3]
         if (s == "-") {
           sk = "-"
-        } else if (s ~ /^[0-9]+$/) {
+        } else if (s ~ /^[1-9][0-9]*$/) {
           sk = "num"
           sum += s + 0
         } else {
@@ -107,7 +120,7 @@ check_cost_table() {
         }
         if (u == "-") {
           uk = "-"
-        } else if (u ~ /^[0-9]+$/) {
+        } else if (u ~ /^[1-9][0-9]*$/) {
           uk = "num"
         } else {
           fail("bad ON USE cell: " row)
@@ -127,8 +140,10 @@ check_cost_table() {
       if ((tf[1] + 0) != sum) {
         fail("total " tf[1] " does not equal sum of START rows " sum)
       }
-      if (index(tot, "total at start, estimated, without the harness'\''s own prompt and tools") == 0) {
-        fail("total row missing estimate note: " lines[last])
+      note = tot
+      sub(/^[0-9]+[[:space:]]+/, "", note)
+      if (note != "total at start, estimated, without the harness'\''s own prompt and tools") {
+        fail("total row did not hold only the total and its note: " lines[last])
       }
     }
   ' "$table_file" >actual.rows; then
@@ -407,11 +422,7 @@ num num 6 subagent tools/reviewer
 EOF
 
 for harness in claude codex antigravity opencode; do
-  if ! grep "^HARNESS $harness " "$pins" >harnesses/Agentfile.lock; then
-    echo "$pins pins no $harness" >&2
-    exit 1
-  fi
-  ver=$(cut -d ' ' -f 3 harnesses/Agentfile.lock)
+  ver=$(pin_harness "$harness" harnesses)
   cat >harnesses/Agentfile <<EOF
 AGENT $harness:$ver
 OS minimal
@@ -453,11 +464,7 @@ check_cost_table cost-tools.out expected-ap-tools.rows
 # 4. Harnesses with a SYSTEM byte limit below 1 MiB flag `system-unread`:
 # Antigravity past 24,000 bytes and OpenCode 2.4.4+ past 512 KiB.
 mkdir -p unread-agy unread-oc
-if ! grep "^HARNESS antigravity " "$pins" >unread-agy/Agentfile.lock; then
-  echo "$pins pins no antigravity" >&2
-  exit 1
-fi
-agy_ver=$(cut -d ' ' -f 3 unread-agy/Agentfile.lock)
+agy_ver=$(pin_harness antigravity unread-agy)
 cat >unread-agy/Agentfile <<EOF
 AGENT antigravity:$agy_ver
 OS minimal
@@ -489,11 +496,7 @@ if [ "$status" -ne 1 ] || [ -s unread-agy-s.out ] || ! cmp -s unread-agy.err unr
   exit 1
 fi
 
-if ! grep "^HARNESS opencode " "$pins" >unread-oc/Agentfile.lock; then
-  echo "$pins pins no opencode" >&2
-  exit 1
-fi
-oc_ver=$(cut -d ' ' -f 3 unread-oc/Agentfile.lock)
+oc_ver=$(pin_harness opencode unread-oc)
 cat >unread-oc/Agentfile <<EOF
 AGENT opencode:$oc_ver
 OS minimal
@@ -579,7 +582,7 @@ if [ "$fmt_status" -ne 1 ] || [ "$lint_status" -ne 1 ]; then
   echo "expected exit 1 from both ap fmt ($fmt_status) and ap lint ($lint_status)" >&2
   exit 1
 fi
-if [ -s broken.out ] || ! cmp -s fmt.err broken.err; then
+if [ -s broken.out ] || [ ! -s broken.err ] || ! cmp -s fmt.err broken.err; then
   echo "ap lint on broken Agentfile did not match ap fmt errors:" >&2
   diff -u fmt.err broken.err >&2 || true
   exit 1

@@ -292,8 +292,8 @@ updates_match_client() {
     fail "fake-client received no session/update messages:" "$client_log"
   fi
   grep '"method":"session/update"' "$trace_json" >trace.updates.raw || true
-  time_meta=',"_meta":\{"ap/time":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"\}'
-  sed -E "s/${time_meta}\}\}\$/}}/" trace.updates.raw >trace.updates
+  time_meta=',"_meta":[{]"ap/time":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"[}]'
+  sed -E "s|${time_meta}[}][}]\$|}}|" trace.updates.raw >trace.updates
   if cmp -s trace.updates.raw trace.updates; then
     fail "$trace_json session/update lines lacked ap/time metadata:" \
       trace.updates.raw
@@ -432,8 +432,8 @@ for run_id in "$rich" "$plain" "$session"; do
     fail "transcript file for $run_id still exists after ap rm traced:"
   fi
   trace_missing "deleted.$run_id.out" "$run_id"
-  if ! grep -qF "$run_id" "deleted.$run_id.out.err"; then
-    fail "ap trace $run_id after ap rm didn't name $run_id on stderr:" \
+  if ! grep -qF "no run is named $run_id" "deleted.$run_id.out.err"; then
+    fail "ap trace $run_id after ap rm didn't report missing run on stderr:" \
       "deleted.$run_id.out.err"
   fi
   trace_missing "deleted.$run_id.json.out" --json "$run_id"

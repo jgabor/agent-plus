@@ -7863,12 +7863,20 @@ fn lint_head_bounded(bytes: &[u8]) -> &[u8] {
 
 /// Builds a buffer of `len` bytes starting with `prefix`, padded with `b'x'`.
 fn padded_lint_bytes(prefix: &[u8], len: usize) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(len.max(prefix.len()));
+    let mut bytes = Vec::with_capacity(len);
     bytes.extend_from_slice(&prefix[..prefix.len().min(len)]);
     if bytes.len() < len {
         bytes.resize(len, b'x');
     }
     bytes
+}
+
+/// Checks `lint::head` on each buffer and truncates it in place to that bound.
+fn bound_lint_buffers(buffers: &mut [Vec<u8>]) {
+    for buf in buffers {
+        let len = lint_head_bounded(buf.as_slice()).len();
+        buf.truncate(len);
+    }
 }
 
 /// Builds a buffer past `lint::MAX_FILE` bytes starting with `prefix`.
@@ -7976,6 +7984,13 @@ fn check_lint_invariants(
                 finding.message
             );
         }
+        if skills.is_empty() {
+            assert_eq!(
+                first.len(),
+                oversized_system,
+                "oversized SYSTEM must suppress other rules: {first:?}"
+            );
+        }
     } else {
         let expect_unread = system_limit.is_some_and(|limit| written.len() > limit);
         assert_eq!(
@@ -8066,23 +8081,19 @@ fn lint_system_input(input: &str) -> Vec<lint::Finding> {
             buffers.push(bytes);
         }
     }
-    let bounded: Vec<&[u8]> = buffers
-        .iter()
-        .map(|buf| lint_head_bounded(buf.as_slice()))
-        .collect();
-    let raw_values: Vec<Vec<u8>> = bounded.iter().map(|slice| slice.to_vec()).collect();
-    let written = ap::adapter::system(&raw_values);
-    let values: Vec<lint::Value> = bounded
+    bound_lint_buffers(&mut buffers);
+    let written = ap::adapter::system(&buffers);
+    let values: Vec<lint::Value> = buffers
         .iter()
         .enumerate()
-        .map(|(idx, slice)| lint::Value {
+        .map(|(idx, buf)| lint::Value {
             line: 2 + idx * 2,
             file: match idx {
                 0 => Some("./system.md"),
                 n if n % 2 == 1 => None,
                 _ => Some("./extra.md"),
             },
-            text: slice,
+            text: buf.as_slice(),
         })
         .collect();
     check_lint_invariants(&values, &written, system_limit, &[])
@@ -8126,29 +8137,23 @@ fn lint_skill_input(input: &str) -> (Vec<lint::Finding>, usize) {
         skill_bufs.push(bytes);
     }
 
-    let system_slices: Vec<&[u8]> = system_bufs
-        .iter()
-        .map(|buf| lint_head_bounded(buf.as_slice()))
-        .collect();
-    let raw_system: Vec<Vec<u8>> = system_slices.iter().map(|s| s.to_vec()).collect();
-    let written = ap::adapter::system(&raw_system);
-    let system_values: Vec<lint::Value> = system_slices
+    bound_lint_buffers(&mut system_bufs);
+    let written = ap::adapter::system(&system_bufs);
+    let system_values: Vec<lint::Value> = system_bufs
         .iter()
         .enumerate()
-        .map(|(idx, slice)| lint::Value {
+        .map(|(idx, buf)| lint::Value {
             line: 2 + idx,
             file: Some("./system.md"),
-            text: slice,
+            text: buf.as_slice(),
         })
         .collect();
 
-    let skill_slices: Vec<&[u8]> = skill_bufs
-        .iter()
-        .map(|buf| lint_head_bounded(buf.as_slice()))
-        .collect();
-    let mut names: Vec<String> = Vec::with_capacity(skill_slices.len());
+    bound_lint_buffers(&mut skill_bufs);
+    let mut names: Vec<String> = Vec::with_capacity(skill_bufs.len());
     let mut parsed_count = 0usize;
-    for (idx, &slice) in skill_slices.iter().enumerate() {
+    for (idx, buf) in skill_bufs.iter().enumerate() {
+        let slice = buf.as_slice();
         let dir_name = skill_dir_name(slice, idx);
         let found = extensions::skill::find(&dir_name, ["SKILL.md"], &[], |_| Ok(slice));
         assert!(
@@ -8174,14 +8179,14 @@ fn lint_skill_input(input: &str) -> (Vec<lint::Finding>, usize) {
     }
 
     let base_line = 2 + system_values.len() + 2;
-    let skills: Vec<lint::Skill> = skill_slices
+    let skills: Vec<lint::Skill> = skill_bufs
         .iter()
         .zip(&names)
         .enumerate()
-        .map(|(idx, (slice, name))| lint::Skill {
+        .map(|(idx, (buf, name))| lint::Skill {
             line: base_line + (idx / 2) * 2,
             name,
-            text: slice,
+            text: buf.as_slice(),
         })
         .collect();
     let findings = check_lint_invariants(&system_values, &written, None, &skills);

@@ -413,6 +413,32 @@ fn pass_through_forwards_usage_update_and_maps_prompt_usage_to_ap_usage() {
         })
     );
 
+    // The same with as many cached tokens as thought ones, whose total also
+    // fits exclusive input + inclusive output, which no harness reports.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        20,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":1000,"cachedReadTokens":200,"outputTokens":300,"thoughtTokens":200,"totalTokens":1500}}"#,
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(1000),
+            cached_read_tokens: Some(200),
+            cached_write_tokens: None,
+            output_tokens: Some(500),
+            thought_tokens: Some(200),
+        })
+    );
+
+    // Counts that are all 0 are no counts.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        21,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}"#,
+    );
+    assert_eq!(meta.usage, None);
+
     // 5. Without totalTokens, exclusive breakdowns smaller than the base count
     // still normalize so breakdowns never exceed their totals.
     let (_, meta) = prompt_usage(

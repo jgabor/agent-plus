@@ -976,19 +976,19 @@ fn acp_turn_usage(value: &Value) -> Option<TurnUsage> {
                 && ic.checked_add(ot) == Some(t)
             {
                 (Some(ic), Some(ot))
-            } else if o >= th && input_with_cache.and_then(|ic| ic.checked_add(o)) == Some(t) {
-                (input_with_cache, Some(o))
             } else if cache.is_some_and(|c| i >= c)
                 && output_with_thought.and_then(|ot| i.checked_add(ot)) == Some(t)
             {
                 (Some(i), output_with_thought)
+            } else if o >= th && input_with_cache.and_then(|ic| ic.checked_add(o)) == Some(t) {
+                (input_with_cache, Some(o))
             } else {
                 fallback()
             }
         }
         _ => fallback(),
     };
-    omit_zero_breakdowns(TurnUsage {
+    reported(TurnUsage {
         input_tokens,
         cached_read_tokens: cached_read,
         cached_write_tokens: cached_write,
@@ -997,9 +997,10 @@ fn acp_turn_usage(value: &Value) -> Option<TurnUsage> {
     })
 }
 
-/// Strips zero `cachedReadTokens`, `cachedWriteTokens`, and `thoughtTokens`
-/// per `SPEC.md#ap-trace`, returning `None` if no counts remain.
-pub(crate) fn omit_zero_breakdowns(mut usage: TurnUsage) -> Option<TurnUsage> {
+/// The counts that say something, if any do. Harnesses write 0 for a part of
+/// `inputTokens` or `outputTokens` that the model left out, and for every
+/// count when they asked it nothing.
+pub(crate) fn reported(mut usage: TurnUsage) -> Option<TurnUsage> {
     if usage.cached_read_tokens == Some(0) {
         usage.cached_read_tokens = None;
     }
@@ -1009,7 +1010,9 @@ pub(crate) fn omit_zero_breakdowns(mut usage: TurnUsage) -> Option<TurnUsage> {
     if usage.thought_tokens == Some(0) {
         usage.thought_tokens = None;
     }
-    (!usage.is_empty()).then_some(usage)
+    // A part is never more than its whole, so these two say if any count is.
+    let any = |count: Option<u64>| count.is_some_and(|count| count > 0);
+    (any(usage.input_tokens) || any(usage.output_tokens)).then_some(usage)
 }
 
 /// Encodes an `AUTH_REQUIRED` refusal for the host, falling back to a short

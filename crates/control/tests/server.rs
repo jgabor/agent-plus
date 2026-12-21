@@ -419,6 +419,7 @@ fn a_prompt_reaches_the_run_and_is_answered_when_its_turn_ends() {
 
 // spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
 // spec(ap trace): `ap/model` is absent where the harness reported no model, and `ap/usage` where it reported no tokens.
+// spec(Turns): That answer's `_meta` holds only `ap/usage`, the turn's tokens as a [transcript](#ap-trace) has them, and is absent where the harness reported none.
 #[test]
 fn a_prompt_response_preserves_ap_usage_and_strips_other_guest_meta() {
     let fake = Fake::shared();

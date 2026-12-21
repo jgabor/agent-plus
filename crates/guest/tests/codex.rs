@@ -642,50 +642,44 @@ fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
     let sent = host_msgs(driver.harness_output(turn3.as_bytes()));
     assert_eq!(prompt_meta(&sent).usage, None);
 
-    // Turn 4: `last` absent falls back to per-response delta of `total`, for
-    // both `usage_update.used` and `ap/usage`.
-    send_prompt(&mut driver, 4);
-    let turn4 = concat!(
-        r#"{"id":5,"result":{"turn":{"id":"turn_4"}}}"#,
-        "\n",
-        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_4","tokenUsage":{"total":{"totalTokens":340,"inputTokens":290,"cachedInputTokens":95,"cacheWriteInputTokens":10,"outputTokens":50,"reasoningOutputTokens":14},"modelContextWindow":258400}}}"#,
-        "\n",
-        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_4","status":"completed"}}}"#,
-        "\n",
-    );
-    let sent = host_msgs(driver.harness_output(turn4.as_bytes()));
-    assert_eq!(
-        usage_updates_of(&sent),
-        [acp::UsageUpdate {
-            used: 35,
-            size: 258_400,
-            cost: None,
-        }]
-    );
-    assert_eq!(
-        prompt_meta(&sent).usage,
+    // Turns 4 to 7 each have a first response of 8 tokens in and 2 out, 4 of
+    // the 8 from the cache. What Codex didn't report in full is absent.
+    let mut turn = |id: i64, second: &str, status: &str| {
+        send_prompt(&mut driver, id);
+        let lines = [
+            format!(
+                r#"{{"id":{},"result":{{"turn":{{"id":"turn_{id}"}}}}}}"#,
+                id + 1
+            ),
+            format!(
+                r#"{{"method":"thread/tokenUsage/updated","params":{{"threadId":"thr_1","turnId":"turn_{id}","tokenUsage":{{"total":{{"totalTokens":{id}001}},"last":{{"totalTokens":10,"inputTokens":8,"cachedInputTokens":4,"outputTokens":2}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"method":"thread/tokenUsage/updated","params":{{"threadId":"thr_1","turnId":"turn_{id}","tokenUsage":{second}}}}}"#
+            ),
+            format!(
+                r#"{{"method":"turn/completed","params":{{"threadId":"thr_1","turn":{{"id":"turn_{id}","status":"{status}"}}}}}}"#
+            ),
+        ];
+        let sent = driver.harness_output((lines.join("\n") + "\n").as_bytes());
+        prompt_meta(&host_msgs(sent)).usage
+    };
+    let tokens = |input, cached, output| {
         Some(acp::TurnUsage {
-            input_tokens: Some(25),
-            cached_read_tokens: Some(5),
-            cached_write_tokens: None,
-            output_tokens: Some(10),
-            thought_tokens: Some(2),
+            input_tokens: Some(input),
+            cached_read_tokens: cached,
+            output_tokens: Some(output),
+            ..acp::TurnUsage::default()
         })
-    );
-
-    // Turn 5: second response lacks token counts -> ap/usage is absent rather
-    // than a partial sum of response 1.
-    send_prompt(&mut driver, 5);
-    let turn5 = concat!(
-        r#"{"id":6,"result":{"turn":{"id":"turn_5"}}}"#,
-        "\n",
-        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_5","tokenUsage":{"total":{"totalTokens":350,"inputTokens":298,"outputTokens":52},"last":{"totalTokens":10,"inputTokens":8,"outputTokens":2}}}}"#,
-        "\n",
-        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_5","tokenUsage":{"total":{"totalTokens":360},"last":{"totalTokens":10}}}}"#,
-        "\n",
-        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_5","status":"completed"}}}"#,
-        "\n",
-    );
-    let sent = host_msgs(driver.harness_output(turn5.as_bytes()));
-    assert_eq!(prompt_meta(&sent).usage, None);
+    };
+    let whole = r#"{"total":{"totalTokens":2},"last":{"totalTokens":5,"inputTokens":4,"cachedInputTokens":1,"outputTokens":1}}"#;
+    assert_eq!(turn(4, whole, "completed"), tokens(12, Some(5), 3));
+    let no_cached =
+        r#"{"total":{"totalTokens":3},"last":{"totalTokens":5,"inputTokens":4,"outputTokens":1}}"#;
+    assert_eq!(turn(5, no_cached, "completed"), tokens(12, None, 3));
+    let no_counts = r#"{"total":{"totalTokens":4},"last":{}}"#;
+    assert_eq!(turn(6, no_counts, "completed"), None);
+    // Codex reports no tokens for an answer that an interrupt cuts short, and
+    // doesn't say whether it cut one.
+    assert_eq!(turn(7, whole, "interrupted"), None);
 }

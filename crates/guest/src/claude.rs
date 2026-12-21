@@ -36,8 +36,7 @@
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
-    json_line as to_harness, object, omit_zero_breakdowns, options, prompt_text, string, text,
-    update,
+    json_line as to_harness, object, options, prompt_text, reported, string, text, update,
 };
 use acp::{
     Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry,
@@ -735,7 +734,7 @@ fn context_used(message: &Value) -> Option<u64> {
 fn turn_usage(usage: &Value) -> Option<TurnUsage> {
     let count = |name| usage.get(name).and_then(acp::uint);
     let details = usage.get("output_tokens_details");
-    omit_zero_breakdowns(TurnUsage {
+    reported(TurnUsage {
         input_tokens: input_tokens(usage),
         cached_read_tokens: count("cache_read_input_tokens"),
         cached_write_tokens: count("cache_creation_input_tokens"),
@@ -744,7 +743,6 @@ fn turn_usage(usage: &Value) -> Option<TurnUsage> {
             .and_then(|details| details.get("thinking_tokens"))
             .and_then(acp::uint),
     })
-    .filter(|usage| usage.total_tokens() != Some(0))
 }
 
 /// The context window size from `result.modelUsage`, preferring `model` when

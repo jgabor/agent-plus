@@ -30,18 +30,24 @@ pub fn run(name: &str) -> u8 {
     }
 }
 
-fn print(name: &str) -> Result<(), String> {
+/// Opens the store's runs after confirming `name` names a run in it.
+pub(super) fn open_run(name: &str) -> Result<Runs, String> {
     let root = ap::store::default_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
     .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
     let runs = Runs::new(&root);
-    let missing = || format!("no run is named {name}");
+    let missing = || format!("no run is named {}", output::chosen(name));
     if !store::valid_run_name(name) || runs.get(name).map_err(|error| error.to_string())?.is_none()
     {
         return Err(missing());
     }
+    Ok(runs)
+}
+
+fn print(name: &str) -> Result<(), String> {
+    let runs = open_run(name)?;
     let log = runs
         .log(name)
         .map_err(|error| error.to_string())?

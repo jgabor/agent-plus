@@ -22,10 +22,12 @@
 //! reads as active.
 //!
 //! A run's log is kept apart from its record, under `logs` with the run's
-//! name, and only `ap run` writes it. The changes a run's agent made to its
-//! copy-on-write shares wait under `pending` with the run's name, until you
-//! apply or discard them. That directory holds one directory for each
-//! copy-on-write share, numbered from 1 in share order:
+//! name, and only `ap run` writes it. Its transcript is kept beside it under
+//! `transcripts` with the run's name, and a `<name>.limit` marker beside it
+//! records when the transcript reached its 256 MiB limit. The changes a
+//! run's agent made to its copy-on-write shares wait under `pending` with
+//! the run's name, until you apply or discard them. That directory holds one
+//! directory for each copy-on-write share, numbered from 1 in share order:
 //!
 //! ```text
 //! pending/k3x9q2mf/1/root      the share's directory on your host
@@ -186,6 +188,7 @@ pub struct Runs {
     agents: Agents,
     dir: PathBuf,
     logs: PathBuf,
+    transcripts: PathBuf,
     pending: PathBuf,
 }
 
@@ -196,6 +199,7 @@ impl Runs {
             agents: Agents::new(&root),
             dir: root.as_ref().join("runs"),
             logs: root.as_ref().join("logs"),
+            transcripts: root.as_ref().join("transcripts"),
             pending: root.as_ref().join("pending"),
         }
     }
@@ -311,21 +315,73 @@ impl Runs {
         }
     }
 
+    /// Creates the transcript of the run with this name, which must have none.
+    pub fn create_transcript(&self, name: &str) -> io::Result<File> {
+        check_run_name(name)?;
+        self.create_transcripts_dir()?;
+        // A transcript can hold whatever the agent read or wrote, so it is
+        // yours alone.
+        OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.transcripts.join(name))
+    }
+
+    /// The transcript of the run with this name, if the store has it.
+    pub fn transcript(&self, name: &str) -> io::Result<Option<File>> {
+        check_run_name(name)?;
+        match File::open(self.transcripts.join(name)) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                format!("the transcript of run {name}: {error}"),
+            )),
+        }
+    }
+
+    /// Marks that the transcript of the run with this name reached its size
+    /// limit and stopped accepting messages.
+    pub fn mark_transcript_limited(&self, name: &str) -> io::Result<()> {
+        check_run_name(name)?;
+        self.create_transcripts_dir()?;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.transcript_limit_path(name))?;
+        Ok(())
+    }
+
+    /// Whether the transcript of the run with this name reached its size limit.
+    pub fn transcript_limited(&self, name: &str) -> io::Result<bool> {
+        check_run_name(name)?;
+        match fs::metadata(self.transcript_limit_path(name)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn create_transcripts_dir(&self) -> io::Result<()> {
+        create_private_dir(&self.transcripts)
+    }
+
+    fn transcript_limit_path(&self, name: &str) -> PathBuf {
+        self.transcripts.join(format!("{name}.limit"))
+    }
+
     /// Makes the directory that holds the pending changes of the run with
     /// this name, which must have none, so a run never starts from another
     /// run's changes. It holds what the agent wrote, so it is yours alone.
     pub fn create_pending(&self, name: &str) -> io::Result<PathBuf> {
         check_run_name(name)?;
-        if let Some(root) = self.pending.parent() {
-            fs::create_dir_all(root)?;
-        }
+        create_private_dir(&self.pending)?;
+        let dir = self.pending.join(name);
         let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-        match builder.create(&self.pending) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            _ => {}
-        }
-        let dir = self.pending.join(name);
         builder.create(&dir)?;
         Ok(dir)
     }
@@ -420,11 +476,17 @@ impl Runs {
         }
     }
 
-    /// Removes the run with this name and its log. The log goes first, so a
-    /// run is never left with a log and no record.
+    /// Removes the run with this name, its transcript, and its log. The
+    /// transcript and log go first, so a run is never left with either and no
+    /// record.
     pub fn remove(&self, name: &str) -> io::Result<()> {
         check_run_name(name)?;
-        for path in [self.logs.join(name), self.dir.join(name)] {
+        for path in [
+            self.transcript_limit_path(name),
+            self.transcripts.join(name),
+            self.logs.join(name),
+            self.dir.join(name),
+        ] {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -512,6 +574,18 @@ impl Runs {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io::Error::new(error.kind(), format!("run {name}: {error}"))),
         }
+    }
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    if let Some(root) = dir.parent() {
+        fs::create_dir_all(root)?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(dir) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
     }
 }
 

@@ -37,16 +37,16 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use acp::{
-    Answer, Content, Error, Id, Message, Method, Notification, OptionKind, Outcome,
-    PermissionOption, Request, RequestPermission, Resource, SessionUpdate, ToolCallUpdate,
-    ToolStatus,
+    Answer, Content, Error, Id, Location, Message, Method, Notification, OptionKind, Outcome,
+    PermissionOption, Request, RequestPermission, Resource, SessionUpdate, StopReason,
+    ToolCallUpdate, ToolContent, ToolStatus, TranscriptMeta, TurnUsage,
 };
 use agentfile::{Grants, Harness, Network, Policy, Sign};
 use control::{Received, Run, Share, Start, Started};
 
-use crate::filter::Filter;
 use crate::lock::{MAX_MODEL_BYTES, ModelRecord, is_valid_model, record_model};
 use crate::runs::{self, ACP, ANSWER, End, FromRun, REFUSED, STARTED, STOP};
 
@@ -430,6 +430,7 @@ pub struct ModelRecorder {
     harness: Harness,
     configured: Option<String>,
     handled: bool,
+    model: Option<String>,
 }
 
 impl ModelRecorder {
@@ -449,7 +450,13 @@ impl ModelRecorder {
             harness,
             configured,
             handled: false,
+            model: None,
         }
+    }
+
+    /// The first valid model reported for this session, if any.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// Handles a raw model report from the guest, returning the one-line
@@ -464,6 +471,7 @@ impl ModelRecorder {
             Ok(reported) if is_valid_model(reported) => reported,
             _ => return Some(self.invalid_message(raw)),
         };
+        self.model = Some(reported.to_owned());
         let lockfile = self.lockfile.as_deref()?;
         match record_model(lockfile, self.harness, self.configured.as_deref(), reported) {
             Ok(ModelRecord::Recorded) => {
@@ -508,22 +516,35 @@ impl ModelRecorder {
     }
 }
 
-/// A session's log, as SPEC.md's `ap logs` says: each turn's prompt, with
-/// each of its lines started by `> `, then the agent's text, and a line for
-/// each tool call, `tool: <title> (<status>)`. A call's line comes once its
-/// status is `completed` or `failed`, or with the status it has when its
-/// turn, or the run, ends. Each method returns what to add to the log.
+/// `text` with newlines kept and every other control character, bidirectional
+/// control, and non-space whitespace escaped as `\u{<hex>}`, as approval
+/// prompts show them.
+pub fn escape_multiline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&agentfile::printable(line));
+    }
+    out
+}
+
+/// Shared turn renderer for `ap logs` (for sessions) and `ap trace`: each
+/// turn's prompt, with each of its lines started by `> `, then the agent's
+/// text, and a line for each tool call, `tool: <title> (<status>)`. A call's
+/// line comes once its status is `completed` or `failed`, or with the status
+/// it has when its turn, or the run, ends. Each method returns what to add.
 ///
 /// The agent chose its text and each title, and the client the prompt, so
-/// none of it can drive the terminal that `ap logs` writes to: the text and
-/// the prompt are filtered as a run's output is, and each title is escaped
-/// as `ap logs` escapes a name.
+/// none of it can drive your terminal: newlines in prompts and agent text
+/// start new lines, and every other control character and bidirectional
+/// override prints escaped as approval prompts show them.
 pub struct Transcript {
     /// The calls without their line yet, by ID, with each one's title and
     /// status, the oldest first.
     open: Vec<(String, String, ToolStatus)>,
-    text: Filter,
-    /// Whether the log is empty, or ends a line.
+    /// Whether the output is empty, or ends a line.
     at_line_start: bool,
 }
 
@@ -531,13 +552,55 @@ impl Default for Transcript {
     fn default() -> Self {
         Transcript {
             open: Vec::new(),
-            text: Filter::default(),
             at_line_start: true,
         }
     }
 }
 
 impl Transcript {
+    /// Renders a turn's prompt blocks, each line prefixed by `> `.
+    pub fn push_prompt(&mut self, prompt: &[Content]) -> Vec<u8> {
+        let parts: Vec<String> = (prompt.iter())
+            .map(|content| match content {
+                Content::Text(text) => escape_multiline(text),
+                Content::Link { uri, .. } => agentfile::printable(uri),
+                Content::Resource(Resource::Text { uri, .. } | Resource::Blob { uri, .. }) => {
+                    agentfile::printable(uri)
+                }
+            })
+            .collect();
+        let joined = parts.join("\n");
+        let text = joined.strip_suffix('\n').unwrap_or(&joined);
+        let mut added = self.line_start();
+        for line in text.split('\n') {
+            added.extend_from_slice(b"> ");
+            added.extend_from_slice(line.as_bytes());
+            added.push(b'\n');
+        }
+        added
+    }
+
+    /// Renders one session update: agent text and tool calls, leaving out
+    /// thoughts, plans, usage updates, and tool inputs/outputs.
+    pub fn push_update(&mut self, update: &SessionUpdate) -> Vec<u8> {
+        match update {
+            SessionUpdate::AgentMessage(Content::Text(text)) => {
+                let escaped = escape_multiline(text);
+                if let Some(last) = escaped.as_bytes().last() {
+                    self.at_line_start = *last == b'\n';
+                }
+                escaped.into_bytes()
+            }
+            SessionUpdate::ToolCall(call) => {
+                self.call(call.id.clone(), Some(call.title.clone()), Some(call.status))
+            }
+            SessionUpdate::ToolCallUpdate(update) => {
+                self.call(update.id.clone(), update.title.clone(), update.status)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// What a message from the client adds: a prompt.
     pub fn from_client(&mut self, message: &[u8]) -> Vec<u8> {
         let Ok(Message::Request {
@@ -547,50 +610,17 @@ impl Transcript {
         else {
             return Vec::new();
         };
-        let parts: Vec<&str> = (prompt.iter())
-            .map(|content| match content {
-                Content::Text(text) => text.as_str(),
-                Content::Link { uri, .. } => uri.as_str(),
-                Content::Resource(Resource::Text { uri, .. } | Resource::Blob { uri, .. }) => {
-                    uri.as_str()
-                }
-            })
-            .collect();
-        // Each prompt gets a filter of its own, so that nothing it left
-        // unfinished reaches the next part of the log.
-        let text = Filter::default().push(parts.join("\n").as_bytes());
-        let text = text.strip_suffix(b"\n").unwrap_or(&text);
-        let mut added = self.line_start();
-        for line in text.split(|byte| *byte == b'\n') {
-            added.extend_from_slice(b"> ");
-            added.extend_from_slice(line);
-            added.push(b'\n');
-        }
-        added
+        self.push_prompt(&prompt)
     }
 
     /// What a message from the guest adds: the agent's text, and a tool
     /// call's line. The answer to a prompt ends its turn.
     pub fn from_guest(&mut self, message: &[u8]) -> Vec<u8> {
-        let update = match acp::read(message) {
-            Ok(Message::Notification(Notification::Update { update, .. })) => update,
-            Ok(Message::Response { .. }) => return self.end(),
-            _ => return Vec::new(),
-        };
-        match update {
-            SessionUpdate::AgentMessage(Content::Text(text)) => {
-                let added = self.text.push(text.as_bytes());
-                if let Some(last) = added.last() {
-                    self.at_line_start = *last == b'\n';
-                }
-                added
+        match acp::read(message) {
+            Ok(Message::Notification(Notification::Update { update, .. })) => {
+                self.push_update(&update)
             }
-            SessionUpdate::ToolCall(call) => {
-                self.call(call.id, Some(call.title), Some(call.status))
-            }
-            SessionUpdate::ToolCallUpdate(update) => {
-                self.call(update.id, update.title, update.status)
-            }
+            Ok(Message::Response { .. }) => self.end(),
             _ => Vec::new(),
         }
     }
@@ -643,9 +673,9 @@ impl Transcript {
         added
     }
 
-    /// A line feed if the log doesn't end a line, so that what comes next
+    /// A line feed if the output doesn't end a line, so that what comes next
     /// starts one.
-    fn line_start(&mut self) -> Vec<u8> {
+    pub fn line_start(&mut self) -> Vec<u8> {
         let added = match self.at_line_start {
             true => Vec::new(),
             false => b"\n".to_vec(),
@@ -653,6 +683,404 @@ impl Transcript {
         self.at_line_start = true;
         added
     }
+}
+
+/// The most bytes a run's transcript holds: 256 MiB.
+pub const MAX_TRANSCRIPT_BYTES: u64 = 256 << 20;
+
+/// One open turn waiting for its prompt answer.
+struct OpenTurn {
+    id: Id,
+    cancelled: bool,
+}
+
+/// Persists a session's ACP messages to its transcript file, one JSON-RPC
+/// message per line in UTF-8:
+/// - stamps `ap/time` (RFC 3339 UTC) on every non-error message and `ap/model`
+///   (from [`ModelRecorder::model`] when valid under `MODEL`) on successful
+///   turn answers
+/// - rewrites every session ID to the run's name
+/// - maps share paths in updates to host paths and drops guest paths outside
+///   every share
+/// - leaves out `session/request_permission` requests and answers,
+///   `user_message_chunk`, and non-turn messages
+/// - enforces the 4 MiB per-message limit and the 256 MiB per-transcript limit
+pub struct SessionTranscript<W> {
+    session_id: String,
+    agent: String,
+    shares: Vec<Share>,
+    writer: W,
+    written: u64,
+    max_bytes: u64,
+    limited: bool,
+    on_limit: Box<dyn FnMut() + Send>,
+    open_turns: Vec<OpenTurn>,
+    signed_out: Option<String>,
+    stopped: bool,
+    ended: bool,
+    now: Box<dyn FnMut() -> String + Send>,
+}
+
+impl<W: Write> SessionTranscript<W> {
+    /// Creates a transcript writer for `session_id` (the run's name) with the
+    /// spec's 256 MiB limit and the system UTC clock.
+    pub fn new(
+        session_id: String,
+        agent: String,
+        shares: Vec<Share>,
+        writer: W,
+        on_limit: impl FnMut() + Send + 'static,
+    ) -> Self {
+        Self::with_limit_and_clock(
+            session_id,
+            agent,
+            shares,
+            writer,
+            MAX_TRANSCRIPT_BYTES,
+            on_limit,
+            || rfc3339_utc(SystemTime::now()),
+        )
+    }
+
+    /// Creates a transcript writer with an explicit byte limit and clock, for
+    /// tests.
+    pub fn with_limit_and_clock(
+        session_id: String,
+        agent: String,
+        shares: Vec<Share>,
+        writer: W,
+        max_bytes: u64,
+        on_limit: impl FnMut() + Send + 'static,
+        now: impl FnMut() -> String + Send + 'static,
+    ) -> Self {
+        SessionTranscript {
+            session_id,
+            agent,
+            shares,
+            writer,
+            written: 0,
+            max_bytes,
+            limited: false,
+            on_limit: Box::new(on_limit),
+            open_turns: Vec::new(),
+            signed_out: None,
+            stopped: false,
+            ended: false,
+            now: Box::new(now),
+        }
+    }
+
+    /// Whether the transcript reached its byte limit and stopped keeping
+    /// messages.
+    pub fn limit_reached(&self) -> bool {
+        self.limited
+    }
+
+    /// Records a message sent by the client: `session/prompt` opens a turn and
+    /// is kept; `session/cancel` marks open turns as cancelled; permission
+    /// answers and any other client messages are left out.
+    pub fn from_client(&mut self, message: &[u8]) {
+        if self.ended || self.limited {
+            return;
+        }
+        match acp::read(message) {
+            Ok(Message::Request {
+                id,
+                request: Request::Prompt { prompt, .. },
+            }) => {
+                let stored = Message::Request {
+                    id: id.clone(),
+                    request: Request::Prompt {
+                        session_id: self.session_id.clone(),
+                        prompt,
+                    },
+                };
+                let time = (self.now)();
+                if self.write_message(&stored, &TranscriptMeta::at(time)) {
+                    self.open_turns.push(OpenTurn {
+                        id,
+                        cancelled: false,
+                    });
+                }
+            }
+            Ok(Message::Notification(Notification::Cancel { .. })) => {
+                for turn in &mut self.open_turns {
+                    turn.cancelled = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes that the control server asked the run to stop (e.g. client
+    /// hang-up or `session/close`) or closed the session's input.
+    pub fn stop_received(&mut self) {
+        self.stopped = true;
+    }
+
+    /// Records a message from the guest: `session/update` (excluding
+    /// `user_message_chunk`) with paths mapped to host shares, and answers to
+    /// open `session/prompt` turns. Permission requests and any other messages
+    /// are left out.
+    pub fn from_guest(&mut self, message: &[u8], model: Option<&str>) {
+        if self.ended || self.limited {
+            return;
+        }
+        match acp::read(message) {
+            Ok(Message::Notification(Notification::Update { update, .. })) => {
+                if matches!(update, SessionUpdate::UserMessage(_)) {
+                    return;
+                }
+                let update = update_on_host(update, &self.shares);
+                let stored = Message::Notification(Notification::Update {
+                    session_id: self.session_id.clone(),
+                    update,
+                });
+                let time = (self.now)();
+                self.write_message(&stored, &TranscriptMeta::at(time));
+            }
+            Ok(Message::Response { id, result }) => {
+                let Some(pos) = self.open_turns.iter().position(|turn| turn.id == id) else {
+                    return;
+                };
+                let turn = self.open_turns.remove(pos);
+                let usage_of = |value: &acp::Value| {
+                    value
+                        .get("_meta")
+                        .and_then(|meta| meta.get("ap/usage"))
+                        .and_then(|usage| TurnUsage::read(usage, "result._meta.ap/usage").ok())
+                };
+                if turn.cancelled {
+                    let usage = result.as_ref().ok().and_then(usage_of);
+                    self.write_prompt_answer(id, StopReason::Cancelled, usage, model);
+                    return;
+                }
+                match result {
+                    Ok(value) => match Answer::read(Method::Prompt, &value) {
+                        Ok(Answer::Prompt { stop_reason }) => {
+                            self.write_prompt_answer(id, stop_reason, usage_of(&value), model);
+                        }
+                        Ok(_) => unreachable!("Method::Prompt only returns Answer::Prompt"),
+                        Err(why) => {
+                            let message =
+                                format!("the agent's answer to the prompt is refused: {}", why.0);
+                            self.write_error_answer(id, message);
+                        }
+                    },
+                    Err(failed) if failed.code == Error::AUTH_REQUIRED => {
+                        let agent = &self.agent;
+                        self.signed_out = Some(format!(
+                            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {}",
+                            failed.message
+                        ));
+                        self.open_turns.insert(pos, turn);
+                    }
+                    Err(failed) => {
+                        let message = format!("the agent's turn failed: {}", failed.message);
+                        self.write_error_answer(id, message);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Finalizes any turns still open when the session's run ends, recording
+    /// the answer the client got (if it got one). Any subsequent client or
+    /// guest messages are ignored.
+    pub fn end(&mut self, why: &str, model: Option<&str>) {
+        if self.ended || self.limited {
+            return;
+        }
+        self.ended = true;
+        let open = std::mem::take(&mut self.open_turns);
+        let ended =
+            (self.signed_out.clone()).unwrap_or_else(|| format!("the session's run ended: {why}"));
+        for turn in open {
+            if turn.cancelled {
+                self.write_prompt_answer(turn.id, StopReason::Cancelled, None, model);
+            } else if self.signed_out.is_some() || !self.stopped {
+                self.write_error_answer(turn.id, ended.clone());
+            }
+        }
+    }
+
+    fn write_prompt_answer(
+        &mut self,
+        id: Id,
+        stop_reason: StopReason,
+        usage: Option<TurnUsage>,
+        model: Option<&str>,
+    ) {
+        let model = model.filter(|m| is_valid_model(m)).map(str::to_owned);
+        let stored = Message::Response {
+            id,
+            result: Ok(Answer::Prompt { stop_reason }.value()),
+        };
+        let meta = TranscriptMeta {
+            time: Some((self.now)()),
+            usage,
+            model,
+        };
+        self.write_message(&stored, &meta);
+    }
+
+    fn write_error_answer(&mut self, id: Id, message: String) {
+        if self.limited {
+            return;
+        }
+        let too_long = || {
+            Err(Error {
+                code: Error::INTERNAL,
+                message: format!("the answer is longer than {} bytes", acp::MAX_MESSAGE),
+                data: None,
+            })
+        };
+        let stored = Message::Response {
+            id: id.clone(),
+            result: Err(Error {
+                code: Error::INTERNAL,
+                message,
+                data: None,
+            }),
+        };
+        let line = stored
+            .write()
+            .or_else(|_| {
+                Message::Response {
+                    id,
+                    result: too_long(),
+                }
+                .write()
+            })
+            .or_else(|_| {
+                Message::Response {
+                    id: Id::Null,
+                    result: too_long(),
+                }
+                .write()
+            });
+        if let Ok(line) = line {
+            self.write_line(line);
+        }
+    }
+
+    /// Serializes `message` with `meta` and appends it if within limits.
+    /// Returns `true` unless the message was refused before size checking
+    /// (for example, exceeding the 4 MiB per-message limit).
+    fn write_message(&mut self, message: &Message, meta: &TranscriptMeta) -> bool {
+        if self.limited {
+            return true;
+        }
+        let Ok(line) = message.write_with_meta(meta) else {
+            // Messages past the 4 MiB limit (or otherwise unwritable) are
+            // dropped without stopping the transcript.
+            return false;
+        };
+        self.write_line(line);
+        true
+    }
+
+    fn write_line(&mut self, line: String) {
+        if self.limited {
+            return;
+        }
+        let needed = (line.len() as u64).saturating_add(1);
+        if self.written.saturating_add(needed) > self.max_bytes {
+            self.limited = true;
+            self.open_turns.clear();
+            (self.on_limit)();
+            return;
+        }
+        let mut bytes = line.into_bytes();
+        bytes.push(b'\n');
+        if self.writer.write_all(&bytes).is_ok() {
+            self.written += needed;
+        }
+    }
+}
+
+/// Formats `now` in RFC 3339 UTC format (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+fn rfc3339_utc(now: SystemTime) -> String {
+    let nanos = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let dt = time::OffsetDateTime::from_unix_timestamp_nanos(nanos as i128)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond(),
+    )
+}
+
+/// Rewrites guest paths in `update` (`locations` and `ToolContent::Diff`) to
+/// their host paths when inside a share, and strips guest paths outside every
+/// share.
+fn update_on_host(update: SessionUpdate, shares: &[Share]) -> SessionUpdate {
+    match update {
+        SessionUpdate::ToolCall(mut call) => {
+            call.locations = locations_on_host(call.locations, shares);
+            call.content = contents_on_host(call.content, shares);
+            SessionUpdate::ToolCall(call)
+        }
+        SessionUpdate::ToolCallUpdate(mut call) => {
+            call.locations = call.locations.map(|found| locations_on_host(found, shares));
+            call.content = call.content.map(|found| contents_on_host(found, shares));
+            SessionUpdate::ToolCallUpdate(call)
+        }
+        other => other,
+    }
+}
+
+fn locations_on_host(locations: Vec<Location>, shares: &[Share]) -> Vec<Location> {
+    locations
+        .into_iter()
+        .filter_map(|location| {
+            let path = host_path(&location.path, shares)?;
+            Some(Location { path, ..location })
+        })
+        .collect()
+}
+
+fn contents_on_host(content: Vec<ToolContent>, shares: &[Share]) -> Vec<ToolContent> {
+    content
+        .into_iter()
+        .filter_map(|item| match item {
+            ToolContent::Diff {
+                path,
+                old_text,
+                new_text,
+            } => Some(ToolContent::Diff {
+                path: host_path(&path, shares)?,
+                old_text,
+                new_text,
+            }),
+            other => Some(other),
+        })
+        .collect()
+}
+
+/// The host path of `path`, a guest path, if it is absolute, has no `.`, `..`,
+/// empty segment, or NUL, and lies inside one of `shares`.
+fn host_path(path: &str, shares: &[Share]) -> Option<String> {
+    let mut names = path.strip_prefix('/')?.split('/');
+    if names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0')) {
+        return None;
+    }
+    shares.iter().find_map(|share| {
+        let inside = Path::new(path).strip_prefix(&share.guest).ok()?;
+        let across = match inside.as_os_str().is_empty() {
+            true => share.host.clone(),
+            false => share.host.join(inside),
+        };
+        across.into_os_string().into_string().ok()
+    })
 }
 
 #[cfg(test)]
@@ -1321,5 +1749,624 @@ mod tests {
         );
         let why = refused.err().unwrap().message;
         assert_eq!(why, r"no \u{1b}[2J\u{202e}share");
+    }
+
+    /// A shared in-memory buffer for testing [`SessionTranscript`].
+    #[derive(Clone, Default)]
+    struct Buffer(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            lock(&self.0).extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Buffer {
+        fn text(&self) -> String {
+            String::from_utf8(lock(&self.0).clone()).unwrap()
+        }
+
+        fn lines(&self) -> Vec<(Message, TranscriptMeta)> {
+            self.text()
+                .lines()
+                .map(|line| acp::read_with_meta(line.as_bytes()).unwrap())
+                .collect()
+        }
+    }
+
+    // spec(ap trace): A run's transcript holds its turns as the Agent Client Protocol's (ACP) messages, as a session of [`ap api`](#ap-api) has them.
+    // spec(ap trace): It holds one JSON-RPC message on each line, in UTF-8.
+    // spec(ap trace): A turn is a `session/prompt` request with the prompt, then the `session/update` messages that report the turn, then the answer to the request, which holds ACP's stop reason.
+    // spec(ap trace): A turn's updates are of the kinds that [Turns](#turns) lists.
+    // spec(ap trace): A transcript holds no other message.
+    // spec(ap trace): A message's session ID, where it has one, is the run's name.
+    // spec(ap trace): It leaves out the questions that the session asked, and their answers (see [Questions](#questions)).
+    #[test]
+    fn session_transcript_keeps_turn_messages_rewrites_session_id_and_omits_questions() {
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::with_limit_and_clock(
+            "k3x9q2mf".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            MAX_TRANSCRIPT_BYTES,
+            || {},
+            || "2026-12-01T10:00:00.123Z".to_owned(),
+        );
+
+        // Non-turn client messages (initialize, session/new, cancel, permission answer) are left out.
+        let init = Message::Request {
+            id: Id::Number(99),
+            request: Request::Initialize {
+                protocol_version: acp::VERSION,
+            },
+        }
+        .write()
+        .unwrap();
+        t.from_client(init.as_bytes());
+
+        // Turn 1 prompt (even with another sessionId, rewritten to run name).
+        let p1 = Message::Request {
+            id: Id::Number(1),
+            request: Request::Prompt {
+                session_id: "wrong-id".to_owned(),
+                prompt: vec![Content::Text("hello".to_owned())],
+            },
+        }
+        .write()
+        .unwrap();
+        t.from_client(p1.as_bytes());
+
+        // All 6 update kinds from Turns are kept; user_message_chunk is dropped.
+        let updates = [
+            SessionUpdate::UserMessage(Content::Text("dropped".to_owned())),
+            SessionUpdate::AgentMessage(Content::Text("hi".to_owned())),
+            SessionUpdate::AgentThought(Content::Text("thinking".to_owned())),
+            SessionUpdate::Plan(vec![acp::PlanEntry {
+                content: "step".to_owned(),
+                priority: acp::Priority::Medium,
+                status: acp::PlanStatus::Pending,
+            }]),
+            SessionUpdate::ToolCall(acp::ToolCall {
+                id: "c1".to_owned(),
+                title: "Read".to_owned(),
+                kind: acp::ToolKind::Read,
+                status: ToolStatus::Pending,
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                raw_output: None,
+            }),
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                id: "c1".to_owned(),
+                status: Some(ToolStatus::Completed),
+                ..ToolCallUpdate::default()
+            }),
+            SessionUpdate::UsageUpdate(acp::UsageUpdate {
+                used: 100,
+                size: 1000,
+                cost: Some(acp::Cost {
+                    amount: 0.05,
+                    currency: "USD".to_owned(),
+                }),
+            }),
+        ];
+        for upd in updates {
+            let line = Message::Notification(Notification::Update {
+                session_id: "guest-session".to_owned(),
+                update: upd,
+            })
+            .write()
+            .unwrap();
+            t.from_guest(line.as_bytes(), Some("claude-opus-5-5"));
+        }
+
+        // Permission request from guest and answer from client are left out.
+        let perm_req = Message::Request {
+            id: Id::Number(50),
+            request: Request::RequestPermission(RequestPermission {
+                session_id: "guest-session".to_owned(),
+                tool_call: ToolCallUpdate {
+                    id: "c1".to_owned(),
+                    title: Some("Ask".to_owned()),
+                    ..ToolCallUpdate::default()
+                },
+                options: Question::yes_and_no(OptionKind::AllowOnce),
+            }),
+        }
+        .write()
+        .unwrap();
+        t.from_guest(perm_req.as_bytes(), Some("claude-opus-5-5"));
+        let perm_ans = Message::Response {
+            id: Id::Number(50),
+            result: Ok(Answer::RequestPermission(Outcome::Selected(YES.to_owned())).value()),
+        }
+        .write()
+        .unwrap();
+        t.from_client(perm_ans.as_bytes());
+
+        // Turn answer.
+        let ans = Message::Response {
+            id: Id::Number(1),
+            result: Ok(Answer::Prompt {
+                stop_reason: StopReason::EndTurn,
+            }
+            .value()),
+        }
+        .write()
+        .unwrap();
+        t.from_guest(ans.as_bytes(), Some("claude-opus-5-5"));
+
+        // Rogue response with unmatched ID is ignored.
+        let rogue = Message::Response {
+            id: Id::Number(999),
+            result: Ok(Answer::Prompt {
+                stop_reason: StopReason::EndTurn,
+            }
+            .value()),
+        }
+        .write()
+        .unwrap();
+        t.from_guest(rogue.as_bytes(), Some("claude-opus-5-5"));
+
+        let parsed = buf.lines();
+        // 1 prompt + 6 updates + 1 answer = 8 messages.
+        assert_eq!(parsed.len(), 8);
+        assert!(matches!(
+            &parsed[0].0,
+            Message::Request {
+                request: Request::Prompt { session_id, .. },
+                ..
+            } if session_id == "k3x9q2mf"
+        ));
+        for (msg, meta) in &parsed[1..7] {
+            assert_eq!(meta.time.as_deref(), Some("2026-12-01T10:00:00.123Z"));
+            assert!(meta.model.is_none() && meta.usage.is_none());
+            assert!(matches!(
+                msg,
+                Message::Notification(Notification::Update { session_id, update })
+                    if session_id == "k3x9q2mf" && !matches!(update, SessionUpdate::UserMessage(_))
+            ));
+        }
+        assert!(matches!(
+            &parsed[7].0,
+            Message::Response {
+                id: Id::Number(1),
+                result: Ok(_)
+            }
+        ));
+        assert_eq!(parsed[7].1.model.as_deref(), Some("claude-opus-5-5"));
+        assert!(parsed[7].1.usage.is_none());
+        assert!(acp::is_rfc3339_utc(parsed[7].1.time.as_deref().unwrap()));
+    }
+
+    // spec(ap trace): A file's path in an update, as a tool call's location or as a diff's `path`, is its host path when the file is inside a share.
+    // spec(ap trace): A guest path outside every share is never given as either.
+    #[test]
+    fn session_transcript_maps_share_paths_and_strips_guest_paths_outside_shares() {
+        let buf = Buffer::default();
+        let shares = vec![
+            Share {
+                guest: PathBuf::from("/home/agent/work"),
+                host: PathBuf::from("/host/work"),
+            },
+            Share {
+                guest: PathBuf::from("/data/notes.txt"),
+                host: PathBuf::from("/host/notes.txt"),
+            },
+        ];
+        let mut t = SessionTranscript::new(
+            "k3x9q2mf".to_owned(),
+            "coder".to_owned(),
+            shares,
+            buf.clone(),
+            || {},
+        );
+        let guest_paths = [
+            "/home/agent/work/src/main.rs",
+            "/etc/passwd",
+            "/home/agent/work/../../etc/shadow",
+            "/home/agent/work/./a.rs",
+            "/home/agent/work//a.rs",
+            "/home/agent/workspace/a.rs",
+            "relative.rs",
+            "/data/notes.txt",
+            "/home/agent/work",
+            "/home/agent/work/a\0b.rs",
+        ];
+        let locations: Vec<Location> = guest_paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Location {
+                path: (*p).to_owned(),
+                line: Some(i as u32 + 1),
+            })
+            .collect();
+        let content = vec![
+            ToolContent::Diff {
+                path: "/home/agent/work/a.rs".to_owned(),
+                old_text: Some("old".to_owned()),
+                new_text: "new".to_owned(),
+            },
+            ToolContent::Diff {
+                path: "/etc/hosts".to_owned(),
+                old_text: None,
+                new_text: "bad".to_owned(),
+            },
+            ToolContent::Content(Content::Text("/etc/hosts".to_owned())),
+            ToolContent::Diff {
+                path: "/data/notes.txt".to_owned(),
+                old_text: None,
+                new_text: "ok".to_owned(),
+            },
+        ];
+        let upd = Message::Notification(Notification::Update {
+            session_id: "g".to_owned(),
+            update: SessionUpdate::ToolCall(acp::ToolCall {
+                id: "c1".to_owned(),
+                title: "Edit".to_owned(),
+                kind: acp::ToolKind::Edit,
+                status: ToolStatus::Completed,
+                content,
+                locations,
+                raw_input: None,
+                raw_output: None,
+            }),
+        })
+        .write()
+        .unwrap();
+        t.from_guest(upd.as_bytes(), None);
+
+        let upd_update = Message::Notification(Notification::Update {
+            session_id: "g".to_owned(),
+            update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                id: "c1".to_owned(),
+                locations: Some(vec![
+                    Location {
+                        path: "/home/agent/work/b.rs".to_owned(),
+                        line: Some(2),
+                    },
+                    Location {
+                        path: "/etc/passwd".to_owned(),
+                        line: Some(3),
+                    },
+                ]),
+                content: Some(vec![
+                    ToolContent::Diff {
+                        path: "/home/agent/work/b.rs".to_owned(),
+                        old_text: None,
+                        new_text: "x".to_owned(),
+                    },
+                    ToolContent::Diff {
+                        path: "/etc/shadow".to_owned(),
+                        old_text: None,
+                        new_text: "y".to_owned(),
+                    },
+                ]),
+                ..ToolCallUpdate::default()
+            }),
+        })
+        .write()
+        .unwrap();
+        t.from_guest(upd_update.as_bytes(), None);
+
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 2);
+        let Message::Notification(Notification::Update {
+            update: SessionUpdate::ToolCall(call),
+            ..
+        }) = &parsed[0].0
+        else {
+            panic!("expected tool_call");
+        };
+        assert_eq!(
+            call.locations,
+            vec![
+                Location {
+                    path: "/host/work/src/main.rs".to_owned(),
+                    line: Some(1),
+                },
+                Location {
+                    path: "/host/notes.txt".to_owned(),
+                    line: Some(8),
+                },
+                Location {
+                    path: "/host/work".to_owned(),
+                    line: Some(9),
+                },
+            ]
+        );
+        assert_eq!(
+            call.content,
+            vec![
+                ToolContent::Diff {
+                    path: "/host/work/a.rs".to_owned(),
+                    old_text: Some("old".to_owned()),
+                    new_text: "new".to_owned(),
+                },
+                ToolContent::Content(Content::Text("/etc/hosts".to_owned())),
+                ToolContent::Diff {
+                    path: "/host/notes.txt".to_owned(),
+                    old_text: None,
+                    new_text: "ok".to_owned(),
+                },
+            ]
+        );
+        let Message::Notification(Notification::Update {
+            update: SessionUpdate::ToolCallUpdate(call_upd),
+            ..
+        }) = &parsed[1].0
+        else {
+            panic!("expected tool_call_update");
+        };
+        assert_eq!(
+            call_upd.locations,
+            Some(vec![Location {
+                path: "/host/work/b.rs".to_owned(),
+                line: Some(2),
+            }])
+        );
+        assert_eq!(
+            call_upd.content,
+            Some(vec![ToolContent::Diff {
+                path: "/host/work/b.rs".to_owned(),
+                old_text: None,
+                new_text: "x".to_owned(),
+            }])
+        );
+    }
+
+    // spec(ap trace): In a session, `ap/model` is the model that its harness reports as the session starts, when its name is 1 to 256 bytes of printable ASCII with no space, as [MODEL](#model) says, and is absent otherwise.
+    // spec(ap trace): `ap/model` is absent where the harness reported no model, and `ap/usage` where it reported no tokens.
+    #[test]
+    fn session_transcript_stamps_ap_model_only_from_valid_model_recorder_report() {
+        let scratch = Scratch::new("transcript-model");
+        let valid_cases = [
+            (Some(b"claude-opus-5-5".as_slice()), Some("claude-opus-5-5")),
+            (None, None),
+            (Some(b"".as_slice()), None),
+            (Some(b"bad model".as_slice()), None),
+            (Some(b"bad\nmodel".as_slice()), None),
+        ];
+        for (raw, expected) in valid_cases {
+            let mut recorder =
+                ModelRecorder::new("r1".to_owned(), &scratch.0, Harness::Claude, None);
+            if let Some(raw) = raw {
+                recorder.report(raw);
+            }
+            assert_eq!(recorder.model(), expected);
+
+            let buf = Buffer::default();
+            let mut t = SessionTranscript::new(
+                "r1".to_owned(),
+                "coder".to_owned(),
+                Vec::new(),
+                buf.clone(),
+                || {},
+            );
+            t.from_client(&prompt("hi"));
+            // Even if a guest tries to smuggle an `ap/model` in `_meta`, only
+            // `ModelRecorder::model()` is used; valid `ap/usage` is preserved.
+            let forged = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","_meta":{"ap/model":"forged-model"}}}"#;
+            t.from_guest(forged, recorder.model());
+            let parsed = buf.lines();
+            assert_eq!(parsed.len(), 2);
+            assert_eq!(parsed[1].1.model.as_deref(), expected);
+            assert!(parsed[1].1.usage.is_none());
+
+            // Valid `ap/usage` on a turn's answer is preserved.
+            t.from_client(&prompt("with usage"));
+            let with_usage = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":12,"outputTokens":8,"totalTokens":20}}}}"#;
+            t.from_guest(with_usage, recorder.model());
+            let parsed = buf.lines();
+            assert_eq!(parsed.len(), 4);
+            assert_eq!(
+                parsed[3].1.usage,
+                Some(TurnUsage {
+                    input_tokens: Some(12),
+                    output_tokens: Some(8),
+                    ..TurnUsage::default()
+                })
+            );
+        }
+    }
+
+    // spec(ap trace): In a session, a turn that its run's end cut short has the answer that its client got, if it got one (see [Turns](#turns)).
+    #[test]
+    fn session_transcript_records_cut_short_turn_answer_only_when_client_got_one() {
+        // Case 1: client cancelled, then run ended -> cancelled answer with ap/time & ap/model.
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::new(
+            "r1".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            || {},
+        );
+        t.from_client(&prompt("work"));
+        let cancel = Message::Notification(Notification::Cancel {
+            session_id: "r1".to_owned(),
+        })
+        .write()
+        .unwrap();
+        t.from_client(cancel.as_bytes());
+        t.end("the harness exited with status 143", Some("m1"));
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 2);
+        let Message::Response {
+            id: Id::Number(1),
+            result: Ok(result),
+        } = &parsed[1].0
+        else {
+            panic!("expected prompt response, got {:?}", parsed[1].0);
+        };
+        assert_eq!(
+            Answer::read(Method::Prompt, result).unwrap(),
+            Answer::Prompt {
+                stop_reason: StopReason::Cancelled,
+            }
+        );
+        assert_eq!(parsed[1].1.model.as_deref(), Some("m1"));
+        assert!(parsed[1].1.time.is_some());
+
+        // Case 2: run stopped while client still connected -> error answer with no _meta.
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::new(
+            "r2".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            || {},
+        );
+        t.from_client(&prompt("work"));
+        t.end("the harness exited with status 137", Some("m1"));
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(
+            &parsed[1].0,
+            Message::Response {
+                id: Id::Number(1),
+                result: Err(err),
+            } if err.code == Error::INTERNAL && err.message.contains("137")
+        ));
+        assert_eq!(parsed[1].1, TranscriptMeta::default());
+
+        // Case 3: client disconnected (hung up via Stop) -> got no answer,
+        // so transcript has no answer, and late messages after end are ignored.
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::new(
+            "r3".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            || {},
+        );
+        t.from_client(&prompt("work"));
+        t.stop_received();
+        t.end("the harness exited with status 0", Some("m1"));
+        t.from_client(&prompt("after end"));
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 1);
+
+        // Case 4: session/close sends Cancel then Stop -> client gets Cancelled.
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::new(
+            "r4".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            || {},
+        );
+        t.from_client(&prompt("work"));
+        let cancel = Message::Notification(Notification::Cancel {
+            session_id: "r4".to_owned(),
+        })
+        .write()
+        .unwrap();
+        t.from_client(cancel.as_bytes());
+        t.stop_received();
+        t.end("the harness exited with status 0", Some("m1"));
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 2);
+        let Message::Response {
+            result: Ok(result), ..
+        } = &parsed[1].0
+        else {
+            panic!("expected cancelled response");
+        };
+        assert_eq!(
+            Answer::read(Method::Prompt, result).unwrap(),
+            Answer::Prompt {
+                stop_reason: StopReason::Cancelled,
+            }
+        );
+    }
+
+    // spec(ap trace): `ap` keeps no message longer than 4 MiB, as a session drops a longer update (see [Messages](#messages)).
+    // spec(ap trace): A run's transcript holds at most 256 MiB.
+    // spec(ap trace): `ap` keeps no message that would take it past that, and none after it, and the run goes on.
+    #[test]
+    fn session_transcript_enforces_4mib_message_limit_and_256mib_transcript_limit() {
+        assert_eq!(MAX_TRANSCRIPT_BYTES, 256 * 1024 * 1024);
+
+        // 4 MiB per-message limit: an update just under 4 MiB that adding
+        // `ap/time` pushes past 4 MiB (or raw bytes > 4 MiB) is dropped, and
+        // subsequent messages are still kept.
+        let buf = Buffer::default();
+        let mut t = SessionTranscript::new(
+            "r1".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            || {},
+        );
+        let huge = text(&"a".repeat(acp::MAX_MESSAGE - 200));
+        // Even if raw input is accepted by `acp::read` or rejected as TooLong,
+        // it must not be written past 4 MiB.
+        t.from_guest(&huge, None);
+        let over_raw = vec![b'x'; acp::MAX_MESSAGE + 1];
+        t.from_guest(&over_raw, None);
+        // Subsequent normal message IS kept.
+        t.from_guest(&text("after huge"), None);
+        assert!(!t.limit_reached());
+        let parsed = buf.lines();
+        assert_eq!(parsed.len(), 1);
+        assert!(matches!(
+            &parsed[0].0,
+            Message::Notification(Notification::Update {
+                update: SessionUpdate::AgentMessage(Content::Text(s)),
+                ..
+            }) if s == "after huge"
+        ));
+
+        // Transcript byte limit: stop keeping once a message would exceed the
+        // limit, fire `on_limit` once, and keep no smaller message after it.
+        let buf = Buffer::default();
+        let limited_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = limited_calls.clone();
+        let first_msg = text("hello");
+        // Measure one line's size with a generous limit first.
+        let probe = Buffer::default();
+        let mut probe_t = SessionTranscript::with_limit_and_clock(
+            "r2".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            probe.clone(),
+            MAX_TRANSCRIPT_BYTES,
+            || {},
+            || "2026-12-01T10:00:00Z".to_owned(),
+        );
+        probe_t.from_guest(&first_msg, None);
+        let one_line = probe.text().len() as u64;
+
+        // Allow room for the first message plus 20 bytes of slack (not enough
+        // for a second message, even a tiny one after a large rejected one).
+        let mut t = SessionTranscript::with_limit_and_clock(
+            "r2".to_owned(),
+            "coder".to_owned(),
+            Vec::new(),
+            buf.clone(),
+            one_line + 150,
+            move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+            || "2026-12-01T10:00:00Z".to_owned(),
+        );
+        t.from_guest(&first_msg, None);
+        assert!(!t.limit_reached());
+        // This second message exceeds the remaining 150 bytes -> rejected, limit tripped.
+        t.from_guest(&text(&"z".repeat(200)), None);
+        assert!(t.limit_reached());
+        assert_eq!(limited_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A tiny message that WOULD fit in the remaining 150 bytes is NOT kept either!
+        t.from_guest(&text("a"), None);
+        assert_eq!(limited_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(buf.lines().len(), 1);
+        assert!(buf.text().len() as u64 <= one_line + 150);
     }
 }

@@ -36,6 +36,7 @@ mod commands {
     pub mod run;
     pub mod secret;
     pub mod stop;
+    pub mod trace;
 }
 
 const USAGE: &str = "usage: ap --version
@@ -53,6 +54,7 @@ const USAGE: &str = "usage: ap --version
               [--resume] [--gui] [--record=path] [--approve=file] agent | [-t name] ./dir
        ap ps [-a]
        ap logs run
+       ap trace [--json] run
        ap attach [--gui] run
        ap exec run command [arg...]
        ap stop run
@@ -185,6 +187,11 @@ fn main() -> ExitCode {
         && let Some(name) = commands::logs::parse(&args[1..])
     {
         return ExitCode::from(commands::logs::run(&name));
+    }
+    if args.first().is_some_and(|command| command == "trace")
+        && let Some(trace) = commands::trace::parse(&args[1..])
+    {
+        return ExitCode::from(commands::trace::run(&trace));
     }
     if args.first().is_some_and(|command| command == "attach")
         && let Some(attach) = commands::attach::parse(&args[1..])

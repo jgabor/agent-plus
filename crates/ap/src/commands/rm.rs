@@ -3,9 +3,10 @@
 //! says. The approval stays, because it belongs to the Agentfile's path and
 //! not to the agent.
 //!
-//! It also removes the agent's finished runs and their logs. An active run
-//! keeps its log, until `ap rm` of that name runs again, which then removes
-//! the log even though the agent is gone.
+//! It also removes the agent's finished runs, their logs, and their
+//! transcripts. An active run keeps its log and transcript, until `ap rm` of
+//! that name runs again, which then removes them even though the agent is
+//! gone.
 //!
 //! It holds the lock on the store's agents until it has removed the runs. A
 //! run that starts meanwhile either finds its agent gone, and fails before

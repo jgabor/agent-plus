@@ -154,7 +154,7 @@ use ap::network::{Hidden, Injection, same_host};
 use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
-use ap::session::{FromClient, ModelRecorder, Question, ToClient, Transcript};
+use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use control::calls::{self, First};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
@@ -493,28 +493,65 @@ struct Client<'a> {
     output: &'a mut File,
 }
 
-/// A session's log, which the client's prompts and the guest's messages
-/// add to from threads of their own, each in its turn, as [`Transcript`]
-/// writes it. Each `ap attach` gets what is added, as it gets a headless
-/// run's output.
+/// A session's log and stored ACP transcript, which the client's prompts and
+/// the guest's messages add to from threads of their own, each in its turn,
+/// as [`Transcript`] and [`SessionTranscript`] write them. Each `ap attach`
+/// gets what is added to the log, as it gets a headless run's output.
 struct SessionLog {
-    written: Mutex<(File, Transcript)>,
+    written: Mutex<(File, Transcript, Option<SessionTranscript<File>>)>,
     execs: Arc<runs::Execs>,
 }
 
 impl SessionLog {
-    /// Adds what `add` makes of the transcript. As with a run's output, a
-    /// failed write changes nothing.
-    fn add(&self, add: impl FnOnce(&mut Transcript) -> Vec<u8>) {
+    /// Applies one log update and optional transcript update under the same
+    /// lock so `ap attach` sees entries in the log's order. As with a run's
+    /// output, a failed write changes nothing.
+    fn record(
+        &self,
+        render: impl FnOnce(&mut Transcript) -> Vec<u8>,
+        persist: impl FnOnce(&mut SessionTranscript<File>),
+    ) {
         let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        let (log, transcript) = &mut *held;
-        let added = add(transcript);
-        if added.is_empty() {
-            return;
+        let (log, rendered, transcript) = &mut *held;
+        let added = render(rendered);
+        if !added.is_empty() {
+            let _ = runs::write_log(log, false, &added);
+            self.execs.show(false, &added);
         }
-        let _ = runs::write_log(log, false, &added);
-        // Under the same lock, so each `ap attach` gets it in the log's order.
-        self.execs.show(false, &added);
+        if let Some(transcript) = transcript {
+            persist(transcript);
+        }
+    }
+
+    /// Records a message from the client in the session's log and transcript.
+    fn record_client(&self, message: &[u8]) {
+        self.record(
+            |rendered| rendered.from_client(message),
+            |transcript| transcript.from_client(message),
+        );
+    }
+
+    /// Notes that the control server sent a stop (client hang-up or close) or
+    /// closed the session's input.
+    fn stop_received(&self) {
+        let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(transcript) = &mut held.2 {
+            transcript.stop_received();
+        }
+    }
+
+    /// Records a message from the guest in the session's log and transcript.
+    fn record_guest(&self, message: &[u8], model: Option<&str>) {
+        self.record(
+            |rendered| rendered.from_guest(message),
+            |transcript| transcript.from_guest(message, model),
+        );
+    }
+
+    /// Flushes open calls in the log and records any cut-short turn answers
+    /// the client got when the run ends.
+    fn end(&self, why: &str, model: Option<&str>) {
+        self.record(Transcript::end, |transcript| transcript.end(why, model));
     }
 }
 
@@ -536,7 +573,7 @@ fn pass_client(
 ) {
     let (messages, received) = mpsc::channel::<Vec<u8>>();
     for message in held {
-        log.add(|transcript| transcript.from_client(&message));
+        log.record_client(&message);
         let _ = messages.send(message);
     }
     thread::spawn(move || {
@@ -552,7 +589,7 @@ fn pass_client(
             match FromClient::read(&mut input) {
                 Some(FromClient::Acp(message)) if opening.answer(&message) => {}
                 Some(FromClient::Acp(message)) => {
-                    log.add(|transcript| transcript.from_client(&message));
+                    log.record_client(&message);
                     // Once the run process has stopped reading, a message
                     // goes nowhere.
                     let _ = messages.send(message);
@@ -564,6 +601,7 @@ fn pass_client(
                     let _ = runs::send_answer(&mut *to_run, id, &frames);
                 }
                 stop => {
+                    log.stop_received();
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
                     let _ = runs::send_stop(&mut *to_run);
                     if stop.is_none() {
@@ -920,8 +958,22 @@ fn run_agent(
             let log = log
                 .try_clone()
                 .map_err(fail("can't create the run's log"))?;
+            let transcript_file = runs
+                .create_transcript(&run.name)
+                .map_err(fail("can't create the run's transcript"))?;
+            let limit_root = root.to_owned();
+            let limit_run = run.name.clone();
+            let session_transcript = SessionTranscript::new(
+                run.name.clone(),
+                name.to_owned(),
+                workspace,
+                transcript_file,
+                move || {
+                    let _ = ::store::Runs::new(&limit_root).mark_transcript_limited(&limit_run);
+                },
+            );
             let log = Arc::new(SessionLog {
-                written: Mutex::new((log, Transcript::default())),
+                written: Mutex::new((log, Transcript::default(), Some(session_transcript))),
                 execs: Arc::clone(&execs),
             });
             // From here, each thread writes to the client through this.
@@ -989,10 +1041,6 @@ fn run_agent(
     )
     .map_err(fail("lost the run"));
     calls.end();
-    // A call still open when the run ends shows the status it has.
-    if let Some((log, ..)) = &session {
-        log.add(Transcript::end);
-    }
     // SPEC.md's Run, under **Desktop**: the run's end closes the window.
     close_window(window);
     // A question still open goes with the run, and what it held back shows.
@@ -1016,6 +1064,16 @@ fn run_agent(
         Ok(End::Failed(status, _)) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
         Ok(End::Failed(_, reason)) => Err(Error::Failed(reason)),
     };
+    // A call still open when the run ends shows the status it has, and any
+    // cut-short session turn gets the answer its client receives before the
+    // client hears that the run ended.
+    if let Some((log, _, models)) = &session {
+        let why = match &ended {
+            Ok(status) => format!("the harness exited with status {status}"),
+            Err(error) => error.to_string(),
+        };
+        log.end(&why, models.model());
+    }
     // The status this process exits with, recorded as soon as it is known.
     // Without it, `ap ps -a` shows `?`.
     let status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
@@ -1658,8 +1716,8 @@ fn relay<W: Write>(
             }
             // Only a session's run sends one.
             Some(FromRun::Acp(message)) => {
-                if let Some((log, client, _)) = session.as_ref() {
-                    log.add(|transcript| transcript.from_guest(&message));
+                if let Some((log, client, models)) = session.as_ref() {
+                    log.record_guest(&message, models.model());
                     client.send(&FromRun::Acp(message));
                 }
                 continue;
@@ -4627,71 +4685,73 @@ mod tests {
         let base = format!("LOCK 1\nHARNESS claude 2.1.3 {sha}\n");
         let acp_msg = br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#.to_vec();
 
-        let run_relay =
-            |args: &Args, lock_dir: &Path, frames: &[FromRun]| -> (End, Vec<String>, Vec<u8>) {
-                let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
-                for frame in frames {
-                    runs::send_to_exec(&mut run_end, frame).unwrap();
-                }
-                drop(run_end);
-                // Bind through a short link in `/tmp`, because a socket's
-                // address holds about 104 bytes, fewer than a long `TMPDIR`
-                // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
-                let sock = root.join("exec.sock");
-                let _ = fs::remove_file(&sock);
-                let link = PathBuf::from(format!("/tmp/ap-run-model-sock-{}", std::process::id()));
-                let _ = fs::remove_file(&link);
-                std::os::unix::fs::symlink(&root, &link).unwrap();
-                let listener = UnixListener::bind(link.join("exec.sock"));
-                fs::remove_file(&link).unwrap();
-                let listener = listener.unwrap();
-                let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
-                let execs = runs::Execs::serve(
-                    listener,
-                    Arc::new(Mutex::new(dummy_a)),
-                    None,
-                    share_with_attach("helper", Os::Minimal, None),
-                );
-                let mut log_file = File::options()
-                    .create(true)
-                    .truncate(true)
-                    .write(true)
-                    .open(root.join("run.log"))
-                    .unwrap();
-                let session_log = SessionLog {
-                    written: Mutex::new((log_file.try_clone().unwrap(), Transcript::default())),
-                    execs: Arc::clone(&execs),
-                };
-                let sent = Sent::default();
-                let client = AskingClient::new("helper-1", None, sent.clone());
-                let mut recorder = session_model_recorder(
-                    args,
-                    "helper-1",
-                    ModelLock {
-                        directory: lock_dir.to_path_buf(),
-                        harness: Harness::Claude,
-                        configured: Some("opus".to_owned()),
-                    },
-                );
-                let mut calls = Calls {
-                    first: None,
-                    chain: None,
-                };
-                let mut model_lines = Vec::new();
-                let end = relay(
-                    &mut host_end,
-                    &execs,
-                    &mut log_file,
-                    None,
-                    recorder
-                        .as_mut()
-                        .map(|models| (&session_log, &client, models)),
-                    &mut calls,
-                    |line| model_lines.push(line.to_owned()),
-                )
+        let run_relay = |args: &Args,
+                         lock_dir: &Path,
+                         frames: &[FromRun]|
+         -> (End, Vec<String>, Vec<u8>) {
+            let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
+            for frame in frames {
+                runs::send_to_exec(&mut run_end, frame).unwrap();
+            }
+            drop(run_end);
+            // Bind through a short link in `/tmp`, because a socket's
+            // address holds about 104 bytes, fewer than a long `TMPDIR`
+            // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
+            let sock = root.join("exec.sock");
+            let _ = fs::remove_file(&sock);
+            let link = PathBuf::from(format!("/tmp/ap-run-model-sock-{}", std::process::id()));
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let listener = UnixListener::bind(link.join("exec.sock"));
+            fs::remove_file(&link).unwrap();
+            let listener = listener.unwrap();
+            let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
+            let execs = runs::Execs::serve(
+                listener,
+                Arc::new(Mutex::new(dummy_a)),
+                None,
+                share_with_attach("helper", Os::Minimal, None),
+            );
+            let mut log_file = File::options()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(root.join("run.log"))
                 .unwrap();
-                (end, model_lines, sent.take_bytes())
+            let session_log = SessionLog {
+                written: Mutex::new((log_file.try_clone().unwrap(), Transcript::default(), None)),
+                execs: Arc::clone(&execs),
             };
+            let sent = Sent::default();
+            let client = AskingClient::new("helper-1", None, sent.clone());
+            let mut recorder = session_model_recorder(
+                args,
+                "helper-1",
+                ModelLock {
+                    directory: lock_dir.to_path_buf(),
+                    harness: Harness::Claude,
+                    configured: Some("opus".to_owned()),
+                },
+            );
+            let mut calls = Calls {
+                first: None,
+                chain: None,
+            };
+            let mut model_lines = Vec::new();
+            let end = relay(
+                &mut host_end,
+                &execs,
+                &mut log_file,
+                None,
+                recorder
+                    .as_mut()
+                    .map(|models| (&session_log, &client, models)),
+                &mut calls,
+                |line| model_lines.push(line.to_owned()),
+            )
+            .unwrap();
+            (end, model_lines, sent.take_bytes())
+        };
 
         let non_session_args = parse(&[OsString::from("helper")]).unwrap();
         let session_args = parse_session(&[

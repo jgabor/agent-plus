@@ -292,3 +292,76 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
     assert!(beyond.try_recv().is_err());
     drop(run);
 }
+
+// spec(ap trace): The transcript of the run that called another shows the call as a tool call.
+#[test]
+fn a_session_calling_another_agent_shows_the_call_as_a_tool_call_in_its_transcript() {
+    let scratch = scratch("trace-call");
+    scratch.build(
+        "boss",
+        "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nPOLICY +helper\n",
+    );
+    scratch.build(
+        "helper",
+        "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_MODEL claude-haiku-5-5\n",
+    );
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let acp = scratch.command(&["acp", "boss"]);
+    let mut client = t1::client::Client::start(&mut t1::client::editor(&acp));
+    let boss = client.new_session("boss", &project);
+
+    let step = r#"call ap start_agent {"agent":"helper","prompt":"put from-boss.txt ok"}"#;
+    let _ = client.turn(step);
+    let helpers = t1::client::runs_of(&scratch, "helper");
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
+    let helper = &helpers[0];
+
+    // The caller's transcript shows the call to `start_agent` as a tool call.
+    let boss_trace = scratch.ap(&["trace", &boss]);
+    assert_eq!(boss_trace.status.code(), Some(0), "{boss_trace:?}");
+    let boss_text = String::from_utf8(boss_trace.stdout).unwrap();
+    assert!(
+        boss_text.contains("tool: ")
+            && boss_text.contains("start_agent")
+            && boss_text.contains("(completed)"),
+        "{boss_text}"
+    );
+
+    let boss_json = scratch.ap(&["trace", "--json", &boss]);
+    assert_eq!(boss_json.status.code(), Some(0), "{boss_json:?}");
+    let boss_lines = String::from_utf8(boss_json.stdout).unwrap();
+    let mut saw_tool_call = false;
+    for line in boss_lines.lines() {
+        let (msg, _) = acp::read_with_meta(line.as_bytes()).unwrap();
+        if let acp::Message::Notification(acp::Notification::Update {
+            session_id,
+            update: acp::SessionUpdate::ToolCall(call),
+        }) = msg
+        {
+            assert_eq!(session_id, boss);
+            if call.title.contains("start_agent") {
+                saw_tool_call = true;
+            }
+        }
+    }
+    assert!(saw_tool_call, "{boss_lines}");
+
+    // The called run has its own session transcript with its labelled prompt and model.
+    let helper_trace = scratch.ap(&["trace", helper]);
+    assert_eq!(helper_trace.status.code(), Some(0), "{helper_trace:?}");
+    let helper_text = String::from_utf8(helper_trace.stdout).unwrap();
+    assert!(
+        helper_text.contains(&format!("[Message from agent boss, run {boss}.")),
+        "{helper_text}"
+    );
+    assert!(
+        helper_text.contains("tool: put from-boss.txt ok (completed)\n"),
+        "{helper_text}"
+    );
+    assert!(
+        helper_text.contains("turn: - in, - out, - total, model claude-haiku-5-5\n"),
+        "{helper_text}"
+    );
+    drop(client);
+}

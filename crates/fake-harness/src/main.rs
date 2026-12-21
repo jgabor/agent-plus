@@ -74,6 +74,24 @@
 //!   method, and its result, or `refused`, the method, and its error, as
 //!   JSON on that line. Outside a session it fails.
 //!
+//! Six more tell what the harness's model did in the turn, as its transcript
+//! holds it. In a session, its client hears of it. Outside one, the harness
+//! keeps the turn in a file beside its session's, whose name ends in
+//! `.acp.jsonl`: the prompt at the first of these steps, and the answer once
+//! the turn ends, if no step failed.
+//!
+//! - `text <text>` says `<text>`, as the model's text.
+//! - `tool <path> <title>` says that a call of a tool, titled `<title>`,
+//!   completed on the file at `<path>`, which it gives as it is.
+//! - `tokens <counts>` says how many tokens one request to the model took,
+//!   as `ap/usage` counts them. The turn's are those of each such step.
+//! - `cost <amount> <unit>` says what the session has cost so far.
+//! - `model <name>` says which model took the turn. Without it, that is the
+//!   model that `FAKE_HARNESS_MODEL_FILE` or `FAKE_HARNESS_MODEL` names. A
+//!   session names its model as it starts, so there this does nothing.
+//! - `unknown <line>` puts `<line>` in that file as it is. A session has no
+//!   such file, so there this fails.
+//!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.
 //!
@@ -83,7 +101,8 @@
 //! `ask <text>` asks there instead, as the harness's own interface would:
 //! it writes `<text> [y/N] `, and prints `allowed <text>` when the next line
 //! typed is `y`, or else `rejected <text>`. The end of input, or `exit`,
-//! stops it.
+//! stops it. A line that starts with a step's word is a prompt of its own,
+//! whose step it takes once it has answered.
 //!
 //! Started in the structured mode of the harness it stands in for, it takes
 //! its prompts there instead. With Codex's `app-server` among its arguments
@@ -141,8 +160,9 @@ fn main() -> ExitCode {
     }
     let terminal = io::stdin().is_terminal();
     println!("{}", report(&arguments, None));
+    let mut turns = steps::Printing::default();
     if terminal {
-        answer();
+        answer(&arguments, &mut turns);
     }
     let writes = env::var_os("FAKE_HARNESS_WRITE").unwrap_or_default();
     for path in env::split_paths(&writes).filter(|path| !path.as_os_str().is_empty()) {
@@ -152,7 +172,7 @@ fn main() -> ExitCode {
         }
     }
     if let Some(prompt) = arguments.last()
-        && let Err(e) = steps::take(prompt, &arguments, &mut steps::Printing)
+        && let Err(e) = turns.turn(prompt, &arguments)
     {
         eprintln!("fake-harness: {e}");
         return ExitCode::FAILURE;
@@ -267,12 +287,14 @@ fn report(arguments: &[String], prompt: Option<&str>) -> String {
 }
 
 /// Answers each line typed, until `exit` or the end of input. `ask <text>`
-/// asks on the terminal, and the next line typed answers it.
-fn answer() {
+/// asks on the terminal, and the next line typed answers it. The steps of any
+/// other line are one of the harness's `turns`.
+fn answer(arguments: &[String], turns: &mut steps::Printing) {
     let mut stdout = io::stdout();
     let mut lines = io::stdin().lock().lines();
     while let Some(Ok(line)) = lines.next() {
         let line = line.trim_end_matches('\r');
+        let mut prompt = None;
         let answer = match line {
             "exit" => return,
             "size" => format!("size {}", size()),
@@ -288,10 +310,16 @@ fn answer() {
                         _ => format!("rejected {text}"),
                     }
                 }
-                None => format!("typed {line}"),
+                None => {
+                    prompt = Some(line);
+                    format!("typed {line}")
+                }
             },
         };
         let _ = writeln!(stdout, "{answer}");
+        if let Some(Err(e)) = prompt.map(|prompt| turns.turn(prompt, arguments)) {
+            let _ = writeln!(stdout, "couldn't: {e}");
+        }
         let _ = stdout.flush();
     }
 }

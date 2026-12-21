@@ -50,6 +50,7 @@ const TURN: u8 = 41;
 const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const TYPE_TEXT: u8 = 44;
+const LEFT_OUT: u8 = 45;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -1567,7 +1568,7 @@ fn every_unknown_tag_is_refused() {
             ));
         }
         if !(STDOUT..=READY).contains(&tag)
-            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL].contains(&tag)
+            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL, LEFT_OUT].contains(&tag)
         {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),

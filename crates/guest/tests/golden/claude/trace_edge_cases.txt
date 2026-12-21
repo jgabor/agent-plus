@@ -1,0 +1,54 @@
+# Turn 1: max_tokens stop reason, followed by compaction markers that keep earlier turns and create no bogus turn.
+file> {"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"Write a novel."},"uuid":"u1"}
+  to host: {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Write a novel."}]}}
+file> {"parentUuid":"u1","isSidechain":false,"message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"redacted_thinking","data":"abc"},{"type":"text","text":"Chapter one"}],"stop_reason":"max_tokens","usage":{"input_tokens":3,"output_tokens":100}},"apiBlockIndex":0,"requestRef":"r1","type":"assistant","uuid":"u2"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Chapter one"}}}}
+file> {"type":"system","subtype":"turn_duration","durationMs":1200}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"max_tokens","_meta":{"ap/usage":{"inputTokens":3,"outputTokens":100,"totalTokens":103},"ap/model":"claude-opus-5-5"}}}
+file> {"type":"system","subtype":"compact_boundary","content":"Conversation compacted","isSidechain":false}
+file> {"type":"user","message":{"role":"user","content":"This session is being continued..."},"isVisibleInTranscriptOnly":true,"isCompactSummary":true,"isSidechain":false}
+file> {"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"},"isSidechain":false}
+file> {"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted (ctrl+o to see full summary)</local-command-stdout>"},"isSidechain":false}
+# Sidechain entries are skipped completely.
+file> {"type":"user","isSidechain":true,"agentId":"a1","message":{"role":"user","content":"Subagent task"}}
+file> {"type":"assistant","isSidechain":true,"agentId":"a1","message":{"id":"msg_sub","model":"claude-opus-5-5","content":[{"type":"text","text":"Subagent reply"}],"stop_reason":"end_turn","usage":{"input_tokens":50,"output_tokens":50}}}
+# Turn 2: refusal stop reason, and an interrupted turn 3 closed by [Request interrupted by user].
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Refuse this."},"uuid":"u3"}
+  to host: {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Refuse this."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_2","model":"claude-opus-5-5","content":[{"type":"text","text":"I can't do that."}],"stop_reason":"refusal","usage":{"input_tokens":2,"output_tokens":5}},"requestRef":"r2","uuid":"u4"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I can't do that."}}}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Interrupt me."},"uuid":"u5"}
+  to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"refusal","_meta":{"ap/usage":{"inputTokens":2,"outputTokens":5,"totalTokens":7},"ap/model":"claude-opus-5-5"}}}
+  to host: {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Interrupt me."}]}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"[Request interrupted by user]"},"uuid":"u6"}
+  to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}
+# Turn 4: synthetic auth failure ends with ACP AUTH_REQUIRED error.
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Am I signed in?"},"uuid":"u7"}
+  to host: {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Am I signed in?"}]}}
+file> {"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"authentication_failed","message":{"id":"msg_err","model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}],"stop_reason":"stop_sequence","usage":{"input_tokens":0,"output_tokens":0}},"uuid":"u8"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Not logged in · Please run /login"}}}}
+file> {"type":"last-prompt","lastPrompt":"Am I signed in?"}
+  to host: {"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"Not logged in · Please run /login"}}
+# Turn 5: async Agent call followed by system task-notification keeps everything in one turn.
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Delegate it."},"uuid":"u9"}
+  to host: {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Delegate it."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_a1","model":"fake","content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"prompt":"Say hi."}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":2}},"requestRef":"r_a1","uuid":"u10"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_a","title":"Agent","kind":"other","status":"pending","content":[],"locations":[],"rawInput":{"prompt":"Say hi."}}}}
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"Async agent launched."}]},"uuid":"u11"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_a","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Async agent launched."}}]}}}
+file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_a2","model":"fake","content":[{"type":"text","text":"Working on it."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":3}},"requestRef":"r_a2","uuid":"u12"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working on it."}}}}
+file> {"type":"user","isSidechain":false,"isMeta":true,"message":{"role":"user","content":"<system-reminder>tools</system-reminder>"},"uuid":"u13"}
+file> {"type":"user","isSidechain":false,"promptSource":"system","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>done</task-notification>"},"uuid":"u14"}
+file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_a3","model":"fake","content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":4}},"requestRef":"r_a3","uuid":"u15"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}
+file> {"type":"last-prompt","lastPrompt":"Delegate it."}
+  to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":3,"outputTokens":9,"totalTokens":12},"ap/model":"fake"}}}
+# Unknown record type reports left_out; Turn 6 cut short at EOF has no answer and no cost.
+file> {"type":"future-record-kind","payload":123}
+  left_out
+file> {"type":"user","isSidechain":false,"message":{"role":"user","content":"Killed mid-turn."},"uuid":"u16"}
+  to host: {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"","prompt":[{"type":"text","text":"Killed mid-turn."}]}}
+file> {"type":"assistant","isSidechain":false,"message":{"id":"msg_k","model":"fake","content":[{"type":"tool_use","id":"toolu_k","name":"Bash","input":{"command":"sleep 60"}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":5}},"requestRef":"r_k","uuid":"u17"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_k","title":"sleep 60","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"sleep 60"}}}}
+eof

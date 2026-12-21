@@ -3,7 +3,8 @@
 use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
-    Replay, Servers, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    Replay, Servers, SessionFiles, SessionFormat, Share, Size, Start, ToCompositor, ToGuest,
+    ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -120,7 +121,10 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
         ],
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
         transcripts: Some(b"/home/agent/.harness/runs".to_vec()),
-        session_files: Some(b"/home/agent/.harness/sessions".to_vec()),
+        session_files: Some(SessionFiles {
+            directory: b"/home/agent/.harness/sessions".to_vec(),
+            format: SessionFormat::Claude,
+        }),
         replay: None,
         prompt: prompt.map(<[u8]>::to_vec),
         terminal: None,
@@ -527,7 +531,10 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         absent_files: vec![guest_file(b"/v", b"e")],
         authority: b"a".to_vec(),
         transcripts: Some(b"/t".to_vec()),
-        session_files: Some(b"/n".to_vec()),
+        session_files: Some(SessionFiles {
+            directory: b"/n".to_vec(),
+            format: SessionFormat::PassThrough,
+        }),
         replay: None,
         prompt: Some(b"p".to_vec()),
         terminal: None,
@@ -539,7 +546,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
     // each of its paths from the image, and an empty string after them.
     // Then each file's path and contents, each file's written only when
     // absent, and the authority, the transcripts' directory, and the session
-    // files' after the directory.
+    // files' directory and format after the directory.
     let payload = [
         &1u32.to_le_bytes()[..],
         &1u32.to_le_bytes(),
@@ -548,7 +555,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         &1u32.to_le_bytes(),
         &0u32.to_le_bytes(),
         &0u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/n\0p\0",
+        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0/t\0/n\0passthrough\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -570,7 +577,10 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             absent_files: vec![guest_file(b"/v", b"e")],
             authority: b"a".to_vec(),
             transcripts: Some(b"/t".to_vec()),
-            session_files: Some(b"/n".to_vec()),
+            session_files: Some(SessionFiles {
+                directory: b"/n".to_vec(),
+                format: SessionFormat::PassThrough,
+            }),
             replay: None,
             prompt: Some(b"p".to_vec()),
             terminal: None,
@@ -745,11 +755,17 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
             ..base.clone()
         },
         Start {
-            session_files: Some(b"n".to_vec()),
+            session_files: Some(SessionFiles {
+                directory: b"n".to_vec(),
+                format: SessionFormat::Claude,
+            }),
             ..base.clone()
         },
         Start {
-            session_files: Some(b"/n\0".to_vec()),
+            session_files: Some(SessionFiles {
+                directory: b"/n\0".to_vec(),
+                format: SessionFormat::Claude,
+            }),
             ..base.clone()
         },
         Start {
@@ -2077,7 +2093,10 @@ fn replay_round_trips_and_validates() {
     // or a relative preserve path.
     let invalid = [
         ToGuest::Start(Start {
-            session_files: Some(b"/sessions".to_vec()),
+            session_files: Some(SessionFiles {
+                directory: b"/sessions".to_vec(),
+                format: SessionFormat::PassThrough,
+            }),
             replay: Some(Replay {
                 argv: vec![b"h".to_vec()],
                 env: Vec::new(),
@@ -2169,4 +2188,45 @@ fn replay_round_trips_and_validates() {
             "{message:?}"
         );
     }
+
+    // An unknown or missing `session_files` format tag is refused on read.
+    let claude = ToGuest::Start(Start {
+        argv: vec![b"h".to_vec()],
+        env: Vec::new(),
+        directory: b"/d".to_vec(),
+        shares: Vec::new(),
+        files: Vec::new(),
+        absent_files: Vec::new(),
+        authority: Vec::new(),
+        transcripts: None,
+        session_files: Some(SessionFiles {
+            directory: b"/n".to_vec(),
+            format: SessionFormat::Claude,
+        }),
+        replay: None,
+        prompt: None,
+        terminal: None,
+    });
+    assert_eq!(to_guest(wire_of(claude.clone())).unwrap(), Some(claude));
+    let mut bad_format = [
+        &[START][..],
+        &1u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        b"h\0/d\0\0\0/n\0bogus\0",
+    ]
+    .concat();
+    assert!(matches!(
+        to_guest(frame(&bad_format)),
+        Err(ProtocolError::Malformed)
+    ));
+    bad_format.truncate(bad_format.len() - b"bogus\0".len());
+    assert!(matches!(
+        to_guest(frame(&bad_format)),
+        Err(ProtocolError::Malformed)
+    ));
 }

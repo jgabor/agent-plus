@@ -2977,7 +2977,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
         transcripts: ap::adapter::transcripts(harness, taking).map(Into::into),
-        session_files: session_files.map(String::into_bytes),
+        session_files,
         replay,
         prompt: prepared.prompt,
         terminal,

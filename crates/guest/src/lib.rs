@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod antigravity;
 pub mod claude;
+pub mod claude_trace;
 pub mod codex;
 pub mod linux;
 pub mod mcp;

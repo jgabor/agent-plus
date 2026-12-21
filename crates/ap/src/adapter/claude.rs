@@ -70,14 +70,17 @@ pub const SESSIONS: &str = "/home/agent/.claude/projects";
 /// 2.1.333 names it. Claude Code shortens a name longer than
 /// [`SESSION_DIRECTORY`] to that many characters, then `-` and a hash.
 pub fn session_directory(directory: &str) -> String {
-    let mut name = String::new();
-    for c in directory.chars() {
-        match c.is_ascii_alphanumeric() {
-            true => name.push(c),
-            false => name.extend(std::iter::repeat_n('-', c.len_utf16())),
-        }
+    guest::claude_trace::session_directory(directory)
+}
+
+/// The guest directory and format for following Claude Code's session files in
+/// `directory`.
+pub(super) fn session_files(directory: &str) -> guest::protocol::SessionFiles {
+    let name = session_directory(directory);
+    guest::protocol::SessionFiles {
+        directory: format!("{SESSIONS}/{name}").into_bytes(),
+        format: guest::protocol::SessionFormat::Claude,
     }
-    name
 }
 
 /// The longest name of a [`session_directory`] that Claude Code keeps whole.

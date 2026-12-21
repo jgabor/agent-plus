@@ -773,11 +773,7 @@ pub fn resume(harness: Harness, id: &str) -> Vec<String> {
 /// write a session's ID. Nothing else in a session's file reaches the
 /// harness's command line.
 fn uuid(text: &[u8]) -> bool {
-    text.len() == 36
-        && (text.iter().enumerate()).all(|(at, byte)| match at {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
+    guest::claude_trace::is_uuid(text)
 }
 
 /// `line` as one JSON object of a session's file, which names no member
@@ -1321,15 +1317,15 @@ pub fn transcripts(harness: Harness, taking: Taking) -> Option<&'static str> {
     }
 }
 
-/// The guest directory that `harness` keeps the session file of a run in the
-/// guest directory `directory` in, when the guest reads the run's turns from
-/// it, as [`guest::transcript`] says.
-pub fn session_files(harness: Harness, directory: &str) -> Option<String> {
+/// The guest directory and format that `harness` keeps the session file of a
+/// run in the guest directory `directory` in, when the guest reads the run's
+/// turns from it, as [`guest::transcript`] says.
+pub fn session_files(
+    harness: Harness,
+    directory: &str,
+) -> Option<guest::protocol::SessionFiles> {
     match harness {
-        Harness::Claude => {
-            let name = claude::session_directory(directory);
-            Some(format!("{}/{name}", claude::SESSIONS))
-        }
+        Harness::Claude => Some(claude::session_files(directory)),
         Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
     }
 }

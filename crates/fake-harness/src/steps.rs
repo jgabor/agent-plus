@@ -1036,7 +1036,7 @@ fn say(text: &str) -> Result<(), String> {
         false => {
             let file = session_file(id, String::new())?;
             let message = format!(
-                "{{\"type\":\"user\",\"sessionId\":{quoted},\"cwd\":{directory},\"message\":{{\"role\":\"user\",\"content\":{text}}}}}"
+                "{{\"type\":\"user\",\"isMeta\":true,\"sessionId\":{quoted},\"cwd\":{directory},\"message\":{{\"role\":\"user\",\"content\":{text}}}}}"
             );
             append(&file, None, &message)
         }

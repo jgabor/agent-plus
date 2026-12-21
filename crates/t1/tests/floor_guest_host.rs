@@ -2801,7 +2801,10 @@ fn vm_owner_process() {
         let driver = GuestDriver::PassThrough(Default::default());
         Some(ToGuest::Session(start(None), driver))
     } else if transcript_limit.is_some() {
-        let files = asked.then(|| b"/sessions".to_vec());
+        let files = asked.then(|| guest::protocol::SessionFiles {
+            directory: b"/sessions".to_vec(),
+            format: guest::protocol::SessionFormat::PassThrough,
+        });
         Some(ToGuest::Start(start(files)))
     } else {
         Some(ToGuest::Run {

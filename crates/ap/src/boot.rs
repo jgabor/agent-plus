@@ -3243,7 +3243,7 @@ mod tests {
         );
     }
 
-    fn harness(session_files: Option<Vec<u8>>) -> Start {
+    fn harness(session_files: Option<guest::protocol::SessionFiles>) -> Start {
         Start {
             argv: vec![b"harness".to_vec()],
             env: Vec::new(),
@@ -3339,7 +3339,10 @@ mod tests {
 
     #[test]
     fn a_run_whose_session_file_is_read_takes_its_messages() {
-        let request = ToGuest::Start(harness(Some(b"/sessions".to_vec())));
+        let request = ToGuest::Start(harness(Some(guest::protocol::SessionFiles {
+            directory: b"/sessions".to_vec(),
+            format: guest::protocol::SessionFormat::PassThrough,
+        })));
         let memory = memory();
         let mut driver = Driver::new(&memory, no_parts(), Some(&request), None);
         driver.connect(INIT, PORT);
@@ -3363,7 +3366,10 @@ mod tests {
 
     #[test]
     fn a_run_takes_nothing_that_its_request_didn_t_ask_for() {
-        let followed = ToGuest::Start(harness(Some(b"/sessions".to_vec())));
+        let followed = ToGuest::Start(harness(Some(guest::protocol::SessionFiles {
+            directory: b"/sessions".to_vec(),
+            format: guest::protocol::SessionFormat::PassThrough,
+        })));
         let unfollowed = ToGuest::Start(harness(None));
         for (request, message) in [
             (run(), ToHost::Acp(b"{}".to_vec())),

@@ -1547,19 +1547,8 @@ fn agent_body(
 /// Whether `rel` under `host` is a non-symlink regular file whose parent
 /// directories are not symlinks and that `ignore` does not ignore.
 fn unignored_file(host: &Path, rel: &str, ignore: Option<&ap::gitignore::Gitignore>) -> bool {
-    if let Some(ignore) = ignore {
-        let mut prefix = String::new();
-        let parts: Vec<&str> = rel.split('/').collect();
-        for (idx, part) in parts.iter().enumerate() {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(part);
-            let is_dir = idx + 1 < parts.len();
-            if ignore.matches(prefix.as_bytes(), is_dir) {
-                return false;
-            }
-        }
+    if ignore.is_some_and(|ignore| ignore.is_ignored(Path::new(rel), false)) {
+        return false;
     }
     let mut cur = host.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();

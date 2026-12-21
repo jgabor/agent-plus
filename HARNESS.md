@@ -85,7 +85,7 @@ nightly job: main -> slow tiers -> report, or a revert PR
 | Planner | T3 Code scheduled task | `gemini-4-neon` | Files issues from score gaps |
 | Triage | T3 Code scheduled task | `gemini-4-neon` | Says what each unlabeled issue needs, and closes the fixed and the covered |
 | Drafter | Delegated agent, from the planner | `claude-fable-5-2` (fallback `gemini-4-neon`) | Drafts the parent of a milestone that has none |
-| Worker | T3 Code thread, one per issue | `gemini-4-neon` (fallback `claude-opus-5-5`) | Takes one issue from claim to merge |
+| Worker | T3 Code thread, one per issue | `gemini-4-neon` (fallback `claude-opus-5-6`) | Takes one issue from claim to merge |
 | Reviewer | Delegated agent, one per round | Another provider | Reviews a diff, and changes nothing |
 | Nightly job | T3 Code scheduled task | `gemini-4-neon` | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
 | Mac check | T3 Code scheduled task, on the Mac | `gemini-4-neon` | Runs the tests on macOS at `main`, and files an issue on failure |
@@ -1274,7 +1274,7 @@ Runs every dispatch period.
    `gemini-4-neon` at `high`, balanced across `antigravity_jg` and
    `antigravity` at a 5:1 ratio (`issue % 6 == 0` uses `antigravity`, and all
    others use `antigravity_jg`), falling back to the other Antigravity
-   provider and then `claudeAgent` (`claude-opus-5-5` at `high`).
+   provider and then `claudeAgent` (`claude-opus-5-6` at `high`).
 
 Dispatch is idempotent, because all state is on GitHub. A worker that loses a
 claim race exits.

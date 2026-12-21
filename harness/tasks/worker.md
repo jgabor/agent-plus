@@ -82,7 +82,7 @@ search to load any T3 Code tool below that isn't already available.
    1. Claude Code, `to11y rate_limit_status --harness claude-code`, scope `all`:
 
       ```json
-      {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
+      {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6",
        "options": {"effort": "high"}}
       ```
 
@@ -139,7 +139,7 @@ search to load any T3 Code tool below that isn't already available.
    3. Claude Code, `to11y rate_limit_status --harness claude-code`, scope `all`:
 
       ```json
-      {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5",
+      {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6",
        "options": {"effort": "high"}}
       ```
 

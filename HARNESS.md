@@ -84,7 +84,7 @@ nightly job: main -> slow tiers -> report, or a revert PR
 | Dispatcher | T3 Code scheduled task | `gemini-4-neon` | Starts workers for claimable issues |
 | Planner | T3 Code scheduled task | `gemini-4-neon` | Files issues from score gaps |
 | Triage | T3 Code scheduled task | `gemini-4-neon` | Says what each unlabeled issue needs, and closes the fixed and the covered |
-| Drafter | Delegated agent, from the planner | `claude-fable-5-2` (fallback `gemini-4-neon`) | Drafts the parent of a milestone that has none |
+| Drafter | Delegated agent, from the planner | `claude-opus-5-6` (fallback `gemini-4-neon`) | Drafts the parent of a milestone that has none |
 | Worker | T3 Code thread, one per issue | `gemini-4-neon` (fallback `claude-opus-5-6`) | Takes one issue from claim to merge |
 | Reviewer | Delegated agent, one per round | Another provider | Reviews a diff, and changes nothing |
 | Nightly job | T3 Code scheduled task | `gemini-4-neon` | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
@@ -1388,9 +1388,9 @@ Later runs skip the scan while those inputs match, and any change to `HEAD`,
 A milestone never waits for its parent to be written. When that milestone, or
 the one after it, has no issue that names it in a `Milestone:` line, open or
 closed, the planner has a drafter write one, before it checks the worker slots.
-The drafter runs on `claude-fable-5-2` through `claudeAgent` as its primary,
-because every sub-issue builds on the parent. The planner checks `to11y
-rate_limit_status` first (`--harness claude-code`, scope `fable`) and falls
+The drafter runs on `claude-opus-5-6` at `high` through `claudeAgent` as its
+primary, because every sub-issue builds on the parent. The planner checks
+`to11y rate_limit_status` first (`--harness claude-code`, scope `all`) and falls
 back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile `t3-4ffd12`,
 scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`, scope `gemini`)
 when a target is confirmed blocked (by the same rule as [Dispatch](#dispatch),

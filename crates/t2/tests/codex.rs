@@ -1289,18 +1289,22 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         "full",
         "POLICY +helper\nMCP ./mcp\nPLUGIN ./plugin\n",
     );
+    // Use `CATALOG`'s `catalog-model`, which has no deferred tool search or
+    // code-mode indirection, so Codex lists every registered MCP server's full
+    // qualified tool names (`mcp__<server>__<tool>`) directly in `tools`.
+    let set_up = scratch.ap(&[
+        "exec",
+        &name,
+        "sh",
+        "-c",
+        "printf %s \"$0\" > /tmp/catalog.json",
+        CATALOG,
+    ]);
+    assert_eq!(set_up.status.code(), Some(0), "{set_up:?}");
     let mut arguments =
-        ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
-    // Turn off deferred tool search so Codex sends every MCP server's full
-    // qualified tool names (`mcp__<server>__<tool>`) directly in the request.
+        ap::adapter::codex::arguments(pin("codex").version, Some("catalog-model"), None, Mode::Full, false);
     arguments.extend(
-        [
-            "-c",
-            "features.code_mode=false",
-            "-c",
-            "features.tool_search=false",
-        ]
-        .map(str::to_owned),
+        ["-c", "model_catalog_json=\"/tmp/catalog.json\""].map(str::to_owned),
     );
     let shown = exec_codex(&scratch, &name, port, arguments);
     let all = requests(&upstream).concat();
@@ -1320,7 +1324,7 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         ),
     ] {
         assert!(
-            all.contains(&expected),
+            all.contains(&format!(r#""name":"{expected}""#)),
             "missing {expected} in Codex model requests:\n{shown}\n{all}"
         );
     }

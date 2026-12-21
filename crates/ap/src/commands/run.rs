@@ -505,7 +505,7 @@ struct SessionLog {
 impl SessionLog {
     /// Records a message from the client in the session's log and transcript.
     /// As with a run's output, a failed write changes nothing.
-    fn from_client(&self, message: &[u8]) {
+    fn record_client(&self, message: &[u8]) {
         let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let (log, rendered, transcript) = &mut *held;
         let added = rendered.from_client(message);
@@ -528,7 +528,7 @@ impl SessionLog {
     }
 
     /// Records a message from the guest in the session's log and transcript.
-    fn from_guest(&self, message: &[u8], model: Option<&str>) {
+    fn record_guest(&self, message: &[u8], model: Option<&str>) {
         let mut held = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let (log, rendered, transcript) = &mut *held;
         let added = rendered.from_guest(message);
@@ -575,7 +575,7 @@ fn pass_client(
 ) {
     let (messages, received) = mpsc::channel::<Vec<u8>>();
     for message in held {
-        log.from_client(&message);
+        log.record_client(&message);
         let _ = messages.send(message);
     }
     thread::spawn(move || {
@@ -591,7 +591,7 @@ fn pass_client(
             match FromClient::read(&mut input) {
                 Some(FromClient::Acp(message)) if opening.answer(&message) => {}
                 Some(FromClient::Acp(message)) => {
-                    log.from_client(&message);
+                    log.record_client(&message);
                     // Once the run process has stopped reading, a message
                     // goes nowhere.
                     let _ = messages.send(message);
@@ -1721,7 +1721,7 @@ fn relay<W: Write>(
             // Only a session's run sends one.
             Some(FromRun::Acp(message)) => {
                 if let Some((log, client, models)) = session.as_ref() {
-                    log.from_guest(&message, models.model());
+                    log.record_guest(&message, models.model());
                     client.send(&FromRun::Acp(message));
                 }
                 continue;

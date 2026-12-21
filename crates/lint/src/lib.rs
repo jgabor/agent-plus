@@ -22,9 +22,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cost;
 mod tokens;
 
-pub use tokens::{BYTES_PER_TOKEN, tokens};
+pub use tokens::{BYTES_PER_TOKEN, tokens, tokens_for_bytes};
 
 use std::collections::{HashMap, HashSet};
 

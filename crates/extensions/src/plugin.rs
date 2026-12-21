@@ -69,6 +69,10 @@ const MAX_NAME: usize = 64;
 /// with a longer `name` after its file.
 const MAX_AGENT_NAME: usize = 256;
 
+/// The most bytes of a command or subagent Markdown file whose length is
+/// measured for `ap lint --cost` (1 MiB).
+const MAX_MARKDOWN: usize = 1 << 20;
+
 /// The files Claude Code reads hooks and MCP servers from by default.
 const HOOKS: &str = "hooks/hooks.json";
 const CLAUDE_MCP: &str = ".mcp.json";
@@ -196,6 +200,13 @@ pub struct Command {
     /// What an entry in the manifest's `commands` object sets, or else, for
     /// OpenCode, what the front matter of its file does.
     pub description: Option<String>,
+    /// What the front matter of the command's file or inline content sets as
+    /// `description`, read for both Claude Code and OpenCode without changing
+    /// [`Command::description`] or [`Command::fields`].
+    pub file_description: Option<String>,
+    /// Byte length of the command's body (after front matter) when the command
+    /// was read for the target harness and its file fits within 1 MiB.
+    pub body_bytes: Option<usize>,
     pub model: Option<String>,
     /// What only an entry in the manifest's `commands` object sets.
     pub argument_hint: Option<String>,
@@ -219,6 +230,14 @@ impl Command {
             Body::File(file, _) => file,
             Body::Inline(_) => CLAUDE_CODE,
         }
+    }
+
+    /// The description loaded in the command's summary at session start: what
+    /// the manifest set, or else what its file's front matter set.
+    pub fn summary_description(&self) -> Option<&str> {
+        self.description
+            .as_deref()
+            .or(self.file_description.as_deref())
     }
 }
 
@@ -254,13 +273,23 @@ pub struct Agent {
     pub fields: Vec<String>,
     /// Where its prompt starts in its file, after its front matter.
     pub body: usize,
+    /// Byte length of its prompt after its front matter, or `None` when its
+    /// file exceeds 1 MiB.
+    pub body_bytes: Option<usize>,
 }
 
 impl Agent {
-    /// The subagent in `file`, which starts with `bytes`, in `folders`, named
-    /// `name`, or else as Claude Code 2.1.323 names it, which is also how the
-    /// rest is read: `when_to_use` is another name for `description`.
-    fn read(file: &str, folders: &str, name: Option<String>, bytes: &[u8]) -> Agent {
+    /// The subagent in `file`, which starts with `bytes` and has `total_len`
+    /// bytes (capped at `MAX_MARKDOWN + 1`), in `folders`, named `name`, or
+    /// else as Claude Code 2.1.323 names it, which is also how the rest is
+    /// read: `when_to_use` is another name for `description`.
+    fn read(
+        file: &str,
+        folders: &str,
+        name: Option<String>,
+        bytes: &[u8],
+        total_len: usize,
+    ) -> Agent {
         let (fields, body) = skill::fields(bytes);
         let text = |key: &str| filled(&fields, key);
         let own_name = name.unwrap_or_else(|| {
@@ -285,6 +314,7 @@ impl Agent {
             model: text("model").map(|model| model.trim().to_string()),
             fields: skill::given(&fields),
             body,
+            body_bytes: (total_len <= MAX_MARKDOWN).then(|| total_len.saturating_sub(body)),
         }
     }
 }
@@ -873,10 +903,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             .collect();
         for agent in agents {
             let file = join("agents", agent);
-            let bytes = self.bytes(&file, skill::MAX_FRONT_MATTER)?;
+            let (bytes, total_len) = self.read_markdown(&file, skill::MAX_FRONT_MATTER)?;
             let name = skill::front_matter_name(&bytes).filter(|name| !name.is_empty());
             let name = name.ok_or_else(|| invalid(&file, Problem::Missing("name")))?;
-            (self.parts.agents).push(Agent::read(&file, "", Some(name), &bytes));
+            (self.parts.agents).push(Agent::read(&file, "", Some(name), &bytes, total_len));
             self.taken.insert(file);
         }
         if self.files.contains(ANTIGRAVITY_HOOKS) {
@@ -1042,6 +1072,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             name: name.to_string(),
             body,
             description: owned("description")?,
+            file_description: None,
+            body_bytes: None,
             argument_hint: owned("argumentHint")?,
             model: owned("model")?,
             allowed_tools,
@@ -1073,6 +1105,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             name,
             body: Body::File(file.clone(), 0),
             description: None,
+            file_description: None,
+            body_bytes: None,
             argument_hint: None,
             model: None,
             allowed_tools: None,
@@ -1100,8 +1134,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 if self.target == Harness::OpenCode {
                     command.runs_shell = runs_shell(text);
                 }
+                let (fields, body) = skill::fields(text.as_bytes());
+                command.body_bytes =
+                    (text.len() <= MAX_MARKDOWN).then(|| text.len().saturating_sub(body));
+                command.file_description =
+                    filled(&fields, "description").map(|desc| desc.trim().to_string());
                 if !manifest_sets_tools && command.allowed_tools.is_none() {
-                    let (fields, _) = skill::fields(text.as_bytes());
                     command.allowed_tools = fields
                         .get("allowed-tools")
                         .or_else(|| fields.get("allowedTools"))
@@ -1110,13 +1148,16 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 return Ok(());
             }
         };
-        let bytes = self.bytes(file, max)?;
+        let (bytes, total_len) = self.read_markdown(file, max)?;
         let (fields, body) = skill::fields(&bytes[..bytes.len().min(skill::MAX_FRONT_MATTER + 1)]);
+        command.body_bytes = (total_len <= MAX_MARKDOWN).then(|| total_len.saturating_sub(body));
+        let file_desc = filled(&fields, "description").map(|text| text.trim().to_string());
+        command.file_description = file_desc.clone();
         if self.target == Harness::OpenCode {
             *start = body;
             command.runs_shell = runs_shell(&String::from_utf8_lossy(&bytes[body..]));
             let text = |key| filled(&fields, key).map(|text| text.trim().to_string());
-            command.description = command.description.take().or_else(|| text("description"));
+            command.description = command.description.take().or(file_desc);
             command.model = command.model.take().or_else(|| text("model"));
             let set = |key: &str| {
                 (command.fields.iter()).any(|(_, set)| match set.as_str() {
@@ -1145,8 +1186,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         if !self.taken.insert(file.to_string()) {
             return Ok(());
         }
-        let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
-        (self.parts.agents).push(Agent::read(file, folders, None, &bytes));
+        let (bytes, total_len) = self.read_markdown(file, skill::MAX_FRONT_MATTER)?;
+        (self.parts.agents).push(Agent::read(file, folders, None, &bytes, total_len));
         Ok(())
     }
 
@@ -1338,6 +1379,34 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     fn bytes(&mut self, path: &str, max: usize) -> Result<Vec<u8>, Error> {
         let file = (self.open)(path).and_then(|file| crate::bounded(file, max));
         file.map_err(|error| Error::Read {
+            path: path.to_string(),
+            error,
+        })
+    }
+
+    /// Opens `path` once, reads up to `head_max + 1` bytes into memory, and
+    /// counts the total length of the file up to [`MAX_MARKDOWN`] `+ 1` bytes
+    /// without allocating more memory.
+    fn read_markdown(&mut self, path: &str, head_max: usize) -> Result<(Vec<u8>, usize), Error> {
+        let read = (self.open)(path).and_then(|mut file| {
+            let mut head = Vec::new();
+            io::Read::by_ref(&mut file)
+                .take(head_max as u64 + 1)
+                .read_to_end(&mut head)?;
+            let mut total = head.len();
+            let cap = MAX_MARKDOWN + 1;
+            let mut buf = [0u8; 8192];
+            while total < cap {
+                let want = (cap - total).min(buf.len());
+                let n = file.read(&mut buf[..want])?;
+                if n == 0 {
+                    break;
+                }
+                total += n;
+            }
+            Ok((head, total))
+        });
+        read.map_err(|error| Error::Read {
             path: path.to_string(),
             error,
         })

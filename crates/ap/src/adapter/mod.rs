@@ -239,6 +239,15 @@ pub fn shown(harness: Harness, plugin: &str, kind: Kind, name: &str) -> String {
     }
 }
 
+/// The name `harness` shows for the subagent `agent` of the plugin `plugin`.
+pub fn shown_agent(harness: Harness, plugin: &str, agent: &extensions::plugin::Agent) -> String {
+    let name = match harness {
+        Harness::Antigravity => agent.own_name.as_str(),
+        Harness::Claude | Harness::Codex | Harness::OpenCode => agent.name.as_str(),
+    };
+    shown(harness, plugin, Kind::Agent, name)
+}
+
 /// What a share of the agent's persisted state keeps, from SPEC.md's
 /// `AUTH` and `PERSIST` sections.
 #[derive(Clone, Debug, PartialEq, Eq)]

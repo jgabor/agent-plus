@@ -1140,7 +1140,7 @@ is a failure, and 2 is bad usage or an environment error.
 
 | Command | Behavior |
 |---|---|
-| `cargo xtask gate [--sandbox]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a fork of the [warm sandbox](#worker), which is the newest stopped sandbox named `agent-plus-warm` |
+| `cargo xtask gate [--sandbox \| --without-t2 \| --only-t2]` | Runs T0, T1, the floors, and T2 for an [adapter change](#check-tiers), compares counts with the base, and prints the result. It posts no status. With `--sandbox`, it runs in a fork of the [warm sandbox](#worker), which is the newest stopped sandbox named `agent-plus-warm`. With `--without-t2`, it runs every step but `t2`, and with `--only-t2`, it runs only that one, for the two jobs of the [runner gate](#runner-gate) |
 | `cargo xtask spec` | Prints each finding of the gate's `spec` check that needs no test result, and exits 1 if there is one. It runs no test, and takes no [place](#check-tiers) |
 | `cargo xtask score` | Runs the score-relevant tests, and prints the three scores |
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
@@ -2136,40 +2136,54 @@ user namespace. The gate finds such a fault within one merge of the commit
 that brought it, and it blocks no PR. The gate on the owner's machines still
 decides every merge.
 
+Two jobs run the gate side by side, because `t2` takes longer there than any
+other step. One runs `cargo xtask gate --without-t2`, and the other runs `cargo
+xtask gate --only-t2`. Together they run each step of the gate once.
+
 Every job in `.github/workflows/` runs on `ubuntu-26.04`, which it names, and
 not on `ubuntu-latest`, which GitHub moves to a new release without notice. So
 a check there changes only when a PR here changes it. Moving to a newer image
 is a PR of its own.
 
-- The job that runs the gate has a token that can only read. It posts no
-  `xtask/gate` status, and it merges and labels nothing.
+- Each job that runs the gate has a token that can only read. Neither posts an
+  `xtask/gate` status, and neither merges or labels anything.
 - A cache keeps the crates that cargo downloads, and the dependencies it
   compiles, from one run to the next. Its key names the runner's image,
   `rust-toolchain.toml`, `.cargo/config.toml`, `Cargo.lock`, and each
-  `Cargo.toml`. A run saves one only when it found none for its key and its
-  tests built. It keeps nothing but cargo's builds, and none of the
-  workspace's own packages, so no test sees an earlier run. A run that
-  restores no whole cache deletes any part of one first. So a cache that is
-  missing, or that can't be restored or saved, costs a cold build and changes
-  no result. The cache service takes the runner's own token, not the job's,
-  so the job's token still can only read. Only this job, at `main`, saves a
-  cache.
+  `Cargo.toml`. Both jobs restore it. Only the job without `t2` saves one, when
+  it found none for its key and its tests built. It keeps nothing but cargo's
+  builds, and none of the workspace's own packages, so no test sees an earlier
+  run. A run that restores no whole cache deletes any part of one first. So a
+  cache that is missing, or that can't be restored or saved, costs a cold build
+  and changes no result.
+- Each job has a second cache, for the pinned files it downloads. The job
+  without `t2` keeps the guest's kernel and its OS layers, and the job with
+  `t2` keeps the kernel, the `minimal` layer, and the harnesses. The key names
+  their pins. No key names the compositor's pin, and no cache keeps its small
+  layer, because it changes several times a day. The files are the ones the
+  gate keeps in the shared git directory, which it uses only when they match
+  their pins. A job saves them only when it found none for its key and its gate
+  passed. So a cache that is missing, or that can't be restored or saved, costs
+  a download and changes no result.
+- The cache service takes the runner's own token, not the job's, so each job's
+  token still can only read. Only these jobs, at `main`, save a cache.
 - A newer push replaces a run that is queued, not one that runs.
-- The gate sets `XTASK_PACKAGES_AT_ONCE=6` and `RUST_TEST_THREADS=4`. On a
-  runner's 4 vCPUs, `testrun` would default to 2 parts of 2 threads, which
-  leaves the CPUs idle while waiting tests run; 6 parts of 4 threads keeps
-  them busy and leaves `t2` at its 4-CPU cap.
+- The job without `t2` sets `XTASK_PACKAGES_AT_ONCE=6` and
+  `RUST_TEST_THREADS=4`. On a runner's 4 vCPUs, `testrun` would default to 2
+  parts of 2 threads, which leaves the CPUs idle while waiting tests run; 6
+  parts of 4 threads keeps them busy. The job with `t2` sets only
+  `RUST_TEST_THREADS=4`, which leaves `t2` at its 4-CPU cap.
 - The gate has a limit of 50 minutes, because a hang is one of the faults it
-  is for. The limit is longer than the merge timeout, because a runner is
-  slower than the owner's machines. A gate that runs out of time fails. The
-  job has a longer limit, for the steps around the gate, and a job that
-  reaches it files no issue.
-- When the gate fails there, a second job files one open issue titled
+  is for, in each job. The limit is longer than the merge timeout, because a
+  runner is slower than the owner's machines. A gate that runs out of time
+  fails. The job has a longer limit, for the steps around the gate, and a job
+  that reaches it files no issue.
+- When the gate fails in either job, a third job files one open issue titled
   `` The gate fails on a GitHub runner at `main` ``, with the commit, a link to
-  the run, and the gate's `fail` lines when it printed any. While that issue is
-  open, a later failure edits its body to show the newest failure and posts no
-  comment. That job runs no code from the repository, and it is the only one
-  whose token can write.
+  the run, and the `fail` lines that both jobs printed, if any. While that
+  issue is open, a later failure edits its body to show the newest failure and
+  posts no comment. That job runs no code from the repository, and it is the
+  only one whose token can write.
 
 ### Mac check
 

@@ -44,7 +44,8 @@ const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  gate [--sandbox] run the checks a change must pass, here or in a fork of
+  gate [--sandbox | --without-t2 | --only-t2]
+                   run the checks a change must pass, here or in a fork of
                    the warm boat.dev sandbox
   spec             check the spec quotes and waivers, without the tests
   score [--json]   run the tests, and print the scores
@@ -104,6 +105,11 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
     match args {
         ["gate"] => gate::run(),
         ["gate", "--sandbox"] => sandbox::gate(),
+        ["gate", "--without-t2"] => gate::run_without_t2(),
+        ["gate", "--only-t2"] => gate::run_only_t2(),
+        ["gate", ..] => Err(Problem(format!(
+            "`gate` takes `[--sandbox | --without-t2 | --only-t2]`\n\n{USAGE}"
+        ))),
         ["spec"] => score::run_spec(),
         ["score"] => score::run(false),
         ["score", "--json"] => score::run(true),
@@ -190,8 +196,7 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         }
         [] => Err(Problem(format!("no command given\n\n{USAGE}"))),
         [
-            command @ ("gate" | "spec" | "score" | "bench" | "nightly" | "warm" | "refresh"
-            | "remove"),
+            command @ ("spec" | "score" | "bench" | "nightly" | "warm" | "refresh" | "remove"),
             extra,
             ..,
         ] => Err(Problem(format!(

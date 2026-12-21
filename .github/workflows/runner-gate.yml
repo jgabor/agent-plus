@@ -1,9 +1,11 @@
 # Runs the gate on a GitHub-hosted runner at each push to `main`, so that a
 # fault that shows only there is found within one merge of the commit that
-# brought it. It decides no merge, and it posts no status. When the gate fails
-# or runs out of time, one open issue says so.
+# brought it. It decides no merge, and it posts no status. When a job fails or
+# runs out of time, one open issue says so.
 #
-# The gate job runs the repository's code with a token that can only read. The
+# The gate and T2 jobs run the repository's code, each with a token that can
+# only read. T2 has a job of its own because it takes longer than any other
+# step, and together the two run each step of `cargo xtask gate` once. The
 # report job holds the token that files or updates the issue, and runs no code
 # from the repository.
 name: Runner gate
@@ -20,9 +22,33 @@ concurrency:
   group: runner-gate
   cancel-in-progress: false
 
+# What the caches keep from one run to the next. `CARGO_CACHED` is the crates
+# that cargo downloads, and each build directory that compiles them. The other
+# two are the pinned files that a job downloads, which the gate keeps in the
+# shared git directory, and copies only when they match their pins. No cache
+# holds a result, so no test sees an earlier run.
+env:
+  CARGO_CACHED: |
+    ~/.cargo/registry/index/
+    ~/.cargo/registry/cache/
+    target/debug/build/
+    target/aarch64-apple-darwin/debug/build/
+    target/t1-guest/debug/build/
+    target/t1-guest/x86_64-unknown-linux-gnu/debug/build/
+    target/t1-guest/x86_64-unknown-linux-musl/debug/build/
+  GUEST_CACHED: |
+    .git/xtask/kernel/
+    .git/xtask/os/
+    .git/xtask/os-standard/
+    .git/xtask/os-desktop/
+  T2_CACHED: |
+    .git/xtask/kernel/
+    .git/xtask/os/
+    .git/xtask/harnesses/
+
 jobs:
   gate:
-    name: Run gate
+    name: Run gate without T2
     runs-on: ubuntu-26.04
     # A backstop for the steps around the gate. The setup takes under a
     # minute, and each cache step has 3, so it is the gate's limit and 10
@@ -33,18 +59,6 @@ jobs:
       contents: read
     outputs:
       failures: ${{ steps.failures.outputs.lines }}
-    # What a cache keeps from one run to the next: the crates that cargo
-    # downloads, and each build directory that compiles them. It keeps
-    # nothing but cargo's builds, so no test sees an earlier run.
-    env:
-      CACHED: |
-        ~/.cargo/registry/index/
-        ~/.cargo/registry/cache/
-        target/debug/build/
-        target/aarch64-apple-darwin/debug/build/
-        target/t1-guest/debug/build/
-        target/t1-guest/x86_64-unknown-linux-gnu/debug/build/
-        target/t1-guest/x86_64-unknown-linux-musl/debug/build/
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,23 +73,47 @@ jobs:
       # compositor's dependencies have. There is no fallback to an older key,
       # so a cache never gathers stale builds, and a new lock, toolchain, or
       # image costs one cold build.
-      - name: Read runner image version
-        id: image
-        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      #
+      # The downloads' key names their pins. It leaves out the compositor's, and
+      # the cache leaves out its small layer, because that pin changes several
+      # times a day and would replace the large layers' cache each time.
+      - name: Read cache keys
+        id: keys
+        run: |
+          set -o pipefail
+          echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
+          guest=$({
+            cat guest/kernel/pin.toml
+            awk '/^\[/ { skip = $0 == "[compositor]" } !skip' guest/os/pin.toml
+          } | sha256sum | cut -c1-64)
+          echo "guest=$guest" >> "$GITHUB_OUTPUT"
       - name: Restore Cargo cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 3
         with:
-          path: ${{ env.CACHED }}
-          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml') }}
+          path: ${{ env.CARGO_CACHED }}
+          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.image }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml') }}
       # A restore that fails partway leaves part of a cache, and cargo could
       # take a cut-short file for a whole build. So a run that didn't restore
       # a whole cache starts with none, and costs a cold build.
       - name: Clear partial Cargo cache
         if: steps.cache.outputs.cache-hit != 'true'
         run: rm -rf target ~/.cargo/registry
+      - name: Restore guest downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.GUEST_CACHED }}
+          key: runner-gate-guest-${{ steps.keys.outputs.guest }}
+      # The pinned digest is of a layer's uncompressed file, so it doesn't show
+      # that the compressed one beside it was cut short.
+      - name: Clear partial guest downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        run: rm -rf $GUEST_CACHED
       # The compositor links libxkbcommon, which HARNESS.md's C floor allows
       # it and no other crate. The desktop's checks give their guests the
       # host's XWayland, which the compositor starts, and the libEGL that
@@ -89,24 +127,22 @@ jobs:
       # A hang is one of the faults this job is for, so the gate has a limit.
       # It is longer than the merge timeout, because a runner is slower than
       # the owner's machines, and some runners are slower than others. A
-      # whole gate takes up to about 37 minutes on a slow runner, and a hang
-      # still fails at 50. A step that runs out of time fails, so the report
-      # below runs.
+      # step that runs out of time fails, so the report below runs.
       #
       # On a runner's 4 vCPUs, `testrun` defaults to 2 parts of 2 threads,
       # which leaves the CPUs idle 39 to 43% of `tests` while tests wait.
       # Running 6 parts of 4 threads keeps the CPUs busy (about 6% idle),
-      # cuts `tests` by 22 to 30%, and leaves `t2` at its 4-CPU cap.
-      - name: Run cargo xtask gate
+      # and cuts `tests` by 22 to 30%.
+      - name: Run cargo xtask gate --without-t2
         id: gate
         env:
           XTASK_PACKAGES_AT_ONCE: "6"
           RUST_TEST_THREADS: "4"
         run: |
           set -o pipefail
-          cargo xtask gate | tee "$RUNNER_TEMP/gate.out"
+          cargo xtask gate --without-t2 | tee "$RUNNER_TEMP/gate.out"
         timeout-minutes: 50
-      # A run saves a cache only when it found none, and only once the tests
+      # A run saves this cache only when it found none, and only once the tests
       # built, so the cache holds the tests' dependencies as well as the
       # lints'. A checkout makes each source file newer than its build, so
       # cargo compiles the workspace's own packages again in any case, and the
@@ -120,7 +156,7 @@ jobs:
           if grep -qE '^(pass|fail) tests$' "$RUNNER_TEMP/gate.out"; then
             packages=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name')
             for package in $packages; do
-              for directory in $CACHED; do
+              for directory in $CARGO_CACHED; do
                 case $directory in
                   target/*) rm -rf "$directory$package" ;;
                 esac
@@ -134,8 +170,18 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
         with:
-          path: ${{ env.CACHED }}
+          path: ${{ env.CARGO_CACHED }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      # A gate that passed has downloaded every pinned file, so a cache never
+      # lacks one for as long as its key lasts.
+      - name: Save guest downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.GUEST_CACHED }}
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Collect gate failures
         id: failures
         if: failure()
@@ -151,11 +197,92 @@ jobs:
             fi
           fi
 
-  # A gate that ran out of time failed, so `failure()` covers it. A run that a
+  t2:
+    name: Run T2
+    runs-on: ubuntu-26.04
+    # As for the gate job.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      failures: ${{ steps.failures.outputs.lines }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up runner environment
+        uses: ./.github/actions/runner-setup
+      - name: Read cache keys
+        id: keys
+        run: |
+          set -o pipefail
+          echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
+          t2=$({
+            cat crates/t2/harnesses.lock guest/kernel/pin.toml
+            awk '/^\[/ { exit } 1' guest/os/pin.toml
+          } | sha256sum | cut -c1-64)
+          echo "t2=$t2" >> "$GITHUB_OUTPUT"
+      # The gate job's Cargo cache. This job never saves it, because its own
+      # builds are only a part of it.
+      - name: Restore Cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.CARGO_CACHED }}
+          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.image }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml') }}
+      - name: Clear partial Cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: rm -rf target ~/.cargo/registry
+      - name: Restore T2 downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.T2_CACHED }}
+          key: runner-gate-t2-${{ steps.keys.outputs.t2 }}
+      - name: Clear partial T2 downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        run: rm -rf $T2_CACHED
+      - name: Run cargo xtask gate --only-t2
+        env:
+          RUST_TEST_THREADS: "4"
+        run: |
+          set -o pipefail
+          cargo xtask gate --only-t2 | tee "$RUNNER_TEMP/gate.out"
+        timeout-minutes: 50
+      - name: Save T2 downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          path: ${{ env.T2_CACHED }}
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+      - name: Collect T2 failures
+        id: failures
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/gate.out" ]; then
+            lines=$(grep -E '^fail ' "$RUNNER_TEMP/gate.out" || true)
+            if [ -n "$lines" ]; then
+              {
+                echo "lines<<EOF"
+                printf '%s\n' "$lines"
+                echo "EOF"
+              } >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  # A step that ran out of time failed, so `failure()` covers it. A run that a
   # newer push replaced, or that someone cancelled, files or updates nothing.
   report:
     name: Report failure
-    needs: gate
+    needs: [gate, t2]
     if: failure()
     runs-on: ubuntu-26.04
     # The run holds the group until this job ends.
@@ -170,16 +297,18 @@ jobs:
           COMMIT: ${{ github.sha }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TITLE: The gate fails on a GitHub runner at `main`
-          FAILURES: ${{ needs.gate.outputs.failures }}
+          GATE_FAILURES: ${{ needs.gate.outputs.failures }}
+          T2_FAILURES: ${{ needs.t2.outputs.failures }}
         run: |
           open=$(gh api --paginate "repos/$REPOSITORY/issues?state=open&per_page=100" \
             --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number')
           body=$(printf '%s\n' \
             "The runner gate failed or ran out of time on a GitHub-hosted runner at" \
             "$COMMIT, in $RUN.")
-          if [ -n "$FAILURES" ]; then
+          failures=$(printf '%s\n' "$GATE_FAILURES" "$T2_FAILURES" | sed '/^$/d')
+          if [ -n "$failures" ]; then
             fence="\`\`\`"
-            body=$(printf '%s\n\n%s\n%s\n%s' "$body" "$fence" "$FAILURES" "$fence")
+            body=$(printf '%s\n\n%s\n%s\n%s' "$body" "$fence" "$failures" "$fence")
           fi
           body=$(printf '%s\n\n%s\n%s' "$body" \
             "The gate on the owner's machines still decides every merge. While this" \

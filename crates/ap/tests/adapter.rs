@@ -92,6 +92,7 @@ fn system_goes_to_claude_md() {
 }
 
 // spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
 #[test]
 fn the_settings_turn_self_updates_off() {
     for mode in MODES {
@@ -105,6 +106,13 @@ fn the_settings_turn_self_updates_off() {
         if mode != Mode::Full {
             golden("settings.json", &settings);
         }
+    }
+    for version in VERSIONS {
+        assert_eq!(
+            claude::environment(version, None),
+            [("CLAUDE_CODE_SANDBOXED".to_owned(), "1".to_owned())],
+            "{version}"
+        );
     }
 }
 
@@ -173,6 +181,7 @@ fn the_model_passes_unchanged() {
 // spec(EFFORT): The adapter maps the level to the harness's own setting.
 // spec(EFFORT): The adapter knows which levels each harness version accepts.
 // spec(EFFORT): A level the harness doesn't accept is a build warning, and the adapter uses the nearest lower level, or the harness's lowest level if none is lower.
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
 #[test]
 fn each_effort_maps_to_a_level_the_version_accepts() {
     let mut lines = String::new();
@@ -741,6 +750,7 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
 }
 
 // spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
 #[test]
 fn an_agentfile_cannot_move_codex_home() {
     for line in ["ENV CODEX_HOME /home/agent/c", "SECRET CODEX_HOME"] {
@@ -1093,6 +1103,8 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
 // spec(PERSIST under OpenCode): One database holds OpenCode's sign-in and its history, so only `AUTH login` keeps a sign-in, as [PERSIST](#persist) says.
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)), in place of `~/.claude` and `~`.
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+// spec(Guest environment under Claude Code): | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
+// spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
 #[test]
 fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     for (dir, harness) in [
@@ -1112,7 +1124,7 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
         }
         // Without `AUTH login`, nothing of it is kept, and Claude Code's
         // state is written in place of the image's.
-        let (kept, _) = ap::adapter::persisted(harness, false, true, false);
+        let (kept, env) = ap::adapter::persisted(harness, false, true, false);
         let paths: Vec<&str> = kept.iter().map(|kept| kept.path).collect();
         let history = match harness {
             agentfile::Harness::Claude => claude::SESSIONS,
@@ -1121,6 +1133,11 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
             agentfile::Harness::OpenCode => unreachable!("it goes on above"),
         };
         assert_eq!(paths, [history]);
+        if harness == agentfile::Harness::Codex {
+            assert_eq!(env, [("CODEX_SQLITE_HOME", "/tmp")], "{dir}");
+        } else {
+            assert!(env.is_empty(), "{dir}: {env:?}");
+        }
         let files = ap::adapter::run_files(harness, "/home/agent", None, false);
         assert!(files.absent.is_empty(), "{dir}");
     }

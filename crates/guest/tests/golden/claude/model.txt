@@ -9,6 +9,7 @@ claude> {"type":"system","subtype":"init","cwd":"/work","session_id":"9f0c","too
 claude> {"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Hello."}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u2"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello."}}}}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Hello.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u3"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
 # A second system/init event with another model is ignored.
 host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Again"}]}}
@@ -17,6 +18,7 @@ claude> {"type":"system","subtype":"init","cwd":"/work","session_id":"9f0c","too
 claude> {"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"Done."}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u5"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Done.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u6"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}
 host>
   end

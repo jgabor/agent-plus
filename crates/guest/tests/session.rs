@@ -321,6 +321,176 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
 }
 
 #[test]
+fn pass_through_forwards_usage_update_and_maps_prompt_usage_to_ap_usage() {
+    let mut driver = opened();
+    let prompt_usage = |driver: &mut PassThrough, id: i64, body: &str| {
+        driver.host_message(&prompt(id, "run", "go"));
+        let sent = driver.harness_output(&result(id, body));
+        let [Out::Host(bytes)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let Message::Response {
+            id: got_id,
+            result: Ok(val),
+        } = acp::read(bytes).unwrap()
+        else {
+            panic!("{bytes:?}");
+        };
+        assert_eq!(got_id, Id::Number(id));
+        acp::Answer::read_with_meta(acp::Method::Prompt, &val).unwrap()
+    };
+
+    // 1. usage_update notifications pass through (both with and without cost).
+    let with_cost = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"usage_update","used":48210,"size":200000,"cost":{"amount":0.31,"currency":"USD"}}}}"#;
+    assert_eq!(
+        driver.harness_output(format!("{with_cost}\n").as_bytes()),
+        [Out::Host(with_cost.as_bytes().to_vec())]
+    );
+    let without_cost = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"usage_update","used":1200,"size":200000}}}"#;
+    assert_eq!(
+        driver.harness_output(format!("{without_cost}\n").as_bytes()),
+        [Out::Host(without_cost.as_bytes().to_vec())]
+    );
+
+    // 2. Inclusive `result.usage` maps into `_meta["ap/usage"]`, omitting zero
+    // breakdown fields.
+    let (answer, meta) = prompt_usage(
+        &mut driver,
+        10,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":100,"cachedReadTokens":40,"cachedWriteTokens":0,"outputTokens":25,"thoughtTokens":0,"totalTokens":125}}"#,
+    );
+    assert_eq!(
+        answer,
+        acp::Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn
+        }
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(100),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: None,
+            output_tokens: Some(25),
+            thought_tokens: None,
+        })
+    );
+
+    // 3. Exclusive `result.usage` (such as OpenCode, where totalTokens equals
+    // input + cachedRead + cachedWrite + output + thought) normalizes to
+    // SPEC.md#ap-trace inclusive counts.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        11,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":10,"cachedReadTokens":40,"cachedWriteTokens":5,"outputTokens":20,"thoughtTokens":8,"totalTokens":83}}"#,
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(55),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: Some(5),
+            output_tokens: Some(28),
+            thought_tokens: Some(8),
+        })
+    );
+
+    // 4. Mixed inclusive input + exclusive output (e.g., Gemini/Antigravity)
+    // normalizes outputTokens without double-counting cachedReadTokens.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        12,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":100,"cachedReadTokens":40,"outputTokens":20,"thoughtTokens":40,"totalTokens":160}}"#,
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(100),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: None,
+            output_tokens: Some(60),
+            thought_tokens: Some(40),
+        })
+    );
+
+    // The same with as many cached tokens as thought ones, whose total also
+    // fits exclusive input + inclusive output, which no harness reports.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        20,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":1000,"cachedReadTokens":200,"outputTokens":300,"thoughtTokens":200,"totalTokens":1500}}"#,
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(1000),
+            cached_read_tokens: Some(200),
+            cached_write_tokens: None,
+            output_tokens: Some(500),
+            thought_tokens: Some(200),
+        })
+    );
+
+    // Counts that are all 0 are no counts.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        21,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}"#,
+    );
+    assert_eq!(meta.usage, None);
+
+    // 5. Without totalTokens, exclusive breakdowns smaller than the base count
+    // still normalize so breakdowns never exceed their totals.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        13,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":10,"cachedReadTokens":40,"outputTokens":5,"thoughtTokens":12}}"#,
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(50),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: None,
+            output_tokens: Some(17),
+            thought_tokens: Some(12),
+        })
+    );
+
+    // 6. Overflowing input + output still answers the prompt without crashing
+    // or dropping the turn answer (omitting `_meta["ap/usage"]`).
+    let (answer, meta) = prompt_usage(
+        &mut driver,
+        14,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":18446744073709551615,"outputTokens":1}}"#,
+    );
+    assert_eq!(
+        answer,
+        acp::Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn
+        }
+    );
+    assert_eq!(meta.usage, None);
+
+    // 7. Existing `_meta["ap/usage"]` is preserved as-is.
+    let (_, meta) = prompt_usage(
+        &mut driver,
+        15,
+        r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":12,"outputTokens":3,"totalTokens":15}}}"#,
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(12),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(3),
+            thought_tokens: None,
+        })
+    );
+}
+
+#[test]
 fn pass_through_authenticates_only_when_offered_or_requested_and_skips_unoffered_mode_or_options() {
     // Unoffered mode and unoffered config options are skipped, and a terminal
     // auth method is never sent to `authenticate`.

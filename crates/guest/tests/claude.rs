@@ -41,9 +41,10 @@ fn models(name: &str) -> Vec<String> {
 fn the_agents_text_and_its_reasoning_become_chunks() {
     let sent = golden("text");
     let chunks: Vec<(&str, String)> = (updates(&sent).into_iter())
-        .map(|update| match update {
-            SessionUpdate::AgentMessage(Content::Text(said)) => ("message", said),
-            SessionUpdate::AgentThought(Content::Text(said)) => ("thought", said),
+        .filter_map(|update| match update {
+            SessionUpdate::AgentMessage(Content::Text(said)) => Some(("message", said)),
+            SessionUpdate::AgentThought(Content::Text(said)) => Some(("thought", said)),
+            SessionUpdate::UsageUpdate(_) => None,
             other => panic!("{other:?}"),
         })
         .collect();
@@ -80,14 +81,20 @@ fn the_agents_text_and_its_reasoning_become_chunks() {
 fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
     let sent = golden("tools");
     let calls: Vec<String> = (updates(&sent).into_iter())
-        .map(|update| match update {
+        .filter_map(|update| match update {
             SessionUpdate::ToolCall(call) => {
                 assert_eq!(call.status, ToolStatus::Pending);
-                format!("start {} {} {}", call.id, call.kind.name(), call.title)
+                Some(format!(
+                    "start {} {} {}",
+                    call.id,
+                    call.kind.name(),
+                    call.title
+                ))
             }
             SessionUpdate::ToolCallUpdate(call) => {
-                format!("end {} {}", call.id, call.status.unwrap().name())
+                Some(format!("end {} {}", call.id, call.status.unwrap().name()))
             }
+            SessionUpdate::UsageUpdate(_) => None,
             other => panic!("{other:?}"),
         })
         .collect();
@@ -264,8 +271,9 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
 fn todo_write_task_create_and_task_update_make_a_plan() {
     let sent = golden("plans");
     let plans: Vec<Vec<PlanEntry>> = (updates(&sent).into_iter())
-        .map(|update| match update {
-            SessionUpdate::Plan(entries) => entries,
+        .filter_map(|update| match update {
+            SessionUpdate::Plan(entries) => Some(entries),
+            SessionUpdate::UsageUpdate(_) => None,
             other => panic!("only plans, and no tool call: {other:?}"),
         })
         .collect();
@@ -350,4 +358,148 @@ fn the_first_system_init_event_reports_the_model_once() {
         ),
         [Out::Model("claude-opus-5-5".to_owned())]
     );
+}
+
+fn host_messages(sent: Vec<Out>) -> Vec<Message> {
+    sent.into_iter()
+        .filter_map(|out| match out {
+            Out::Host(bytes) => Some(acp::read(&bytes).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn prompt_meta(messages: &[Message]) -> Vec<(StopReason, acp::TranscriptMeta)> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::Response {
+                result: Ok(result), ..
+            } => {
+                let (acp::Answer::Prompt { stop_reason }, meta) =
+                    acp::Answer::read_with_meta(acp::Method::Prompt, result).unwrap()
+                else {
+                    panic!("{result:?}");
+                };
+                Some((stop_reason, meta))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
+// spec(ap trace): `ap/model` is absent where the harness reported no model, and `ap/usage` where it reported no tokens.
+// spec(ap trace): | `inputTokens` | The tokens that the model read, with those that it read from its cache or wrote to it |
+// spec(ap trace): | `cachedReadTokens` | Those of `inputTokens` that the model read from its cache |
+// spec(ap trace): | `cachedWriteTokens` | Those of `inputTokens` that the model wrote to its cache |
+// spec(ap trace): | `outputTokens` | The tokens that the model wrote, with its reasoning |
+// spec(ap trace): | `thoughtTokens` | Those of `outputTokens` that were its reasoning |
+// spec(ap trace): A run's cost is the `cost` of the last `usage_update` in its transcript that has one, in the unit that the harness gave, such as `USD` or `credits`.
+#[test]
+fn a_turn_s_answer_has_the_tokens_of_its_result_and_its_update_the_cost() {
+    let mut driver = Claude::new();
+    driver.harness_output(
+        b"{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\"}\n",
+    );
+    let mut id = 0;
+    let mut turn = |cancelled: bool, lines: &[&str]| {
+        id += 1;
+        let prompt = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"session/prompt","params":{{"sessionId":"s","prompt":[{{"type":"text","text":"hi"}}]}}}}"#
+        );
+        driver.host_message(prompt.as_bytes());
+        if cancelled {
+            driver.host_message(
+                br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#,
+            );
+        }
+        let sent = host_messages(driver.harness_output((lines.join("\n") + "\n").as_bytes()));
+        let context: Vec<_> = updates(&sent)
+            .into_iter()
+            .filter_map(|update| match update {
+                SessionUpdate::UsageUpdate(usage) => Some((usage.used, usage.size, usage.cost)),
+                _ => None,
+            })
+            .collect();
+        let [(_, meta)] = &prompt_meta(&sent)[..] else {
+            panic!("{sent:?}");
+        };
+        (context, meta.usage)
+    };
+    let tokens = |input, read, write, output, thought| {
+        Some(acp::TurnUsage {
+            input_tokens: Some(input),
+            cached_read_tokens: read,
+            cached_write_tokens: write,
+            output_tokens: Some(output),
+            thought_tokens: thought,
+        })
+    };
+    let usd = |amount| {
+        Some(acp::Cost {
+            amount,
+            currency: "USD".to_owned(),
+        })
+    };
+
+    // Claude Code writes an `assistant` line as each block ends, before the
+    // API says what the answer took, so a line's `output_tokens` is only the
+    // count that the answer opened with. The `result` has the turn's own,
+    // over both requests and without the subagent's.
+    let (context, usage) = turn(
+        false,
+        &[
+            r#"{"type":"assistant","request_id":"req_1","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"text","text":"a"}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":3}},"parent_tool_use_id":null}"#,
+            r#"{"type":"assistant","request_id":"req_1","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Agent","input":{}}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":3}},"parent_tool_use_id":null}"#,
+            r#"{"type":"assistant","request_id":"req_2","message":{"id":"msg_2","model":"claude-opus-5-5","content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":999,"output_tokens":3}},"parent_tool_use_id":"t1"}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"parent_tool_use_id":null}"#,
+            r#"{"type":"assistant","request_id":"req_3","message":{"id":"msg_3","model":"claude-opus-5-5","content":[{"type":"text","text":"b"}],"usage":{"input_tokens":15,"cache_read_input_tokens":120,"cache_creation_input_tokens":0,"output_tokens":3}},"parent_tool_use_id":null}"#,
+            r#"{"type":"assistant","message":{"id":"msg_4","model":"<synthetic>","content":[{"type":"text","text":"warn"}],"usage":{"input_tokens":0,"output_tokens":0}},"parent_tool_use_id":null}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","total_cost_usd":0.12,"usage":{"input_tokens":25,"cache_read_input_tokens":220,"cache_creation_input_tokens":20,"output_tokens":1100,"output_tokens_details":{"thinking_tokens":14}},"modelUsage":{"claude-haiku-5-5":{"contextWindow":100000},"claude-opus-5-5":{"contextWindow":200000}}}"#,
+        ],
+    );
+    assert_eq!(context, [(135, 200_000, usd(0.12))]);
+    assert_eq!(usage, tokens(265, Some(220), Some(20), 1100, Some(14)));
+    assert_eq!(usage.unwrap().total_tokens(), Some(1365));
+
+    // The cost is the session's so far. Claude Code writes 0 for a part that
+    // the model left out, so a part of 0 is absent.
+    let (context, usage) = turn(
+        false,
+        &[
+            r#"{"type":"assistant","request_id":"req_4","message":{"id":"msg_5","model":"claude-opus-5-5","content":[{"type":"text","text":"c"}],"usage":{"input_tokens":15,"output_tokens":1}},"parent_tool_use_id":null}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","total_cost_usd":0.25,"usage":{"input_tokens":15,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":4,"output_tokens_details":{"thinking_tokens":0}},"modelUsage":{"claude-opus-5-5":{"contextWindow":200000}}}"#,
+        ],
+    );
+    assert_eq!(context, [(15, 200_000, usd(0.25))]);
+    assert_eq!(usage, tokens(15, None, None, 4, None));
+
+    // A cancel while a tool runs leaves every answer counted. One that cuts
+    // an answer short leaves that answer out of the `result`, whose counts
+    // are then only a part of the turn's.
+    let (_, usage) = turn(
+        true,
+        &[
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":"tool_use","terminal_reason":"aborted_tools","usage":{"input_tokens":10,"output_tokens":500}}"#,
+        ],
+    );
+    assert_eq!(usage, tokens(10, None, None, 500, None));
+    let (_, usage) = turn(
+        true,
+        &[
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":null,"terminal_reason":"aborted_streaming","usage":{"input_tokens":10,"output_tokens":500}}"#,
+        ],
+    );
+    assert_eq!(usage, None);
+
+    // A turn that asked the model nothing has counts of 0, and here no cost.
+    let (context, usage) = turn(
+        false,
+        &[
+            r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":null,"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0,"output_tokens_details":{"thinking_tokens":0}}}"#,
+        ],
+    );
+    assert_eq!(context, []);
+    assert_eq!(usage, None);
 }

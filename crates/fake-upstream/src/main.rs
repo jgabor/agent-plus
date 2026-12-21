@@ -600,19 +600,21 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
             format!(r#"{{"type":"text_delta","text":{text}}}"#),
         ]);
     }
-    let message = |content: &str, stop: &str| {
+    let message = |content: &str, stop: &str, output: u64| {
         format!(
-            r#"{{"id":"msg_1","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":1}}}}"#
+            r#"{{"id":"msg_1","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":{output}}}}}"#
         )
     };
     if member("stream") != Some(&Value::Bool(true)) {
         let whole: Vec<&str> = blocks.iter().map(|[whole, ..]| whole.as_str()).collect();
         return ok(
             "application/json",
-            &message(&whole.join(","), &format!(r#""{stop}""#)),
+            &message(&whole.join(","), &format!(r#""{stop}""#), 3),
         );
     }
-    let message = message("", "null");
+    // As the real API does, the stream opens with a count of 1, and only its
+    // `message_delta` has what the whole answer took.
+    let message = message("", "null", 1);
     let mut events = vec![(
         "message_start",
         format!(r#"{{"type":"message_start","message":{message}}}"#),
@@ -638,7 +640,7 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
         (
             "message_delta",
             format!(
-                r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop}","stop_sequence":null}},"usage":{{"output_tokens":1}}}}"#
+                r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop}","stop_sequence":null}},"usage":{{"output_tokens":3}}}}"#
             ),
         ),
         ("message_stop", r#"{"type":"message_stop"}"#.to_owned()),

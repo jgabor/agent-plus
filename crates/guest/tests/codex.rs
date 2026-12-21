@@ -509,3 +509,177 @@ fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
     );
     assert_eq!(out, [Out::Model("gpt-5.5".to_owned()), Out::End]);
 }
+
+// spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
+// spec(ap trace): `ap/model` is absent where the harness reported no model, and `ap/usage` where it reported no tokens.
+// spec(ap trace): `ap` works out no cost of its own, so a run whose harness reported no cost has none, whatever its tokens.
+#[test]
+fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
+    let (mut driver, _) = session::start(Driver::Codex, "/work");
+    driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
+    driver.harness_output(b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"thr_1\"}}}\n");
+
+    let send_prompt = |driver: &mut Box<dyn guest::session::Drive>, id: i64| {
+        let prompt = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"session/prompt","params":{{"sessionId":"s","prompt":[{{"type":"text","text":"Go"}}]}}}}"#
+        );
+        driver.host_message(prompt.as_bytes());
+    };
+    let host_msgs = |sent: Vec<Out>| -> Vec<Message> {
+        sent.into_iter()
+            .filter_map(|out| match out {
+                Out::Host(bytes) => Some(acp::read(&bytes).unwrap()),
+                _ => None,
+            })
+            .collect()
+    };
+    let prompt_meta = |sent: &[Message]| -> acp::TranscriptMeta {
+        sent.iter()
+            .find_map(|m| match m {
+                Message::Response {
+                    result: Ok(result), ..
+                } => Some(
+                    acp::Answer::read_with_meta(acp::Method::Prompt, result)
+                        .unwrap()
+                        .1,
+                ),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let usage_updates_of = |sent: &[Message]| -> Vec<acp::UsageUpdate> {
+        updates(sent)
+            .into_iter()
+            .filter_map(|u| match u {
+                SessionUpdate::UsageUpdate(usage) => Some(usage),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Turn 1: two model responses plus a duplicate notification and an
+    // unrelated subagent thread's notification.
+    send_prompt(&mut driver, 1);
+    let turn1 = concat!(
+        r#"{"id":2,"result":{"turn":{"id":"turn_1"}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"totalTokens":120,"inputTokens":100,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":20,"reasoningOutputTokens":5},"last":{"totalTokens":120,"inputTokens":100,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":20,"reasoningOutputTokens":5},"modelContextWindow":258400}}}"#,
+        "\n",
+        // Duplicate of the same total is ignored.
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"totalTokens":120,"inputTokens":100,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":20,"reasoningOutputTokens":5},"last":{"totalTokens":120,"inputTokens":100,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":20,"reasoningOutputTokens":5},"modelContextWindow":258400}}}"#,
+        "\n",
+        // Subagent thread is ignored.
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_sub","turnId":"turn_sub","tokenUsage":{"total":{"totalTokens":999,"inputTokens":900,"cachedInputTokens":0,"outputTokens":99,"reasoningOutputTokens":0},"last":{"totalTokens":999,"inputTokens":900,"cachedInputTokens":0,"outputTokens":99,"reasoningOutputTokens":0},"modelContextWindow":258400}}}"#,
+        "\n",
+        // Second response in the same turn.
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"totalTokens":285,"inputTokens":250,"cachedInputTokens":90,"cacheWriteInputTokens":10,"outputTokens":35,"reasoningOutputTokens":12},"last":{"totalTokens":165,"inputTokens":150,"cachedInputTokens":50,"cacheWriteInputTokens":0,"outputTokens":15,"reasoningOutputTokens":7},"modelContextWindow":258400}}}"#,
+        "\n",
+        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","status":"completed"}}}"#,
+        "\n",
+    );
+    let sent = host_msgs(driver.harness_output(turn1.as_bytes()));
+    assert_eq!(
+        usage_updates_of(&sent),
+        [
+            acp::UsageUpdate {
+                used: 120,
+                size: 258_400,
+                cost: None,
+            },
+            acp::UsageUpdate {
+                used: 165,
+                size: 258_400,
+                cost: None,
+            },
+        ]
+    );
+    assert_eq!(
+        prompt_meta(&sent).usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(250),
+            cached_read_tokens: Some(90),
+            cached_write_tokens: Some(10),
+            output_tokens: Some(35),
+            thought_tokens: Some(12),
+        })
+    );
+
+    // Turn 2: zero cached/write/reasoning counts are omitted, and Turn 1's
+    // tokens don't leak into Turn 2.
+    send_prompt(&mut driver, 2);
+    let turn2 = concat!(
+        r#"{"id":3,"result":{"turn":{"id":"turn_2"}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_2","tokenUsage":{"total":{"totalTokens":305,"inputTokens":265,"cachedInputTokens":90,"cacheWriteInputTokens":10,"outputTokens":40,"reasoningOutputTokens":12},"last":{"totalTokens":20,"inputTokens":15,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"modelContextWindow":null}}}"#,
+        "\n",
+        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_2","status":"completed"}}}"#,
+        "\n",
+    );
+    let sent = host_msgs(driver.harness_output(turn2.as_bytes()));
+    assert!(
+        usage_updates_of(&sent).is_empty(),
+        "null modelContextWindow emits no usage_update: {sent:?}"
+    );
+    assert_eq!(
+        prompt_meta(&sent).usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(15),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(5),
+            thought_tokens: None,
+        })
+    );
+
+    // Turn 3: no token usage events -> ap/usage is absent.
+    send_prompt(&mut driver, 3);
+    let turn3 = concat!(
+        r#"{"id":4,"result":{"turn":{"id":"turn_3"}}}"#,
+        "\n",
+        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_3","status":"completed"}}}"#,
+        "\n",
+    );
+    let sent = host_msgs(driver.harness_output(turn3.as_bytes()));
+    assert_eq!(prompt_meta(&sent).usage, None);
+
+    // Turns 4 to 7 each have a first response of 8 tokens in and 2 out, 4 of
+    // the 8 from the cache. What Codex didn't report in full is absent.
+    let mut turn = |id: i64, second: &str, status: &str| {
+        send_prompt(&mut driver, id);
+        let lines = [
+            format!(
+                r#"{{"id":{},"result":{{"turn":{{"id":"turn_{id}"}}}}}}"#,
+                id + 1
+            ),
+            format!(
+                r#"{{"method":"thread/tokenUsage/updated","params":{{"threadId":"thr_1","turnId":"turn_{id}","tokenUsage":{{"total":{{"totalTokens":{id}001}},"last":{{"totalTokens":10,"inputTokens":8,"cachedInputTokens":4,"outputTokens":2}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"method":"thread/tokenUsage/updated","params":{{"threadId":"thr_1","turnId":"turn_{id}","tokenUsage":{second}}}}}"#
+            ),
+            format!(
+                r#"{{"method":"turn/completed","params":{{"threadId":"thr_1","turn":{{"id":"turn_{id}","status":"{status}"}}}}}}"#
+            ),
+        ];
+        let sent = driver.harness_output((lines.join("\n") + "\n").as_bytes());
+        prompt_meta(&host_msgs(sent)).usage
+    };
+    let tokens = |input, cached, output| {
+        Some(acp::TurnUsage {
+            input_tokens: Some(input),
+            cached_read_tokens: cached,
+            output_tokens: Some(output),
+            ..acp::TurnUsage::default()
+        })
+    };
+    let whole = r#"{"total":{"totalTokens":2},"last":{"totalTokens":5,"inputTokens":4,"cachedInputTokens":1,"outputTokens":1}}"#;
+    assert_eq!(turn(4, whole, "completed"), tokens(12, Some(5), 3));
+    let no_cached =
+        r#"{"total":{"totalTokens":3},"last":{"totalTokens":5,"inputTokens":4,"outputTokens":1}}"#;
+    assert_eq!(turn(5, no_cached, "completed"), tokens(12, None, 3));
+    let no_counts = r#"{"total":{"totalTokens":4},"last":{}}"#;
+    assert_eq!(turn(6, no_counts, "completed"), None);
+    // Codex reports no tokens for an answer that an interrupt cuts short, and
+    // doesn't say whether it cut one.
+    assert_eq!(turn(7, whole, "interrupted"), None);
+}

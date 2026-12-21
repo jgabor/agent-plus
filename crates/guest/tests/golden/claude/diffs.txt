@@ -32,4 +32,5 @@ claude> {"type":"assistant","message":{"id":"msg_6","type":"message","role":"ass
 claude> {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_6","type":"tool_result","content":"","is_error":false}]},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u12","tool_use_result":{"stdout":"","stderr":"","interrupted":false,"isImage":false}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_6","status":"completed","content":[{"type":"content","content":{"type":"text","text":""}}]}}}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":5200,"duration_api_ms":5100,"num_turns":7,"result":"Changed.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.02,"uuid":"u13"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.02,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}

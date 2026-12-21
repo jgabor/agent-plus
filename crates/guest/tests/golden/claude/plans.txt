@@ -26,4 +26,5 @@ claude> {"type":"assistant","message":{"id":"msg_7","type":"message","role":"ass
 claude> {"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"<tool_use_error>No such task</tool_use_error>","is_error":true,"tool_use_id":"toolu_7"}]},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u14"}
 claude> {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_8","type":"tool_result","content":"Task not found"}]},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u15"}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":5200,"duration_api_ms":5100,"num_turns":8,"result":"Planned.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.02,"uuid":"u16"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.02,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}

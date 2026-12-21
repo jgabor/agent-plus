@@ -49,13 +49,13 @@
 //! driver drops everything else that either side sends.
 
 use crate::session::{
-    Closing, Drive, Lines, Out, answer, ask, call_update, chosen, json_line as to_codex, object,
-    options, prompt_text, string, text, update,
+    Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
+    json_line as to_codex, object, options, prompt_text, reported, string, text, update,
 };
 use acp::{
     Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
     Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
-    ToolStatus, Value,
+    ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -89,6 +89,9 @@ pub struct Codex {
     asked: BTreeMap<i64, Asked>,
     /// The ID of the driver's last request, to either side.
     sent: i64,
+    /// The thread's tokens as Codex last reported them, because it can report
+    /// the same response again.
+    last_total: Option<Value>,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
@@ -116,6 +119,8 @@ struct Turn {
     cancelled: bool,
     /// Whether the driver has asked Codex to interrupt it.
     interrupted: bool,
+    /// Per-response token usages accumulated during this turn.
+    requests: Vec<TurnUsage>,
 }
 
 /// A tool call that has started, as the host got it, with the last
@@ -160,6 +165,7 @@ impl Codex {
             streamed: BTreeSet::new(),
             asked: BTreeMap::new(),
             sent: THREAD_START,
+            last_total: None,
             ended: false,
             closing: Closing::default(),
         };
@@ -242,6 +248,7 @@ impl Codex {
                     id: None,
                     cancelled: false,
                     interrupted: false,
+                    requests: Vec::new(),
                 });
                 vec![sent]
             }
@@ -454,6 +461,7 @@ impl Codex {
                     .retain(|_, asked| Some(&asked.request) != request);
                 None
             }
+            "thread/tokenUsage/updated" => self.token_usage(params),
             _ => None,
         };
         sent.into_iter().collect()
@@ -494,9 +502,53 @@ impl Codex {
             }
             _ => Ok(StopReason::EndTurn),
         };
-        let mut sent: Vec<Out> = answer(turn.prompt, stopped).into_iter().collect();
+        // Codex reports no tokens for a response that an interrupt cuts short,
+        // and doesn't say whether it cut one.
+        let usage = (string(ended, "status") != Some("interrupted"))
+            .then(|| TurnUsage::sum(&turn.requests))
+            .flatten()
+            .and_then(reported);
+        let mut sent: Vec<Out> = answer_with_usage(turn.prompt, stopped, usage)
+            .into_iter()
+            .collect();
         sent.extend(self.next_turn());
         sent
+    }
+
+    /// Accumulates per-response token counts from `thread/tokenUsage/updated`
+    /// and emits a `usage_update` (with no cost) when Codex reports a context
+    /// window size.
+    fn token_usage(&mut self, params: &Value) -> Option<Out> {
+        let turn = self.turn.as_mut()?;
+        if let (Some(expected), Some(got)) = (turn.id.as_deref(), string(params, "turnId"))
+            && expected != got
+        {
+            return None;
+        }
+        let token_usage = params.get("tokenUsage")?;
+        let total = token_usage.get("total");
+        if total.is_some() && total == self.last_total.as_ref() {
+            return None;
+        }
+        self.last_total = total.cloned();
+        let last = token_usage.get("last");
+        let count = |name| last?.get(name).and_then(acp::uint);
+        turn.requests.push(TurnUsage {
+            input_tokens: count("inputTokens"),
+            cached_read_tokens: count("cachedInputTokens"),
+            cached_write_tokens: count("cacheWriteInputTokens"),
+            output_tokens: count("outputTokens"),
+            thought_tokens: count("reasoningOutputTokens"),
+        });
+        let size = token_usage
+            .get("modelContextWindow")
+            .and_then(acp::uint)
+            .filter(|size| *size > 0)?;
+        update(SessionUpdate::UsageUpdate(UsageUpdate {
+            used: count("totalTokens")?,
+            size,
+            cost: None,
+        }))
     }
 
     /// What an item's start sends: a tool call's start.

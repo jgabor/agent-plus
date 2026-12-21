@@ -417,6 +417,115 @@ fn a_prompt_reaches_the_run_and_is_answered_when_its_turn_ends() {
     }
 }
 
+// spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
+// spec(ap trace): `ap/model` is absent where the harness reported no model, and `ap/usage` where it reported no tokens.
+// spec(Turns): That answer's `_meta` holds only `ap/usage`, the turn's tokens as a [transcript](#ap-trace) has them, and is absent where the harness reported none.
+#[test]
+fn a_prompt_response_preserves_ap_usage_and_strips_other_guest_meta() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+
+    // Valid `ap/usage` is forwarded; guest-supplied `ap/time`, `ap/model`, and
+    // unknown `_meta` keys are stripped.
+    client.send(prompt(2, &session_id, "count tokens"));
+    let sent = run.sent(0);
+    let usage = json!({
+        "inputTokens": 120,
+        "cachedReadTokens": 40,
+        "outputTokens": 30,
+        "thoughtTokens": 5,
+        "totalTokens": 150,
+    });
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {
+            "stopReason": "end_turn",
+            "_meta": {
+                "ap/usage": usage,
+                "ap/time": "2026-12-01T00:00:00Z",
+                "ap/model": "forged-model",
+                "extra": 1,
+            },
+        },
+    }));
+    assert_eq!(
+        client.read(),
+        result(
+            2,
+            json!({
+                "stopReason": "end_turn",
+                "_meta": {"ap/usage": usage},
+            })
+        )
+    );
+
+    // Invalid `ap/usage` (mismatched totalTokens) is refused as INTERNAL.
+    client.send(prompt(3, &session_id, "bad usage"));
+    let sent = run.sent(1);
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {
+            "stopReason": "end_turn",
+            "_meta": {
+                "ap/usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 99},
+            },
+        },
+    }));
+    let refused = client.read();
+    assert_eq!(refused["id"], 3);
+    assert_eq!(refused["error"]["code"], -32603);
+
+    // A cancelled turn preserves valid `ap/usage` and drops invalid `_meta`.
+    client.send(prompt(4, &session_id, "cancel with usage"));
+    let sent = run.sent(2);
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }));
+    assert_eq!(run.sent(3)["method"], "session/cancel");
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {
+            "stopReason": "end_turn",
+            "_meta": {"ap/usage": usage, "extra": 1},
+        },
+    }));
+    assert_eq!(
+        client.read(),
+        result(
+            4,
+            json!({
+                "stopReason": "cancelled",
+                "_meta": {"ap/usage": usage},
+            })
+        )
+    );
+
+    client.send(prompt(5, &session_id, "cancel with invalid usage"));
+    let sent = run.sent(4);
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }));
+    assert_eq!(run.sent(5)["method"], "session/cancel");
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {
+            "stopReason": "cancelled",
+            "_meta": {"ap/usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 99}},
+        },
+    }));
+    assert_eq!(client.read(), result(5, json!({"stopReason": "cancelled"})));
+}
+
 // spec(Messages): | `session/update` | `ap` | Reports a turn as it happens |
 // spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind.
 #[test]

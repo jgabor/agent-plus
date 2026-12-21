@@ -1584,6 +1584,9 @@ it, and stay commands.
   no other kind.
 - A turn ends with the answer to `session/prompt`, which holds ACP's stop
   reason.
+- That answer's `_meta` holds only `ap/usage`, the turn's tokens as a
+  [transcript](#ap-trace) has them, and is absent where the harness reported
+  none.
 - `session/cancel` ends the turn, and its stop reason is `cancelled`, even
   when the cancel also ends the run.
 - `session/close` ends the turn as `session/cancel` does. A prompt that comes

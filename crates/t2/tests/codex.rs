@@ -724,7 +724,7 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
             Taking::Headless => exec_codex(&scratch, &name, port, arguments),
             Taking::Session => {
                 let mut session = Driven::start(&scratch, &name, port, Mode::Edit, cwd, &shares);
-                let (sent, stop) = session.turn("Run the tool.");
+                let (sent, stop, _) = session.turn("Run the tool.");
                 assert_eq!(stop, StopReason::EndTurn, "{case}: {sent:?}");
                 format!("{sent:?}")
             }
@@ -964,7 +964,7 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(made.status.code(), Some(0), "{made:?}");
     let mut session = Driven::start(&scratch, &name, port, Mode::Ask, project, &[project]);
 
-    let (first, stop) = session.turn("Run the tool.");
+    let (first, stop, first_meta) = session.turn("Run the tool.");
     assert_eq!(stop, StopReason::EndTurn, "{first:?}");
     // Codex may ask while it reports the call, or after. The call ends only
     // once it is allowed, and the model's text comes last.
@@ -979,13 +979,44 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
         place(|message| matches!(updated(message), Some(SessionUpdate::ToolCall(_)))),
         place(|message| matches!(message, Message::Request { .. })),
         place(|message| matches!(updated(message), Some(SessionUpdate::ToolCallUpdate(_)))),
+        place(|message| matches!(updated(message), Some(SessionUpdate::AgentMessage(_)))),
     );
-    let (Some(call), Some(asked), Some(ended)) = places else {
+    let (Some(call), Some(asked), Some(ended), Some(said)) = places else {
         panic!("{first:?}");
     };
-    assert!(call < ended && asked < ended, "{first:?}");
-    assert_eq!(first.len(), 4, "{first:?}");
-    let (call, asked, ended, said) = (&first[call], &first[asked], &first[ended], &first[3]);
+    assert!(call < ended && asked < ended && ended < said, "{first:?}");
+    let usage_updates: Vec<_> = first
+        .iter()
+        .filter_map(|message| match updated(message) {
+            Some(SessionUpdate::UsageUpdate(usage)) => Some(usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        first.len(),
+        4 + usage_updates.len(),
+        "unexpected messages: {first:?}"
+    );
+    assert!(
+        !usage_updates.is_empty(),
+        "expected context usage_update from Codex: {first:?}"
+    );
+    for usage in &usage_updates {
+        assert!(usage.size > 0 && usage.used > 0, "{usage:?}");
+        assert_eq!(usage.cost, None, "Codex reports no cost: {usage:?}");
+    }
+    assert_eq!(
+        first_meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(2),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(2),
+            thought_tokens: None,
+        }),
+        "first turn ap/usage mismatch: {first_meta:?}\nfirst={first:?}"
+    );
+    let (call, asked, ended, said) = (&first[call], &first[asked], &first[ended], &first[said]);
     let Some(SessionUpdate::ToolCall(call)) = updated(call) else {
         panic!("{first:?}");
     };
@@ -1017,12 +1048,42 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let wrote = scratch.ap(&["exec", &name, "cat", &format!("{project}/tool-ran")]);
     assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
 
-    let (second, stop) = session.turn("Say that it's done.");
+    let (second, stop, second_meta) = session.turn("Say that it's done.");
     assert_eq!(stop, StopReason::EndTurn, "{second:?}");
-    let [said] = &second[..] else {
+    let non_usage: Vec<_> = second
+        .iter()
+        .filter(|message| !matches!(updated(message), Some(SessionUpdate::UsageUpdate(_))))
+        .collect();
+    let [said] = &non_usage[..] else {
         panic!("{second:?}");
     };
     assert_eq!(updated(said), done, "{second:?}");
+    let second_usage_updates: Vec<_> = second
+        .iter()
+        .filter_map(|message| match updated(message) {
+            Some(SessionUpdate::UsageUpdate(usage)) => Some(usage),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !second_usage_updates.is_empty(),
+        "expected context usage_update on second Codex turn: {second:?}"
+    );
+    assert!(
+        second_usage_updates.iter().all(|u| u.cost.is_none()),
+        "{second_usage_updates:?}"
+    );
+    assert_eq!(
+        second_meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(1),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(1),
+            thought_tokens: None,
+        }),
+        "second turn ap/usage mismatch: {second_meta:?}\nsecond={second:?}"
+    );
 }
 
 // spec(AGENT across harnesses): | `codex` | The `model` in the result of `thread/start` |
@@ -1167,9 +1228,9 @@ impl Driven {
     }
 
     /// Takes a turn with `text`, and returns what reached the host before
-    /// its answer, with each question answered with `allow_once`, and its
-    /// stop reason.
-    fn turn(&mut self, text: &str) -> (Vec<Message>, StopReason) {
+    /// its answer, with each question answered with `allow_once`, its stop
+    /// reason, and its transcript metadata.
+    fn turn(&mut self, text: &str) -> (Vec<Message>, StopReason, acp::TranscriptMeta) {
         self.prompts += 1;
         let prompt = Message::Request {
             id: Id::Number(self.prompts),
@@ -1186,12 +1247,12 @@ impl Driven {
                 match &message {
                     Message::Response { id, result } if *id == Id::Number(self.prompts) => {
                         let result = result.as_ref().unwrap_or_else(|error| panic!("{error:?}"));
-                        let Answer::Prompt { stop_reason } =
-                            Answer::read(Method::Prompt, result).unwrap()
+                        let (Answer::Prompt { stop_reason }, meta) =
+                            Answer::read_with_meta(Method::Prompt, result).unwrap()
                         else {
                             unreachable!()
                         };
-                        return (before, stop_reason);
+                        return (before, stop_reason, meta);
                     }
                     Message::Request {
                         id,

@@ -46,10 +46,11 @@ codex> {"method":"item/started","params":{"threadId":"thr_2","turnId":"turn_9","
 codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_2","turnId":"turn_9","itemId":"msg_3","delta":"I am the subagent."}}
 codex> {"method":"item/completed","params":{"threadId":"thr_2","turnId":"turn_9","item":{"type":"agentMessage","moderation":null,"id":"msg_3","text":"I am the subagent.","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
 codex> {"method":"turn/completed","params":{"threadId":"thr_2","turn":{"id":"turn_9","rootTurnId":"turn_9","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+# Token usage is accumulated for the turn's answer.
+codex> {"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"last":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0}}}}
 # Nor do Codex's other notifications.
-codex> {"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0}}}}
 codex> {"method":"thread/status/changed","params":{"threadId":"thr_1","status":{"type":"idle"}}}
 codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
-  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}}
 host>
   end

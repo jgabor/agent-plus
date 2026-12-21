@@ -1226,7 +1226,7 @@ lines are parts of `journey`.
 
 | State | Condition | Next |
 |---|---|---|
-| Unavailable | No `auto:*` label | Available, when the owner labels it, or the planner adopts it under a labeled parent |
+| Unavailable | No `auto:*` label | Available, when the owner labels it, or the planner adopts it under a labeled parent or as an unlabeled blocker of labeled work |
 | Blocked | An issue in `Blocked by` is open | Available, on its branch if it has one, when it closes |
 | Available | Claimable under AGENTS.md | Claimed |
 | Claimed | `in-progress`, with a live lease | Parked, Blocked when it waits for another issue, Abandoned, Closed, or Available on its branch, when a Mac hands it over |

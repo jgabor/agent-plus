@@ -14,7 +14,7 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
@@ -30,8 +30,8 @@ use t1::guest_binary;
 mod common;
 use common::{
     Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
-    UPSTREAM_LINES, extensions, listed, native_hook, padded_system, pin, plugin, requests,
-    run_with_upstream, start_upstream,
+    UPSTREAM_LINES, extensions, listed, native_hook, padded_system, pin, plugin, reaching,
+    requests, run_with_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -842,10 +842,10 @@ fn claude_code_reads_system_text_at_4_mib_and_skips_past_it() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
-    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
-    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
-    let arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
 
+    // Each turn has a VM of its own. Two Claude Codes that both read 4 MiB
+    // leave the guest too little memory for its page cache, so one of them
+    // stalls, or the kernel kills it.
     let run_case = |agent: &str, start: &str, end: &str, size: usize| -> Vec<String> {
         let dir = scratch.root.join(agent);
         fs::create_dir_all(&dir).unwrap();
@@ -853,29 +853,21 @@ fn claude_code_reads_system_text_at_4_mib_and_skips_past_it() {
         scratch.build(
             agent,
             &format!(
-                "AGENT claude:{}\nOS minimal\nMODE full\nSYSTEM ./system.md\n{UPSTREAM_LINES}",
+                "AGENT claude:{}\nOS minimal\nMODE full\nSYSTEM ./system.md\nAUTH key\n\
+                 ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
                 pin.version
             ),
             &pin.lock,
         );
         common::forget_requests(&upstream);
-        let (_run, name) = run_with_upstream(&scratch, agent, &upstream);
-        let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
-        args.extend([
-            "-p",
-            "Say hi.",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-        ]);
-        args.extend(arguments.iter().map(String::as_str));
-        let ran = scratch.ap(&args);
-        let shown = format!(
-            "{}{}",
-            String::from_utf8_lossy(&ran.stdout),
-            String::from_utf8_lossy(&ran.stderr)
-        );
-        assert_eq!(ran.status.code(), Some(0), "{shown}");
+        let run = scratch.ap_command(&["run", agent, "-p", "Say hi."]);
+        let ran = reaching(run, &upstream)
+            .env("ANTHROPIC_API_KEY", FAKE_KEY)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        assert_eq!(ran.stdout, b"done\n", "{ran:?}");
         requests(&upstream)
     };
 

@@ -50,22 +50,24 @@ jobs:
   gate:
     name: Run gate without T2
     runs-on: ubuntu-26.04
-    # A backstop for the steps around the gate. The setup takes under a
-    # minute, and each cache step has 3, so it is the gate's limit and 10
-    # minutes. A job that runs out of time ends as cancelled, which files no
-    # issue.
+    # A backstop for the steps around the gate. The setup and the packages
+    # take under 2 minutes, and the cache steps before and after a gate that
+    # hangs have 8, so it is the gate's limit and 10 minutes. A job that runs
+    # out of time ends as cancelled, which files no issue.
     timeout-minutes: 60
     permissions:
       contents: read
     outputs:
       failures: ${{ steps.failures.outputs.lines }}
     steps:
-      - name: Check out repository
+      - &checkout
+        name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up runner environment
+      - &setup
+        name: Set up runner environment
         uses: ./.github/actions/runner-setup
       # The key names everything that decides how a dependency compiles, so a
       # cache that matches it holds what this run would compile. That includes
@@ -74,20 +76,28 @@ jobs:
       # so a cache never gathers stale builds, and a new lock, toolchain, or
       # image costs one cold build.
       #
-      # The downloads' key names their pins. It leaves out the compositor's, and
-      # the cache leaves out its small layer, because that pin changes several
-      # times a day and would replace the large layers' cache each time.
-      - name: Read cache keys
+      # The key for each job's downloads names their pins. The guest's leaves
+      # out the compositor's pin, and its cache leaves out that small layer,
+      # because the pin changes several times a day, and each change would
+      # replace the cache of the large layers.
+      - &keys
+        name: Read cache keys
         id: keys
         run: |
           set -o pipefail
           echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
           guest=$({
-            cat guest/kernel/pin.toml
-            awk '/^\[/ { skip = $0 == "[compositor]" } !skip' guest/os/pin.toml
+            cat guest/kernel/pin.toml &&
+              awk '/^\[/ { skip = $0 == "[compositor]" } !skip' guest/os/pin.toml
           } | sha256sum | cut -c1-64)
           echo "guest=$guest" >> "$GITHUB_OUTPUT"
-      - name: Restore Cargo cache
+          t2=$({
+            cat crates/t2/harnesses.lock guest/kernel/pin.toml &&
+              awk '/^\[/ { exit } 1' guest/os/pin.toml
+          } | sha256sum | cut -c1-64)
+          echo "t2=$t2" >> "$GITHUB_OUTPUT"
+      - &restore-cargo
+        name: Restore Cargo cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
@@ -98,14 +108,15 @@ jobs:
       # A restore that fails partway leaves part of a cache, and cargo could
       # take a cut-short file for a whole build. So a run that didn't restore
       # a whole cache starts with none, and costs a cold build.
-      - name: Clear partial Cargo cache
+      - &clear-cargo
+        name: Clear partial Cargo cache
         if: steps.cache.outputs.cache-hit != 'true'
         run: rm -rf target ~/.cargo/registry
       - name: Restore guest downloads
         id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           path: ${{ env.GUEST_CACHED }}
           key: runner-gate-guest-${{ steps.keys.outputs.guest }}
@@ -178,11 +189,12 @@ jobs:
         if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           path: ${{ env.GUEST_CACHED }}
           key: ${{ steps.downloads.outputs.cache-primary-key }}
-      - name: Collect gate failures
+      - &failures
+        name: Collect failures
         id: failures
         if: failure()
         run: |
@@ -207,41 +219,17 @@ jobs:
     outputs:
       failures: ${{ steps.failures.outputs.lines }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Set up runner environment
-        uses: ./.github/actions/runner-setup
-      - name: Read cache keys
-        id: keys
-        run: |
-          set -o pipefail
-          echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
-          t2=$({
-            cat crates/t2/harnesses.lock guest/kernel/pin.toml
-            awk '/^\[/ { exit } 1' guest/os/pin.toml
-          } | sha256sum | cut -c1-64)
-          echo "t2=$t2" >> "$GITHUB_OUTPUT"
-      # The gate job's Cargo cache. This job never saves it, because its own
-      # builds are only a part of it.
-      - name: Restore Cargo cache
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        timeout-minutes: 3
-        with:
-          path: ${{ env.CARGO_CACHED }}
-          key: runner-gate-${{ runner.os }}-${{ runner.arch }}-${{ steps.keys.outputs.image }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Cargo.lock', '**/Cargo.toml') }}
-      - name: Clear partial Cargo cache
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: rm -rf target ~/.cargo/registry
+      - *checkout
+      - *setup
+      - *keys
+      # The gate job saves this cache, which holds most of what this job builds.
+      - *restore-cargo
+      - *clear-cargo
       - name: Restore T2 downloads
         id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           path: ${{ env.T2_CACHED }}
           key: runner-gate-t2-${{ steps.keys.outputs.t2 }}
@@ -259,24 +247,11 @@ jobs:
         if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 2
         with:
           path: ${{ env.T2_CACHED }}
           key: ${{ steps.downloads.outputs.cache-primary-key }}
-      - name: Collect T2 failures
-        id: failures
-        if: failure()
-        run: |
-          if [ -f "$RUNNER_TEMP/gate.out" ]; then
-            lines=$(grep -E '^fail ' "$RUNNER_TEMP/gate.out" || true)
-            if [ -n "$lines" ]; then
-              {
-                echo "lines<<EOF"
-                printf '%s\n' "$lines"
-                echo "EOF"
-              } >> "$GITHUB_OUTPUT"
-            fi
-          fi
+      - *failures
 
   # A step that ran out of time failed, so `failure()` covers it. A run that a
   # newer push replaced, or that someone cancelled, files or updates nothing.

@@ -1294,10 +1294,18 @@ fn gate_only_t2_syncs_guest_and_harness_stores_and_reports_t2_failures() {
     assert_eq!(stdout(&output), "pass t2\ngate: pass\n");
 
     // A failing T2 test exits 1 and prints `fail t2` followed by `gate: fail`.
+    // The store still gets what the tree holds.
+    fs::remove_file(kernel_store(&root)).unwrap();
+    fs::remove_file(harness_store(&root)).unwrap();
     common::write(&root, "t2/src/lib.rs", FAILS);
     let output = xtask(&root, &["gate", "--only-t2"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert_eq!(stdout(&output), "fail t2\ngate: fail\n");
+    assert_eq!(fs::read_to_string(kernel_store(&root)).unwrap(), "kernel\n");
+    assert_eq!(
+        fs::read_to_string(harness_store(&root)).unwrap(),
+        "harness\n"
+    );
 }
 
 /// Unguarded `/proc/`, `systemd-run`, and musl target triple references in

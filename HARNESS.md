@@ -2173,8 +2173,8 @@ is a PR of its own.
   parts of 2 threads, which leaves the CPUs idle while waiting tests run; 6
   parts of 4 threads keeps them busy. The job with `t2` sets only
   `RUST_TEST_THREADS=4`, which leaves `t2` at its 4-CPU cap.
-- The gate has a limit of 50 minutes, because a hang is one of the faults it
-  is for, in each job. The limit is longer than the merge timeout, because a
+- In each job, the gate has a limit of 50 minutes, because a hang is one of the
+  faults it is for. The limit is longer than the merge timeout, because a
   runner is slower than the owner's machines. A gate that runs out of time
   fails. The job has a longer limit, for the steps around the gate, and a job
   that reaches it files no issue.

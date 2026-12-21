@@ -46,7 +46,7 @@ usage: cargo xtask <command>
 commands:
   gate [--sandbox | --without-t2 | --only-t2]
                    run the checks a change must pass, here or in a fork of
-                   the warm boat.dev sandbox
+                   the warm boat.dev sandbox, or all but T2, or only T2
   spec             check the spec quotes and waivers, without the tests
   score [--json]   run the tests, and print the scores
   gaps [--json]    list the failing steps, missed budgets, and unproven promises

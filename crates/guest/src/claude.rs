@@ -93,10 +93,10 @@ pub struct Claude {
     /// from any following one (so consecutive blocks of one API response
     /// deduplicate without colliding across distinct requests).
     request_boundary: bool,
-    /// Last main-agent request's total input tokens, for `usage_update.used`.
-    context_used: u64,
     /// Last seen context window size, for `usage_update.size`.
     context_size: u64,
+    /// Last main-agent request's total input tokens in the active turn.
+    context_used: u64,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
@@ -213,6 +213,7 @@ impl Claude {
             self.turn = Some((id, false));
             self.requests.clear();
             self.request_boundary = false;
+            self.context_used = 0;
             sent.push(Out::Harness(line));
             if self.queued.is_empty() && self.ended {
                 sent.push(Out::End);
@@ -462,6 +463,7 @@ impl Claude {
         self.calls.clear();
         let signed_out = mem::take(&mut self.signed_out);
         let requests = mem::take(&mut self.requests);
+        let turn_context_used = mem::take(&mut self.context_used);
         self.request_boundary = false;
         let Some((id, cancelled)) = self.turn.take() else {
             return Vec::new();
@@ -474,7 +476,8 @@ impl Claude {
             _ if failed => Err(failure(result, signed_out)),
             _ => Ok(StopReason::EndTurn),
         };
-        if let Some(size) = context_window(result, self.model.as_deref()) {
+        let reported_window = context_window(result, self.model.as_deref());
+        if let Some(size) = reported_window {
             self.context_size = size;
         }
         let turn_usage = if !requests.is_empty() {
@@ -497,14 +500,14 @@ impl Claude {
                 amount,
                 currency: "USD".to_owned(),
             });
-        if cost.is_some() || self.context_size > 0 {
-            let used = match self.context_used {
+        if cost.is_some() || reported_window.is_some() {
+            let used = match turn_context_used {
                 0 => turn_usage.and_then(|u| u.input_tokens).unwrap_or(0),
                 used => used,
             };
             sent.extend(update(SessionUpdate::UsageUpdate(UsageUpdate {
                 used,
-                size: self.context_size,
+                size: reported_window.unwrap_or(self.context_size),
                 cost,
             })));
         }

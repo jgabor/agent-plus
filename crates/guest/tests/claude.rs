@@ -41,9 +41,10 @@ fn models(name: &str) -> Vec<String> {
 fn the_agents_text_and_its_reasoning_become_chunks() {
     let sent = golden("text");
     let chunks: Vec<(&str, String)> = (updates(&sent).into_iter())
-        .map(|update| match update {
-            SessionUpdate::AgentMessage(Content::Text(said)) => ("message", said),
-            SessionUpdate::AgentThought(Content::Text(said)) => ("thought", said),
+        .filter_map(|update| match update {
+            SessionUpdate::AgentMessage(Content::Text(said)) => Some(("message", said)),
+            SessionUpdate::AgentThought(Content::Text(said)) => Some(("thought", said)),
+            SessionUpdate::UsageUpdate(_) => None,
             other => panic!("{other:?}"),
         })
         .collect();
@@ -80,14 +81,15 @@ fn the_agents_text_and_its_reasoning_become_chunks() {
 fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
     let sent = golden("tools");
     let calls: Vec<String> = (updates(&sent).into_iter())
-        .map(|update| match update {
+        .filter_map(|update| match update {
             SessionUpdate::ToolCall(call) => {
                 assert_eq!(call.status, ToolStatus::Pending);
-                format!("start {} {} {}", call.id, call.kind.name(), call.title)
+                Some(format!("start {} {} {}", call.id, call.kind.name(), call.title))
             }
             SessionUpdate::ToolCallUpdate(call) => {
-                format!("end {} {}", call.id, call.status.unwrap().name())
+                Some(format!("end {} {}", call.id, call.status.unwrap().name()))
             }
+            SessionUpdate::UsageUpdate(_) => None,
             other => panic!("{other:?}"),
         })
         .collect();
@@ -264,8 +266,9 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
 fn todo_write_task_create_and_task_update_make_a_plan() {
     let sent = golden("plans");
     let plans: Vec<Vec<PlanEntry>> = (updates(&sent).into_iter())
-        .map(|update| match update {
-            SessionUpdate::Plan(entries) => entries,
+        .filter_map(|update| match update {
+            SessionUpdate::Plan(entries) => Some(entries),
+            SessionUpdate::UsageUpdate(_) => None,
             other => panic!("only plans, and no tool call: {other:?}"),
         })
         .collect();

@@ -1,14 +1,17 @@
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Hi"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Hi"}]},"parent_tool_use_id":null,"session_id":""}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Hello.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u1"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
 host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Write a novel"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write a novel"}]},"parent_tool_use_id":null,"session_id":""}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":90000,"duration_api_ms":89000,"num_turns":1,"result":"Chapter one","stop_reason":"max_tokens","session_id":"9f0c","total_cost_usd":0.5,"uuid":"u2"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.5,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"max_tokens"}}
 host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Something you won't do"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Something you won't do"}]},"parent_tool_use_id":null,"session_id":""}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"","stop_reason":"refusal","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u3"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal"}}
 # A cancel interrupts the turn, which ends as cancelled.
 host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Count to a million"}]}}
@@ -21,6 +24,7 @@ host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-1"}}
 claude> {"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":2000,"duration_api_ms":1900,"num_turns":1,"stop_reason":null,"session_id":"9f0c","total_cost_usd":0.01,"uuid":"u5","errors":["Request was aborted."]}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}
 # An error ends the turn with Claude Code's message, and the session takes the next prompt.
 host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Hi again"}]}}
@@ -30,10 +34,12 @@ claude> {"type":"result","subtype":"success","is_error":true,"duration_ms":900,"
 host> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Keep going"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Keep going"}]},"parent_tool_use_id":null,"session_id":""}
 claude> {"type":"result","subtype":"error_max_turns","is_error":true,"duration_ms":900,"duration_api_ms":800,"num_turns":3,"stop_reason":"tool_use","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u7","errors":["Reached maximum number of turns (3)"]}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"Reached maximum number of turns (3)"}}
 host> {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Still there?"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Still there?"}]},"parent_tool_use_id":null,"session_id":""}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Yes.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u8"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}
 # A turn that fails because Claude Code isn't signed in ends with ACP's error for that.
 host> {"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Are you signed in?"}]}}

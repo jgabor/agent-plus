@@ -29,4 +29,5 @@ claude> {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu
 # ways, is ignored.
 claude> {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_6","name":"Read","input":{"file_path":"/home/agent/a","file_path":"/home/agent/b"}}]},"parent_tool_use_id":null}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":5200,"duration_api_ms":5100,"num_turns":5,"result":"Done.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.02,"uuid":"u11"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.02,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}

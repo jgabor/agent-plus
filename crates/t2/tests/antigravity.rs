@@ -691,6 +691,26 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
         at(&first[text_idx], &["params", "update", "content", "text"]).as_deref(),
         Some("done")
     );
+    let usage_updates: Vec<&Value> = first
+        .iter()
+        .filter(|msg| at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update"))
+        .collect();
+    eprintln!(
+        "antigravity turn1 usage_updates={usage_updates:?}\nantigravity turn1 answer={answer:?}"
+    );
+    assert!(
+        !usage_updates.is_empty(),
+        "expected usage_update from agy acp: {first:?}\nanswer={answer:?}"
+    );
+    let first_meta = answer
+        .get("result")
+        .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
+        .map(|(_, meta)| meta)
+        .unwrap_or_else(|| panic!("invalid prompt answer: {answer:?}"));
+    assert!(
+        first_meta.usage.is_some(),
+        "expected ap/usage on agy acp prompt response: {answer:?}\nusage_updates={usage_updates:?}"
+    );
 
     let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
     assert_eq!(

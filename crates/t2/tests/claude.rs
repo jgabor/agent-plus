@@ -549,23 +549,57 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let started = client.answer(id).1;
     let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
 
-    let (first, reason) = client.turn(&session, "Run the tool.");
-    assert_eq!(reason, "end_turn", "{first:?}");
+    let (first, reason, first_answer) = client.turn(&session, "Run the tool.");
+    assert_eq!(reason, "end_turn", "{first:?}\nanswer={first_answer:?}");
     // Claude Code may ask while it reports the call, or after. The call
-    // ends only once it is allowed, and the model's text comes last.
+    // ends only once it is allowed, the model's text follows, and result
+    // emits a usage_update carrying cumulative cost in USD.
     let order = kinds(&first);
     let place = |kind: &str| order.iter().position(|given| given == kind);
     let places = (
         place("tool_call"),
         place("session/request_permission"),
         place("tool_call_update"),
+        place("agent_message_chunk"),
     );
-    let (Some(call), Some(asked), Some(ended)) = places else {
+    let (Some(call), Some(asked), Some(ended), Some(said)) = places else {
         panic!("{first:?}");
     };
-    assert!(call < ended && asked < ended, "{order:?}");
-    assert_eq!(order.len(), 4, "{first:?}");
-    assert_eq!(order[3], "agent_message_chunk", "{first:?}");
+    assert!(call < ended && asked < ended && ended < said, "{order:?}");
+    let usage_updates: Vec<&Value> = first
+        .iter()
+        .filter(|m| at(m, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update"))
+        .collect();
+    assert!(
+        !usage_updates.is_empty(),
+        "expected usage_update on first Claude turn: {first:?}\nanswer={first_answer:?}"
+    );
+    assert_eq!(
+        at(usage_updates[0], &["params", "update", "cost", "currency"]).as_deref(),
+        Some("USD"),
+        "{usage_updates:?}"
+    );
+    assert_eq!(
+        order.len(),
+        4 + usage_updates.len(),
+        "unexpected messages: {first:?}"
+    );
+    let first_meta = first_answer
+        .get("result")
+        .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
+        .map(|(_, meta)| meta)
+        .unwrap_or_else(|| panic!("invalid prompt answer: {first_answer:?}"));
+    assert_eq!(
+        first_meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(2),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(2),
+            thought_tokens: None,
+        }),
+        "first turn ap/usage mismatch: {first_answer:?}\nfirst={first:?}"
+    );
     let (call, asked, ended) = (&first[call], &first[asked], &first[ended]);
     let title = at(call, &["params", "update", "title"]);
     assert_eq!(title.as_deref(), Some("echo the tool ran > tool-ran"));
@@ -581,17 +615,43 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(at(ended, &["params", "update", "toolCallId"]), id);
     let status = at(ended, &["params", "update", "status"]);
     assert_eq!(status.as_deref(), Some("completed"), "{first:?}");
-    let text = at(&first[3], &["params", "update", "content", "text"]);
+    let text = at(&first[said], &["params", "update", "content", "text"]);
     assert_eq!(text.as_deref(), Some("done"));
     // The tool ran once it was allowed, in the copy of the session's `cwd`.
     let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
     assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
 
-    let (second, reason) = client.turn(&session, "Say that it's done.");
-    assert_eq!(reason, "end_turn", "{second:?}");
-    assert_eq!(kinds(&second), ["agent_message_chunk"], "{second:?}");
+    let (second, reason, second_answer) = client.turn(&session, "Say that it's done.");
+    assert_eq!(reason, "end_turn", "{second:?}\nanswer={second_answer:?}");
+    let second_kinds = kinds(&second);
+    assert_eq!(
+        second_kinds,
+        ["agent_message_chunk", "usage_update"],
+        "{second:?}"
+    );
     let text = at(&second[0], &["params", "update", "content", "text"]);
     assert_eq!(text.as_deref(), Some("done"));
+    assert_eq!(
+        at(&second[1], &["params", "update", "cost", "currency"]).as_deref(),
+        Some("USD"),
+        "{second:?}"
+    );
+    let second_meta = second_answer
+        .get("result")
+        .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
+        .map(|(_, meta)| meta)
+        .unwrap_or_else(|| panic!("invalid prompt answer: {second_answer:?}"));
+    assert_eq!(
+        second_meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(1),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(1),
+            thought_tokens: None,
+        }),
+        "second turn ap/usage mismatch: {second_answer:?}\nsecond={second:?}"
+    );
 }
 
 // spec(AGENT across harnesses): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
@@ -756,8 +816,8 @@ impl Client {
     }
 
     /// Takes a turn of `session` with `text`, and returns its updates and
-    /// questions, and its stop reason.
-    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String) {
+    /// questions, its stop reason, and its raw prompt answer.
+    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String, Value) {
         let params = format!(
             r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
             json::string(session),
@@ -766,7 +826,7 @@ impl Client {
         let id = self.request("session/prompt", &params);
         let (before, answer) = self.answer(id);
         let reason = at(&answer, &["result", "stopReason"]);
-        (before, reason.unwrap_or_else(|| panic!("{answer:?}")))
+        (before, reason.unwrap_or_else(|| panic!("{answer:?}")), answer)
     }
 }
 

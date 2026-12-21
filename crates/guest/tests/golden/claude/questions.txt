@@ -71,4 +71,5 @@ host> {"jsonrpc":"2.0","id":6,"result":{"outcome":{"outcome":"selected","optionI
 claude> {"type":"control_request","request_id":"r10","request":{"subtype":"hook_callback","callback_id":"h1","input":{}}}
   to claude: {"type":"control_response","response":{"subtype":"error","request_id":"r10","error":"ap doesn't answer hook_callback"}}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":9000,"duration_api_ms":8000,"num_turns":7,"result":"Tidied.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.03,"uuid":"u12","permission_denials":[]}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.03,"currency":"USD"}}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}

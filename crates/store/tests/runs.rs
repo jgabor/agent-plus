@@ -202,3 +202,49 @@ fn discard_removes_a_directory_you_can_t_write_to() {
     let mode = fs::metadata(&outside).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o500);
 }
+
+// spec(ap trace): `ap` keeps a run's transcript in the store, in a file that only you can read.
+// spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
+#[test]
+fn a_run_keeps_its_0600_transcript_until_it_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = store_root("transcript");
+    let runs = Runs::new(&root);
+    let run = runs.create("notes", 1).unwrap();
+    assert!(runs.transcript(&run.name).unwrap().is_none());
+    assert!(!runs.transcript_limited(&run.name).unwrap());
+
+    let mut transcript = runs.create_transcript(&run.name).unwrap();
+    transcript.write_all(b"{\"jsonrpc\":\"2.0\"}\n").unwrap();
+    // Can't create a second transcript for the same run.
+    assert!(runs.create_transcript(&run.name).is_err());
+
+    let path = root.join("transcripts").join(&run.name);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{}", path.display());
+    let dir_mode = fs::metadata(root.join("transcripts"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(dir_mode & 0o777, 0o700);
+    assert_eq!(
+        io::read_to_string(runs.transcript(&run.name).unwrap().unwrap()).unwrap(),
+        "{\"jsonrpc\":\"2.0\"}\n"
+    );
+
+    runs.mark_transcript_limited(&run.name).unwrap();
+    assert!(runs.transcript_limited(&run.name).unwrap());
+    let limit_mode = fs::metadata(root.join("transcripts").join(format!("{}.limit", run.name)))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(limit_mode & 0o777, 0o600);
+
+    runs.remove(&run.name).unwrap();
+    assert!(runs.transcript(&run.name).unwrap().is_none());
+    assert!(!runs.transcript_limited(&run.name).unwrap());
+    assert!(runs.transcript("../agents").is_err());
+    assert!(runs.create_transcript("../agents").is_err());
+    assert!(runs.mark_transcript_limited("../agents").is_err());
+    assert!(runs.transcript_limited("../agents").is_err());
+}

@@ -112,11 +112,12 @@ impl Scratch {
         self.store().join("state").join(agent).exists()
     }
 
-    /// Records a finished run of `agent` with a log, and returns its name.
+    /// Records a finished run of `agent` with a log and transcript, and returns its name.
     fn finished_run(&self, agent: &str, started: u128) -> String {
         let runs = Runs::new(self.store());
         let run = runs.create(agent, started).unwrap();
         runs.create_log(&run.name).unwrap();
+        runs.create_transcript(&run.name).unwrap();
         run.name
     }
 
@@ -174,6 +175,7 @@ const GRANTS: &str = "AGENT claude\nNETWORK -\nPOLICY -\n";
 // spec(ap reset): On success, `ap reset <agent>` prints nothing and exits 0.
 // spec(PERSIST): `ap reset <agent>` deletes it.
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
+// spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 #[test]
 fn reset_deletes_the_state_and_finished_runs_and_keeps_the_agent() {
     let scratch = Scratch::new("deletes");
@@ -195,6 +197,7 @@ fn reset_deletes_the_state_and_finished_runs_and_keeps_the_agent() {
     let runs = Runs::new(scratch.store());
     assert_eq!(runs.get(&finished).unwrap(), None);
     assert!(runs.log(&finished).unwrap().is_none());
+    assert!(runs.transcript(&finished).unwrap().is_none());
     // The agent is still built, with each of its layers.
     assert_eq!(agents.get("notes").unwrap(), Some(built.clone()));
     for layer in &built.layers {
@@ -213,6 +216,7 @@ fn reset_deletes_the_state_and_finished_runs_and_keeps_the_agent() {
             .is_file()
     );
     assert!(runs.log(&others).unwrap().is_some());
+    assert!(runs.transcript(&others).unwrap().is_some());
 
     // An agent with nothing to reset resets too.
     scratch.ok(&["reset", "notes"]);

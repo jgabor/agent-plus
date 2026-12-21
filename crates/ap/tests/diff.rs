@@ -1702,29 +1702,32 @@ fn diff_while(scratch: &Scratch, run: &str, pending: &Path, change: impl FnOnce(
     fs::rename(&records, &aside).unwrap();
     let made = Command::new("mkfifo").arg(&records).status().unwrap();
     assert!(made.success(), "mkfifo {records:?}: {made}");
-    std::thread::scope(|scope| {
-        let diff = scope.spawn(|| scratch.ap(&["diff", run]));
-        // Opens once `ap` has it open to read, or never if `ap` ended first.
-        let mut fifo = None;
-        common::wait_until("ap diff's first read", || {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).custom_flags(libc::O_NONBLOCK);
-            match options.open(&records) {
-                Ok(file) => fifo = Some(file),
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
-                Err(error) => panic!("{error}"),
-            }
-            fifo.is_some() || diff.is_finished()
-        });
-        let mut fifo = fifo.expect("ap diff reads the records");
+    let mut diff = (scratch.command(&["diff", run]))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Opens once `ap` has it open to read, or never if `ap` ended first.
+    let mut fifo = None;
+    common::wait_until("ap diff's first read", || {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).custom_flags(libc::O_NONBLOCK);
+        match options.open(&records) {
+            Ok(file) => fifo = Some(file),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(error) => panic!("{error}"),
+        }
+        fifo.is_some() || diff.try_wait().unwrap().is_some()
+    });
+    if let Some(mut fifo) = fifo {
         fifo.write_all(&fs::read(&aside).unwrap()).unwrap();
         fs::rename(&aside, &records).unwrap();
         change();
-        drop(fifo);
-        diff.join().unwrap()
-    })
+    }
+    diff.wait_with_output().unwrap()
 }
 
+// spec(SHARE): If a file the agent wrote is gone, or is now a directory, when `ap diff` gets to it, `ap diff` reads the share again at least once before it fails.
 #[cfg(target_os = "linux")]
 #[test]
 fn diff_reads_an_active_run_while_its_agent_renames_files() {
@@ -1942,6 +1945,7 @@ fn a_file_you_add_beneath_nested_directories_the_agent_deleted_is_skipped() {
     );
 }
 
+// spec(SHARE): If a file the agent wrote is gone, or is now a directory, when `ap diff` gets to it, `ap diff` reads the share again at least once before it fails.
 #[cfg(target_os = "linux")]
 #[test]
 fn diff_reads_an_active_run_while_its_agent_replaces_a_file_with_a_directory() {

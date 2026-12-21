@@ -396,8 +396,8 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(1);
 
 /// What `read` returns once it can, or why it couldn't once `patience` ends.
-/// That counts from the first read that fails, so another always follows it,
-/// however long a read takes.
+/// Patience counts from the first read that fails, so another always follows
+/// it, however long a read takes.
 fn again<T>(
     patience: Duration,
     mut read: impl FnMut() -> io::Result<Result<T, String>>,
@@ -2050,7 +2050,8 @@ pub fn ignored_line(count: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// With no patience, any read that fails has taken too long.
+    // spec(SHARE): If a file the agent wrote is gone, or is now a directory, when `ap diff` gets to it, `ap diff` reads the share again at least once before it fails.
+    /// No patience stands in for a first read that takes longer than it.
     #[test]
     fn a_share_that_changed_while_it_was_read_is_always_read_again() {
         let mut reads = 0;
@@ -2063,6 +2064,21 @@ mod tests {
         });
         assert_eq!(read.unwrap(), "read");
         assert_eq!(reads, 2);
+    }
+
+    /// The hour is never waited for.
+    #[test]
+    fn a_share_is_read_again_until_it_holds_still() {
+        let mut reads = 0;
+        let read = again(Duration::from_secs(3600), || {
+            reads += 1;
+            Ok(match reads {
+                1 | 2 => Err("moved".to_owned()),
+                _ => Ok("read"),
+            })
+        });
+        assert_eq!(read.unwrap(), "read");
+        assert_eq!(reads, 3);
     }
 
     #[test]

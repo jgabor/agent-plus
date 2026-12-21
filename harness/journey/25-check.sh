@@ -15,14 +15,6 @@ mkdir -p ap-only
 ln -s "$ap_bin" ap-only/ap
 ap_only_path="$PWD/ap-only"
 
-hash_file() {
-  if command -v sha256sum >/dev/null; then
-    sha256sum "$1" | cut -d ' ' -f 1
-  else
-    shasum -a 256 "$1" | cut -d ' ' -f 1
-  fi
-}
-
 # Captures every directory, symlink target, and regular file's exact bytes
 # (via SHA-256) under `$1`.
 snapshot_dir() {
@@ -33,11 +25,7 @@ snapshot_dir() {
         printf "L %s -> %s\n" "$p" "$(readlink "$p")"
       done
     ' _ {} +
-    if command -v sha256sum >/dev/null; then
-      find "$1" -type f -exec sha256sum {} +
-    else
-      find "$1" -type f -exec shasum -a 256 {} +
-    fi
+    find "$1" -type f -exec sha256sum {} +
   fi | LC_ALL=C sort
 }
 
@@ -188,11 +176,12 @@ begin_check() {
 }
 
 # Verifies `$1` still holds the exact bytes it held before, no `Agentfile.lock`
-# exists in `$1`, `ap ls` lists no agent, and `$store` and `$cache` are
-# unchanged.
+# exists in `$1` (unless `$3` is `allow-lock`), `ap ls` lists no agent, and
+# `$store` and `$cache` are unchanged.
 assert_unchanged() {
   dir=$1
   label=$2
+  lock_mode=${3:-no-lock}
   snapshot_dir "$dir" >dir.after
   snapshot_meta "$store" >store.after
   snapshot_meta "$cache" >cache.after
@@ -201,7 +190,7 @@ assert_unchanged() {
     diff -u dir.before dir.after >&2 || true
     exit 1
   fi
-  if [ -e "$dir/Agentfile.lock" ]; then
+  if [ "$lock_mode" = no-lock ] && [ -e "$dir/Agentfile.lock" ]; then
     echo "$label: Agentfile.lock was created" >&2
     exit 1
   fi
@@ -225,12 +214,15 @@ assert_unchanged() {
 
 # Runs `ap check` and `ap check --strict` with minimal PATH (only `ap`, no
 # `git`) on `$1`, checking exit codes `$2` and `$3`, empty stdout, matching
-# stderr, and that nothing on disk changed. Leaves stderr in `check.err`.
+# stderr, and that nothing on disk changed. Optional `$5` is passed as the
+# lockfile mode (`no-lock` by default, or `allow-lock`). Leaves stderr in
+# `check.err`.
 run_check_pair() {
   dir=$1
   want_plain=$2
   want_strict=$3
   label=$4
+  lock_mode=${5:-no-lock}
 
   begin_check "$dir"
   status=0
@@ -245,7 +237,7 @@ run_check_pair() {
     cat check.out >&2
     exit 1
   fi
-  assert_unchanged "$dir" "$label (plain)"
+  assert_unchanged "$dir" "$label (plain)" "$lock_mode"
 
   begin_check "$dir"
   status=0
@@ -265,14 +257,32 @@ run_check_pair() {
     diff -u check.err strict.err >&2 || true
     exit 1
   fi
-  assert_unchanged "$dir" "$label (strict)"
+  assert_unchanged "$dir" "$label (strict)" "$lock_mode"
+}
+
+# Asserts `check.err` has exactly `$1` lines and matches ERE `$2`.
+expect_check_err() {
+  want_lines=$1
+  pattern=$2
+  label=$3
+  if [ "$(wc -l <check.err)" -ne "$want_lines" ] ||
+    ! grep -qE "$pattern" check.err; then
+    echo "$label: expected $want_lines line(s) matching $pattern:" >&2
+    cat check.err >&2
+    exit 1
+  fi
 }
 
 # 1. For every harness pinned in crates/t2/harnesses.lock at its exact version,
 # check clean trees, format errors, lint rules, duplicate manifest keys, every
 # contract rule, unpinned remote sources, combined part ordering, and parse
 # errors, all with minimal PATH and no filesystem or cache mutations.
-for harness in claude codex antigravity opencode; do
+pinned_harnesses=$(awk '$1 == "HARNESS" { print $2 }' "$pins")
+if [ -z "$pinned_harnesses" ]; then
+  echo "$pins pins no harnesses" >&2
+  exit 1
+fi
+for harness in $pinned_harnesses; do
   ver=$(harness_version "$harness")
   dir="check-$harness"
 
@@ -285,22 +295,20 @@ for harness in claude codex antigravity opencode; do
     cat check.err >&2
     exit 1
   fi
-  begin_check "$dir"
-  (cd "$dir" && PATH="$ap_only_path" ap check) >cwd.out 2>cwd.err
-  if [ -s cwd.out ] || [ -s cwd.err ]; then
-    echo "$harness clean cwd: unexpected output:" >&2
-    cat cwd.out cwd.err >&2
-    exit 1
-  fi
-  assert_unchanged "$dir" "$harness clean (cwd)"
-  begin_check "$dir"
-  (cd "$dir" && PATH="$ap_only_path" ap check --strict) >cwd.out 2>cwd.err
-  if [ -s cwd.out ] || [ -s cwd.err ]; then
-    echo "$harness clean cwd --strict: unexpected output:" >&2
-    cat cwd.out cwd.err >&2
-    exit 1
-  fi
-  assert_unchanged "$dir" "$harness clean (cwd strict)"
+  for mode in plain strict; do
+    begin_check "$dir"
+    if [ "$mode" = strict ]; then
+      (cd "$dir" && PATH="$ap_only_path" ap check --strict) >cwd.out 2>cwd.err
+    else
+      (cd "$dir" && PATH="$ap_only_path" ap check) >cwd.out 2>cwd.err
+    fi
+    if [ -s cwd.out ] || [ -s cwd.err ]; then
+      echo "$harness clean cwd ($mode): unexpected output:" >&2
+      cat cwd.out cwd.err >&2
+      exit 1
+    fi
+    assert_unchanged "$dir" "$harness clean (cwd $mode)"
+  done
 
   # 1b. Badly formatted Agentfile: prints what `ap fmt --check` prints on
   # stderr, empty stdout, exit 1.
@@ -401,10 +409,10 @@ EOF
   printf '{"mcpServers":{"notes":{"command":"./server.sh","command":"./server.sh"}}}\n' \
     >"$dir/mcp/.mcp.json"
   run_check_pair "$dir" 1 1 "$harness duplicate-key"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:7: .*\\.mcp\\.json.*appears twice" check.err ||
-    grep -q 'warning:' check.err; then
-    echo "$harness duplicate-key: expected one error naming .mcp.json at line 7:" >&2
+  expect_check_err 1 "^$dir/Agentfile:7: .*\\.mcp\\.json.*appears twice" \
+    "$harness duplicate-key"
+  if grep -q 'warning:' check.err; then
+    echo "$harness duplicate-key: expected error, not warning:" >&2
     cat check.err >&2
     exit 1
   fi
@@ -421,12 +429,8 @@ allowed-tools: $bad_tool
 Verify headings.
 EOF
   run_check_pair "$dir" 0 1 "$harness unregistered-tool"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:6: warning: .*SKILL\\.md.*ghost" check.err; then
-    echo "$harness unregistered-tool: unexpected warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 "^$dir/Agentfile:6: warning: .*SKILL\\.md.*ghost" \
+    "$harness unregistered-tool"
 
   # 1e-2. Contract rule: unoffered `ap` MCP tool reference.
   setup_clean "$dir" "$harness" "$ver"
@@ -440,23 +444,15 @@ allowed-tools: $bad_ap
 Verify headings.
 EOF
   run_check_pair "$dir" 0 1 "$harness unoffered-ap-tool"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:6: warning: .*SKILL\\.md.*list_agents" check.err; then
-    echo "$harness unoffered-ap-tool: unexpected warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 "^$dir/Agentfile:6: warning: .*SKILL\\.md.*list_agents" \
+    "$harness unoffered-ap-tool"
 
   # 1e-3. Contract rule: remote MCP server denied by `NETWORK`.
   setup_clean "$dir" "$harness" "$ver"
   printf 'MCP remote https://denied.example.com/mcp\n' >>"$dir/Agentfile"
   run_check_pair "$dir" 0 1 "$harness denied-network"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:8: warning: .*\`remote\`.*\`NETWORK\` denies" check.err; then
-    echo "$harness denied-network: unexpected warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 "^$dir/Agentfile:8: warning: .*\`remote\`.*\`NETWORK\` denies" \
+    "$harness denied-network"
 
   # 1e-4a. Contract rule: hidden `SECRET` in an MCP header to an unbound host.
   setup_clean "$dir" "$harness" "$ver"
@@ -478,24 +474,18 @@ EOF
 {"mcpServers":{"bad_host":{"type":"http","url":"https://other.example.com/mcp","headers":{"Authorization":"Bearer ${API_TOKEN}"}}}}
 EOF
   run_check_pair "$dir" 0 1 "$harness secret-unbound-host"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:11: warning: .*\`bad_host\`.*\`API_TOKEN\`.*\`Authorization\`.*bound hosts" check.err; then
-    echo "$harness secret-unbound-host: missing expected warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 \
+    "^$dir/Agentfile:11: warning: .*\`bad_host\`.*\`API_TOKEN\`.*\`Authorization\`.*bound hosts" \
+    "$harness secret-unbound-host"
 
   # 1e-4b. Contract rule: hidden `SECRET` in an MCP header to a disallowed header.
   cat >"$dir/mcp-secret/.mcp.json" <<'EOF'
 {"mcpServers":{"bad_header":{"type":"http","url":"https://allowed.example.com/mcp","headers":{"X-Custom":"${API_TOKEN}"}}}}
 EOF
   run_check_pair "$dir" 0 1 "$harness secret-disallowed-header"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:11: warning: .*\`bad_header\`.*\`API_TOKEN\`.*\`X-Custom\`.*allowlist" check.err; then
-    echo "$harness secret-disallowed-header: missing expected warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 \
+    "^$dir/Agentfile:11: warning: .*\`bad_header\`.*\`API_TOKEN\`.*\`X-Custom\`.*allowlist" \
+    "$harness secret-disallowed-header"
 
   # 1e-5. Contract rule: unbound `${VAR}` in an MCP server. On Codex, a stdio
   # arg containing `${VAR}` also gets Codex's unexpanded warning.
@@ -508,9 +498,12 @@ EOF
 {"mcpServers":{"notes":{"command":"./server.sh","args":["--root","${UNSET_ROOT}"]}}}
 EOF
   run_check_pair "$dir" 0 1 "$harness unbound-var"
-  if [ "$(wc -l <check.err)" -ne "$want_unbound_lines" ] ||
-    ! grep -qE "^$dir/Agentfile:7: warning: .*\`notes\`.*UNSET_ROOT" check.err; then
-    echo "$harness unbound-var: missing expected warning:" >&2
+  expect_check_err "$want_unbound_lines" \
+    "^$dir/Agentfile:7: warning: .*\`notes\`.*UNSET_ROOT" \
+    "$harness unbound-var"
+  if [ "$harness" = codex ] &&
+    ! grep -qE "^$dir/Agentfile:7: warning: Codex expands no " check.err; then
+    echo "$harness unbound-var: missing Codex unexpanded warning:" >&2
     cat check.err >&2
     exit 1
   fi
@@ -522,24 +515,17 @@ SHARE ./docs ro
 PERMISSIONS +write:~/docs/readme.md
 EOF
   run_check_pair "$dir" 0 1 "$harness ro-share-write"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:9: warning: .*\+write:~/docs/readme\\.md.*ro\` share" check.err; then
-    echo "$harness ro-share-write: unexpected warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 \
+    "^$dir/Agentfile:9: warning: .*\+write:~/docs/readme\\.md.*ro\` share" \
+    "$harness ro-share-write"
 
   # 1f. Remote source not pinned in `Agentfile.lock`: one `not checked` warning.
   setup_clean "$dir" "$harness" "$ver"
   printf 'SKILL https://github.com/example/unpinned/tree/main/skills/alpha\n' \
     >>"$dir/Agentfile"
   run_check_pair "$dir" 0 1 "$harness unpinned-remote"
-  if [ "$(wc -l <check.err)" -ne 1 ] ||
-    ! grep -qE "^$dir/Agentfile:8: warning: not checked:.*ap build" check.err; then
-    echo "$harness unpinned-remote: expected one not checked warning:" >&2
-    cat check.err >&2
-    exit 1
-  fi
+  expect_check_err 1 "^$dir/Agentfile:8: warning: not checked:.*ap build" \
+    "$harness unpinned-remote"
 
   # 1g. Format, lint, contract, and `not checked` issues at once: printed once
   # each in format -> lint -> contract order, even when a contract line is
@@ -579,6 +565,8 @@ EOF
   sed -n '5p' check.err >got-c2.err
   if ! cmp -s c-fmt.err got-fmt.err ||
     ! cmp -s c-lint.err got-lint.err ||
+    ! grep -qE "^$dir/Agentfile:4: warning: system-size:" got-lint.err ||
+    ! grep -qE "^$dir/Agentfile:5: warning: not checked:.*ap build" got-lint.err ||
     ! grep -qE "^$dir/Agentfile:3: warning: .*\`remote\`" got-c1.err ||
     ! grep -qE "^$dir/Agentfile:10: warning: .*\+write:~/docs/readme\\.md" got-c2.err; then
     echo "$harness combined: findings were not in format, lint, contract order:" >&2
@@ -621,7 +609,7 @@ done
 # warnings that `ap check` printed for the same directory, and `ap build
 # --strict` fails with them and stores no agent.
 fake=$(command -v fake-harness)
-digest=$(hash_file "$fake")
+digest=$(sha256sum "$fake" | cut -d ' ' -f 1)
 mkdir -p "$cache"
 cp "$fake" "$cache/$digest"
 
@@ -682,32 +670,13 @@ NETWORK +https://other.example.com
 POLICY -
 EOF
 
-snapshot_dir fake-agent >fake-dir.before
-snapshot_meta "$store" >fake-store.before
-snapshot_meta "$cache" >fake-cache.before
-
-PATH="$ap_only_path" ap check fake-agent >fake-check.out 2>fake-check.err
-if [ -s fake-check.out ] || [ "$(wc -l <fake-check.err)" -ne 7 ]; then
-  echo "fake-agent: ap check expected 7 contract warnings with empty stdout:" >&2
-  cat fake-check.out fake-check.err >&2
+run_check_pair fake-agent 0 1 "fake-agent" allow-lock
+if [ "$(wc -l <check.err)" -ne 7 ]; then
+  echo "fake-agent: ap check expected 7 contract warnings:" >&2
+  cat check.err >&2
   exit 1
 fi
-status=0
-PATH="$ap_only_path" ap check --strict fake-agent >fake-cs.out 2>fake-cs.err || status=$?
-if [ "$status" -ne 1 ] || [ -s fake-cs.out ] || ! cmp -s fake-check.err fake-cs.err; then
-  echo "fake-agent: ap check --strict differed from ap check (status $status)" >&2
-  diff -u fake-check.err fake-cs.err >&2 || true
-  exit 1
-fi
-snapshot_dir fake-agent >fake-dir.after
-snapshot_meta "$store" >fake-store.after
-snapshot_meta "$cache" >fake-cache.after
-if ! cmp -s fake-dir.before fake-dir.after ||
-  ! cmp -s fake-store.before fake-store.after ||
-  ! cmp -s fake-cache.before fake-cache.after; then
-  echo "fake-agent: ap check changed directory, store, or cache" >&2
-  exit 1
-fi
+cp check.err fake-check.err
 
 # `ap build --strict` fails with the same contract findings (as errors) and
 # stores no agent.

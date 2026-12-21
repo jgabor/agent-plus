@@ -80,7 +80,9 @@ impl Follower {
     /// started writes there.
     pub fn before_run(directory: &Path) -> io::Result<Follower> {
         make(directory)?;
-        let directory = fs::File::open(directory)?;
+        // The dot refuses what another run puts there instead, such as a FIFO,
+        // whose opening would wait.
+        let directory = fs::File::open(directory.join("."))?;
         let watch = Watch::new(&path_of(&directory))?;
         let mut files = BTreeMap::new();
         for entry in fs::read_dir(path_of(&directory))? {

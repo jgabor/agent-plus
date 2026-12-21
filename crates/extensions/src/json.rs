@@ -513,4 +513,33 @@ mod tests {
             assert_eq!(line(&deeper), None);
         }
     }
+
+    #[test]
+    fn escapes_control_characters_and_bidirectional_overrides_as_unicode() {
+        let mut all = String::new();
+        for ch in ('\u{0000}'..='\u{001f}')
+            .chain('\u{007f}'..='\u{009f}')
+            .chain(['\u{061c}', '\u{200e}', '\u{200f}'])
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}')
+        {
+            all.push(ch);
+        }
+        let encoded = string(&all);
+        for ch in encoded.chars() {
+            assert!(
+                !ch.is_control() && !agentfile::changes_direction(ch),
+                "raw control or bidi char U+{:04X} in {encoded}",
+                u32::from(ch)
+            );
+        }
+        assert!(encoded.contains(r"\u001b"), "{encoded}");
+        assert!(encoded.contains(r"\u061c"), "{encoded}");
+        assert!(encoded.contains(r"\u200e"), "{encoded}");
+        assert!(encoded.contains(r"\u200f"), "{encoded}");
+        assert!(encoded.contains(r"\u202e"), "{encoded}");
+        assert!(encoded.contains(r"\u2066"), "{encoded}");
+        assert!(encoded.contains(r"\u2069"), "{encoded}");
+        assert_eq!(parse(&encoded), Some(Value::String(all)));
+    }
 }

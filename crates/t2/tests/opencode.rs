@@ -2371,23 +2371,47 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     );
     let usage_updates: Vec<&Value> = first
         .iter()
-        .filter(|msg| at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update"))
+        .filter(|msg| {
+            at(msg, &["params", "update", "sessionUpdate"]).as_deref() == Some("usage_update")
+        })
         .collect();
-    eprintln!(
-        "opencode turn1 usage_updates={usage_updates:?}\nopencode turn1 answer={answer:?}"
-    );
     assert!(
         !usage_updates.is_empty(),
         "expected usage_update from opencode acp: {first:?}\nanswer={answer:?}"
+    );
+    let last_usage_update = usage_updates.last().unwrap();
+    let used = last_usage_update
+        .get("params")
+        .and_then(|p| p.get("update"))
+        .and_then(|u| u.get("used"))
+        .and_then(acp::uint);
+    let size = last_usage_update
+        .get("params")
+        .and_then(|p| p.get("update"))
+        .and_then(|u| u.get("size"))
+        .and_then(acp::uint);
+    assert_eq!(used, Some(2), "{usage_updates:?}");
+    assert!(size.is_some_and(|s| s > 0), "{usage_updates:?}");
+    assert_eq!(
+        at(last_usage_update, &["params", "update", "cost", "currency"]).as_deref(),
+        Some("USD"),
+        "{usage_updates:?}"
     );
     let first_meta = answer
         .get("result")
         .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
         .map(|(_, meta)| meta)
         .unwrap_or_else(|| panic!("invalid prompt answer: {answer:?}"));
-    assert!(
-        first_meta.usage.is_some(),
-        "expected ap/usage on opencode acp prompt response: {answer:?}\nusage_updates={usage_updates:?}"
+    assert_eq!(
+        first_meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(2),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(2),
+            thought_tokens: None,
+        }),
+        "first turn ap/usage mismatch: {answer:?}\nusage_updates={usage_updates:?}"
     );
     let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
     assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");

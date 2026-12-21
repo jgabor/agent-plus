@@ -724,7 +724,7 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
             Taking::Headless => exec_codex(&scratch, &name, port, arguments),
             Taking::Session => {
                 let mut session = Driven::start(&scratch, &name, port, Mode::Edit, cwd, &shares);
-                let (sent, stop) = session.turn("Run the tool.");
+                let (sent, stop, _) = session.turn("Run the tool.");
                 assert_eq!(stop, StopReason::EndTurn, "{case}: {sent:?}");
                 format!("{sent:?}")
             }

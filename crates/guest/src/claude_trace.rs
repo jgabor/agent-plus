@@ -288,6 +288,37 @@ impl Reader {
         };
         let main = matches!(entry.get("parent_tool_use_id"), None | Some(Value::Null));
         let synthetic = string(message, "model") == Some("<synthetic>");
+        if synthetic {
+            let is_api_error = matches!(entry.get("isApiErrorMessage"), Some(Value::Bool(true)))
+                || matches!(entry.get("is_api_error_message"), Some(Value::Bool(true)));
+            if !is_api_error {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            if let Some(Value::Array(blocks)) = message.get("content") {
+                for block in blocks {
+                    if string(block, "type") == Some("text")
+                        && let Some(sent) = self.blocks.assistant_block(block, main)
+                    {
+                        out.push(encode_update(sent));
+                    }
+                }
+            }
+            if let Some(turn) = &mut self.turn {
+                let text = assistant_text(message);
+                let code = if string(entry, "error") == Some("authentication_failed") {
+                    Error::AUTH_REQUIRED
+                } else {
+                    Error::INTERNAL
+                };
+                turn.api_error = Some(Error {
+                    code,
+                    message: text.unwrap_or_else(|| "Claude Code's turn failed".to_owned()),
+                    data: None,
+                });
+            }
+            return out;
+        }
         let mut out = Vec::new();
         match message.get("content") {
             Some(Value::Array(blocks)) => {
@@ -305,24 +336,6 @@ impl Reader {
             }
             Some(_) => out.push(Event::LeftOut),
             None => {}
-        }
-        if synthetic {
-            let is_api_error = matches!(entry.get("isApiErrorMessage"), Some(Value::Bool(true)))
-                || matches!(entry.get("is_api_error_message"), Some(Value::Bool(true)));
-            if is_api_error && let Some(turn) = &mut self.turn {
-                let text = assistant_text(message);
-                let code = if string(entry, "error") == Some("authentication_failed") {
-                    Error::AUTH_REQUIRED
-                } else {
-                    Error::INTERNAL
-                };
-                turn.api_error = Some(Error {
-                    code,
-                    message: text.unwrap_or_else(|| "Claude Code's turn failed".to_owned()),
-                    data: None,
-                });
-            }
-            return out;
         }
         if main
             && let Some(usage) = message.get("usage")

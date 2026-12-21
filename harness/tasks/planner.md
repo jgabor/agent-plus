@@ -305,8 +305,10 @@ Drafter targets, in order:
    ```
 9. Read the parent's sub-issues, open and closed, with `gh issue view <parent>
    --json subIssues`. Choose the next work, only from gaps within the
-   parent's goal and its milestone, and leave out any gap that an open
-   sub-issue or an open `auto:*` issue with no parent already covers.
+   parent's goal and its milestone, and leave out any gap already covered by
+   an open sub-issue or by a standalone `auto:*` issue (an open `auto:*` issue
+   with no parent, no sub-issues, and no `Milestone:` line, such as an adopted
+   blocker).
 
    Each entry in `steps` of `target/gaps.json` has `"spend": true|false`,
    which is `true` for a step that spends money or needs one that does. When
@@ -335,12 +337,12 @@ Drafter targets, in order:
      for it and do not treat it as waiting on nightly or write
      `target/gaps-wait.json`.
    - If #327 is open and lists `- [ ] Step <id>: <name> (fails)`, the nightly
-     job ran the step and failed it. If an open sub-issue or open
-     nightly-failure issue already covers it, treat it as a covered gap (do
-     not file a duplicate and do not treat it as waiting on nightly or write
-     `target/gaps-wait.json`). If a sub-issue fixing it closed after
-     `details_at`, the fix is on `main` and waits on the next nightly run.
-     Otherwise treat it as an actionable gap.
+     job ran the step and failed it. If an open sub-issue, standalone `auto:*`
+     issue, or open nightly-failure issue already covers it, treat it as a
+     covered gap (do not file a duplicate and do not treat it as waiting on
+     nightly or write `target/gaps-wait.json`). If a sub-issue fixing it
+     closed after `details_at`, the fix is on `main` and waits on the next
+     nightly run. Otherwise treat it as an actionable gap.
    - Otherwise (its `script` file exists in the tree and #327 doesn't tick it
      or mark it `(fails)`, such as `(skipped)` or not yet listed), the step
      hasn't been run by the nightly job yet. Do not file or adopt a sub-issue
@@ -355,15 +357,14 @@ Drafter targets, in order:
    the owner's raise of its target answers it.
 
    If no actionable gaps remain, no remaining gap is covered by an open
-   sub-issue, an open `auto:*` issue with no parent, or an open nightly-failure
-   issue, no paid step was already ticked in `target/details.json`, and only
-   written `spend: true` step(s) waiting on nightly keep the milestone
-   current, wait for the nightly job rather than advancing to the next
-   milestone, so nightly proves the milestone before the next begins (step 4
-   has already ensured the next milestone has a parent drafted). When
-   `details_at` is non-empty, reuse that `details_at` to write
-   `target/gaps-wait.json` so later runs skip step 8's full scan until `HEAD`,
-   #327's body, or the parent changes:
+   sub-issue, standalone `auto:*` issue, or open nightly-failure issue, no
+   paid step was already ticked in `target/details.json`, and only written
+   `spend: true` step(s) waiting on nightly keep the milestone current, wait
+   for the nightly job rather than advancing to the next milestone, so nightly
+   proves the milestone before the next begins (step 4 has already ensured the
+   next milestone has a parent drafted). When `details_at` is non-empty, reuse
+   that `details_at` to write `target/gaps-wait.json` so later runs skip step
+   8's full scan until `HEAD`, #327's body, or the parent changes:
 
    ```sh
    parent_json=$(gh api graphql -F owner='{owner}' -F name='{repo}' \
@@ -392,7 +393,7 @@ Drafter targets, in order:
 
    Say which milestone and paid step(s) wait on the nightly job, and stop. If
    no actionable gaps remain for any other reason (for example, open
-   sub-issues, open unparented `auto:*` issues, or open nightly-failure issues
+   sub-issues, standalone `auto:*` issues, or open nightly-failure issues
    already cover them, or #327 ticked the step while `gaps` ran), say so and
    stop without writing `target/gaps-wait.json`.
 10. For each gap you chose, up to the limit in step 11, look for an open issue

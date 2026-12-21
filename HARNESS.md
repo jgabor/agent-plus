@@ -1340,8 +1340,11 @@ gets a wider `auto:*` label than any issue it blocks. The planner leaves the
 blocker without a parent, and never makes it a sub-issue of a blocked issue,
 because any issue with a sub-issue is a parent that `cargo xtask next` skips.
 It needs no gap, and it is apart from the milestone's limits, because the work
-it blocks is already planned. It still takes a worker slot. An issue that
-someone else filed waits for the owner.
+it blocks is already planned. It still takes a worker slot. When choosing
+milestone work, the planner also leaves out any gap already covered by an open
+standalone `auto:*` issue (one with no parent, no sub-issues, and no
+`Milestone:` line, such as an adopted blocker) so it doesn't file a duplicate.
+An issue that someone else filed waits for the owner.
 
 The planner works on one milestone at a time: the first on the roadmap with a
 step that doesn't pass, which `cargo xtask gaps` names. `gaps` runs no step
@@ -1363,9 +1366,10 @@ its body timestamp (`lastEditedAt`, falling back to `createdAt`, so triage's
 daily comment edit doesn't move it). A missing script is an actionable gap. A
 step already ticked `- [x]` in `Roadmap details` passed while `gaps` ran, so
 the planner doesn't cache a wait for it and lets the next run rescan. A step
-marked `(fails)` is an actionable gap unless an open sub-issue or open
-nightly-failure issue already covers it (a covered gap, not cached as a wait),
-or a sub-issue fixing it closed after `Roadmap details`'s body timestamp. A
+marked `(fails)` is an actionable gap unless an open sub-issue, standalone
+`auto:*` issue, or open nightly-failure issue already covers it (a covered
+gap, not cached as a wait), or a sub-issue fixing it closed after `Roadmap
+details`'s body timestamp. A
 step whose script already exists and isn't ticked or marked `(fails)` hasn't
 been run by the nightly job yet, so the planner files no sub-issue for it.
 When all free steps pass, no other budget or promise in the parent's goal

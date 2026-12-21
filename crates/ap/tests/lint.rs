@@ -1378,3 +1378,178 @@ fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
         ]
     );
 }
+
+// spec(ap lint): | `system-unread` | The `SYSTEM` text, as the adapter writes it, is longer than the harness reads | The harness's publisher |
+// spec(ap lint): `system-size` and `system-unread` have the line of the first `SYSTEM`.
+// spec(ap lint): | `antigravity` | 24,000 bytes | [Antigravity](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.30) truncates each rule file, including `~/.gemini/AGENTS.md`, at 24,000 bytes |
+// spec(ap lint): | `codex` | None | [Codex](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/codex-home/src/instructions/mod.rs) reads `~/.codex/AGENTS.md` whole; the 32 KiB `project_doc_max_bytes` cap in [Codex's `AGENTS.md` guide](https://developers.openai.com/codex/guides/agents-md) applies only to project files |
+// spec(ap lint): | `claude` | 4 MiB (4,194,304 bytes) | [Claude Code](https://code.claude.com/docs/en/memory) skips `~/.claude/CLAUDE.md` past 4 MiB |
+#[test]
+fn system_unread_flags_system_text_past_the_harness_limit() {
+    let scratch = Scratch::new("system-unread");
+
+    // Antigravity truncates at 24,000 bytes. The adapter joins two `SYSTEM`
+    // values with `\n\n` and ends with `\n`, so 12,000 + 1 + 11,999 + 1 = 24,001
+    // bytes flags on the first `SYSTEM` line (line 2).
+    let a = format!("{}\n", "a".repeat(11_999));
+    let b = format!("{}\n", "b".repeat(11_999));
+    scratch.write(&[
+        ("Agentfile", "AGENT antigravity\nSYSTEM ./a.md\nSYSTEM ./b.md\n"),
+        ("a.md", &a),
+        ("b.md", &b),
+    ]);
+    let expected = ["Agentfile:2: warning: system-unread: SYSTEM has 24001 bytes, over 24000"];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), expected);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), expected);
+
+    // Near miss: at exactly 24,000 bytes, no finding.
+    let b_fit = format!("{}\n", "b".repeat(11_998));
+    scratch.write(&[("b.md", &b_fit)]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["lint", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+
+    // When both `system-size` (> 200 lines) and `system-unread` (> 24,000 bytes)
+    // fire across multiple `SYSTEM` lines, both have the line of the first `SYSTEM`.
+    let many_lines = format!("{}{}\n", numbered("Rule", 201), "c".repeat(23_000));
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT antigravity\nSYSTEM ./a.md\nSYSTEM ./b.md\n",
+        ),
+        ("a.md", "Intro.\n"),
+        ("b.md", &many_lines),
+    ]);
+    let total_bytes = "Intro.\n\n".len() + many_lines.len();
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:2: warning: system-size: SYSTEM has 204 lines, over 200".to_string(),
+            format!("Agentfile:2: warning: system-unread: SYSTEM has {total_bytes} bytes, over 24000"),
+        ]
+    );
+
+    // A `SYSTEM` file past 1 MiB gets only `system-size`, not `system-unread`.
+    scratch.write(&[
+        ("Agentfile", "AGENT antigravity\nSYSTEM ./huge.md\n"),
+        ("huge.md", &padded("Intro.\n".to_string(), MAX_FILE + 1)),
+    ]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        ["Agentfile:2: warning: system-size: ./huge.md is over 1 MiB, the most that `ap lint` reads"]
+    );
+
+    // Codex has no truncation limit on `~/.codex/AGENTS.md`, so 40,000 bytes
+    // produces no finding.
+    let forty_k = format!("{}\n", "d".repeat(39_999));
+    scratch.write(&[
+        ("Agentfile", "AGENT codex\nSYSTEM ./codex.md\n"),
+        ("codex.md", &forty_k),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+    assert_eq!(
+        printed(&scratch.ap(&["lint", "--strict"]), 0),
+        Vec::<String>::new()
+    );
+
+    // Claude Code reads `~/.claude/CLAUDE.md` up to 4 MiB (4,194,304 bytes).
+    // Five 900,000-byte files are each under 1 MiB, so `ap lint` reads them
+    // all and flags the combined 4.5 MB text on the first `SYSTEM` line.
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nSYSTEM ./small.md\n"),
+        ("small.md", &forty_k),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    let chunk = format!("{}\n", "e".repeat(899_999));
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\nSYSTEM ./p1.md\nSYSTEM ./p2.md\nSYSTEM ./p3.md\nSYSTEM ./p4.md\nSYSTEM ./p5.md\n",
+        ),
+        ("p1.md", &chunk),
+        ("p2.md", &chunk),
+        ("p3.md", &chunk),
+        ("p4.md", &chunk),
+        ("p5.md", &chunk),
+    ]);
+    let claude_total = 5 * chunk.len() + 4;
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [format!(
+            "Agentfile:2: warning: system-unread: SYSTEM has {claude_total} bytes, over 4194304"
+        )]
+    );
+}
+
+// spec(ap lint): A rule that depends on the harness's version uses the version that `Agentfile.lock` records, or with no lockfile, the version that `AGENT` names when that is exact.
+// spec(ap lint): A rule that needs the harness's version gets one when neither the lockfile nor `AGENT` gives an exact version.
+// spec(ap lint): | `opencode` | 512 KiB (524,288 bytes) from `2.4.4` onward; none before `2.4.4` | [OpenCode](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/instructions.ts) skips `~/.config/opencode/AGENTS.md` past 512 KiB |
+#[test]
+fn system_unread_resolves_version_from_lockfile_or_exact_agent_and_warns_without_one() {
+    let scratch = Scratch::new("system-unread-version");
+    let over = format!("{}\n", "o".repeat(512 * 1024));
+    let at = format!("{}\n", "o".repeat(512 * 1024 - 1));
+    let digest = "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def";
+
+    // Without a lockfile or exact version, OpenCode's version-dependent rule
+    // emits one `not checked` warning naming `ap build` on the `AGENT` line.
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode\nSYSTEM ./sys.md\n"),
+        ("sys.md", &over),
+    ]);
+    let missing_version = [
+        "Agentfile:1: warning: not checked: neither Agentfile.lock nor AGENT gives an exact \
+         version of OpenCode. Run `ap build` to lock one",
+    ];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), missing_version);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), missing_version);
+
+    // Without any `SYSTEM` text, the rule has nothing to check, so no warning.
+    scratch.write(&[("Agentfile", "AGENT opencode\n")]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    // With `Agentfile.lock` recording `2.5.1`, `AGENT opencode` uses it:
+    // 524,289 bytes flags `system-unread`, and 524,288 bytes passes.
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode\nSYSTEM ./sys.md\n"),
+        (
+            "Agentfile.lock",
+            &format!("LOCK 1\nHARNESS opencode 2.5.1 {digest}\n"),
+        ),
+        ("sys.md", &over),
+    ]);
+    let flagged = ["Agentfile:2: warning: system-unread: SYSTEM has 524289 bytes, over 524288"];
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), flagged);
+    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), flagged);
+    scratch.write(&[("sys.md", &at)]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    // With `Agentfile.lock` recording `2.4.3` (before 2.4.4), no limit applies.
+    scratch.write(&[
+        (
+            "Agentfile.lock",
+            &format!("LOCK 1\nHARNESS opencode 2.4.3 {digest}\n"),
+        ),
+        ("sys.md", &over),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    // With no lockfile and an exact `AGENT` version, `AGENT`'s version applies.
+    fs::remove_file(scratch.agent().join("Agentfile.lock")).unwrap();
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode:2.5.1\nSYSTEM ./sys.md\n"),
+        ("sys.md", &over),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), flagged);
+    scratch.write(&[("sys.md", &at)]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode:2.4.3\nSYSTEM ./sys.md\n"),
+        ("sys.md", &over),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+}

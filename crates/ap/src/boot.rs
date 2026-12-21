@@ -745,7 +745,7 @@ enum Piece {
 
 /// What of its harness's turns a guest sends the host.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
+enum Turns {
     Nothing,
     /// Those that it reads in the file that the harness keeps its session in.
     File,
@@ -754,11 +754,11 @@ enum Kept {
 }
 
 /// What of its harness's turns a guest that gets `request` sends.
-fn kept(request: Option<&ToGuest>) -> Kept {
+fn turns(request: Option<&ToGuest>) -> Turns {
     match request {
-        Some(ToGuest::Session(..)) => Kept::Session,
-        Some(ToGuest::Start(start)) if start.session_files.is_some() => Kept::File,
-        _ => Kept::Nothing,
+        Some(ToGuest::Session(..)) => Turns::Session,
+        Some(ToGuest::Start(start)) if start.session_files.is_some() => Turns::File,
+        _ => Turns::Nothing,
     }
 }
 
@@ -944,7 +944,7 @@ fn boot_machine(
     )?;
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
-    let kept = kept(guest.request.as_ref());
+    let turns = turns(guest.request.as_ref());
     let mut entries = vec![Entry::File {
         path: "init",
         mode: 0o755,
@@ -1014,7 +1014,7 @@ fn boot_machine(
         vm.memory(),
         lines,
         parts,
-        (run_frame, kept),
+        (run_frame, turns),
         guest.input,
         on_report,
         Box::new(alarm),
@@ -1161,7 +1161,7 @@ struct Machine<'vm, F, I> {
     /// The request to send once the init is ready.
     run_frame: Option<Vec<u8>>,
     /// What of the harness's turns the guest sends on the init's connection.
-    kept: Kept,
+    turns: Turns,
     finished: bool,
     ready: bool,
     status: Option<u8>,
@@ -1345,7 +1345,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         memory: &'vm GuestMemory,
         line: impl Fn(u32) -> I,
         parts: Parts,
-        (run_frame, kept): (Option<Vec<u8>>, Kept),
+        (run_frame, turns): (Option<Vec<u8>>, Turns),
         input: Option<&'vm Input>,
         on_report: F,
         clock: Box<dyn Clock + 'vm>,
@@ -1394,7 +1394,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             connection: None,
             frame: Vec::new(),
             run_frame,
-            kept,
+            turns,
             finished: false,
             ready: false,
             status: None,
@@ -1445,7 +1445,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 return;
             }
             self.frame.extend_from_slice(&buffer[..len]);
-            while !self.finished && frame_is_complete(&self.frame, self.kept != Kept::Nothing) {
+            while !self.finished && frame_is_complete(&self.frame, self.turns != Turns::Nothing) {
                 self.handle_frame(connection);
             }
         }
@@ -1851,13 +1851,13 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             }
             Ok(Some(ToHost::Stdout(bytes))) if running => self.report(Report::Stdout(&bytes)),
             Ok(Some(ToHost::Stderr(bytes))) if running => self.report(Report::Stderr(&bytes)),
-            Ok(Some(ToHost::Acp(message))) if running && self.kept != Kept::Nothing => {
+            Ok(Some(ToHost::Acp(message))) if running && self.turns != Turns::Nothing => {
                 (self.on_report)(FromGuest::Acp(&message));
             }
-            Ok(Some(ToHost::LeftOut)) if running && self.kept == Kept::File => {
+            Ok(Some(ToHost::LeftOut)) if running && self.turns == Turns::File => {
                 (self.on_report)(FromGuest::LeftOut);
             }
-            Ok(Some(ToHost::Model(model))) if running && self.kept == Kept::Session => {
+            Ok(Some(ToHost::Model(model))) if running && self.turns == Turns::Session => {
                 (self.on_report)(FromGuest::Model(&model));
             }
             Ok(Some(ToHost::Exited(status))) if running => {
@@ -2901,7 +2901,7 @@ mod tests {
                 parts,
                 (
                     request.map(|request| request_frame(request).unwrap()),
-                    kept(request),
+                    turns(request),
                 ),
                 input,
                 reports,

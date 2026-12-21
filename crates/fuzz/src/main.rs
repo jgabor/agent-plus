@@ -132,7 +132,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 47] = [
+const TARGETS: [Target; 50] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2774,6 +2774,233 @@ const TARGETS: [Target; 47] = [
             " ",
             "read_file",
             "\u{202e}",
+            "\0",
+        ],
+    },
+    Target {
+        name: "lint-system",
+        check: |input| {
+            lint_system_input(input);
+        },
+        corpus: &[
+            "",
+            // Over SYSTEM_LINES (200 lines): 256 lines trigger `system-size`.
+            four!(four!(four!(four!("Keep changes small.\n")))),
+            // Explicit small byte limit triggers `system-unread`.
+            "LIMIT 32\nAlways verify every output before replying to the user.\n",
+            // Antigravity's 24,000-byte adapter limit triggers `system-unread`.
+            "LIMIT antigravity\n\x02PAD24KAlways check the diff carefully.\n",
+            // Duplicate 20-word paragraph wrapped across two SYSTEM values.
+            concat!(
+                "Intro line.\n\n",
+                "alpha beta gamma delta epsilon\n",
+                "zeta eta theta iota\tkappa\u{a0}lambda ",
+                "mu nu xi omicron pi rho sigma tau upsilon\n",
+                "\x1e",
+                "alpha beta gamma delta epsilon zeta eta theta iota kappa ",
+                "lambda mu nu xi omicron pi rho sigma tau upsilon\n",
+            ),
+            // Contradicting lines across fences, list markers, prefixes, and values.
+            concat!(
+                "- Use tabs.\n",
+                "```markdown\n",
+                "```not-a-close\n",
+                "Never use tabs.\n",
+                "```\n",
+                "~~~\n",
+                "Don't use tabs.\n",
+                "~~~\n",
+                "````\n",
+                "```\n",
+                "Do not use tabs.\n",
+                "```\n",
+                "````\n",
+                "```inline``` is not a fence.\n",
+                "NEVER USE TABS!\n",
+                "* Always use spaces?\n",
+                "1. do not   use\tspaces;\n",
+                "2) Must keep logs:\n",
+                "+ don't keep logs,\n",
+                "Do write docs.\n",
+                "Must not write docs...\r\n",
+                "```\n",
+                "Always ignore unclosed fence.\n",
+                "\x1e",
+                "Never ignore unclosed fence.\n",
+            ),
+            // Oversized SYSTEM value (> MAX_FILE) suppresses `system-unread` and other rules.
+            "LIMIT 32\n\x02OVERAlways use tabs.\nNever use tabs.\n\x1eSmall follow-up.\n",
+            // Control characters and bidi overrides inside SYSTEM text never leak into findings.
+            "LIMIT 16\nAlways use \x1b[31mtabs\u{202e}.\nNever use \x1b[31mtabs\u{202e}.\n",
+        ],
+        words: &[
+            "LIMIT none\n",
+            "LIMIT 32\n",
+            "LIMIT antigravity\n",
+            "LIMIT claude\n",
+            "LIMIT codex\n",
+            "LIMIT opencode:2.4.4\n",
+            "LIMIT opencode:2.4.3\n",
+            "\x1e",
+            "\x02OVER",
+            "\x02PAD24K",
+            "```\n",
+            "````\n",
+            "~~~\n",
+            "Never ",
+            "Do not ",
+            "Don't ",
+            "Must not ",
+            "Always ",
+            "Must ",
+            "Do ",
+            "- ",
+            "* ",
+            "+ ",
+            "1. ",
+            "2) ",
+            "\n\n",
+            "\r\n",
+            "\u{a0}",
+            "\x1b[31m",
+            "\u{202e}",
+            "\u{2066}",
+            "\0",
+        ],
+    },
+    Target {
+        name: "lint-skill",
+        check: |input| {
+            lint_skill_input(input);
+        },
+        corpus: &[
+            "",
+            // Over SKILL_LINES (500 lines): 512 body lines trigger `skill-size`.
+            concat!(
+                "---\nname: report\ndescription: Summarize reports cleanly.\n---\n",
+                four!(four!(four!(four!("Step line.\n")))),
+                four!(four!(four!(four!("Step line.\n")))),
+            ),
+            // Oversized SKILL.md (> MAX_FILE) parsed by `extensions::skill` triggers `skill-size`.
+            concat!(
+                "\x02OVER",
+                "---\nname: big\ndescription: Oversized skill.\n---\n",
+                "Always use tabs.\nNever use tabs.\n",
+            ),
+            // Cross-SYSTEM and SKILL.md `duplicate-text` and `rule-conflict`.
+            concat!(
+                "SYSTEM\n",
+                "Always use tabs.\n\n",
+                "one two three four five six seven eight nine ten ",
+                "eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+                "\x1e",
+                "---\nname: style\ndescription: Format source code and enforce lint rules.\n---\n",
+                "```rust\nNever use tabs.\n```\n",
+                "Never use tabs.\n\n",
+                "one two three four five six seven eight nine ten\n",
+                "eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\n",
+            ),
+            // Two valid SKILL.md files parsed by `extensions::skill` triggering `trigger-overlap`.
+            concat!(
+                "---\nname: pdf\ndescription: Read, extract, merge, split, and print PDF files.\n---\n",
+                "Use pdftotext.\n",
+                "\x1e",
+                "---\nname: pdf-forms\ndescription: Read, extract, merge, split, and print PDF forms.\n---\n",
+                "Fill forms.\n",
+            ),
+            // Block scalars, CRLF, BOM, unclosed front matter, and control/bidi bytes in body.
+            concat!(
+                "---\r\nname: blocks\r\ndescription: >\r\n  Handle \x1b[31mblock\u{202e} text.\r\n---\r\n",
+                "Always check \x1b[31moutputs\u{202e}.\r\nNever check \x1b[31moutputs\u{202e}.\r\n",
+                "\x1e",
+                "\u{feff}---\nname: unclosed\ndescription: missing fence\nAlways run tests.\n",
+            ),
+        ],
+        words: &[
+            "\x1e",
+            "SYSTEM\n",
+            "\x02OVER",
+            "---\n",
+            "---\r\n",
+            "name: ",
+            "description: ",
+            "description: |\n  ",
+            "description: >\n  ",
+            "allowed-tools: ",
+            "pdf",
+            "pdf-forms",
+            "style",
+            "report",
+            "```\n",
+            "~~~\n",
+            "Always ",
+            "Never ",
+            "Do not ",
+            "Must not ",
+            "\n\n",
+            "\u{feff}",
+            "\x1b[31m",
+            "\u{202e}",
+            "\u{2066}",
+            "\0",
+        ],
+    },
+    Target {
+        name: "lint-overlap",
+        check: |input| {
+            lint_overlap_input(input);
+        },
+        corpus: &[
+            "",
+            // Overlapping PDF descriptions (14 of 17 words >= 2/3).
+            concat!(
+                "pdf\tRead, extract, merge, split, rotate, watermark, sign, fill, inspect, ",
+                "convert, validate, compress, print PDF files.\x1e",
+                "pdf-forms\tRead, extract, merge, split, rotate, watermark, sign, fill, inspect, ",
+                "convert, validate, compress, print PDF interactive forms.",
+            ),
+            // Extension-chosen names with control chars and bidi overrides must be escaped.
+            "pdf\x1b[31m\n\tBuild and deploy web apps.\x1epdf\u{202e}forms\u{2066}\r\tBuild and deploy web apps quickly.",
+            // Unicode letters, digits, punctuation, and YAML block scalars.
+            "first\t>\n  Café-v2! café, v2.\n  Parse JSON2_data 2026.\x1esecond\t|\n  CAFÉ V2 parse json2 data 2026!",
+            // Near miss (< 2/3), punctuation-only (0 words), and exact 2/3 boundary.
+            concat!(
+                "near-a\tone two three four five\x1e",
+                "near-b\tone two three six seven\x1e",
+                "punct\t--- !!! ...\x1e",
+                "exact-a\tAlpha beta.\x1e",
+                "exact-b\tAlpha beta gamma.",
+            ),
+            // Oversized SKILL.md alongside overlapping skills.
+            concat!(
+                "big\t\x02OVERInspect database schemas and migrate SQL tables.\x1e",
+                "zeta\tInspect database schemas and migrate SQL tables.\x1e",
+                "at\tInspect database schemas and migrate SQL tables.",
+            ),
+        ],
+        words: &[
+            "\x1e",
+            "\t",
+            "\x02OVER",
+            "pdf",
+            "forms",
+            "Read, extract, merge, split ",
+            "Build and deploy web apps ",
+            "Café-v2 ",
+            "JSON2_data 2026 ",
+            ">\n  ",
+            "|\n  ",
+            "---\n",
+            ": ",
+            "\"",
+            "\\",
+            "\n",
+            "\r",
+            "\x1b[31m",
+            "\u{061c}",
+            "\u{200f}",
+            "\u{202e}",
+            "\u{2066}",
             "\0",
         ],
     },
@@ -7606,6 +7833,470 @@ fn tokens_input(input: &str) -> (usize, usize) {
     (estimate, exact)
 }
 
+const LINT_RULES: [&str; 6] = [
+    "system-size:",
+    "system-unread:",
+    "skill-size:",
+    "duplicate-text:",
+    "rule-conflict:",
+    "trigger-overlap:",
+];
+const LINT_OVER_MARKER: &str = "\x02OVER";
+const LINT_PAD24K_MARKER: &str = "\x02PAD24K";
+const MAX_LINT_PARTS: usize = 16;
+const MAX_LINT_OVERSIZED: usize = 2;
+
+/// Checks that `lint::head` stays bounded by `lint::MAX_FILE + 1` (the file
+/// limit plus its one-byte overflow sentinel) and returns the exact prefix.
+fn lint_head_bounded(bytes: &[u8]) -> &[u8] {
+    let bounded = lint::head(bytes);
+    assert!(
+        bounded.len() <= lint::MAX_FILE + 1,
+        "lint::head returned {} bytes, past MAX_FILE + 1 ({})",
+        bounded.len(),
+        lint::MAX_FILE + 1
+    );
+    assert_eq!(bounded.len(), bytes.len().min(lint::MAX_FILE + 1));
+    assert_eq!(bounded, &bytes[..bounded.len()]);
+    bounded
+}
+
+/// Builds a buffer of `len` bytes starting with `prefix`, padded with `b'x'`.
+fn padded_lint_bytes(prefix: &[u8], len: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(len);
+    bytes.extend_from_slice(&prefix[..prefix.len().min(len)]);
+    if bytes.len() < len {
+        bytes.resize(len, b'x');
+    }
+    bytes
+}
+
+/// Checks `lint::head` on each buffer and truncates it in place to that bound.
+fn bound_lint_buffers(buffers: &mut [Vec<u8>]) {
+    for buf in buffers {
+        let len = lint_head_bounded(buf.as_slice()).len();
+        buf.truncate(len);
+    }
+}
+
+/// Builds a buffer past `lint::MAX_FILE` bytes starting with `prefix`.
+fn oversized_lint_bytes(prefix: &[u8]) -> Vec<u8> {
+    padded_lint_bytes(prefix, lint::MAX_FILE + 16)
+}
+
+/// Checks the finding-level invariants of `crates/lint`: findings are ordered
+/// by `(line, message)`, every line names an input instruction, every message
+/// starts with a known rule name and colon, and no message emits raw control
+/// characters or bidirectional overrides.
+fn assert_lint_findings(findings: &[lint::Finding], valid_lines: &[usize]) {
+    for pair in findings.windows(2) {
+        assert!(
+            (pair[0].line, &pair[0].message) <= (pair[1].line, &pair[1].message),
+            "lint findings out of order: {:?} before {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    for finding in findings {
+        assert!(
+            valid_lines.contains(&finding.line),
+            "lint finding line {} not in input lines {valid_lines:?}: {:?}",
+            finding.line,
+            finding.message
+        );
+        assert!(
+            LINT_RULES
+                .iter()
+                .any(|prefix| finding.message.starts_with(prefix)),
+            "lint finding lacks known rule prefix: {:?}",
+            finding.message
+        );
+        assert!(
+            !finding
+                .message
+                .chars()
+                .any(|c| c.is_control() || agentfile::changes_direction(c)),
+            "lint finding contains raw control or bidi character: {:?}",
+            finding.message
+        );
+        assert_eq!(
+            agentfile::printable(&finding.message),
+            finding.message,
+            "lint finding is not printable: {:?}",
+            finding.message
+        );
+    }
+}
+
+/// Runs `lint::check` twice and verifies determinism, ordering, rule prefixes,
+/// escaping, and oversized-file / `system-unread` contract invariants.
+fn check_lint_invariants(
+    system: &[lint::Value],
+    written: &[u8],
+    system_limit: Option<usize>,
+    skills: &[lint::Skill],
+) -> Vec<lint::Finding> {
+    let first = lint::check(system, written, system_limit, skills);
+    let second = lint::check(system, written, system_limit, skills);
+    assert_eq!(first, second, "lint::check is not deterministic");
+
+    let valid_lines: Vec<usize> = system
+        .iter()
+        .map(|value| value.line)
+        .chain(skills.iter().map(|skill| skill.line))
+        .collect();
+    assert_lint_findings(&first, &valid_lines);
+
+    let oversized_system = system
+        .iter()
+        .filter(|value| value.text.len() > lint::MAX_FILE)
+        .count();
+    let has_unread = first
+        .iter()
+        .any(|finding| finding.message.starts_with("system-unread:"));
+    if system.is_empty() {
+        assert!(
+            !first
+                .iter()
+                .any(|finding| finding.message.starts_with("system-size:")),
+            "empty SYSTEM emitted system-size: {first:?}"
+        );
+        assert!(!has_unread, "empty SYSTEM emitted system-unread: {first:?}");
+    } else if oversized_system > 0 {
+        assert!(
+            !has_unread,
+            "oversized SYSTEM must not emit system-unread: {first:?}"
+        );
+        let sys_size: Vec<&lint::Finding> = first
+            .iter()
+            .filter(|finding| finding.message.starts_with("system-size:"))
+            .collect();
+        assert_eq!(
+            sys_size.len(),
+            oversized_system,
+            "oversized SYSTEM count mismatch: {sys_size:?}"
+        );
+        for finding in sys_size {
+            assert_eq!(finding.line, system[0].line);
+            assert!(
+                finding.message.contains("over 1 MiB"),
+                "oversized SYSTEM finding missing size note: {:?}",
+                finding.message
+            );
+        }
+        if skills.is_empty() {
+            assert_eq!(
+                first.len(),
+                oversized_system,
+                "oversized SYSTEM must suppress other rules: {first:?}"
+            );
+        }
+    } else {
+        let expect_unread = system_limit.is_some_and(|limit| written.len() > limit);
+        assert_eq!(
+            has_unread,
+            expect_unread,
+            "system-unread mismatch for written.len()={} limit={system_limit:?}: {first:?}",
+            written.len()
+        );
+    }
+
+    let mut oversized_skill_lines: BTreeMap<usize, usize> = BTreeMap::new();
+    for skill in skills {
+        if skill.text.len() > lint::MAX_FILE {
+            *oversized_skill_lines.entry(skill.line).or_insert(0) += 1;
+        }
+    }
+    for (line, expected) in oversized_skill_lines {
+        let actual = first
+            .iter()
+            .filter(|finding| {
+                finding.line == line
+                    && finding.message.starts_with("skill-size:")
+                    && finding.message.contains("over 1 MiB")
+            })
+            .count();
+        assert_eq!(
+            actual, expected,
+            "oversized skill-size count mismatch on line {line}: {first:?}"
+        );
+    }
+    first
+}
+
+/// Resolves an optional `LIMIT <spec>` header into a byte limit, using
+/// `ap::adapter::system_limit` for harness names and decimal numbers directly.
+fn parse_system_limit(spec: &str) -> Option<usize> {
+    let from_adapter = |harness, version| match ap::adapter::system_limit(harness, version) {
+        ap::adapter::SystemLimit::Bytes(limit) => Some(limit),
+        ap::adapter::SystemLimit::None | ap::adapter::SystemLimit::NeedsVersion => None,
+    };
+    match spec.trim() {
+        "none" => None,
+        "antigravity" => from_adapter(agentfile::Harness::Antigravity, None),
+        "claude" => from_adapter(agentfile::Harness::Claude, None),
+        "codex" => from_adapter(agentfile::Harness::Codex, None),
+        rest if rest.starts_with("opencode:") => {
+            from_adapter(agentfile::Harness::OpenCode, rest.strip_prefix("opencode:"))
+        }
+        rest => rest.parse::<usize>().ok(),
+    }
+}
+
+/// Feeds generated instruction text (`SYSTEM` values, code fences, repeated
+/// paragraphs, contradicting lines, oversized inputs, and `system-unread` byte
+/// limits) into `crates/lint`.
+fn lint_system_input(input: &str) -> Vec<lint::Finding> {
+    let (system_limit, body) = match input.strip_prefix("LIMIT ") {
+        Some(rest) => match rest.split_once('\n') {
+            Some((spec, body)) => (parse_system_limit(spec), body),
+            None => (parse_system_limit(rest), ""),
+        },
+        None => (
+            match input.len().is_multiple_of(2) {
+                true => Some(24_000),
+                false => None,
+            },
+            input,
+        ),
+    };
+    let mut buffers: Vec<Vec<u8>> = Vec::new();
+    let mut oversized = 0usize;
+    let mut padded = 0usize;
+    if !body.is_empty() {
+        for part in body.split('\x1e').take(MAX_LINT_PARTS) {
+            let bytes = if let Some(rest) = part.strip_prefix(LINT_OVER_MARKER)
+                && oversized < MAX_LINT_OVERSIZED
+            {
+                oversized += 1;
+                oversized_lint_bytes(rest.as_bytes())
+            } else if let Some(rest) = part.strip_prefix(LINT_PAD24K_MARKER)
+                && padded < MAX_LINT_OVERSIZED
+            {
+                padded += 1;
+                padded_lint_bytes(rest.as_bytes(), 24_001)
+            } else {
+                part.as_bytes().to_vec()
+            };
+            buffers.push(bytes);
+        }
+    }
+    bound_lint_buffers(&mut buffers);
+    let written = ap::adapter::system(&buffers);
+    let values: Vec<lint::Value> = buffers
+        .iter()
+        .enumerate()
+        .map(|(idx, buf)| lint::Value {
+            line: 2 + idx * 2,
+            file: match idx {
+                0 => Some("./system.md"),
+                n if n % 2 == 1 => None,
+                _ => Some("./extra.md"),
+            },
+            text: buf.as_slice(),
+        })
+        .collect();
+    check_lint_invariants(&values, &written, system_limit, &[])
+}
+
+/// Extracts a candidate skill directory name from a `name:` front-matter line
+/// so valid `SKILL.md` inputs pass `extensions::skill::find`'s directory check.
+fn skill_dir_name(bytes: &[u8], index: usize) -> String {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+    for line in head.lines().take(16) {
+        if let Some(rest) = line.strip_prefix("name:") {
+            let name = rest.trim().trim_matches(['"', '\'']);
+            if !name.is_empty() && !name.contains(['/', '\0']) {
+                return name.to_string();
+            }
+        }
+    }
+    format!("s{index}")
+}
+
+/// Feeds generated `SKILL.md` files (parsed through `extensions::skill`) and
+/// optional `SYSTEM` text into `crates/lint`. Returns the findings and the
+/// count of skills accepted by `extensions::skill::find`.
+fn lint_skill_input(input: &str) -> (Vec<lint::Finding>, usize) {
+    let mut system_bufs: Vec<Vec<u8>> = Vec::new();
+    let mut skill_bufs: Vec<Vec<u8>> = Vec::new();
+    let mut oversized = 0usize;
+    for part in input.split('\x1e').take(MAX_LINT_PARTS) {
+        if let Some(rest) = part.strip_prefix("SYSTEM\n") {
+            system_bufs.push(rest.as_bytes().to_vec());
+            continue;
+        }
+        let bytes = if let Some(rest) = part.strip_prefix(LINT_OVER_MARKER)
+            && oversized < MAX_LINT_OVERSIZED
+        {
+            oversized += 1;
+            oversized_lint_bytes(rest.as_bytes())
+        } else {
+            part.as_bytes().to_vec()
+        };
+        skill_bufs.push(bytes);
+    }
+
+    bound_lint_buffers(&mut system_bufs);
+    let written = ap::adapter::system(&system_bufs);
+    let system_values: Vec<lint::Value> = system_bufs
+        .iter()
+        .enumerate()
+        .map(|(idx, buf)| lint::Value {
+            line: 2 + idx,
+            file: Some("./system.md"),
+            text: buf.as_slice(),
+        })
+        .collect();
+
+    bound_lint_buffers(&mut skill_bufs);
+    let mut names: Vec<String> = Vec::with_capacity(skill_bufs.len());
+    let mut parsed_count = 0usize;
+    for (idx, buf) in skill_bufs.iter().enumerate() {
+        let slice = buf.as_slice();
+        let dir_name = skill_dir_name(slice, idx);
+        let found = extensions::skill::find(&dir_name, ["SKILL.md"], &[], |_| Ok(slice));
+        assert!(
+            extensions::skill::body(slice) <= slice.len(),
+            "extensions::skill::body exceeded slice length"
+        );
+        match found {
+            Ok(parsed) => {
+                assert_eq!(parsed.len(), 1, "one SKILL.md parsed as {}", parsed.len());
+                assert_eq!(
+                    extensions::skill::description(slice).as_deref(),
+                    Some(parsed[0].description.as_str()),
+                    "extensions::skill::description disagreed with find"
+                );
+                names.push(parsed[0].name.clone());
+                parsed_count += 1;
+            }
+            Err(_) => {
+                let _ = extensions::skill::description(slice);
+                names.push(format!("s{idx}"));
+            }
+        }
+    }
+
+    let base_line = 2 + system_values.len() + 2;
+    let skills: Vec<lint::Skill> = skill_bufs
+        .iter()
+        .zip(&names)
+        .enumerate()
+        .map(|(idx, (buf, name))| lint::Skill {
+            line: base_line + (idx / 2) * 2,
+            name,
+            text: buf.as_slice(),
+        })
+        .collect();
+    let findings = check_lint_invariants(&system_values, &written, None, &skills);
+    (findings, parsed_count)
+}
+
+/// Encodes `text` as a single-line YAML 1.2 double-quoted scalar, capped so
+/// the surrounding 4-line `SKILL.md` stays well below `MAX_FRONT_MATTER`.
+fn yaml_double_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(4096) + 2);
+    out.push('"');
+    for c in text.chars() {
+        if out.len() >= 4096 {
+            break;
+        }
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}') => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Feeds generated skill descriptions and extension-chosen names into
+/// `crates/lint`, exercising `trigger-overlap` both with untrusted skill names
+/// (verifying control/bidi escaping) and with raw YAML / oversized `SKILL.md`
+/// front matter.
+fn lint_overlap_input(input: &str) -> Vec<lint::Finding> {
+    let entries: Vec<(&str, &str)> = input
+        .split('\x1e')
+        .take(MAX_LINT_PARTS)
+        .map(|part| match part.split_once('\t') {
+            Some((name, desc)) => (name, desc),
+            None => ("", part),
+        })
+        .collect();
+
+    // Pass A: untrusted extension-chosen skill names with single-line YAML
+    // descriptions (4-line SKILL.md, empty body -> only `trigger-overlap` can
+    // fire, directly testing name escaping in `crates/lint`).
+    let quoted_docs: Vec<String> = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, desc))| {
+            let desc = desc.strip_prefix(LINT_OVER_MARKER).unwrap_or(desc);
+            format!(
+                "---\nname: s{idx}\ndescription: {}\n---\n",
+                yaml_double_quoted(desc)
+            )
+        })
+        .collect();
+    let quoted_skills: Vec<lint::Skill> = entries
+        .iter()
+        .zip(&quoted_docs)
+        .enumerate()
+        .map(|(idx, ((raw_name, _), doc))| lint::Skill {
+            line: 4 + (idx / 2) * 2,
+            name: raw_name,
+            text: lint_head_bounded(doc.as_bytes()),
+        })
+        .collect();
+    let mut findings = check_lint_invariants(&[], b"", None, &quoted_skills);
+    for finding in &findings {
+        assert!(
+            finding.message.starts_with("trigger-overlap:"),
+            "unexpected non-overlap finding in Pass A: {:?}",
+            finding.message
+        );
+    }
+
+    // Pass B: raw YAML front matter (block scalars, malformed YAML, oversized
+    // files) with safe names so `extensions::skill::description` and `lint`
+    // are fuzzed on arbitrary raw descriptions.
+    let mut raw_docs: Vec<Vec<u8>> = Vec::with_capacity(entries.len());
+    let mut oversized = 0usize;
+    let safe_names: Vec<String> = (0..entries.len()).map(|idx| format!("s{idx}")).collect();
+    for (idx, (_, desc)) in entries.iter().enumerate() {
+        let doc = if let Some(rest) = desc.strip_prefix(LINT_OVER_MARKER)
+            && oversized < MAX_LINT_OVERSIZED
+        {
+            oversized += 1;
+            let header = format!("---\nname: s{idx}\ndescription: {rest}\n---\n");
+            oversized_lint_bytes(header.as_bytes())
+        } else {
+            format!("---\nname: s{idx}\ndescription: {desc}\n---\n").into_bytes()
+        };
+        raw_docs.push(doc);
+    }
+    let raw_skills: Vec<lint::Skill> = raw_docs
+        .iter()
+        .zip(&safe_names)
+        .enumerate()
+        .map(|(idx, (doc, name))| lint::Skill {
+            line: 4 + idx * 2,
+            name,
+            text: lint_head_bounded(doc.as_slice()),
+        })
+        .collect();
+    findings.extend(check_lint_invariants(&[], b"", None, &raw_skills));
+    findings
+}
+
 /// Writes `object` as `crates/git` does, and panics unless it reads back the
 /// same under the name its bytes hash to, from the crate and from `git`.
 fn written_input(repo: &git::Repository, object: &git::Object, input: &str) {
@@ -9947,6 +10638,199 @@ mod tests {
             let input = generate(target, &mut random);
             mcp_tools_input(&input);
         }
+    }
+
+    #[test]
+    fn lint_targets_are_registered() {
+        for name in ["lint-system", "lint-skill", "lint-overlap"] {
+            assert!(
+                TARGETS.iter().any(|t| t.name == name),
+                "expected lint fuzz target `{name}` in TARGETS"
+            );
+        }
+    }
+
+    #[test]
+    fn lint_system_corpus_and_mutations_keep_invariants() {
+        let target = TARGETS.iter().find(|t| t.name == "lint-system").unwrap();
+        let mut all = Vec::new();
+        for &entry in target.corpus {
+            all.extend(lint_system_input(entry));
+        }
+        assert!(
+            all.iter().any(|f| {
+                f.message.starts_with("system-size:") && f.message.contains("lines, over")
+            }),
+            "expected system-size (lines) in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|f| f.message.starts_with("system-size:") && f.message.contains("over 1 MiB")),
+            "expected oversized system-size in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|f| f.message.starts_with("system-unread:") && f.message.contains("over 32")),
+            "expected numeric system-unread in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter().any(|f| {
+                f.message.starts_with("system-unread:") && f.message.contains("over 24000")
+            }),
+            "expected antigravity system-unread in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter().any(|f| f.message.starts_with("duplicate-text:")),
+            "expected duplicate-text in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter().any(|f| f.message.starts_with("rule-conflict:")),
+            "expected rule-conflict in corpus findings: {all:?}"
+        );
+
+        let mut random = Random::new(13);
+        for _ in 0..64 {
+            let input = generate(target, &mut random);
+            lint_system_input(&input);
+        }
+    }
+
+    #[test]
+    fn lint_skill_corpus_and_mutations_keep_invariants() {
+        let target = TARGETS.iter().find(|t| t.name == "lint-skill").unwrap();
+        let mut all = Vec::new();
+        let mut parsed_total = 0usize;
+        for &entry in target.corpus {
+            let (findings, parsed) = lint_skill_input(entry);
+            all.extend(findings);
+            parsed_total += parsed;
+        }
+        assert!(
+            parsed_total >= 5,
+            "expected extensions::skill::find to accept corpus skills, got {parsed_total}"
+        );
+        assert!(
+            all.iter().any(|f| {
+                f.message.starts_with("skill-size:") && f.message.contains("lines, over")
+            }),
+            "expected skill-size (lines) in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|f| f.message.starts_with("skill-size:") && f.message.contains("over 1 MiB")),
+            "expected oversized skill-size in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter().any(|f| f.message.starts_with("duplicate-text:")),
+            "expected duplicate-text in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter().any(|f| f.message.starts_with("rule-conflict:")),
+            "expected rule-conflict in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|f| f.message.starts_with("trigger-overlap:")),
+            "expected trigger-overlap in corpus findings: {all:?}"
+        );
+
+        let mut random = Random::new(17);
+        for _ in 0..64 {
+            let input = generate(target, &mut random);
+            lint_skill_input(&input);
+        }
+    }
+
+    #[test]
+    fn lint_overlap_corpus_and_mutations_keep_invariants() {
+        let target = TARGETS.iter().find(|t| t.name == "lint-overlap").unwrap();
+        let mut all = Vec::new();
+        for &entry in target.corpus {
+            all.extend(lint_overlap_input(entry));
+        }
+        assert!(
+            all.iter()
+                .any(|f| f.message.starts_with("trigger-overlap:")),
+            "expected trigger-overlap in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter().any(|f| {
+                f.message.starts_with("trigger-overlap:")
+                    && f.message.contains(r"\u{1b}")
+                    && f.message.contains(r"\u{202e}")
+            }),
+            "expected escaped control and bidi skill names in corpus findings: {all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|f| f.message.starts_with("skill-size:") && f.message.contains("over 1 MiB")),
+            "expected oversized skill-size in corpus findings: {all:?}"
+        );
+
+        let mut random = Random::new(19);
+        for _ in 0..64 {
+            let input = generate(target, &mut random);
+            lint_overlap_input(&input);
+        }
+    }
+
+    #[test]
+    fn lint_invariant_checks_catch_violations() {
+        let huge = vec![b'a'; lint::MAX_FILE + 100];
+        assert_eq!(lint_head_bounded(&huge).len(), lint::MAX_FILE + 1);
+
+        let bad_cases: [Vec<lint::Finding>; 5] = [
+            // Out-of-order lines.
+            vec![
+                lint::Finding {
+                    line: 5,
+                    message: "rule-conflict: line 2 of ./a.md contradicts line 1".to_string(),
+                },
+                lint::Finding {
+                    line: 3,
+                    message: "rule-conflict: line 2 of ./a.md contradicts line 1".to_string(),
+                },
+            ],
+            // Out-of-order messages on same line.
+            vec![
+                lint::Finding {
+                    line: 3,
+                    message: "system-unread: SYSTEM has 25000 bytes, over 24000".to_string(),
+                },
+                lint::Finding {
+                    line: 3,
+                    message: "system-size: SYSTEM has 201 lines, over 200".to_string(),
+                },
+            ],
+            // Unknown rule prefix.
+            vec![lint::Finding {
+                line: 3,
+                message: "unknown-rule: something went wrong".to_string(),
+            }],
+            // Raw control character in message.
+            vec![lint::Finding {
+                line: 3,
+                message: "trigger-overlap: skills a\x1b and b share 1 of 1 word".to_string(),
+            }],
+            // Raw bidirectional override in message.
+            vec![lint::Finding {
+                line: 3,
+                message: "trigger-overlap: skills a\u{202e} and b share 1 of 1 word".to_string(),
+            }],
+        ];
+        for findings in bad_cases {
+            let caught = panic::catch_unwind(|| assert_lint_findings(&findings, &[3, 5]));
+            assert!(
+                caught.is_err(),
+                "expected assert_lint_findings to reject {findings:?}"
+            );
+        }
+        // Line not present in input lines.
+        let wrong_line = [lint::Finding {
+            line: 99,
+            message: "system-size: SYSTEM has 201 lines, over 200".to_string(),
+        }];
+        assert!(panic::catch_unwind(|| assert_lint_findings(&wrong_line, &[3])).is_err());
     }
 
     #[test]

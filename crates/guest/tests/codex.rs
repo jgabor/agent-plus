@@ -533,6 +533,29 @@ fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
             })
             .collect()
     };
+    let prompt_meta = |sent: &[Message]| -> acp::TranscriptMeta {
+        sent.iter()
+            .find_map(|m| match m {
+                Message::Response {
+                    result: Ok(result), ..
+                } => Some(
+                    acp::Answer::read_with_meta(acp::Method::Prompt, result)
+                        .unwrap()
+                        .1,
+                ),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let usage_updates_of = |sent: &[Message]| -> Vec<acp::UsageUpdate> {
+        updates(sent)
+            .into_iter()
+            .filter_map(|u| match u {
+                SessionUpdate::UsageUpdate(usage) => Some(usage),
+                _ => None,
+            })
+            .collect()
+    };
 
     // Turn 1: two model responses plus a duplicate notification and an
     // unrelated subagent thread's notification.
@@ -555,15 +578,8 @@ fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
         "\n",
     );
     let sent = host_msgs(driver.harness_output(turn1.as_bytes()));
-    let usage_updates: Vec<_> = updates(&sent)
-        .into_iter()
-        .filter_map(|u| match u {
-            SessionUpdate::UsageUpdate(usage) => Some(usage),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        usage_updates,
+        usage_updates_of(&sent),
         [
             acp::UsageUpdate {
                 used: 120,
@@ -577,21 +593,8 @@ fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
             },
         ]
     );
-    let meta = sent
-        .iter()
-        .find_map(|m| match m {
-            Message::Response {
-                result: Ok(result), ..
-            } => Some(
-                acp::Answer::read_with_meta(acp::Method::Prompt, result)
-                    .unwrap()
-                    .1,
-            ),
-            _ => None,
-        })
-        .unwrap();
     assert_eq!(
-        meta.usage,
+        prompt_meta(&sent).usage,
         Some(acp::TurnUsage {
             input_tokens: Some(250),
             cached_read_tokens: Some(90),
@@ -614,26 +617,11 @@ fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
     );
     let sent = host_msgs(driver.harness_output(turn2.as_bytes()));
     assert!(
-        !updates(&sent)
-            .iter()
-            .any(|u| matches!(u, SessionUpdate::UsageUpdate(_))),
+        usage_updates_of(&sent).is_empty(),
         "null modelContextWindow emits no usage_update: {sent:?}"
     );
-    let meta = sent
-        .iter()
-        .find_map(|m| match m {
-            Message::Response {
-                result: Ok(result), ..
-            } => Some(
-                acp::Answer::read_with_meta(acp::Method::Prompt, result)
-                    .unwrap()
-                    .1,
-            ),
-            _ => None,
-        })
-        .unwrap();
     assert_eq!(
-        meta.usage,
+        prompt_meta(&sent).usage,
         Some(acp::TurnUsage {
             input_tokens: Some(15),
             cached_read_tokens: None,
@@ -652,18 +640,52 @@ fn codex_accumulates_turn_usage_and_emits_context_usage_update_without_cost() {
         "\n",
     );
     let sent = host_msgs(driver.harness_output(turn3.as_bytes()));
-    let meta = sent
-        .iter()
-        .find_map(|m| match m {
-            Message::Response {
-                result: Ok(result), ..
-            } => Some(
-                acp::Answer::read_with_meta(acp::Method::Prompt, result)
-                    .unwrap()
-                    .1,
-            ),
-            _ => None,
+    assert_eq!(prompt_meta(&sent).usage, None);
+
+    // Turn 4: `last` absent falls back to per-response delta of `total`, for
+    // both `usage_update.used` and `ap/usage`.
+    send_prompt(&mut driver, 4);
+    let turn4 = concat!(
+        r#"{"id":5,"result":{"turn":{"id":"turn_4"}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_4","tokenUsage":{"total":{"totalTokens":340,"inputTokens":290,"cachedInputTokens":95,"cacheWriteInputTokens":10,"outputTokens":50,"reasoningOutputTokens":14},"modelContextWindow":258400}}}"#,
+        "\n",
+        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_4","status":"completed"}}}"#,
+        "\n",
+    );
+    let sent = host_msgs(driver.harness_output(turn4.as_bytes()));
+    assert_eq!(
+        usage_updates_of(&sent),
+        [acp::UsageUpdate {
+            used: 35,
+            size: 258_400,
+            cost: None,
+        }]
+    );
+    assert_eq!(
+        prompt_meta(&sent).usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(25),
+            cached_read_tokens: Some(5),
+            cached_write_tokens: None,
+            output_tokens: Some(10),
+            thought_tokens: Some(2),
         })
-        .unwrap();
-    assert_eq!(meta.usage, None);
+    );
+
+    // Turn 5: second response lacks token counts -> ap/usage is absent rather
+    // than a partial sum of response 1.
+    send_prompt(&mut driver, 5);
+    let turn5 = concat!(
+        r#"{"id":6,"result":{"turn":{"id":"turn_5"}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_5","tokenUsage":{"total":{"totalTokens":350,"inputTokens":298,"outputTokens":52},"last":{"totalTokens":10,"inputTokens":8,"outputTokens":2}}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_5","tokenUsage":{"total":{"totalTokens":360},"last":{"totalTokens":10}}}}"#,
+        "\n",
+        r#"{"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_5","status":"completed"}}}"#,
+        "\n",
+    );
+    let sent = host_msgs(driver.harness_output(turn5.as_bytes()));
+    assert_eq!(prompt_meta(&sent).usage, None);
 }

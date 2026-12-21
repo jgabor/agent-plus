@@ -477,6 +477,52 @@ fn a_prompt_response_preserves_ap_usage_and_strips_other_guest_meta() {
     let refused = client.read();
     assert_eq!(refused["id"], 3);
     assert_eq!(refused["error"]["code"], -32603);
+
+    // A cancelled turn preserves valid `ap/usage` and drops invalid `_meta`.
+    client.send(prompt(4, &session_id, "cancel with usage"));
+    let sent = run.sent(2);
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }));
+    assert_eq!(run.sent(3)["method"], "session/cancel");
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {
+            "stopReason": "end_turn",
+            "_meta": {"ap/usage": usage, "extra": 1},
+        },
+    }));
+    assert_eq!(
+        client.read(),
+        result(
+            4,
+            json!({
+                "stopReason": "cancelled",
+                "_meta": {"ap/usage": usage},
+            })
+        )
+    );
+
+    client.send(prompt(5, &session_id, "cancel with invalid usage"));
+    let sent = run.sent(4);
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {"sessionId": session_id},
+    }));
+    assert_eq!(run.sent(5)["method"], "session/cancel");
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {
+            "stopReason": "cancelled",
+            "_meta": {"ap/usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 99}},
+        },
+    }));
+    assert_eq!(client.read(), result(5, json!({"stopReason": "cancelled"})));
 }
 
 // spec(Messages): | `session/update` | `ap` | Reports a turn as it happens |

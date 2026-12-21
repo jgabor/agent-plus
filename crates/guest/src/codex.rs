@@ -548,16 +548,15 @@ impl Codex {
         if total.is_some() {
             self.last_total = total;
         }
-        if let Some(usage) = response.and_then(Breakdown::into_turn_usage) {
-            turn.requests.push(usage);
+        if let Some(response) = response {
+            turn.requests
+                .push(response.into_turn_usage().unwrap_or_default());
         }
         let size = token_usage
             .get("modelContextWindow")
             .and_then(acp::uint)
             .filter(|size| *size > 0)?;
-        let used = last
-            .and_then(Breakdown::context_used)
-            .or_else(|| total.and_then(Breakdown::context_used))?;
+        let used = response.and_then(Breakdown::context_used)?;
         update(SessionUpdate::UsageUpdate(UsageUpdate {
             used,
             size,

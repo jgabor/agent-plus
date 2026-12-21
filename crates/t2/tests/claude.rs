@@ -586,13 +586,15 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
         4 + usage_updates.len(),
         "unexpected messages: {first:?}"
     );
-    let first_meta = first_answer
-        .get("result")
-        .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
-        .map(|(_, meta)| meta)
-        .unwrap_or_else(|| panic!("invalid prompt answer: {first_answer:?}"));
+    let read_usage = |answer: &Value| {
+        answer
+            .get("result")
+            .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
+            .map(|(_, meta)| meta.usage)
+            .unwrap_or_else(|| panic!("invalid prompt answer: {answer:?}"))
+    };
     assert_eq!(
-        first_meta.usage,
+        read_usage(&first_answer),
         Some(acp::TurnUsage {
             input_tokens: Some(2),
             cached_read_tokens: None,
@@ -638,13 +640,8 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
         Some("USD"),
         "{second:?}"
     );
-    let second_meta = second_answer
-        .get("result")
-        .and_then(|r| acp::Answer::read_with_meta(acp::Method::Prompt, r).ok())
-        .map(|(_, meta)| meta)
-        .unwrap_or_else(|| panic!("invalid prompt answer: {second_answer:?}"));
     assert_eq!(
-        second_meta.usage,
+        read_usage(&second_answer),
         Some(acp::TurnUsage {
             input_tokens: Some(1),
             cached_read_tokens: None,

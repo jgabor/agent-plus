@@ -96,7 +96,7 @@ pub struct Claude {
     /// Last seen context window size, for `usage_update.size`.
     context_size: u64,
     /// Last main-agent request's total input tokens in the active turn.
-    context_used: u64,
+    context_used: Option<u64>,
     /// Whether the host's input has ended.
     ended: bool,
     closing: Closing,
@@ -109,7 +109,7 @@ struct RequestUsage {
     request_key: Option<String>,
     /// `message.id`, used to deduplicate consecutive blocks of one response.
     message_id: Option<String>,
-    usage: TurnUsage,
+    usage: Option<TurnUsage>,
 }
 
 /// A tool call that the model made.
@@ -143,7 +143,7 @@ impl Claude {
             model: None,
             requests: Vec::new(),
             request_boundary: false,
-            context_used: 0,
+            context_used: None,
             context_size: 0,
             ended: false,
             closing: Closing::default(),
@@ -213,7 +213,7 @@ impl Claude {
             self.turn = Some((id, false));
             self.requests.clear();
             self.request_boundary = false;
-            self.context_used = 0;
+            self.context_used = None;
             sent.push(Out::Harness(line));
             if self.queued.is_empty() && self.ended {
                 sent.push(Out::End);
@@ -301,7 +301,9 @@ impl Claude {
 
     /// Accumulates per-request token counts from a main-agent `assistant`
     /// message, skipping `"<synthetic>"` messages and counting each API
-    /// request once across its content-block lines.
+    /// request once across its content-block lines. Records requests that omit
+    /// `usage` as `None` so a partial turn never reports only a subset of its
+    /// requests.
     fn record_assistant_usage(&mut self, message: &Value) {
         if self.turn.is_none() {
             return;
@@ -312,17 +314,18 @@ impl Claude {
         if string(inner, "model") == Some("<synthetic>") {
             return;
         }
-        let Some(usage) = inner.get("usage").and_then(claude_usage) else {
-            return;
-        };
-        if let Some(input) = usage.input_tokens {
-            self.context_used = input;
+        let usage = inner.get("usage").and_then(claude_usage);
+        if let Some(input) = usage.and_then(|u| u.input_tokens) {
+            self.context_used = Some(input);
         }
         let request_key = string(message, "requestRef")
             .or_else(|| string(message, "request_id"))
             .or_else(|| string(message, "requestId"))
+            .filter(|key| !key.is_empty())
             .map(str::to_owned);
-        let message_id = string(inner, "id").map(str::to_owned);
+        let message_id = string(inner, "id")
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
         if let Some(key) = &request_key
             && let Some(existing) = self
                 .requests
@@ -330,7 +333,9 @@ impl Claude {
                 .rev()
                 .find(|entry| entry.request_key.as_deref() == Some(key.as_str()))
         {
-            existing.usage = usage;
+            if usage.is_some() {
+                existing.usage = usage;
+            }
             self.request_boundary = false;
             return;
         }
@@ -341,7 +346,9 @@ impl Claude {
             && last.request_key.is_none()
             && last.message_id.as_deref() == Some(mid.as_str())
         {
-            last.usage = usage;
+            if usage.is_some() {
+                last.usage = usage;
+            }
             return;
         }
         self.requests.push(RequestUsage {
@@ -476,8 +483,8 @@ impl Claude {
         if let Some(size) = reported_window {
             self.context_size = size;
         }
-        let turn_usage = if !requests.is_empty() {
-            let usages: Vec<TurnUsage> = requests.into_iter().map(|r| r.usage).collect();
+        let turn_usage = if !requests.is_empty() && requests.iter().all(|r| r.usage.is_some()) {
+            let usages: Vec<TurnUsage> = requests.into_iter().filter_map(|r| r.usage).collect();
             TurnUsage::sum(&usages).and_then(omit_zero_breakdowns)
         } else {
             result
@@ -490,17 +497,16 @@ impl Claude {
         let cost = result
             .get("total_cost_usd")
             .and_then(acp::float)
-            .filter(|amount| amount.is_finite() && *amount >= 0.0)
+            .filter(|amount| *amount >= 0.0)
             .filter(|amount| !(failed && *amount == 0.0))
             .map(|amount| Cost {
                 amount,
                 currency: "USD".to_owned(),
             });
         if cost.is_some() || reported_window.is_some() {
-            let used = match turn_context_used {
-                0 => turn_usage.and_then(|u| u.input_tokens).unwrap_or(0),
-                used => used,
-            };
+            let used = turn_context_used
+                .or_else(|| turn_usage.and_then(|u| u.input_tokens))
+                .unwrap_or(0);
             sent.extend(update(SessionUpdate::UsageUpdate(UsageUpdate {
                 used,
                 size: reported_window.unwrap_or(self.context_size),

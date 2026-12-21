@@ -544,4 +544,23 @@ fn claude_accumulates_turn_usage_and_emits_cost_usage_update() {
         panic!("{sent:?}");
     };
     assert_eq!(meta.usage, None);
+
+    // Turn 5: two requests where the second omits `usage` and `result` has no
+    // `usage` -> ap/usage is absent rather than a partial sum of request 1.
+    driver.host_message(prompt(5).as_bytes());
+    let turn5 = concat!(
+        r#"{"type":"assistant","request_id":"r5a","message":{"id":"m5a","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"true"}}],"usage":{"input_tokens":10,"output_tokens":5}},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t5","content":"ok"}]},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"assistant","request_id":"r5b","message":{"id":"m5b","model":"claude-opus-5-5","content":[{"type":"text","text":"done"}]},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
+        "\n",
+    );
+    let sent = host_messages(driver.harness_output(turn5.as_bytes()));
+    let [(_, meta)] = &prompt_meta(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(meta.usage, None);
 }

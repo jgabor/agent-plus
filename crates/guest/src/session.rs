@@ -928,9 +928,10 @@ impl PassThrough {
 }
 
 /// Maps an ACP `PromptResponse.usage` object into [`TurnUsage`] per
-/// `SPEC.md#ap-trace`. Handles both inclusive counts (`totalTokens ==
-/// inputTokens + outputTokens`) and exclusive counts (such as OpenCode, where
-/// `totalTokens` adds cached and thought tokens on top of `inputTokens` and
+/// `SPEC.md#ap-trace`. Handles inclusive counts (`totalTokens == inputTokens +
+/// outputTokens`), exclusive counts (such as OpenCode, where `totalTokens`
+/// adds cached and thought tokens on top of `inputTokens` and `outputTokens`),
+/// and mixed conventions (such as inclusive `inputTokens` with exclusive
 /// `outputTokens`). Zero breakdown counts are omitted.
 fn acp_turn_usage(value: &Value) -> Option<TurnUsage> {
     let input = value.get("inputTokens").and_then(acp::uint);
@@ -950,24 +951,42 @@ fn acp_turn_usage(value: &Value) -> Option<TurnUsage> {
     let cr = cached_read.unwrap_or(0);
     let cw = cached_write.unwrap_or(0);
     let th = thought.unwrap_or(0);
+    let cache = cr.checked_add(cw);
+    let input_with_cache = input.and_then(|i| i.checked_add(cache?));
+    let output_with_thought = output.and_then(|o| o.checked_add(th));
+    let fallback = || {
+        let norm_input = input.and_then(|i| {
+            if cache.is_none_or(|c| i < c) {
+                i.checked_add(cache?)
+            } else {
+                Some(i)
+            }
+        });
+        let norm_output = output.and_then(|o| if o < th { o.checked_add(th) } else { Some(o) });
+        (norm_input, norm_output)
+    };
     let (input_tokens, output_tokens) = match (input, output, total) {
-        (Some(i), Some(o), Some(t)) if i.checked_add(o) == Some(t) => (Some(i), Some(o)),
+        (Some(i), Some(o), Some(t))
+            if i.checked_add(o) == Some(t) && cache.is_some_and(|c| i >= c) && o >= th =>
+        {
+            (Some(i), Some(o))
+        }
         (Some(i), Some(o), Some(t)) => {
-            let input_with_cache = i.checked_add(cr).and_then(|n| n.checked_add(cw));
-            let output_with_thought = o.checked_add(th);
             if let (Some(ic), Some(ot)) = (input_with_cache, output_with_thought)
                 && ic.checked_add(ot) == Some(t)
             {
                 (Some(ic), Some(ot))
-            } else if input_with_cache.and_then(|ic| ic.checked_add(o)) == Some(t) {
+            } else if o >= th && input_with_cache.and_then(|ic| ic.checked_add(o)) == Some(t) {
                 (input_with_cache, Some(o))
-            } else if output_with_thought.and_then(|ot| i.checked_add(ot)) == Some(t) {
+            } else if cache.is_some_and(|c| i >= c)
+                && output_with_thought.and_then(|ot| i.checked_add(ot)) == Some(t)
+            {
                 (Some(i), output_with_thought)
             } else {
-                (Some(i), Some(o))
+                fallback()
             }
         }
-        _ => (input, output),
+        _ => fallback(),
     };
     omit_zero_breakdowns(TurnUsage {
         input_tokens,

@@ -4509,6 +4509,10 @@ fn a_headless_run_s_transcript_holds_the_turn_that_the_run_added() {
     fs::create_dir_all(&project).unwrap();
     let project = project.to_str().unwrap();
     let mut seen = Vec::new();
+    let run = |args: &[&str]| {
+        let output = scratch.ap(&[&["run", "kept", "--share", project], args].concat());
+        assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+    };
 
     // `say` is in the harness's own format, which `--resume` looks for.
     let counts = r#"{"inputTokens":10,"cachedReadTokens":4,"outputTokens":2,"totalTokens":12}"#;
@@ -4517,7 +4521,7 @@ fn a_headless_run_s_transcript_holds_the_turn_that_the_run_added() {
          tool /etc/passwd Read passwd\ntokens {counts}\ntokens {counts}\n\
          cost 0.25 USD\nmodel of-the-turn"
     );
-    scratch.run(&["kept", "--share", project, "-p", &prompt]);
+    run(&["-p", &prompt]);
     let (traced, said) = trace_newest(&scratch, &mut seen);
     let shown = prompt.replace('\n', "\n> ");
     assert_eq!(
@@ -4544,14 +4548,7 @@ fn a_headless_run_s_transcript_holds_the_turn_that_the_run_added() {
     );
 
     // The resumed session's file still holds the first turn.
-    scratch.run(&[
-        "--resume",
-        "kept",
-        "--share",
-        project,
-        "-p",
-        "text two\nunknown {}",
-    ]);
+    run(&["--resume", "-p", "text two\nunknown {}"]);
     let (traced, said) = trace_newest(&scratch, &mut seen);
     assert_eq!(
         traced,

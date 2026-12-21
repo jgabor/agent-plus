@@ -2116,13 +2116,15 @@ fn transcript_cases(tripwire: &Path) -> Vec<Case> {
     let message = |message: Message| acp(message.write().unwrap().as_bytes());
     // Each names another file, or a command, as its session.
     let session_id = format!("../../../$(touch {path})");
-    let update = |update| {
+    let update_of = |session_id: &str, update| {
         message(Message::Notification(Notification::Update {
-            session_id: session_id.clone(),
+            session_id: session_id.to_owned(),
             update,
         }))
     };
-    let said = |text: &str| update(SessionUpdate::AgentMessage(Content::Text(text.to_owned())));
+    let update = |update| update_of(&session_id, update);
+    let text = |text: &str| SessionUpdate::AgentMessage(Content::Text(text.to_owned()));
+    let said = |said: &str| update(text(said));
     let prompt = |text: &str| {
         message(Message::Request {
             id: Id::Number(1),
@@ -2194,9 +2196,9 @@ fn transcript_cases(tripwire: &Path) -> Vec<Case> {
     malformed.push(said("after"));
 
     // As long as a message may be, so that it is too long once the host has
-    // written when it came.
+    // written the run's name, and when it came.
     let frame = 4 + 1 + MAX_ACP;
-    let longest = said(&"a".repeat(frame - said("").len()));
+    let longest = update_of("", text(&"a".repeat(frame - update_of("", text("")).len())));
     assert_eq!(longest.len(), frame);
 
     let limit = 16 << 10;

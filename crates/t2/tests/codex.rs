@@ -1307,7 +1307,37 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         ["-c", "model_catalog_json=\"/tmp/catalog.json\""].map(str::to_owned),
     );
     let shown = exec_codex(&scratch, &name, port, arguments);
-    let all = requests(&upstream).concat();
+    let mut listed = Vec::new();
+    for request in requests(&upstream) {
+        let Some((_, body)) = request.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let Some(parsed) = extensions::json::parse(body) else {
+            continue;
+        };
+        let Some(tools) = parsed.get("tools").and_then(extensions::json::Value::as_array) else {
+            continue;
+        };
+        for tool in tools {
+            let kind = tool.get("type").and_then(extensions::json::Value::as_str);
+            let Some(name) = tool.get("name").and_then(extensions::json::Value::as_str) else {
+                continue;
+            };
+            if kind == Some("namespace") {
+                if let Some(inner) = tool.get("tools").and_then(extensions::json::Value::as_array) {
+                    for nested in inner {
+                        if let Some(nested_name) =
+                            nested.get("name").and_then(extensions::json::Value::as_str)
+                        {
+                            listed.push(format!("{name}__{nested_name}"));
+                        }
+                    }
+                }
+            } else {
+                listed.push(name.to_owned());
+            }
+        }
+    }
     for expected in [
         ap::adapter::mcp_tool_name(agentfile::Harness::Codex, None, "my.notes", "note"),
         ap::adapter::mcp_tool_name(
@@ -1324,8 +1354,8 @@ fn codex_lists_registered_mcp_and_plugin_and_ap_tool_names() {
         ),
     ] {
         assert!(
-            all.contains(&format!(r#""name":"{expected}""#)),
-            "missing {expected} in Codex model requests:\n{shown}\n{all}"
+            listed.iter().any(|name| name == &expected),
+            "missing {expected} in Codex listed tools {listed:?}\n{shown}"
         );
     }
 }

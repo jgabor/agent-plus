@@ -1252,6 +1252,23 @@ struct Candidate<'a> {
     declared: Option<Declared>,
 }
 
+/// Cargo configuration written by `scripts/setup-worktree.sh` in a Linux
+/// worker worktree, and the wrapper script it points Cargo at.
+const WORKTREE_CONFIG: &str = ".cargo/worktree.toml";
+const WORKTREE_CARGO: &str = "scripts/worktree-cargo.sh";
+
+/// Extra tree path a confined test program may read in a Linux worker
+/// worktree: `.cargo/worktree.toml` (readable via `.cargo/` in `EVERY_TEST`)
+/// points Cargo's `rustc-wrapper` and target `runner` at
+/// `scripts/worktree-cargo.sh`, so confined tests running Cargo inside
+/// `target/` execute that script. Absent outside worker worktrees, so proofs
+/// keep blocking it unless declared.
+fn worktree_readable(root: &Path) -> Option<&'static str> {
+    root.join(WORKTREE_CONFIG)
+        .is_file()
+        .then_some(WORKTREE_CARGO)
+}
+
 /// The jobs of the built packages, as the plan says. Each test program but
 /// the doc tests is hashed, when the tree is in git: its bytes, with those of
 /// the package's binaries that its integration tests can run, and what it
@@ -1260,8 +1277,9 @@ struct Candidate<'a> {
 /// keeps that proof's result: each test that it lists, and doesn't list as
 /// ignored, counts as passed, and it runs no job. Each other runs. One that
 /// declares paths runs under the plan's `confine`, which lets it read, in the
-/// tree, only those, what every test reads, the target, and git's files. It
-/// keeps no result without one, because nothing held it to them.
+/// tree, only those, what every test reads, `scripts/worktree-cargo.sh` when
+/// `.cargo/worktree.toml` is present, the target, and git's files. It keeps no
+/// result without one, because nothing held it to them.
 fn plan<'a>(
     root: &Path,
     built: &'a [(&'a Package, Artifacts)],
@@ -1327,6 +1345,7 @@ fn plan<'a>(
                 let mut readable: Vec<PathBuf> = (paths.iter())
                     .map(String::as_str)
                     .chain(gate::EVERY_TEST)
+                    .chain(worktree_readable(root))
                     .map(|path| root.join(path))
                     .collect();
                 readable.extend([lock::target(root), root.join(".git")]);
@@ -1362,6 +1381,7 @@ fn hash(
             Some(Declared::Paths(paths)) => {
                 let mut covered: Vec<&str> = paths.iter().map(String::as_str).collect();
                 covered.extend(gate::EVERY_TEST);
+                covered.extend(worktree_readable(root));
                 files_under(root, &covered)?
             }
             None => Vec::new(),
@@ -1693,9 +1713,9 @@ fn program_of(line: &str) -> Option<&str> {
 mod tests {
     use super::{
         AT_ONCE_OVERRIDE, Clock, Declared, Outcome, Phases, Program, ScratchTemp, THREADS,
-        TUNED_CPUS, Tests, UNDER_UMASK, assign, concurrency, declaration, default_at_once,
-        function_of, listed, parse_result, program_of, show, t2_threads, target_build_selects,
-        threads,
+        TUNED_CPUS, Tests, UNDER_UMASK, WORKTREE_CARGO, WORKTREE_CONFIG, assign, concurrency,
+        declaration, default_at_once, function_of, listed, parse_result, program_of, show,
+        t2_threads, target_build_selects, threads, worktree_readable,
     };
     use crate::workspace::{Package, Part};
     use std::env;
@@ -2303,5 +2323,16 @@ mod tests {
             }
         );
         assert_eq!(earlier.saturating_sub(later), Phases::default());
+    }
+
+    #[test]
+    fn worktree_readable_allows_wrapper_only_when_worktree_config_exists() {
+        let root = tree("worktree-readable", &["Cargo.toml"]);
+        assert_eq!(worktree_readable(&root), None);
+        let config = root.join(WORKTREE_CONFIG);
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, "[build]\n").unwrap();
+        assert_eq!(worktree_readable(&root), Some(WORKTREE_CARGO));
+        let _ = fs::remove_dir_all(&root);
     }
 }

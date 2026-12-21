@@ -632,8 +632,12 @@ paths under `confine`, as cargo's runner. `confine` is the binary of the
 `landlock` package, and it uses Landlock to let the program, and each process it
 starts, read entries that existed outside the tree when `confine` started and
 what is beneath them, and in the tree only what the program declares, what every
-test reads, the target directory, and `.git`. A read of any other file in the
-tree, or of a new file created directly in a directory above the tree, is
+test reads, the target directory, and `.git`. In a Linux worker worktree, where
+`.cargo/worktree.toml` points cargo at `scripts/worktree-cargo.sh`, `confine`
+also lets a confined program read `scripts/worktree-cargo.sh` and the program's
+input digest covers it; a proof tree has no `.cargo/worktree.toml`, so any test
+that reads that script directly still declares it. A read of any other file in
+the tree, or of a new file created directly in a directory above the tree, is
 refused with a permission error. When the tree is beneath the caller's temporary
 directory, the gate gives confined programs a `TMPDIR` of their own there,
 outside the tree, so files created in `TMPDIR` stay readable, and removes it

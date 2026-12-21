@@ -1,7 +1,9 @@
 //! The payloads of the messages that `ap` uses, each with the members that
 //! `ap` reads or writes, and no more.
 
-use crate::fields::{Invalid, Members, Object, number, string, strings};
+use crate::fields::{
+    Invalid, Members, Object, finite_number, number, string, strings, unsigned,
+};
 use extensions::json::Value;
 
 /// Defines an enum whose variants ACP writes as fixed strings.
@@ -402,15 +404,77 @@ impl PlanEntry {
     }
 }
 
-/// What a turn reports as it happens, in the kinds that `ap` sends. Any
-/// other kind is refused.
+/// Context window and cumulative cost update (`usage_update`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageUpdate {
+    pub used: u64,
+    pub size: u64,
+    pub cost: Option<Cost>,
+}
+
+/// Cumulative cost reported in a [`UsageUpdate`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+impl Cost {
+    fn read(value: &Value, path: &str) -> Result<Cost, Invalid> {
+        let cost = Object::new(value, path)?;
+        Ok(Cost {
+            amount: cost.float("amount")?,
+            currency: cost.string("currency")?,
+        })
+    }
+
+    fn value(&self) -> Option<Value> {
+        Some(
+            Members::new()
+                .with("amount", finite_number(self.amount)?)
+                .with("currency", string(&self.currency))
+                .into(),
+        )
+    }
+}
+
+impl UsageUpdate {
+    fn read(update: &Object) -> Result<UsageUpdate, Invalid> {
+        Ok(UsageUpdate {
+            used: update.u64("used")?,
+            size: update.u64("size")?,
+            cost: update
+                .get("cost")
+                .map(|value| Cost::read(value, &update.path("cost")))
+                .transpose()?,
+        })
+    }
+
+    fn members(&self) -> Option<Members> {
+        let cost = match &self.cost {
+            Some(cost) => Some(cost.value()?),
+            None => None,
+        };
+        Some(
+            Members::new()
+                .with("used", unsigned(self.used))
+                .with("size", unsigned(self.size))
+                .maybe("cost", cost),
+        )
+    }
+}
+
+/// What a turn reports as it happens, plus `user_message_chunk` for
+/// `session/load` replay. Any other kind is refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
+    UserMessage(Content),
     AgentMessage(Content),
     AgentThought(Content),
     Plan(Vec<PlanEntry>),
     ToolCall(ToolCall),
     ToolCallUpdate(ToolCallUpdate),
+    UsageUpdate(UsageUpdate),
 }
 
 impl SessionUpdate {
@@ -422,6 +486,7 @@ impl SessionUpdate {
             Content::read(value, &path)
         };
         match update.string("sessionUpdate")?.as_str() {
+            "user_message_chunk" => Ok(SessionUpdate::UserMessage(content()?)),
             "agent_message_chunk" => Ok(SessionUpdate::AgentMessage(content()?)),
             "agent_thought_chunk" => Ok(SessionUpdate::AgentThought(content()?)),
             "plan" => Ok(SessionUpdate::Plan(
@@ -429,6 +494,7 @@ impl SessionUpdate {
             )),
             "tool_call" => Ok(SessionUpdate::ToolCall(ToolCall::read(update)?)),
             "tool_call_update" => Ok(SessionUpdate::ToolCallUpdate(ToolCallUpdate::read(update)?)),
+            "usage_update" => Ok(SessionUpdate::UsageUpdate(UsageUpdate::read(update)?)),
             kind => Err(Invalid(format!(
                 "{} can't be {kind:?}",
                 update.path("sessionUpdate")
@@ -436,9 +502,12 @@ impl SessionUpdate {
         }
     }
 
-    pub(crate) fn value(&self) -> Value {
+    pub(crate) fn value(&self) -> Option<Value> {
         let kind = |name| Members::new().with("sessionUpdate", string(name));
-        match self {
+        let members = match self {
+            SessionUpdate::UserMessage(content) => {
+                kind("user_message_chunk").with("content", content.value())
+            }
             SessionUpdate::AgentMessage(content) => {
                 kind("agent_message_chunk").with("content", content.value())
             }
@@ -451,8 +520,9 @@ impl SessionUpdate {
             ),
             SessionUpdate::ToolCall(call) => kind("tool_call").extend(call.members()),
             SessionUpdate::ToolCallUpdate(call) => kind("tool_call_update").extend(call.members()),
-        }
-        .into()
+            SessionUpdate::UsageUpdate(usage) => kind("usage_update").extend(usage.members()?),
+        };
+        Some(members.into())
     }
 }
 
@@ -641,24 +711,29 @@ pub struct NewSession {
     pub share: bool,
 }
 
+fn mcp_server(value: &Value, path: &str) -> Result<Value, Invalid> {
+    Object::new(value, path)?.string("name")?;
+    Ok(value.clone())
+}
+
+fn optional_system_prompt(params: &Object) -> Result<Option<Value>, Invalid> {
+    match params.get("systemPrompt") {
+        Some(prompt) => {
+            Object::new(prompt, &params.path("systemPrompt"))?;
+            Ok(Some(prompt.clone()))
+        }
+        None => Ok(None),
+    }
+}
+
 impl NewSession {
     pub(crate) fn read(params: &Object) -> Result<NewSession, Invalid> {
-        let server = |value: &Value, path: &str| {
-            Object::new(value, path)?.string("name")?;
-            Ok(value.clone())
-        };
         let meta = params.optional_object("_meta")?;
-        let system_prompt = match params.get("systemPrompt") {
-            Some(prompt) => {
-                Some(Object::new(prompt, &params.path("systemPrompt")).map(|_| prompt.clone())?)
-            }
-            None => None,
-        };
         Ok(NewSession {
             cwd: params.string("cwd")?,
-            mcp_servers: params.each("mcpServers", server)?,
+            mcp_servers: params.each("mcpServers", mcp_server)?,
             additional_directories: params.strings("additionalDirectories")?,
-            system_prompt,
+            system_prompt: optional_system_prompt(params)?,
             agent: meta
                 .as_ref()
                 .map(|meta| meta.optional_string("ap/agent"))
@@ -696,6 +771,43 @@ impl NewSession {
             )
             .maybe("systemPrompt", self.system_prompt.clone())
             .maybe("_meta", (!meta.is_empty()).then_some(meta))
+            .into()
+    }
+}
+
+/// `session/load`: asks a harness to load and replay an existing session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadSession {
+    pub session_id: String,
+    pub cwd: String,
+    /// The client's MCP servers, as it sent them.
+    pub mcp_servers: Vec<Value>,
+    pub additional_directories: Vec<String>,
+    pub system_prompt: Option<Value>,
+}
+
+impl LoadSession {
+    pub(crate) fn read(params: &Object) -> Result<LoadSession, Invalid> {
+        Ok(LoadSession {
+            session_id: params.string("sessionId")?,
+            cwd: params.string("cwd")?,
+            mcp_servers: params.each("mcpServers", mcp_server)?,
+            additional_directories: params.strings("additionalDirectories")?,
+            system_prompt: optional_system_prompt(params)?,
+        })
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        Members::new()
+            .with("sessionId", string(&self.session_id))
+            .with("cwd", string(&self.cwd))
+            .with("mcpServers", Value::Array(self.mcp_servers.clone()))
+            .maybe(
+                "additionalDirectories",
+                (!self.additional_directories.is_empty())
+                    .then(|| strings(&self.additional_directories)),
+            )
+            .maybe("systemPrompt", self.system_prompt.clone())
             .into()
     }
 }
@@ -1083,4 +1195,303 @@ impl RunInfo {
             .with("caller", self.caller.as_deref().map_or(Value::Null, string))
             .into()
     }
+}
+
+/// A turn's token counts, kept under `ap/usage` in a turn answer's `_meta`.
+///
+/// A member that the harness didn't report in full is `None` (absent in JSON),
+/// and is never `0` or a partial count. [`TurnUsage::total_tokens`] is
+/// `input_tokens + output_tokens`, and absent when either is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnUsage {
+    pub input_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cached_write_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub thought_tokens: Option<u64>,
+}
+
+impl TurnUsage {
+    /// `input_tokens + output_tokens`, or `None` when either is absent (or
+    /// when their sum overflows `u64`).
+    pub fn total_tokens(&self) -> Option<u64> {
+        self.input_tokens?.checked_add(self.output_tokens?)
+    }
+
+    /// Whether no token count is present.
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.cached_read_tokens.is_none()
+            && self.cached_write_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.thought_tokens.is_none()
+    }
+
+    /// Adds up each member over all requests in a turn. A member that any
+    /// request didn't report (or whose sum overflows `u64`) is `None`, never
+    /// `0` or a partial count. Returns `None` if `requests` is empty or no
+    /// member was reported in full.
+    pub fn sum(requests: &[TurnUsage]) -> Option<TurnUsage> {
+        if requests.is_empty() {
+            return None;
+        }
+        let add_all = |pick: fn(&TurnUsage) -> Option<u64>| -> Option<u64> {
+            requests
+                .iter()
+                .try_fold(0u64, |acc, item| acc.checked_add(pick(item)?))
+        };
+        let summed = TurnUsage {
+            input_tokens: add_all(|u| u.input_tokens),
+            cached_read_tokens: add_all(|u| u.cached_read_tokens),
+            cached_write_tokens: add_all(|u| u.cached_write_tokens),
+            output_tokens: add_all(|u| u.output_tokens),
+            thought_tokens: add_all(|u| u.thought_tokens),
+        };
+        (!summed.is_empty()).then_some(summed)
+    }
+
+    pub fn read(value: &Value, path: &str) -> Result<TurnUsage, Invalid> {
+        let usage = Object::new(value, path)?;
+        let parsed = TurnUsage {
+            input_tokens: usage.optional_u64("inputTokens")?,
+            cached_read_tokens: usage.optional_u64("cachedReadTokens")?,
+            cached_write_tokens: usage.optional_u64("cachedWriteTokens")?,
+            output_tokens: usage.optional_u64("outputTokens")?,
+            thought_tokens: usage.optional_u64("thoughtTokens")?,
+        };
+        let total = usage.optional_u64("totalTokens")?;
+        match (parsed.input_tokens, parsed.output_tokens, total) {
+            (Some(input), Some(output), Some(got)) => {
+                if input.checked_add(output) != Some(got) {
+                    return Err(Invalid(format!(
+                        "{} must equal inputTokens + outputTokens",
+                        usage.path("totalTokens")
+                    )));
+                }
+            }
+            (Some(_), Some(_), None) => {
+                return Err(Invalid(format!(
+                    "{} is missing when inputTokens and outputTokens are both present",
+                    usage.path("totalTokens")
+                )));
+            }
+            (_, _, Some(_)) => {
+                return Err(Invalid(format!(
+                    "{} must be absent when inputTokens or outputTokens is absent",
+                    usage.path("totalTokens")
+                )));
+            }
+            (_, _, None) => {}
+        }
+        if parsed.is_empty() {
+            return Err(Invalid(format!("{path} has no token counts")));
+        }
+        Ok(parsed)
+    }
+
+    pub fn value(&self) -> Result<Value, Invalid> {
+        if self.is_empty() {
+            return Err(Invalid("ap/usage has no token counts".to_string()));
+        }
+        let total = match (self.input_tokens, self.output_tokens) {
+            (Some(input), Some(output)) => Some(
+                input
+                    .checked_add(output)
+                    .ok_or_else(|| Invalid("ap/usage.totalTokens overflows u64".to_string()))?,
+            ),
+            _ => None,
+        };
+        Ok(Members::new()
+            .maybe("inputTokens", self.input_tokens.map(unsigned))
+            .maybe("cachedReadTokens", self.cached_read_tokens.map(unsigned))
+            .maybe("cachedWriteTokens", self.cached_write_tokens.map(unsigned))
+            .maybe("outputTokens", self.output_tokens.map(unsigned))
+            .maybe("thoughtTokens", self.thought_tokens.map(unsigned))
+            .maybe("totalTokens", total.map(unsigned))
+            .into())
+    }
+}
+
+/// Whether `text` is an RFC 3339 timestamp in UTC (`YYYY-MM-DDTHH:MM:SSZ` or
+/// `YYYY-MM-DDTHH:MM:SS.<digits>Z`).
+pub fn is_rfc3339_utc(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || bytes[bytes.len() - 1] != b'Z' {
+        return false;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return false;
+    }
+    let digits = |slice: &[u8]| -> Option<u32> {
+        if !slice.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(slice).ok()?.parse().ok()
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        digits(&bytes[0..4]),
+        digits(&bytes[5..7]),
+        digits(&bytes[8..10]),
+        digits(&bytes[11..13]),
+        digits(&bytes[14..16]),
+        digits(&bytes[17..19]),
+    ) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
+        return false;
+    }
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=max_day).contains(&day) {
+        return false;
+    }
+    let frac = &bytes[19..bytes.len() - 1];
+    frac.is_empty() || (frac.len() >= 2 && frac[0] == b'.' && frac[1..].iter().all(u8::is_ascii_digit))
+}
+
+/// The three keys of `ap`'s own in a transcript message's `_meta`:
+/// `ap/time`, `ap/usage`, and `ap/model`.
+///
+/// They live in the `_meta` of a message's `params`, or of its `result` for an
+/// answer. `ap/time` holds when `ap` kept the message in RFC 3339 UTC format
+/// and is never on an error response. `ap/usage` and `ap/model` are only on a
+/// turn's successful answer (`session/prompt` response).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptMeta {
+    pub time: Option<String>,
+    pub usage: Option<TurnUsage>,
+    pub model: Option<String>,
+}
+
+impl TranscriptMeta {
+    /// Metadata carrying only `ap/time`.
+    pub fn at(time: impl Into<String>) -> Self {
+        Self {
+            time: Some(time.into()),
+            usage: None,
+            model: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.time.is_none() && self.usage.is_none() && self.model.is_none()
+    }
+
+    pub(crate) fn read(parent: &Object, allow_turn_fields: bool) -> Result<TranscriptMeta, Invalid> {
+        let Some(meta) = parent.optional_object("_meta")? else {
+            return Ok(TranscriptMeta::default());
+        };
+        let time = meta.optional_string("ap/time")?;
+        if let Some(time) = &time
+            && !is_rfc3339_utc(time)
+        {
+            return Err(Invalid(format!(
+                "{} is not an RFC 3339 UTC timestamp",
+                meta.path("ap/time")
+            )));
+        }
+        let usage = if !allow_turn_fields {
+            if meta.has("ap/usage") {
+                return Err(Invalid(format!(
+                    "{} is only on a turn's answer",
+                    meta.path("ap/usage")
+                )));
+            }
+            None
+        } else {
+            meta.get("ap/usage")
+                .map(|value| TurnUsage::read(value, &meta.path("ap/usage")))
+                .transpose()?
+        };
+        let model = if !allow_turn_fields {
+            if meta.has("ap/model") {
+                return Err(Invalid(format!(
+                    "{} is only on a turn's answer",
+                    meta.path("ap/model")
+                )));
+            }
+            None
+        } else {
+            let model = meta.optional_string("ap/model")?;
+            if let Some(model) = &model
+                && model.is_empty()
+            {
+                return Err(Invalid(format!("{} is empty", meta.path("ap/model"))));
+            }
+            model
+        };
+        Ok(TranscriptMeta { time, usage, model })
+    }
+
+    pub(crate) fn members(&self, parent_path: &str, allow_turn_fields: bool) -> Result<Members, Invalid> {
+        let key_path = |key: &str| format!("{parent_path}._meta.{key}");
+        if let Some(time) = &self.time
+            && !is_rfc3339_utc(time)
+        {
+            return Err(Invalid(format!(
+                "{} is not an RFC 3339 UTC timestamp",
+                key_path("ap/time")
+            )));
+        }
+        let usage = match &self.usage {
+            Some(_) if !allow_turn_fields => {
+                return Err(Invalid(format!(
+                    "{} is only on a turn's answer",
+                    key_path("ap/usage")
+                )));
+            }
+            Some(usage) => Some(usage.value()?),
+            None => None,
+        };
+        let model = match &self.model {
+            Some(_) if !allow_turn_fields => {
+                return Err(Invalid(format!(
+                    "{} is only on a turn's answer",
+                    key_path("ap/model")
+                )));
+            }
+            Some(model) if model.is_empty() => {
+                return Err(Invalid(format!("{} is empty", key_path("ap/model"))));
+            }
+            Some(model) => Some(string(model)),
+            None => None,
+        };
+        Ok(Members::new()
+            .maybe("ap/time", self.time.as_deref().map(string))
+            .maybe("ap/usage", usage)
+            .maybe("ap/model", model))
+    }
+}
+
+/// Merges `extra` into the `_meta` object of `target`, creating `_meta` if
+/// absent and replacing any matching keys so no member name is repeated.
+pub(crate) fn merge_meta(target: &mut Value, extra: Members, path: &str) -> Result<(), Invalid> {
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let Value::Object(members) = target else {
+        return Err(Invalid(format!("{path} is not an object")));
+    };
+    let extra = extra.into_vec();
+    match members.iter_mut().find(|(key, _)| key == "_meta") {
+        Some((_, slot @ Value::Null)) => *slot = Value::Object(extra),
+        Some((_, Value::Object(existing))) => {
+            existing.retain(|(key, _)| !extra.iter().any(|(added, _)| added == key));
+            existing.extend(extra);
+        }
+        Some(_) => return Err(Invalid(format!("{path}._meta is not an object"))),
+        None => members.push(("_meta".to_string(), Value::Object(extra))),
+    }
+    Ok(())
 }

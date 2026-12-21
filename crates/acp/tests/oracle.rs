@@ -14,7 +14,7 @@
 
 mod theirs;
 
-use acp::{Answer, Message, Method};
+use acp::{Answer, Message, Method, TranscriptMeta};
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::Path;
@@ -55,20 +55,20 @@ fn schema(file: &str) -> Json {
 
 /// Our reading of `text`, a message of `method`. A result is read as its
 /// answer, and its JSON left out, because the answer holds what ours reads.
-fn ours(method: Method, text: &str) -> (Message, Option<Answer>) {
-    let message = acp::read(text.trim_end().as_bytes())
+fn ours(method: Method, text: &str) -> (Message, Option<Answer>, TranscriptMeta) {
+    let (message, meta) = acp::read_with_meta(text.trim_end().as_bytes())
         .unwrap_or_else(|refusal| panic!("ours refuses {text}: {refusal:?}"));
     match message {
         Message::Response {
             id,
             result: Ok(result),
         } => {
-            let answer = Answer::read(method, &result)
+            let (answer, answer_meta) = Answer::read_with_meta(method, &result)
                 .unwrap_or_else(|why| panic!("ours refuses the result of {text}: {why:?}"));
             let result = Ok(acp::Value::Null);
-            (Message::Response { id, result }, Some(answer))
+            (Message::Response { id, result }, Some(answer), answer_meta)
         }
-        message => (message, None),
+        message => (message, None, meta),
     }
 }
 
@@ -77,15 +77,18 @@ fn theirs(method: Method, text: &str) -> Json {
     theirs::written(method, text).unwrap_or_else(|error| panic!("theirs refuses {text}: {error}"))
 }
 
-/// What ours writes of `message`, with `answer` as its result.
-fn write(message: &Message, answer: Option<&Answer>) -> String {
+/// What ours writes of `message`, with `answer` as its result and `meta` in
+/// its `_meta`.
+fn write(message: &Message, answer: Option<&Answer>, meta: &TranscriptMeta) -> String {
     let written = match (message, answer) {
         (Message::Response { id, .. }, Some(answer)) => Message::Response {
             id: id.clone(),
-            result: Ok(answer.value()),
+            result: Ok(answer
+                .value_with_meta(meta)
+                .unwrap_or_else(|why| panic!("ours refuses meta {meta:?}: {why:?}"))),
         }
         .write(),
-        _ => message.write(),
+        _ => message.write_with_meta(meta),
     };
     written.unwrap_or_else(|refusal| panic!("ours refuses to write {message:?}: {refusal:?}"))
 }
@@ -93,11 +96,11 @@ fn write(message: &Message, answer: Option<&Answer>) -> String {
 #[test]
 fn every_fixture_reads_writes_and_reads_the_same() {
     for fixture in fixtures() {
-        let (message, answer) = ours(fixture.method, &fixture.text);
-        let written = write(&message, answer.as_ref());
+        let (message, answer, meta) = ours(fixture.method, &fixture.text);
+        let written = write(&message, answer.as_ref(), &meta);
         assert_eq!(
             ours(fixture.method, &written),
-            (message, answer),
+            (message, answer, meta),
             "{}",
             fixture.file
         );
@@ -110,8 +113,8 @@ fn every_fixture_reads_writes_and_reads_the_same() {
 #[test]
 fn theirs_read_what_ours_writes_as_the_fixture() {
     for fixture in fixtures() {
-        let (message, answer) = ours(fixture.method, &fixture.text);
-        let written = write(&message, answer.as_ref());
+        let (message, answer, meta) = ours(fixture.method, &fixture.text);
+        let written = write(&message, answer.as_ref(), &meta);
         assert_eq!(
             theirs(fixture.method, &written),
             theirs(fixture.method, &fixture.text),
@@ -225,7 +228,7 @@ fn each_set_of_names_is_the_one_the_schema_lists() {
 
 /// Where each object in a fixture is, the schema's definition of it, and
 /// the member that picks that definition from the ones its parent allows.
-const OBJECTS: [(&str, &str, &str, Option<&str>); 49] = [
+const OBJECTS: [(&str, &str, &str, Option<&str>); 59] = [
     (
         "initialize.request.json",
         "/params",
@@ -515,21 +518,102 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 49] = [
         "SelectedPermissionOutcome",
         Some("outcome"),
     ),
+    (
+        "session-load.request.json",
+        "/params",
+        "LoadSessionRequest",
+        None,
+    ),
+    (
+        "session-load.response.json",
+        "/result",
+        "LoadSessionResponse",
+        None,
+    ),
+    (
+        "session-load.response.json",
+        "/result/modes",
+        "SessionModeState",
+        None,
+    ),
+    (
+        "session-load.response.json",
+        "/result/configOptions/0",
+        "SessionConfigOption",
+        Some("type"),
+    ),
+    (
+        "session-update.user_message.json",
+        "/params/update",
+        "ContentChunk",
+        Some("sessionUpdate"),
+    ),
+    (
+        "session-update.usage_update.json",
+        "/params/update",
+        "UsageUpdate",
+        Some("sessionUpdate"),
+    ),
+    (
+        "session-update.usage_update.json",
+        "/params/update/cost",
+        "Cost",
+        None,
+    ),
+    (
+        "session-prompt.transcript.json",
+        "/params",
+        "PromptRequest",
+        None,
+    ),
+    (
+        "session-update.transcript.json",
+        "/params",
+        "SessionNotification",
+        None,
+    ),
+    (
+        "session-prompt.response_transcript.json",
+        "/result",
+        "PromptResponse",
+        None,
+    ),
 ];
 
 #[test]
 fn config_options_round_trip_with_theirs_for_edge_cases() {
-    for fixture in [
-        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[]}}"#,
-        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"m","name":"M","category":"model","type":"select","currentValue":"v","options":[]}]}}"#,
-        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"x","name":"X","category":"custom","type":"boolean","currentValue":false}]}}"#,
+    for (method, fixture) in [
+        (
+            Method::NewSession,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[]}}"#,
+        ),
+        (
+            Method::NewSession,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"m","name":"M","category":"model","type":"select","currentValue":"v","options":[]}]}}"#,
+        ),
+        (
+            Method::NewSession,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"x","name":"X","category":"custom","type":"boolean","currentValue":false}]}}"#,
+        ),
+        (
+            Method::LoadSession,
+            r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
+        ),
+        (
+            Method::Update,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":0,"size":18446744073709551615,"cost":{"amount":0,"currency":"credits"}}}}"#,
+        ),
+        (
+            Method::Prompt,
+            r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"ap/time":"2026-12-01T10:00:02Z","ap/usage":{"inputTokens":42}}}}"#,
+        ),
     ] {
-        let (message, answer) = ours(Method::NewSession, fixture);
-        let written = write(&message, answer.as_ref());
-        let their_written = theirs(Method::NewSession, &written).to_string();
+        let (message, answer, meta) = ours(method, fixture);
+        let written = write(&message, answer.as_ref(), &meta);
+        let their_written = theirs(method, &written).to_string();
         assert_eq!(
-            ours(Method::NewSession, &their_written),
-            (message, answer),
+            ours(method, &their_written),
+            (message, answer, meta),
             "{fixture} -> ours: {written} -> theirs: {their_written}"
         );
     }

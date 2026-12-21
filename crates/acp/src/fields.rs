@@ -45,6 +45,11 @@ impl<'a> Object<'a> {
         (*value != Value::Null).then_some(value)
     }
 
+    /// Whether the object has a member named `name`, even if its value is `null`.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.members.iter().any(|(key, _)| key == name)
+    }
+
     fn missing(&self, name: &str) -> Invalid {
         Invalid(format!("{} is missing", self.path(name)))
     }
@@ -98,6 +103,29 @@ impl<'a> Object<'a> {
     pub(crate) fn integer(&self, name: &str, min: i64, max: i64) -> Result<i64, Invalid> {
         self.optional_integer(name, min, max)?
             .ok_or_else(|| self.missing(name))
+    }
+
+    /// A whole number from `0` to `u64::MAX`, written with no sign, fraction,
+    /// or exponent.
+    pub(crate) fn optional_u64(&self, name: &str) -> Result<Option<u64>, Invalid> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(value) => uint(value)
+                .map(Some)
+                .ok_or_else(|| self.wrong(name, "a non-negative whole number")),
+        }
+    }
+
+    pub(crate) fn u64(&self, name: &str) -> Result<u64, Invalid> {
+        self.optional_u64(name)?.ok_or_else(|| self.missing(name))
+    }
+
+    /// A finite JSON number as `f64`.
+    pub(crate) fn float(&self, name: &str) -> Result<f64, Invalid> {
+        match self.get(name) {
+            None => Err(self.missing(name)),
+            Some(value) => float(value).ok_or_else(|| self.wrong(name, "a finite number")),
+        }
     }
 
     pub(crate) fn object(&self, name: &str) -> Result<Object<'a>, Invalid> {
@@ -192,6 +220,25 @@ pub fn integer(value: &Value) -> Option<i64> {
     }
 }
 
+/// A JSON number that is a whole number from `0` to `u64::MAX`, written with
+/// no sign, fraction, or exponent.
+pub fn uint(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(text) if text.bytes().all(|b| b.is_ascii_digit()) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+/// A JSON number that fits in a finite `f64`.
+pub fn float(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(text) if !text.starts_with('+') => {
+            text.parse::<f64>().ok().filter(|number| number.is_finite())
+        }
+        _ => None,
+    }
+}
+
 /// Builds the members of an object in order, leaving out each one that is
 /// `None`.
 #[derive(Default)]
@@ -222,6 +269,10 @@ impl Members {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub(crate) fn into_vec(self) -> Vec<(String, Value)> {
+        self.0
+    }
 }
 
 impl From<Members> for Value {
@@ -236,6 +287,18 @@ pub(crate) fn string(text: &str) -> Value {
 
 pub(crate) fn number(number: i64) -> Value {
     Value::Number(number.to_string())
+}
+
+pub(crate) fn unsigned(number: u64) -> Value {
+    Value::Number(number.to_string())
+}
+
+pub(crate) fn finite_number(number: f64) -> Option<Value> {
+    if !number.is_finite() {
+        return None;
+    }
+    let number = if number == 0.0 { 0.0 } else { number };
+    Some(Value::Number(number.to_string()))
 }
 
 pub(crate) fn strings(texts: &[String]) -> Value {

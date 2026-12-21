@@ -382,6 +382,7 @@ impl<'a, R> Connection<'a, R> {
                 id: Some(id),
                 method:
                     method @ (Method::Authenticate
+                    | Method::LoadSession
                     | Method::SetMode
                     | Method::SetConfigOption
                     | Method::Cancel
@@ -413,6 +414,7 @@ impl<'a, R> Connection<'a, R> {
             // `ap` asks this of a client, and offers none of these to one.
             Request::RequestPermission(_)
             | Request::Authenticate { .. }
+            | Request::LoadSession(_)
             | Request::SetMode { .. }
             | Request::SetConfigOption { .. } => {
                 return vec![not_taken(id, request.method())];
@@ -620,6 +622,9 @@ impl<'a, R> Connection<'a, R> {
         let session_id = session_id.to_string();
         match message {
             Message::Notification(Notification::Update { update, .. }) => {
+                if matches!(update, SessionUpdate::UserMessage(_)) {
+                    return Vec::new();
+                }
                 let update = on_host(update, &session.shares);
                 let update = Notification::Update { session_id, update };
                 let line = Message::Notification(update).write().ok();

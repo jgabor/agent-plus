@@ -1259,3 +1259,48 @@ fn check_warns_on_unbound_mcp_variables_and_read_only_write_rules() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn check_warns_on_unregistered_and_unoffered_mcp_tools_like_build() {
+    let scratch = Scratch::new("mcp-tools");
+    scratch.write(&[
+        (
+            "Agentfile",
+            "AGENT claude\n\
+             OS minimal\n\
+             NETWORK +\n\
+             MCP known https://mcp.example.com/mcp\n\
+             SKILL ./skills\n\
+             PLUGIN ./tools\n",
+        ),
+        (
+            "skills/deploy/SKILL.md",
+            "---\nname: deploy\ndescription: Deploys.\nallowed-tools: mcp__known__ok mcp__github__create_issue mcp__ap__list_agents\n---\nDeploy.\n",
+        ),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}\n",
+        ),
+        (
+            "tools/commands/ship.md",
+            "---\ndescription: Ships.\nallowed-tools: mcp__ghost__run\n---\nShip.\n",
+        ),
+        (
+            "tools/agents/helper.md",
+            "---\nname: helper\ndescription: Helps.\ntools: mcp__ap__screenshot\n---\nHelp.\n",
+        ),
+    ]);
+
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let mut built: Vec<String> = lines(&build)
+        .into_iter()
+        .filter(|line| line.starts_with("Agentfile:"))
+        .collect();
+    built.sort();
+    assert_eq!(built.len(), 4, "{built:?}");
+
+    let checked = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(checked, built);
+    assert_eq!(printed(&scratch.ap(&["check", "--strict"]), 1), built);
+}

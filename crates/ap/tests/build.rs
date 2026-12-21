@@ -12494,3 +12494,286 @@ fn lock_1_header_legacy_conversion_and_strict_pre_rewrite_refusal() {
         }
     }
 }
+
+// spec(PLUGIN): A tool that a skill, a command, or a subagent allows, written in the harness's form for a tool of an MCP server, gets a build warning when it names a server that no `MCP` line and no plugin registers, and that isn't `ap`'s own.
+// spec(PLUGIN): The warning names the component's file, the tool, and the server.
+// spec(PLUGIN): It is a warning, and not an error, because the harness also loads the servers that it finds on its own (see [MCP](#mcp)).
+// spec(SKILL): A tool that a skill allows gets the build warnings that [PLUGIN](#plugin) gives for a tool that a plugin's skill allows.
+#[test]
+fn allowed_mcp_tools_warn_on_unregistered_servers_across_skills_commands_and_subagents() {
+    let scratch = Scratch::new("mcp-tool-unregistered");
+    let dir = scratch.project(
+        "agent",
+        "AGENT claude:2.1.323\n\
+         OS minimal\n\
+         NETWORK +\n\
+         MCP known https://mcp.example.com/mcp\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    );
+    fs::create_dir_all(dir.join("skills/deploy")).unwrap();
+    fs::write(
+        dir.join("skills/deploy/SKILL.md"),
+        "---\nname: deploy\ndescription: Deploys.\nallowed-tools: Read mcp__known__ok mcp__plugin_tools_jot__note mcp__github__create_issue(repo:*) mcp__*\n---\nDeploy.\n",
+    )
+    .unwrap();
+
+    let plug = dir.join("tools");
+    for sub in [".claude-plugin", "skills/assist", "commands", "agents"] {
+        fs::create_dir_all(plug.join(sub)).unwrap();
+    }
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join(".mcp.json"),
+        "{\"mcpServers\": {\"jot\": {\"command\": \"cat\"}}}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("skills/assist/SKILL.md"),
+        "---\nname: assist\ndescription: Assists.\nallowed-tools: mcp__missing_skill__run mcp__plugin_tools_jot__note\n---\nAssist.\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("commands/ship.md"),
+        "---\ndescription: Ships.\nallowed-tools: mcp__missing_cmd__go, mcp__known__ok\n---\nShip.\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews.\ntools: Read, mcp__missing_agent__check, mcp__plugin_tools_jot__note\n---\nReview.\n",
+    )
+    .unwrap();
+
+    // Warnings do not fail `ap build` without `--strict`.
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let msg = stderr(&output);
+    let lines: Vec<&str> = msg.lines().collect();
+    assert_eq!(lines.len(), 4, "{msg}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:5: warning: ")
+            && l.contains("./skills/deploy/SKILL.md")
+            && l.contains("mcp__github__create_issue(repo:*)")
+            && l.contains("github")),
+        "{msg}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:6: warning: ")
+            && l.contains("skills/assist/SKILL.md")
+            && l.contains("mcp__missing_skill__run")
+            && l.contains("missing_skill")),
+        "{msg}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:6: warning: ")
+            && l.contains("commands/ship.md")
+            && l.contains("mcp__missing_cmd__go")
+            && l.contains("missing_cmd")),
+        "{msg}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("Agentfile:6: warning: ")
+            && l.contains("agents/reviewer.md")
+            && l.contains("mcp__missing_agent__check")
+            && l.contains("missing_agent")),
+        "{msg}"
+    );
+
+    // `--strict` turns those warnings into an error.
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "{}", stderr(&strict));
+
+    // Clean tree when every named server is registered produces no warnings.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude:2.1.323\n\
+         OS minimal\n\
+         NETWORK +\n\
+         MCP known https://mcp.example.com/mcp\n\
+         MCP github https://github.example.com/mcp\n\
+         MCP missing_skill https://s.example.com/mcp\n\
+         MCP missing_cmd https://c.example.com/mcp\n\
+         MCP missing_agent https://a.example.com/mcp\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    )
+    .unwrap();
+    let clean = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    assert!(stderr(&clean).is_empty(), "{}", stderr(&clean));
+}
+
+// spec(PLUGIN): A tool of `ap`'s own server that such a component allows gets a build warning that names the component's file and the tool when the server doesn't offer it to this agent.
+// spec(PLUGIN): That is a tool for calling agents when `POLICY` allows no agent, a computer-use tool outside the `desktop` tier, or a tool that the server doesn't have (see [Agents calling agents](#agents-calling-agents)).
+#[test]
+fn allowed_ap_mcp_tools_warn_when_not_offered_across_policy_and_desktop_tiers() {
+    let scratch = Scratch::new("mcp-tool-ap-offered");
+    let dir = scratch.project(
+        "agent",
+        "AGENT claude:2.1.323\n\
+         OS minimal\n\
+         NETWORK -\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    );
+    fs::create_dir_all(dir.join("skills/ops")).unwrap();
+    fs::write(
+        dir.join("skills/ops/SKILL.md"),
+        "---\nname: ops\ndescription: Ops.\nallowed-tools: mcp__ap__list_agents mcp__ap__screenshot mcp__ap__no_such_tool\n---\nOps.\n",
+    )
+    .unwrap();
+    let plug = dir.join("tools");
+    for sub in [".claude-plugin", "commands", "agents"] {
+        fs::create_dir_all(plug.join(sub)).unwrap();
+    }
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("commands/snap.md"),
+        "---\ndescription: Snaps.\nallowed-tools: mcp__ap__batch\n---\nSnap.\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("agents/coord.md"),
+        "---\nname: coord\ndescription: Coordinates.\ntools: mcp__ap__start_agent\n---\nCoordinate.\n",
+    )
+    .unwrap();
+
+    // 1. `OS minimal`, no `POLICY`: agent tools, computer-use tools, and unknown tool all warn.
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert_eq!(msg.lines().count(), 5, "{msg}");
+    for (line, file, tool) in [
+        (4, "./skills/ops/SKILL.md", "mcp__ap__list_agents"),
+        (4, "./skills/ops/SKILL.md", "mcp__ap__screenshot"),
+        (4, "./skills/ops/SKILL.md", "mcp__ap__no_such_tool"),
+        (5, "commands/snap.md", "mcp__ap__batch"),
+        (5, "agents/coord.md", "mcp__ap__start_agent"),
+    ] {
+        assert!(
+            msg.lines()
+                .any(|l| l.starts_with(&format!("Agentfile:{line}: warning: "))
+                    && l.contains(file)
+                    && l.contains(tool)),
+            "missing ({line}, {file}, {tool}) in:\n{msg}"
+        );
+    }
+
+    // 2. With `POLICY +helper` on `OS minimal`: agent tools pass; computer-use and unknown warn.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude:2.1.323\n\
+         OS minimal\n\
+         NETWORK -\n\
+         POLICY +helper\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    )
+    .unwrap();
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert_eq!(msg.lines().count(), 3, "{msg}");
+    assert!(!msg.contains("mcp__ap__list_agents"), "{msg}");
+    assert!(!msg.contains("mcp__ap__start_agent"), "{msg}");
+    assert!(msg.contains("mcp__ap__screenshot"), "{msg}");
+    assert!(msg.contains("mcp__ap__batch"), "{msg}");
+    assert!(msg.contains("mcp__ap__no_such_tool"), "{msg}");
+
+    // 3. With `OS desktop` and `POLICY -`: computer-use tools pass; agent tools and unknown warn.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude:2.1.323\n\
+         OS desktop\n\
+         NETWORK -\n\
+         POLICY -\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    )
+    .unwrap();
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert_eq!(msg.lines().count(), 3, "{msg}");
+    assert!(!msg.contains("mcp__ap__screenshot"), "{msg}");
+    assert!(!msg.contains("mcp__ap__batch"), "{msg}");
+    assert!(msg.contains("mcp__ap__list_agents"), "{msg}");
+    assert!(msg.contains("mcp__ap__start_agent"), "{msg}");
+    assert!(msg.contains("mcp__ap__no_such_tool"), "{msg}");
+
+    // 4. With `OS desktop` and `POLICY +helper`: only the unknown tool warns.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude:2.1.323\n\
+         OS desktop\n\
+         NETWORK -\n\
+         POLICY +helper\n\
+         SKILL ./skills\n\
+         PLUGIN ./tools\n",
+    )
+    .unwrap();
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    assert_eq!(msg.lines().count(), 1, "{msg}");
+    assert!(msg.contains("mcp__ap__no_such_tool"), "{msg}");
+}
+
+// spec(PLUGIN): Only a component that the harness takes gets these warnings, so a command under `AGENT codex` gets only the warning that it has no equivalent there.
+#[test]
+fn skipped_components_such_as_commands_under_codex_get_no_mcp_tool_warnings() {
+    let scratch = Scratch::new("mcp-tool-skipped");
+    let dir = scratch.project(
+        "agent",
+        "AGENT codex:0.171.0\n\
+         OS minimal\n\
+         NETWORK -\n\
+         PLUGIN ./tools\n",
+    );
+    let plug = dir.join("tools");
+    for sub in [".claude-plugin", "skills/deploy", "commands", "agents"] {
+        fs::create_dir_all(plug.join(sub)).unwrap();
+    }
+    fs::write(
+        plug.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("skills/deploy/SKILL.md"),
+        "---\nname: deploy\ndescription: Deploys.\nallowed-tools: mcp__missing_skill__act\n---\nDeploy.\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("commands/ship.md"),
+        "---\ndescription: Ships.\nallowed-tools: mcp__missing_cmd__act mcp__ap__list_agents\n---\nShip.\n",
+    )
+    .unwrap();
+    fs::write(
+        plug.join("agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews.\ntools: mcp__missing_agent__act, mcp__ap__screenshot\n---\nReview.\n",
+    )
+    .unwrap();
+
+    let out = scratch.ap(&dir, &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let msg = stderr(&out);
+    // The skill IS taken by Codex, so it warns.
+    assert!(msg.contains("mcp__missing_skill__act"), "{msg}");
+    // The command and subagent are NOT taken by Codex: they get only their
+    // no-equivalent warnings, and NO MCP tool warnings.
+    assert!(msg.contains("Codex has no commands"), "{msg}");
+    assert!(msg.contains("Codex loads no subagents"), "{msg}");
+    assert!(!msg.contains("mcp__missing_cmd__act"), "{msg}");
+    assert!(!msg.contains("mcp__missing_agent__act"), "{msg}");
+    assert!(!msg.contains("mcp__ap__list_agents"), "{msg}");
+    assert!(!msg.contains("mcp__ap__screenshot"), "{msg}");
+}

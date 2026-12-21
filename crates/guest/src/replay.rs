@@ -503,7 +503,7 @@ enum Mode {
 
 /// Pure ACP replay state machine: takes bytes from the ACP server's stdout
 /// and returns lines to send to its stdin until finished.
-struct Replayer {
+pub struct Replayer {
     options: Options,
     mode: Mode,
     stage: Stage,
@@ -551,11 +551,16 @@ enum AfterAuth {
 }
 
 impl Replayer {
-    fn new_snapshot(options: Options) -> (Self, Vec<Vec<u8>>) {
+    /// Starts a pre-run snapshot pass (`initialize` through `session/list` and,
+    /// when resuming, `session/load`), returning the initial JSON-RPC lines to
+    /// send to the ACP server.
+    pub fn new_snapshot(options: Options) -> (Self, Vec<Vec<u8>>) {
         Self::new(options, Mode::Snapshot)
     }
 
-    fn new_replay(options: Options, snapshot: Snapshot) -> (Self, Vec<Vec<u8>>) {
+    /// Starts a post-exit replay pass from `snapshot`, returning the initial
+    /// JSON-RPC lines to send to the ACP server.
+    pub fn new_replay(options: Options, snapshot: Snapshot) -> (Self, Vec<Vec<u8>>) {
         Self::new(options, Mode::Replay { snapshot })
     }
 
@@ -613,14 +618,16 @@ impl Replayer {
         }
     }
 
-    fn into_snapshot(self) -> Option<Snapshot> {
+    /// Returns the captured pre-run snapshot if the pass completed cleanly.
+    pub fn into_snapshot(self) -> Option<Snapshot> {
         match self.stage {
             Stage::Done { completed: true } if !self.left_out => self.snapshot_result,
             _ => None,
         }
     }
 
-    fn into_outcome(self) -> Outcome {
+    /// Finishes the replay pass and returns its outcome metadata.
+    pub fn into_outcome(self) -> Outcome {
         let completed = matches!(self.stage, Stage::Done { completed: true })
             && !self.overflowed
             && !self.sink_closed;
@@ -633,7 +640,10 @@ impl Replayer {
         }
     }
 
-    fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
+    /// Feeds raw stdout bytes from the ACP server, streaming completed
+    /// transcript messages to `emit` and returning JSON-RPC lines to write to
+    /// the server's stdin.
+    pub fn feed(&mut self, bytes: &[u8], emit: &mut impl FnMut(Vec<u8>) -> bool) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for item in self.lines.split_checked(bytes) {
             if self.is_finished() {
@@ -1206,7 +1216,7 @@ impl Replayer {
     }
 
     /// Flushes the final held turn after the replay loop exits.
-    fn flush_final(&mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) {
+    pub fn flush_final(&mut self, emit: &mut impl FnMut(Vec<u8>) -> bool) {
         if let Some(held) = self.held_last.take() {
             self.emit_turn(
                 held.turn,

@@ -780,7 +780,7 @@ impl<W: Write> SessionTranscript<W> {
     /// is kept; `session/cancel` marks open turns as cancelled; permission
     /// answers and any other client messages are left out.
     pub fn from_client(&mut self, message: &[u8]) {
-        if self.ended {
+        if self.ended || self.limited {
             return;
         }
         match acp::read(message) {
@@ -823,7 +823,7 @@ impl<W: Write> SessionTranscript<W> {
     /// open `session/prompt` turns. Permission requests and any other messages
     /// are left out.
     pub fn from_guest(&mut self, message: &[u8], model: Option<&str>) {
-        if self.ended {
+        if self.ended || self.limited {
             return;
         }
         match acp::read(message) {
@@ -889,7 +889,7 @@ impl<W: Write> SessionTranscript<W> {
     /// the answer the client got (if it got one). Any subsequent client or
     /// guest messages are ignored.
     pub fn end(&mut self, why: &str, model: Option<&str>) {
-        if self.ended {
+        if self.ended || self.limited {
             return;
         }
         self.ended = true;
@@ -988,6 +988,7 @@ impl<W: Write> SessionTranscript<W> {
         let needed = (line.len() as u64).saturating_add(1);
         if self.written.saturating_add(needed) > self.max_bytes {
             self.limited = true;
+            self.open_turns.clear();
             (self.on_limit)();
             return;
         }

@@ -139,11 +139,6 @@ fn show_json(mut reader: impl BufRead, stdout: &mut impl Write) -> io::Result<()
     Ok(())
 }
 
-enum Item {
-    Turn(Turn),
-    Loose(SessionUpdate),
-}
-
 struct Turn {
     id: Id,
     prompt: Vec<acp::Content>,
@@ -166,7 +161,7 @@ fn show(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<()> {
-    let mut items: VecDeque<Item> = VecDeque::new();
+    let mut turns: VecDeque<Turn> = VecDeque::new();
     let mut open_turns: VecDeque<usize> = VecDeque::new();
     let mut base_index: usize = 0;
     let mut last_cost: Option<Cost> = None;
@@ -188,13 +183,13 @@ fn show(
                 id,
                 request: Request::Prompt { prompt, .. },
             } => {
-                let index = base_index + items.len();
-                items.push_back(Item::Turn(Turn {
+                let index = base_index + turns.len();
+                turns.push_back(Turn {
                     id,
                     prompt,
                     updates: Vec::new(),
                     answer: None,
-                }));
+                });
                 open_turns.push_back(index);
             }
             Message::Notification(Notification::Update { update, .. }) => {
@@ -208,51 +203,43 @@ fn show(
                     continue;
                 };
                 if let Some(&index) = open_turns.front() {
-                    if let Item::Turn(turn) = &mut items[index - base_index] {
-                        turn.updates.push(slim);
-                    }
-                } else if items.is_empty() {
-                    if write_bytes(stdout, &renderer.push_update(&slim)).is_err() {
-                        return Ok(());
-                    }
-                } else {
-                    items.push_back(Item::Loose(slim));
+                    turns[index - base_index].updates.push(slim);
+                } else if write_bytes(stdout, &renderer.push_update(&slim)).is_err() {
+                    return Ok(());
                 }
             }
             Message::Response { id, .. } => {
-                let found = open_turns.iter().position(|&index| {
-                    matches!(&items[index - base_index], Item::Turn(turn) if turn.id == id)
-                });
+                let found = open_turns
+                    .iter()
+                    .position(|&index| turns[index - base_index].id == id);
                 if let Some(pos) = found {
                     let index = open_turns.remove(pos).expect("index came from position");
-                    if let Item::Turn(turn) = &mut items[index - base_index] {
-                        turn.answer = Some(TurnAnswer {
-                            usage: meta.usage,
-                            model: meta.model,
-                        });
-                    }
+                    turns[index - base_index].answer = Some(TurnAnswer {
+                        usage: meta.usage,
+                        model: meta.model,
+                    });
                 }
             }
             _ => {}
         }
 
-        // Flush any front items that are complete (preceding the earliest
-        // still-open turn, or all items when no turn is open).
+        // Flush any front turns that are complete (preceding the earliest
+        // still-open turn, or all turns when no turn is open).
         let stop_at = open_turns
             .front()
             .copied()
-            .unwrap_or(base_index + items.len());
+            .unwrap_or(base_index + turns.len());
         while base_index < stop_at {
-            let item = items.pop_front().expect("base_index < stop_at");
+            let turn = turns.pop_front().expect("base_index < stop_at");
             base_index += 1;
-            if emit_item(item, &mut renderer, &mut totals, stdout).is_err() {
+            if emit_turn(turn, &mut renderer, &mut totals, stdout).is_err() {
                 return Ok(());
             }
         }
     }
 
-    while let Some(item) = items.pop_front() {
-        if emit_item(item, &mut renderer, &mut totals, stdout).is_err() {
+    while let Some(turn) = turns.pop_front() {
+        if emit_turn(turn, &mut renderer, &mut totals, stdout).is_err() {
             return Ok(());
         }
     }
@@ -331,46 +318,41 @@ fn strip_ignored_update(update: SessionUpdate) -> Option<SessionUpdate> {
     }
 }
 
-fn emit_item(
-    item: Item,
+fn emit_turn(
+    turn: Turn,
     renderer: &mut Transcript,
     totals: &mut Totals,
     stdout: &mut impl Write,
 ) -> io::Result<()> {
-    match item {
-        Item::Loose(update) => write_bytes(stdout, &renderer.push_update(&update)),
-        Item::Turn(turn) => {
-            write_bytes(stdout, &renderer.end())?;
-            write_bytes(stdout, &renderer.push_prompt(&turn.prompt))?;
-            for update in &turn.updates {
-                write_bytes(stdout, &renderer.push_update(update))?;
-            }
-            write_bytes(stdout, &renderer.end())?;
-            if let Some(answer) = turn.answer {
-                write_bytes(stdout, &renderer.line_start())?;
-                let input = answer.usage.and_then(|u| u.input_tokens);
-                let output = answer.usage.and_then(|u| u.output_tokens);
-                let total = answer.usage.and_then(|u| u.total_tokens());
-                let model = answer
-                    .model
-                    .as_deref()
-                    .map(agentfile::printable)
-                    .unwrap_or_else(|| "-".to_owned());
-                let line = format!(
-                    "turn: {} in, {} out, {} total, model {model}\n",
-                    fmt_count(input),
-                    fmt_count(output),
-                    fmt_count(total),
-                );
-                write_bytes(stdout, line.as_bytes())?;
-                add_opt(&mut totals.input, input);
-                add_opt(&mut totals.output, output);
-                add_opt(&mut totals.total, total);
-                totals.answered_usages.push(answer.usage);
-            }
-            Ok(())
-        }
+    write_bytes(stdout, &renderer.end())?;
+    write_bytes(stdout, &renderer.push_prompt(&turn.prompt))?;
+    for update in &turn.updates {
+        write_bytes(stdout, &renderer.push_update(update))?;
     }
+    write_bytes(stdout, &renderer.end())?;
+    if let Some(answer) = turn.answer {
+        write_bytes(stdout, &renderer.line_start())?;
+        let input = answer.usage.and_then(|u| u.input_tokens);
+        let output = answer.usage.and_then(|u| u.output_tokens);
+        let total = answer.usage.and_then(|u| u.total_tokens());
+        let model = answer
+            .model
+            .as_deref()
+            .map(agentfile::printable)
+            .unwrap_or_else(|| "-".to_owned());
+        let line = format!(
+            "turn: {} in, {} out, {} total, model {model}\n",
+            fmt_count(input),
+            fmt_count(output),
+            fmt_count(total),
+        );
+        write_bytes(stdout, line.as_bytes())?;
+        add_opt(&mut totals.input, input);
+        add_opt(&mut totals.output, output);
+        add_opt(&mut totals.total, total);
+        totals.answered_usages.push(answer.usage);
+    }
+    Ok(())
 }
 
 fn write_bytes(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {

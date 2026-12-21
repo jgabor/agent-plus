@@ -996,6 +996,16 @@ fn a_session_persists_its_transcript_for_ap_trace_and_omits_questions() {
         .map(|line| acp::read_with_meta(line.as_bytes()).unwrap())
         .collect();
     assert!(
+        hung_lines.iter().any(|(msg, _)| matches!(
+            msg,
+            acp::Message::Request {
+                request: acp::Request::Prompt { .. },
+                ..
+            }
+        )),
+        "expected prompt in hung-up transcript: {hung_lines:?}"
+    );
+    assert!(
         !hung_lines
             .iter()
             .any(|(msg, _)| matches!(msg, acp::Message::Response { .. })),

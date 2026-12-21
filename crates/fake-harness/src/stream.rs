@@ -281,7 +281,10 @@ impl Turn for Streaming<'_> {
                 assistant(vec![said], None);
             }
             Told::Thought(thought) => {
-                let thought = object(vec![("type", text("thinking")), ("thinking", text(&thought))]);
+                let thought = object(vec![
+                    ("type", text("thinking")),
+                    ("thinking", text(&thought)),
+                ]);
                 assistant(vec![thought], None);
             }
             Told::Tool { path, title } => {

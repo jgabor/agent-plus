@@ -2273,9 +2273,7 @@ fn report(
         }
     }
     let killed = status.signal().is_some() || relays.is_some_and(Relays::was_stopped);
-    if !killed
-        && let Some(replay_run) = replay
-    {
+    if !killed && let Some(replay_run) = replay {
         emit_replay(replay_run, channel)?;
     }
     if let Some(relays) = relays {

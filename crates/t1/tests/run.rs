@@ -4639,9 +4639,8 @@ fn replay_headless_and_resumed_runs_produce_transcripts_with_only_new_turns() {
     );
     let mut seen = Vec::new();
     let run = |args: &[&str]| {
-        let mut all = vec!["replayed", "--share", project];
-        all.extend_from_slice(args);
-        scratch.run(&all)
+        let output = scratch.ap(&[&["run", "replayed", "--share", project], args].concat());
+        assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
     };
 
     let prompt1 = "thought Checking a.txt\ntext First reply.\ntool /home/agent/project/a.txt Read a.txt\ntool /etc/passwd Read passwd";

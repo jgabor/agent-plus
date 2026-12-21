@@ -7,11 +7,11 @@
 
 #![cfg(target_os = "linux")]
 
-#[path = "../../acp/tests/theirs/mod.rs"]
-mod theirs;
 #[path = "../../t1/src/guest_binary.rs"]
 #[allow(dead_code, reason = "the checks here build only the fake harness")]
 mod guest_binary;
+#[path = "../../acp/tests/theirs/mod.rs"]
+mod theirs;
 
 use acp::{Answer, Content, Message, Method, Notification, Request, SessionUpdate, StopReason};
 use guest::replay::{self, Options, Outcome};
@@ -129,10 +129,7 @@ fn check_schema_object(
     let defined = def["properties"]
         .as_object()
         .unwrap_or_else(|| panic!("schema missing $defs.{def_name}.properties"));
-    let required = def["required"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let required = def["required"].as_array().cloned().unwrap_or_default();
     let members = value
         .as_object()
         .unwrap_or_else(|| panic!("expected object for {def_name}: {raw}"));
@@ -351,10 +348,7 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
         parsed[5]["params"]["update"]["sessionUpdate"],
         "session_info_update"
     );
-    assert_eq!(
-        parsed[5]["params"]["update"]["title"],
-        "Compacted history"
-    );
+    assert_eq!(parsed[5]["params"]["update"]["title"], "Compacted history");
     assert_eq!(
         parsed[5]["params"]["update"]["_meta"]["opencode/compaction"],
         true
@@ -370,7 +364,10 @@ fn replay_converts_user_chunks_preserves_updates_and_validates_against_acp_schem
         parsed[8]["params"]["update"]["sessionUpdate"],
         "agent_message_chunk"
     );
-    assert_eq!(parsed[8]["params"]["update"]["content"]["text"], "All done.");
+    assert_eq!(
+        parsed[8]["params"]["update"]["content"]["text"],
+        "All done."
+    );
     assert_eq!(parsed[9]["id"], parsed[7]["id"]);
     assert_eq!(parsed[9]["result"]["stopReason"], "end_turn");
     assert!(parsed[9]["result"].get("_meta").is_none());
@@ -467,7 +464,11 @@ fn replay_reads_ap_model_from_config_options_when_configured_and_omits_otherwise
 
     // With read_model: true but no model-category option, ap/model is absent.
     let no_model_option = replay::run(
-        acp_command(&harness, &dir, &[("FAKE_HARNESS_CONFIG_OPTIONS", "mode:mode=build")]),
+        acp_command(
+            &harness,
+            &dir,
+            &[("FAKE_HARNESS_CONFIG_OPTIONS", "mode:mode=build")],
+        ),
         &Options {
             cwd: cwd.to_owned(),
             auth_method: None,
@@ -625,9 +626,12 @@ fn replay_keeps_only_newly_added_turns_on_resume_and_skips_child_sessions() {
         target_session: None,
         skip_turns: 0,
     };
-    let (found_id, baseline_turns) =
-        replay::baseline(acp_command(&harness, &dir, &[]), &base_options, Duration::from_secs(5))
-            .expect("baseline should find parent session");
+    let (found_id, baseline_turns) = replay::baseline(
+        acp_command(&harness, &dir, &[]),
+        &base_options,
+        Duration::from_secs(5),
+    )
+    .expect("baseline should find parent session");
     assert_eq!(found_id, parent_id);
     assert_eq!(baseline_turns, 1);
 

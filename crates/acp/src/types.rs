@@ -724,6 +724,23 @@ fn optional_system_prompt(params: &Object) -> Result<Option<Value>, Invalid> {
     }
 }
 
+fn session_params(
+    members: Members,
+    cwd: &str,
+    mcp_servers: &[Value],
+    additional_directories: &[String],
+    system_prompt: &Option<Value>,
+) -> Members {
+    members
+        .with("cwd", string(cwd))
+        .with("mcpServers", Value::Array(mcp_servers.to_vec()))
+        .maybe(
+            "additionalDirectories",
+            (!additional_directories.is_empty()).then(|| strings(additional_directories)),
+        )
+        .maybe("systemPrompt", system_prompt.clone())
+}
+
 impl NewSession {
     pub(crate) fn read(params: &Object) -> Result<NewSession, Invalid> {
         let meta = params.optional_object("_meta")?;
@@ -759,17 +776,15 @@ impl NewSession {
                 (!self.network.is_empty()).then(|| strings(&self.network)),
             )
             .maybe("ap/share", (!self.share).then_some(Value::Bool(false)));
-        Members::new()
-            .with("cwd", string(&self.cwd))
-            .with("mcpServers", Value::Array(self.mcp_servers.clone()))
-            .maybe(
-                "additionalDirectories",
-                (!self.additional_directories.is_empty())
-                    .then(|| strings(&self.additional_directories)),
-            )
-            .maybe("systemPrompt", self.system_prompt.clone())
-            .maybe("_meta", (!meta.is_empty()).then_some(meta))
-            .into()
+        session_params(
+            Members::new(),
+            &self.cwd,
+            &self.mcp_servers,
+            &self.additional_directories,
+            &self.system_prompt,
+        )
+        .maybe("_meta", (!meta.is_empty()).then_some(meta))
+        .into()
     }
 }
 
@@ -796,17 +811,14 @@ impl LoadSession {
     }
 
     pub(crate) fn value(&self) -> Value {
-        Members::new()
-            .with("sessionId", string(&self.session_id))
-            .with("cwd", string(&self.cwd))
-            .with("mcpServers", Value::Array(self.mcp_servers.clone()))
-            .maybe(
-                "additionalDirectories",
-                (!self.additional_directories.is_empty())
-                    .then(|| strings(&self.additional_directories)),
-            )
-            .maybe("systemPrompt", self.system_prompt.clone())
-            .into()
+        session_params(
+            Members::new().with("sessionId", string(&self.session_id)),
+            &self.cwd,
+            &self.mcp_servers,
+            &self.additional_directories,
+            &self.system_prompt,
+        )
+        .into()
     }
 }
 
@@ -1395,20 +1407,12 @@ impl TranscriptMeta {
             return Ok(TranscriptMeta::default());
         };
         let time = meta.optional_string("ap/time")?;
-        if let Some(time) = &time
-            && !is_rfc3339_utc(time)
-        {
-            return Err(Invalid(format!(
-                "{} is not an RFC 3339 UTC timestamp",
-                meta.path("ap/time")
-            )));
+        if let Some(time) = &time {
+            validate_time(time, &meta.path("ap/time"))?;
         }
         let usage = if !allow_turn_fields {
             if meta.has("ap/usage") {
-                return Err(Invalid(format!(
-                    "{} is only on a turn's answer",
-                    meta.path("ap/usage")
-                )));
+                return Err(turn_only_error(&meta.path("ap/usage")));
             }
             None
         } else {
@@ -1418,18 +1422,13 @@ impl TranscriptMeta {
         };
         let model = if !allow_turn_fields {
             if meta.has("ap/model") {
-                return Err(Invalid(format!(
-                    "{} is only on a turn's answer",
-                    meta.path("ap/model")
-                )));
+                return Err(turn_only_error(&meta.path("ap/model")));
             }
             None
         } else {
             let model = meta.optional_string("ap/model")?;
-            if let Some(model) = &model
-                && model.is_empty()
-            {
-                return Err(Invalid(format!("{} is empty", meta.path("ap/model"))));
+            if let Some(model) = &model {
+                validate_model(model, &meta.path("ap/model"))?;
             }
             model
         };
@@ -1442,35 +1441,20 @@ impl TranscriptMeta {
         allow_turn_fields: bool,
     ) -> Result<Members, Invalid> {
         let key_path = |key: &str| format!("{parent_path}._meta.{key}");
-        if let Some(time) = &self.time
-            && !is_rfc3339_utc(time)
-        {
-            return Err(Invalid(format!(
-                "{} is not an RFC 3339 UTC timestamp",
-                key_path("ap/time")
-            )));
+        if let Some(time) = &self.time {
+            validate_time(time, &key_path("ap/time"))?;
         }
         let usage = match &self.usage {
-            Some(_) if !allow_turn_fields => {
-                return Err(Invalid(format!(
-                    "{} is only on a turn's answer",
-                    key_path("ap/usage")
-                )));
-            }
+            Some(_) if !allow_turn_fields => return Err(turn_only_error(&key_path("ap/usage"))),
             Some(usage) => Some(usage.value()?),
             None => None,
         };
         let model = match &self.model {
-            Some(_) if !allow_turn_fields => {
-                return Err(Invalid(format!(
-                    "{} is only on a turn's answer",
-                    key_path("ap/model")
-                )));
+            Some(_) if !allow_turn_fields => return Err(turn_only_error(&key_path("ap/model"))),
+            Some(model) => {
+                validate_model(model, &key_path("ap/model"))?;
+                Some(string(model))
             }
-            Some(model) if model.is_empty() => {
-                return Err(Invalid(format!("{} is empty", key_path("ap/model"))));
-            }
-            Some(model) => Some(string(model)),
             None => None,
         };
         Ok(Members::new()
@@ -1478,6 +1462,24 @@ impl TranscriptMeta {
             .maybe("ap/usage", usage)
             .maybe("ap/model", model))
     }
+}
+
+fn validate_time(time: &str, path: &str) -> Result<(), Invalid> {
+    if !is_rfc3339_utc(time) {
+        return Err(Invalid(format!("{path} is not an RFC 3339 UTC timestamp")));
+    }
+    Ok(())
+}
+
+fn validate_model(model: &str, path: &str) -> Result<(), Invalid> {
+    if model.is_empty() {
+        return Err(Invalid(format!("{path} is empty")));
+    }
+    Ok(())
+}
+
+fn turn_only_error(path: &str) -> Invalid {
+    Invalid(format!("{path} is only on a turn's answer"))
 }
 
 /// Merges `extra` into the `_meta` object of `target`, creating `_meta` if

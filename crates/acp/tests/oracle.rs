@@ -65,6 +65,10 @@ fn ours(method: Method, text: &str) -> (Message, Option<Answer>, TranscriptMeta)
         } => {
             let (answer, answer_meta) = Answer::read_with_meta(method, &result)
                 .unwrap_or_else(|why| panic!("ours refuses the result of {text}: {why:?}"));
+            assert_eq!(
+                meta, answer_meta,
+                "read_with_meta disagrees with Answer::read_with_meta on {text}"
+            );
             let result = Ok(acp::Value::Null);
             (Message::Response { id, result }, Some(answer), answer_meta)
         }
@@ -582,19 +586,25 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 59] = [
 
 #[test]
 fn config_options_round_trip_with_theirs_for_edge_cases() {
+    for fixture in [
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[]}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"m","name":"M","category":"model","type":"select","currentValue":"v","options":[]}]}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"x","name":"X","category":"custom","type":"boolean","currentValue":false}]}}"#,
+    ] {
+        let (message, answer, meta) = ours(Method::NewSession, fixture);
+        let written = write(&message, answer.as_ref(), &meta);
+        let their_written = theirs(Method::NewSession, &written).to_string();
+        assert_eq!(
+            ours(Method::NewSession, &their_written),
+            (message, answer, meta),
+            "{fixture} -> ours: {written} -> theirs: {their_written}"
+        );
+    }
+}
+
+#[test]
+fn new_messages_and_transcript_meta_round_trip_with_theirs_for_edge_cases() {
     for (method, fixture) in [
-        (
-            Method::NewSession,
-            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[]}}"#,
-        ),
-        (
-            Method::NewSession,
-            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"m","name":"M","category":"model","type":"select","currentValue":"v","options":[]}]}}"#,
-        ),
-        (
-            Method::NewSession,
-            r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"x","name":"X","category":"custom","type":"boolean","currentValue":false}]}}"#,
-        ),
         (
             Method::LoadSession,
             r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,

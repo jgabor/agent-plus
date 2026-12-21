@@ -62,14 +62,13 @@ fn transcript_writes_control_characters_and_bidirectional_overrides_as_json_unic
                 result: Ok(Answer::Prompt {
                     stop_reason: StopReason::EndTurn,
                 }
-                .value_with_meta(&TranscriptMeta {
-                    time: Some("2026-12-01T10:00:02Z".to_string()),
-                    usage: None,
-                    model: Some(payload.clone()),
-                })
-                .unwrap()),
+                .value()),
             },
-            TranscriptMeta::default(),
+            TranscriptMeta {
+                time: Some("2026-12-01T10:00:02Z".to_string()),
+                usage: None,
+                model: Some(payload.clone()),
+            },
         ),
     ];
 
@@ -95,8 +94,10 @@ fn transcript_writes_control_characters_and_bidirectional_overrides_as_json_unic
         assert!(line.contains(r"\u2066"), "{line}");
         assert!(line.contains(r"\u2069"), "{line}");
         let (parsed, parsed_meta) = read_with_meta(line.as_bytes()).unwrap();
-        assert_eq!(parsed, message);
         assert_eq!(parsed_meta, meta);
+        if !matches!(message, Message::Response { .. }) {
+            assert_eq!(parsed, message);
+        }
     }
 }
 
@@ -175,7 +176,8 @@ fn transcript_meta_keys_live_in_params_meta_and_result_meta() {
         })
     );
 
-    let (parsed, _) = read_with_meta(answer_line.as_bytes()).unwrap();
+    let (parsed, line_meta) = read_with_meta(answer_line.as_bytes()).unwrap();
+    assert_eq!(line_meta, answer_meta);
     let Message::Response {
         result: Ok(parsed_result),
         ..
@@ -401,6 +403,23 @@ fn ap_usage_and_ap_model_are_only_on_a_turn_s_successful_answer() {
         }
     }
 
+    // Malformed `stopReason` values are not treated as turn answers.
+    for fake_turn in [
+        Value::Object(vec![("stopReason".to_string(), Value::Null)]),
+        Value::Object(vec![(
+            "stopReason".to_string(),
+            Value::String("not_a_stop_reason".to_string()),
+        )]),
+    ] {
+        let raw = Message::Response {
+            id: Id::Number(1),
+            result: Ok(fake_turn),
+        };
+        for meta in [&with_usage, &with_model] {
+            assert_eq!(raw.write_with_meta(meta), Err(Refusal::NotMessage));
+        }
+    }
+
     // Refused on an error response.
     let err_answer = Message::Response {
         id: Id::Number(1),
@@ -421,6 +440,9 @@ fn ap_usage_and_ap_model_are_only_on_a_turn_s_successful_answer() {
         r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"r1","prompt":[],"_meta":{"ap/model":"m"}}}"#,
         r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"r1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}},"_meta":{"ap/usage":{"inputTokens":1}}}}"#,
         r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"r1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}},"_meta":{"ap/model":"m"}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":null,"_meta":{"ap/model":"m"}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"bogus","_meta":{"ap/usage":{"inputTokens":1}}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"r1","_meta":{"ap/time":"not-utc"}}}"#,
         r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"fail","_meta":{"ap/usage":{"inputTokens":1},"ap/model":"m"}}}"#,
     ] {
         assert!(

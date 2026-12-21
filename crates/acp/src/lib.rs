@@ -328,18 +328,29 @@ fn read_inner(bytes: &[u8], with_meta: bool) -> Result<(Message, TranscriptMeta)
     if let Some(member) = message.repeated() {
         return Err(Refusal::Repeated(member));
     }
-    let error_has_meta = message
-        .get("error")
-        .and_then(Value::as_object)
-        .is_some_and(|members| members.iter().any(|(key, _)| key == "_meta"));
+    let error_has_meta = with_meta
+        && message
+            .get("error")
+            .and_then(Value::as_object)
+            .is_some_and(|members| members.iter().any(|(key, _)| key == "_meta"));
     let (id, method, params) = match Envelope::read(message)? {
         Envelope::Request { id, method, params } => (Some(id), method, params),
         Envelope::Notification { method, params } => (None, method, params),
         Envelope::Response { id, result } => {
-            if with_meta && result.is_err() && error_has_meta {
-                return Err(Refusal::NotMessage);
-            }
-            return Ok((Message::Response { id, result }, TranscriptMeta::default()));
+            let meta = if with_meta {
+                match &result {
+                    Ok(value) => match Object::new(value, "result") {
+                        Ok(object) => TranscriptMeta::read(&object, is_turn_answer(value))
+                            .map_err(|_| Refusal::NotMessage)?,
+                        Err(_) => TranscriptMeta::default(),
+                    },
+                    Err(_) if error_has_meta => return Err(Refusal::NotMessage),
+                    Err(_) => TranscriptMeta::default(),
+                }
+            } else {
+                TranscriptMeta::default()
+            };
+            return Ok((Message::Response { id, result }, meta));
         }
     };
     let Some(known) = Method::from_name(&method) else {
@@ -737,9 +748,8 @@ impl Message {
                     Ok(result) => {
                         let mut result = result.clone();
                         if !meta.is_empty() {
-                            let is_turn_answer = result.get("stopReason").is_some();
                             let extra = meta
-                                .members("result", is_turn_answer)
+                                .members("result", is_turn_answer(&result))
                                 .map_err(|_| Refusal::NotMessage)?;
                             merge_meta(&mut result, extra, "result")
                                 .map_err(|_| Refusal::NotMessage)?;
@@ -767,4 +777,14 @@ impl Message {
             _ => Err(Refusal::TooLong),
         }
     }
+}
+
+/// Whether `result` carries a valid ACP `stopReason`, identifying it as a
+/// turn's answer (`session/prompt` response).
+fn is_turn_answer(result: &Value) -> bool {
+    result
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .and_then(StopReason::from_name)
+        .is_some()
 }

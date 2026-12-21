@@ -135,6 +135,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 // spec(OS): When the compositor ends, the next program that opens the display starts it again.
 // spec(OS): An X11 app that connects to display `:0` while the compositor isn't running starts it.
 // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+// spec(Guest environment): | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
 #[test]
 fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     let input = Input::new([-1, -1]);

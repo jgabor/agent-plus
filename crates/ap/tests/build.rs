@@ -12953,3 +12953,98 @@ fn allowed_mcp_tools_follow_each_harness_form_and_escape_names() {
         "{msg}"
     );
 }
+
+// spec(Build): **Lint.** `ap build` prints no finding of [ap lint](#ap-lint)'s rules.
+#[test]
+fn build_prints_no_lint_findings() {
+    let scratch = Scratch::new("build-no-lint-findings");
+    let dir = scratch.project(
+        "noisy",
+        "AGENT antigravity:1.5.30\nOS minimal\nSYSTEM ./system.md\nSKILL ./skills\n",
+    );
+
+    // Build inputs that trigger every `ap lint` rule (`system-size`,
+    // `system-unread`, `skill-size`, `duplicate-text`, `rule-conflict`, and
+    // `trigger-overlap`) without triggering any `ap build` warning.
+    let repeated = (1..=20)
+        .map(|n| format!("word{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut system = format!("Always use spaces.\n\n{repeated}\n\n");
+    for n in 1..=205 {
+        system.push_str(&format!("Guideline {n}: {}.\n", "x".repeat(120)));
+    }
+    fs::write(dir.join("system.md"), system).unwrap();
+
+    fs::create_dir_all(dir.join("skills/report")).unwrap();
+    let mut report_skill = format!(
+        "---\n\
+         name: report\n\
+         description: Analyze repository logs and generate concise weekly status reports.\n\
+         ---\n\
+         Never use spaces.\n\n\
+         {repeated}\n\n"
+    );
+    for n in 1..=505 {
+        report_skill.push_str(&format!("Step {n}.\n"));
+    }
+    fs::write(dir.join("skills/report/SKILL.md"), report_skill).unwrap();
+
+    fs::create_dir_all(dir.join("skills/report-summary")).unwrap();
+    fs::write(
+        dir.join("skills/report-summary/SKILL.md"),
+        "---\n\
+         name: report-summary\n\
+         description: Analyze repository logs and generate concise monthly status reports.\n\
+         ---\n\
+         Keep summaries short.\n",
+    )
+    .unwrap();
+
+    let rules = [
+        "system-size",
+        "system-unread",
+        "skill-size",
+        "duplicate-text",
+        "rule-conflict",
+        "trigger-overlap",
+    ];
+
+    // Confirm `ap lint` reports every rule and `ap lint --strict` fails.
+    let lint = scratch.ap(&dir, &["lint"]);
+    assert_eq!(lint.status.code(), Some(0), "{}", stderr(&lint));
+    let lint_err = stderr(&lint);
+    for rule in rules {
+        assert!(
+            lint_err.contains(&format!("warning: {rule}:")),
+            "expected {rule} from `ap lint`: {lint_err}"
+        );
+    }
+    let strict_lint = scratch.ap(&dir, &["lint", "--strict"]);
+    assert_eq!(
+        strict_lint.status.code(),
+        Some(1),
+        "{}",
+        stderr(&strict_lint)
+    );
+
+    // Neither `ap build` nor `ap build --strict` prints any lint finding.
+    for args in [&["build"][..], &["build", "--strict"][..]] {
+        let out = scratch.ap(&dir, args);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let err = stderr(&out);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            err.is_empty(),
+            "`ap {}` printed warnings: {err}",
+            args.join(" ")
+        );
+        for rule in rules {
+            assert!(
+                !stdout.contains(rule),
+                "`ap {}` mentioned {rule} on stdout: {stdout}",
+                args.join(" ")
+            );
+        }
+    }
+}

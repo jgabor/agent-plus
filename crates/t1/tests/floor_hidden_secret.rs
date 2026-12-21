@@ -400,6 +400,7 @@ fn check_auth_key(
 
 // spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
 // spec(AUTH): | `key` | With the harness's API key from your host | A placeholder only |
+// spec(Guest environment under Claude Code): | `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
 #[test]
 fn floor_auth_key() {
     check_auth_key(
@@ -407,7 +408,20 @@ fn floor_auth_key() {
         "claude:0.0.0",
         "",
         "ANTHROPIC_API_KEY",
-        &[],
+        &[("CLAUDE_CODE_SANDBOXED", "1")],
+    );
+}
+
+// spec(Guest environment under Codex): | `CODEX_API_KEY` | A run of `codex` with `AUTH key` |
+// spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
+#[test]
+fn floor_auth_key_codex() {
+    check_auth_key(
+        "floor-auth-key-codex",
+        "codex:0.171.0",
+        "",
+        "CODEX_API_KEY",
+        &[("CODEX_HOME", "/home/agent/.codex")],
     );
 }
 

@@ -487,6 +487,16 @@ fn fake(more: &str) -> String {
     )
 }
 
+/// Whether the fake harness saw `name` in its environment.
+fn has_env(report: &str, name: &str) -> bool {
+    let line = report.lines().next().unwrap();
+    json::parse(line)
+        .unwrap()
+        .get("environment")
+        .and_then(|env| env.get(name))
+        .is_some()
+}
+
 // spec(Run): `ap run <agent> [-p <prompt>]` starts an agent in a new Linux microVM.
 // spec(Run): **Headless or interactive.** A run is headless when it has a non-empty prompt, either `PROMPT` or `-p`/`--prompt` on the command line.
 // spec(Run): A headless run streams the harness's output and exits with the harness's status.
@@ -494,6 +504,8 @@ fn fake(more: &str) -> String {
 // spec(Run): **Ephemeral.** Every run starts from the image with an empty writable overlay, and the overlay is discarded when the run ends.
 // spec(Run): **User.** The agent runs as the non-root user `agent`, with `HOME=/home/agent`.
 // spec(Guest environment): The agent runs as `agent`, a non-root user.
+// spec(Guest environment): | `HOME`, `USER`, and `LOGNAME` | Every run |
+// spec(Guest environment): | `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
 #[test]
 fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     let scratch = scratch("headless");
@@ -517,10 +529,21 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     for (name, value) in [
         ("HOME", "/home/agent"),
         ("USER", "agent"),
+        ("LOGNAME", "agent"),
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        ("BROWSER", "/usr/local/bin/xdg-open"),
         ("FAKE_HARNESS_WRITE", "ran"),
         ("GREETING", "hello, the host"),
     ] {
         assert_eq!(seen(&first, name), value, "{first}");
+    }
+    for name in [
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "DISPLAY",
+        "CLAUDE_CONFIG_DIR",
+    ] {
+        assert!(!has_env(&first, name), "unexpected {name}: {first}");
     }
     // Every run has a network, whose only resolver is `ap`.
     assert_eq!(
@@ -552,6 +575,7 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
 // spec(MODEL): `<model>` is passed to the harness unchanged, so it accepts whatever names or aliases the harness accepts.
 // spec(AGENT): which first-run state it prepares, so a new VM doesn't repeat the harness's setup
 // spec(Run under Claude Code): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
 #[test]
 fn claude_code_starts_with_its_adapters_configuration() {
     let scratch = scratch("adapter");
@@ -578,6 +602,10 @@ fn claude_code_starts_with_its_adapters_configuration() {
         "{report}"
     );
     assert_eq!(seen(&report, "CLAUDE_CODE_SANDBOXED"), "1", "{report}");
+    assert!(
+        !has_env(&report, "CLAUDE_CODE_EFFORT_LEVEL"),
+        "unexpected CLAUDE_CODE_EFFORT_LEVEL on 2.1.323: {report}"
+    );
     let files = array(&report, &["files"]);
     for file in [".claude.json", ".claude/CLAUDE.md", ".claude/settings.json"] {
         assert!(
@@ -599,10 +627,12 @@ fn claude_code_starts_with_its_adapters_configuration() {
         ["-p", "--permission-mode", "default", "--", PROMPT,],
         "{report}"
     );
+    assert_eq!(seen(&report, "CLAUDE_CODE_SANDBOXED"), "1", "{report}");
     assert_eq!(seen(&report, "CLAUDE_CODE_EFFORT_LEVEL"), "max", "{report}");
 }
 
 // spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+// spec(Guest environment under Codex): | `CODEX_HOME` | Every run of `codex` |
 #[test]
 fn codex_starts_with_the_codex_home_its_adapter_sets() {
     let scratch = scratch("codex-home");
@@ -615,6 +645,10 @@ fn codex_starts_with_the_codex_home_its_adapter_sets() {
         seen(&report, "CODEX_HOME"),
         "/home/agent/.codex",
         "{report}"
+    );
+    assert!(
+        !has_env(&report, "CODEX_SQLITE_HOME"),
+        "unexpected CODEX_SQLITE_HOME without PERSIST sessions: {report}"
     );
 }
 
@@ -3579,6 +3613,7 @@ fn layers(scratch: &Scratch) -> Vec<(PathBuf, String)> {
 }
 
 // spec(SECRET): The guest trusts a certificate authority generated for each run.
+// spec(Guest environment): | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
 #[test]
 fn every_run_trusts_a_certificate_authority_of_its_own() {
     let scratch = scratch("trust");
@@ -3743,6 +3778,7 @@ fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable
 // spec(AUTH): | `token` | With a subscription token from your host. Claude Code only | The token |
 // spec(AUTH under Claude Code): **`AUTH token`** uses a subscription token you created, such as one from `claude setup-token`.
 // spec(AUTH under Claude Code): With Claude Code, `AUTH token` works in CI too.
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
 #[test]
 fn auth_token_hands_the_harness_its_token() {
     let scratch = scratch("auth-token");
@@ -3800,6 +3836,8 @@ fn under_network_plus_code_in_the_agent_can_send_the_token_anywhere() {
 }
 
 // spec(AUTH under Claude Code): With `AUTH key` under Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
+// spec(Guest environment under Claude Code): | `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
+// spec(Guest environment under Claude Code): | `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
 #[test]
 fn auth_key_approves_only_the_runs_placeholder() {
     let scratch = scratch("auth-key-approved");
@@ -3808,6 +3846,11 @@ fn auth_key_approves_only_the_runs_placeholder() {
         &scratch,
         "keyed",
         &[("ANTHROPIC_API_KEY", "sk-ant-api03-key-8d1c")],
+    );
+    assert_eq!(seen(&report, "CLAUDE_CODE_SANDBOXED"), "1", "{report}");
+    printed(
+        &scratch.exec(&name, &["cat", "/home/agent/.claude/settings.json"], b""),
+        "{\n  \"env\": {\n    \"DISABLE_AUTOUPDATER\": \"1\"\n  }\n}\n",
     );
     let placeholder = seen(&report, "ANTHROPIC_API_KEY");
     assert_eq!(placeholder.len(), 32, "{report}");
@@ -4299,6 +4342,7 @@ fn concurrent_runs_share_the_sessions_and_their_locks() {
 // spec(PERSIST across harnesses): For Claude Code and Codex, the adapter maps each name to that harness's own files, so a `PERSIST` line still works after you change `AGENT` from one to the other.
 // spec(PERSIST under Codex): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
 // spec(PERSIST under Codex): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
+// spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
 #[test]
 fn persist_sessions_keeps_each_harness_s_own_history() {
     let scratch = scratch("persist-harnesses");
@@ -4571,6 +4615,7 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(PERSIST across harnesses): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run | `~/.gemini/antigravity-cli/settings.json`, which only `PERSIST home` keeps. Each run marks onboarding complete there, and trusts its working directory | None. OpenCode asks nothing at its first launch |
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code writes its sign-in, first-launch, and conversation history files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH under Claude Code](#auth-under-claude-code)), in place of `~/.claude` and `~`.
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+// spec(Guest environment under Claude Code): | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
 #[test]
 fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     let scratch = scratch("login-claude");

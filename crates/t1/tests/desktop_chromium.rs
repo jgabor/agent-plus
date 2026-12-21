@@ -13,6 +13,7 @@
 use std::fs;
 use std::time::Duration;
 
+use t1::report::seen;
 use t1::scratch::{Run, Scratch};
 use t1::{os, upstream};
 
@@ -91,6 +92,8 @@ process.exit(0);
 
 // spec(SECRET): `ap` installs it in the guest's system store and Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many tools ignore the system store.
 // spec(OS): Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in the guest, where MCP browser tools in the guest can use it.
+// spec(Guest environment): | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
+// spec(Guest environment): | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
 #[test]
 fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
     let scratch = Scratch::new(
@@ -115,9 +118,31 @@ fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
     let mut command = scratch.command(&["run", "browser", "-p", "Browse."]);
     let Run {
         process: mut run,
+        report,
         name,
         ..
     } = Run::start(&scratch, command.env("SECRET", VALUE));
+
+    for (var, expected) in [
+        ("HOME", "/home/agent"),
+        ("USER", "agent"),
+        ("LOGNAME", "agent"),
+        ("BROWSER", "/usr/local/bin/xdg-open"),
+        ("NODE_EXTRA_CA_CERTS", "/etc/ssl/certs/ca-certificates.crt"),
+        ("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"),
+        ("REQUESTS_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt"),
+        ("CURL_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt"),
+        ("GIT_SSL_CAINFO", "/etc/ssl/certs/ca-certificates.crt"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+        ("DISPLAY", ":0"),
+    ] {
+        assert_eq!(seen(&report, var), expected, "{var}: {report}");
+    }
+    assert!(
+        seen(&report, "PATH").ends_with(":/usr/local/bin:/usr/bin:/bin"),
+        "{report}"
+    );
 
     let url = format!("https://host.ap.internal:{port}/allowed/page");
     let browsed = scratch.ap(&["exec", &name, "bash", "-c", &script(&url)]);

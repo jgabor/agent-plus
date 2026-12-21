@@ -1334,13 +1334,13 @@ planner applies the same checks as for a gap adoption, confirms that the
 issue has no `Milestone:` line, updates `Touches` and `Blocked by` where they
 are out of date, and adds the narrowest `auto:*` label among the open labeled
 issues that name it: `auto:pr` if any of them has `auto:pr`, and `auto:merge`
-only when all of them have `auto:merge`. So an adopted blocker never gets a
-wider `auto:*` label than any issue it blocks. The planner leaves the blocker
-without a parent, and never makes it a sub-issue of a blocked issue, because
-any issue with a sub-issue is a parent that `cargo xtask next` skips. It
-needs no gap, and it is apart from the milestone's limits, because the work
-it blocks is already planned. It still takes a worker slot. An issue that
-someone else filed waits for the owner.
+otherwise. So an adopted blocker never gets a wider `auto:*` label than any
+issue it blocks. The planner leaves the blocker without a parent, and never
+makes it a sub-issue of a blocked issue, because any issue with a sub-issue
+is a parent that `cargo xtask next` skips. It needs no gap, and it is apart
+from the milestone's limits, because the work it blocks is already planned.
+It still takes a worker slot. An issue that someone else filed waits for the
+owner.
 
 The planner works on one milestone at a time: the first on the roadmap with a
 step that doesn't pass, which `cargo xtask gaps` names. `gaps` runs no step

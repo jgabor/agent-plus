@@ -41,7 +41,8 @@ use extensions::mcp::{Server, Transport};
 use guest::protocol::PassThroughConfig;
 
 use super::{
-    DownloadFormat, InstallFile, PreparedRun, RunContext, SessionLock, SessionResume, Taking,
+    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
+    SessionResume, SystemLimit, Taking, version,
 };
 use crate::lock::Locked;
 
@@ -1056,4 +1057,45 @@ pub fn resume(
         ])
         .chain(argv)
         .collect()
+}
+
+/// The most bytes of `~/.config/opencode/AGENTS.md` that OpenCode reads from
+/// [`SYSTEM_LIMIT_FROM`] onward before skipping the file completely: 512 KiB
+/// (524,288 bytes), `MAX_BYTES` in `packages/core/src/session/instructions.ts`
+/// at tag `v2.5.1`. The adapter's `/etc/opencode/opencode.json` doesn't change
+/// this limit.
+pub const SYSTEM_MAX_BYTES: usize = 512 * 1024;
+
+/// The first OpenCode version whose `ConfigInstructionPlugin` enforces
+/// [`SYSTEM_MAX_BYTES`] on `~/.config/opencode/AGENTS.md`. Versions through
+/// `2.4.3` read it with `fs.readFileString` and no byte cap.
+const SYSTEM_LIMIT_FROM: [u64; 3] = [2, 4, 4];
+
+/// Where OpenCode at `version_text` stops reading [`INSTRUCTIONS`]:
+/// [`SYSTEM_MAX_BYTES`] from `2.4.4` onward, none before `2.4.4`, and
+/// [`SystemLimit::NeedsVersion`] when the version isn't known.
+pub fn system_limit(version_text: Option<&str>) -> SystemLimit {
+    match version_text {
+        None => SystemLimit::NeedsVersion,
+        Some(text) if version(text).as_slice() >= SYSTEM_LIMIT_FROM.as_slice() => {
+            SystemLimit::Bytes(SYSTEM_MAX_BYTES)
+        }
+        Some(_) => SystemLimit::None,
+    }
+}
+
+/// When OpenCode loads `part`: `SYSTEM` and `PROMPT` in full at start; skills
+/// (`<available_skills>` in `packages/core/src/skill/instructions.ts`) and
+/// subagents (`Available subagents:` in
+/// `packages/core/src/tool/plugin/subagent.ts`) by name and description at
+/// start and body on use; commands on invocation only
+/// (`packages/core/src/config/plugin/command.ts`); MCP servers at connect
+/// time.
+pub fn loading(part: ContextPart) -> Option<Loading> {
+    Some(match part {
+        ContextPart::System | ContextPart::Prompt => Loading::Start,
+        ContextPart::Skill | ContextPart::Subagent => Loading::SummaryAtStart,
+        ContextPart::Command => Loading::OnUse,
+        ContextPart::McpServer => Loading::Runtime,
+    })
 }

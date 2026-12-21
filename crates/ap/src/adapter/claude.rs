@@ -32,8 +32,8 @@ use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
 use super::{
-    DownloadFormat, InstallFile, PreparedRun, SessionLock, SessionResume, Taking,
-    json_member as member, version,
+    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, SessionLock, SessionResume,
+    SystemLimit, Taking, json_member as member, version,
 };
 use crate::lock::Locked;
 
@@ -685,4 +685,32 @@ pub fn workspace(directories: &[&str]) -> Vec<String> {
         .iter()
         .flat_map(|directory| ["--add-dir".to_owned(), (*directory).to_owned()])
         .collect()
+}
+
+/// The most bytes of `~/.claude/CLAUDE.md` that Claude Code 2.1.323 reads
+/// before skipping the file: 4 MiB (4,194,304 bytes). The 40,000-character
+/// warning and cut threshold applies to nested and project files, not to
+/// `~/.claude/CLAUDE.md`, and the 200-line / 25 KB cap on
+/// <https://code.claude.com/docs/en/memory> applies to `MEMORY.md`. The
+/// adapter's `settings.json` doesn't change this limit.
+pub const SYSTEM_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Where Claude Code stops reading [`INSTRUCTIONS`]: past
+/// [`SYSTEM_MAX_BYTES`], it skips the file.
+pub fn system_limit(_version: Option<&str>) -> SystemLimit {
+    SystemLimit::Bytes(SYSTEM_MAX_BYTES)
+}
+
+/// When Claude Code loads `part`: `SYSTEM` and `PROMPT` in full at start;
+/// skills, commands, and subagents by name and description at start and body
+/// on use (<https://code.claude.com/docs/en/skills>,
+/// <https://code.claude.com/docs/en/sub-agents>); MCP servers at connect time.
+pub fn loading(part: ContextPart) -> Option<Loading> {
+    Some(match part {
+        ContextPart::System | ContextPart::Prompt => Loading::Start,
+        ContextPart::Skill | ContextPart::Command | ContextPart::Subagent => {
+            Loading::SummaryAtStart
+        }
+        ContextPart::McpServer => Loading::Runtime,
+    })
 }

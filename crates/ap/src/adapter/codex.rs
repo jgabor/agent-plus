@@ -87,7 +87,8 @@ use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::mcp::{Server, Transport};
 
 use super::{
-    DownloadFormat, InstallFile, PreparedRun, SessionLock, SessionResume, Taking, version,
+    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, SessionLock, SessionResume,
+    SystemLimit, Taking, version,
 };
 use crate::lock::{Companion, Locked};
 
@@ -802,4 +803,29 @@ fn toml_string(text: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+/// Where Codex stops reading [`INSTRUCTIONS`]: it has no fixed read limit on
+/// `$CODEX_HOME/AGENTS.md`. In `openai/codex` (`rust-v0.137.0` through
+/// `rust-v0.171.0`), `CodexHomeUserInstructionsProvider::load_from_codex_home`
+/// in `codex-rs/codex-home/src/instructions/mod.rs` reads `$CODEX_HOME/AGENTS.md`
+/// whole without truncation; the 32 KiB `project_doc_max_bytes` cap in
+/// `codex-rs/core/src/agents_md.rs` and
+/// <https://developers.openai.com/codex/guides/agents-md> applies only to
+/// project `AGENTS.md` files. The adapter's `config.toml` sets no limit.
+pub fn system_limit(_version: Option<&str>) -> SystemLimit {
+    SystemLimit::None
+}
+
+/// When Codex loads `part`: `SYSTEM` and `PROMPT` in full at start; skills by
+/// name, description, and path at start and `SKILL.md` body on use
+/// (`codex-rs/ext/skills/src/catalog_prompt.rs` at `rust-v0.171.0`); MCP
+/// servers at connect time. Codex takes no commands and no plugin subagents.
+pub fn loading(part: ContextPart) -> Option<Loading> {
+    match part {
+        ContextPart::System | ContextPart::Prompt => Some(Loading::Start),
+        ContextPart::Skill => Some(Loading::SummaryAtStart),
+        ContextPart::Command | ContextPart::Subagent => None,
+        ContextPart::McpServer => Some(Loading::Runtime),
+    }
 }

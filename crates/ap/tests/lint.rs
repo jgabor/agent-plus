@@ -1552,4 +1552,27 @@ fn system_unread_resolves_version_from_lockfile_or_exact_agent_and_warns_without
         ("sys.md", &over),
     ]);
     assert_eq!(printed(&scratch.ap(&["lint"]), 0), Vec::<String>::new());
+
+    // A lockfile pinning a different harness doesn't supply OpenCode's version.
+    scratch.write(&[
+        ("Agentfile", "AGENT opencode\nSYSTEM ./sys.md\n"),
+        (
+            "Agentfile.lock",
+            &format!("LOCK 1\nHARNESS claude 2.1.323 {digest}\n"),
+        ),
+        ("sys.md", &over),
+    ]);
+    assert_eq!(printed(&scratch.ap(&["lint"]), 0), missing_version);
+
+    // An unreadable lockfile emits only its own `not checked` warning, not two.
+    scratch.write(&[(
+        "Agentfile.lock",
+        &padded("LOCK 1\n".to_string(), MAX_FILE + 1),
+    )]);
+    assert_eq!(
+        printed(&scratch.ap(&["lint"]), 0),
+        [
+            "Agentfile:1: warning: not checked: Agentfile.lock is over 1 MiB, the most that `ap lint` reads, so nothing it pins was read"
+        ]
+    );
 }

@@ -46,7 +46,8 @@ use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 
 use super::{
-    DownloadFormat, InstallFile, PreparedRun, RunContext, SessionLock, SessionResume, Taking,
+    ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
+    SessionResume, SystemLimit, Taking,
 };
 use crate::lock::Locked;
 
@@ -802,5 +803,29 @@ fn normalized(directory: &str) -> String {
     match parts.is_empty() {
         true => "/".to_owned(),
         false => format!("/{}", parts.join("/")),
+    }
+}
+
+/// The most bytes of a rule file, including `~/.gemini/AGENTS.md`, that
+/// Antigravity 1.5.30 reads before truncating on a line boundary: 24,000 bytes
+/// (24 KB), as its embedded Workspace Rules guide states. The adapter's
+/// `settings.json` and `/etc/antigravity-settings.json` don't change it.
+pub const SYSTEM_MAX_BYTES: usize = 24_000;
+
+/// Where Antigravity stops reading [`INSTRUCTIONS`]: [`SYSTEM_MAX_BYTES`].
+pub fn system_limit(_version: Option<&str>) -> SystemLimit {
+    SystemLimit::Bytes(SYSTEM_MAX_BYTES)
+}
+
+/// When Antigravity loads `part`: `SYSTEM` (always-on global rule) and
+/// `PROMPT` in full at start; skills and subagents by name and description at
+/// start and body on use; MCP servers at connect time. Antigravity takes no
+/// commands.
+pub fn loading(part: ContextPart) -> Option<Loading> {
+    match part {
+        ContextPart::System | ContextPart::Prompt => Some(Loading::Start),
+        ContextPart::Skill | ContextPart::Subagent => Some(Loading::SummaryAtStart),
+        ContextPart::Command => None,
+        ContextPart::McpServer => Some(Loading::Runtime),
     }
 }

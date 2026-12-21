@@ -780,7 +780,7 @@ pub fn registers(harness: Harness, plugin: &Plugin, server: &Server) -> bool {
 }
 
 /// The commands of `plugin` that `harness` takes.
-pub fn taken_commands<'a>(harness: Harness, plugin: &'a Plugin) -> Vec<&'a Command> {
+pub fn taken_commands(harness: Harness, plugin: &Plugin) -> Vec<&Command> {
     match harness {
         Harness::Claude => plugin.commands.iter().collect(),
         Harness::Codex | Harness::Antigravity => Vec::new(),
@@ -793,7 +793,7 @@ pub fn taken_commands<'a>(harness: Harness, plugin: &'a Plugin) -> Vec<&'a Comma
 }
 
 /// The subagents of `plugin` that `harness` takes.
-pub fn taken_agents<'a>(harness: Harness, plugin: &'a Plugin) -> Vec<&'a Agent> {
+pub fn taken_agents(harness: Harness, plugin: &Plugin) -> Vec<&Agent> {
     match harness {
         Harness::Codex => Vec::new(),
         Harness::Claude if own(harness, plugin.format) => plugin.agents.iter().collect(),

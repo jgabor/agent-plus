@@ -380,10 +380,7 @@ pub fn serve(
                 }
                 Ok((harness(&start, driver.is_some(), resolved)?, context))
             });
-        if let (Ok((_, context)), Some(connect)) = (&started, connect) {
-            offer_exec(Arc::clone(context), connect);
-        }
-        // Before the harness starts, and once what it writes in is mounted.
+        // Before anything of the agent's starts, and once what it writes in is mounted.
         // The run goes on without a transcript of its turns.
         let follower = (start.session_files.as_deref())
             .filter(|_| started.is_ok())
@@ -398,6 +395,9 @@ pub fn serve(
                     })
                     .ok()
             });
+        if let (Ok((_, context)), Some(connect)) = (&started, connect) {
+            offer_exec(Arc::clone(context), connect);
+        }
         // The protocol gives a session no terminal.
         match (started, start.terminal, driver) {
             (Ok((command, context)), _, Some(driver)) => {

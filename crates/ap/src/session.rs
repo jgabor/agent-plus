@@ -693,6 +693,10 @@ pub const MAX_TRANSCRIPT_BYTES: u64 = 256 << 20;
 /// looks for its turn among them.
 const MAX_OPEN_TURNS: usize = 1024;
 
+/// How long the ID of a turn from a file can be, since each open turn's is
+/// held.
+const MAX_TURN_ID: usize = 1024;
+
 /// One open turn waiting for its prompt answer.
 struct OpenTurn {
     id: Id,
@@ -883,7 +887,11 @@ impl<W: Write> SessionTranscript<W> {
             Ok(Message::Request {
                 id,
                 request: Request::Prompt { prompt, .. },
-            }) if self.open_turns.len() < MAX_OPEN_TURNS => self.open_turn(id, prompt),
+            }) if self.open_turns.len() < MAX_OPEN_TURNS
+                && !matches!(&id, Id::String(id) if id.len() > MAX_TURN_ID) =>
+            {
+                self.open_turn(id, prompt);
+            }
             Ok(Message::Notification(Notification::Update { update, .. })) => {
                 self.write_update(update);
             }
@@ -2096,6 +2104,15 @@ mod tests {
     fn what_a_file_holds_stays_within_a_transcript_s_bounds() {
         let buf = Buffer::default();
         let mut t = filed(&buf, MAX_TRANSCRIPT_BYTES);
+        // It holds no turn's ID that is too long.
+        let prompt = prompt_from_file(0);
+        for (length, open) in [(MAX_TURN_ID + 1, 0), (MAX_TURN_ID, 1)] {
+            let id = format!(r#""id":"{}""#, "i".repeat(length));
+            let mut t = filed(&Buffer::default(), MAX_TRANSCRIPT_BYTES);
+            t.from_file(prompt.replacen(r#""id":0"#, &id, 1).as_bytes());
+            assert_eq!(t.open_turns.len(), open);
+        }
+
         // It takes no more open turns than it answers.
         for id in 0..2 * MAX_OPEN_TURNS as i64 {
             t.from_file(prompt_from_file(id).as_bytes());

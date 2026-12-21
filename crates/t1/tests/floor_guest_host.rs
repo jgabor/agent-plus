@@ -2337,6 +2337,7 @@ fn traced(directory: &Path, limit: u64) -> (Vec<u8>, Vec<u8>) {
             }
         }
     }
+    marks.sort();
     let untouched = others
         .iter()
         .eq([&fs::read_to_string(directory.join("other-run")).unwrap()])
@@ -2351,8 +2352,8 @@ fn traced(directory: &Path, limit: u64) -> (Vec<u8>, Vec<u8>) {
                 && line.contains(&format!(r#""sessionId":"{run}""#)) != line.contains(r#""result""#)
                 && acp::read_with_meta(line.as_bytes()).is_ok()
         });
-    let paths = kept.split(r#""path":""#).skip(1);
-    let on_the_host = paths.clone().all(|path| path.starts_with(SHARED[1]));
+    let mut paths = kept.split(r#""path":""#).skip(1);
+    let on_the_host = paths.all(|path| path.starts_with(SHARED[1]));
 
     let mut out = format!(
         "transcript-marks: {}\ntranscript-others: {}\n\

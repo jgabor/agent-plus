@@ -561,9 +561,9 @@ enum Turns<W> {
     /// client, and the model that its harness reports to the lockfile.
     Session(Arc<SessionLog>, Arc<AskingClient<W>>, ModelRecorder),
     /// What the guest reads in the harness's session file, in any other run,
-    /// goes to the run's transcript. The other says that the guest left
+    /// goes to the run's transcript. The other says, once, that the guest left
     /// something out.
-    File(SessionTranscript<File>, Box<dyn Fn()>),
+    File(SessionTranscript<File>, Option<Box<dyn FnOnce()>>),
 }
 
 impl<W: Write> Turns<W> {
@@ -984,7 +984,7 @@ fn run_agent(
         marks(TranscriptMark::Limited),
     );
     let mut turns = match client {
-        None => Turns::File(transcript, Box::new(marks(TranscriptMark::LeftOut))),
+        None => Turns::File(transcript, Some(Box::new(marks(TranscriptMark::LeftOut)))),
         Some((Client { input, output }, held)) => {
             // Unless it was told before it was asked.
             if held.is_none() {
@@ -1743,8 +1743,10 @@ fn relay<W: Write>(
             }
             // No session's run sends one.
             Some(FromRun::LeftOut) => {
-                if let Turns::File(_, left_out) = turns {
-                    left_out();
+                if let Turns::File(_, left_out) = turns
+                    && let Some(say) = left_out.take()
+                {
+                    say();
                 }
                 continue;
             }

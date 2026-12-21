@@ -321,6 +321,116 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
 }
 
 #[test]
+fn pass_through_forwards_usage_update_and_maps_prompt_usage_to_ap_usage() {
+    let mut driver = opened();
+
+    // 1. usage_update notifications pass through (both with and without cost).
+    let with_cost = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"usage_update","used":48210,"size":200000,"cost":{"amount":0.31,"currency":"USD"}}}}"#;
+    assert_eq!(
+        driver.harness_output(format!("{with_cost}\n").as_bytes()),
+        [Out::Host(with_cost.as_bytes().to_vec())]
+    );
+    let without_cost = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"usage_update","used":1200,"size":200000}}}"#;
+    assert_eq!(
+        driver.harness_output(format!("{without_cost}\n").as_bytes()),
+        [Out::Host(without_cost.as_bytes().to_vec())]
+    );
+
+    // 2. Inclusive `result.usage` maps into `_meta["ap/usage"]`, omitting zero
+    // breakdown fields.
+    driver.host_message(&prompt(10, "run", "inclusive"));
+    let sent = driver.harness_output(&result(
+        10,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":100,"cachedReadTokens":40,"cachedWriteTokens":0,"outputTokens":25,"thoughtTokens":0,"totalTokens":125}}"#,
+    ));
+    let [Out::Host(bytes)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(10),
+        result: Ok(val),
+    } = acp::read(bytes).unwrap()
+    else {
+        panic!("{bytes:?}");
+    };
+    let (answer, meta) = acp::Answer::read_with_meta(acp::Method::Prompt, &val).unwrap();
+    assert_eq!(
+        answer,
+        acp::Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn
+        }
+    );
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(100),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: None,
+            output_tokens: Some(25),
+            thought_tokens: None,
+        })
+    );
+
+    // 3. Exclusive `result.usage` (such as OpenCode, where totalTokens equals
+    // input + cachedRead + cachedWrite + output + thought) normalizes to
+    // SPEC.md#ap-trace inclusive counts.
+    driver.host_message(&prompt(11, "run", "exclusive"));
+    let sent = driver.harness_output(&result(
+        11,
+        r#"{"stopReason":"end_turn","usage":{"inputTokens":10,"cachedReadTokens":40,"cachedWriteTokens":5,"outputTokens":20,"thoughtTokens":8,"totalTokens":83}}"#,
+    ));
+    let [Out::Host(bytes)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(11),
+        result: Ok(val),
+    } = acp::read(bytes).unwrap()
+    else {
+        panic!("{bytes:?}");
+    };
+    let (_, meta) = acp::Answer::read_with_meta(acp::Method::Prompt, &val).unwrap();
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(55),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: Some(5),
+            output_tokens: Some(28),
+            thought_tokens: Some(8),
+        })
+    );
+
+    // 4. Existing `_meta["ap/usage"]` is preserved as-is.
+    driver.host_message(&prompt(12, "run", "already"));
+    let sent = driver.harness_output(&result(
+        12,
+        r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":12,"outputTokens":3,"totalTokens":15}}}"#,
+    ));
+    let [Out::Host(bytes)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let Message::Response {
+        id: Id::Number(12),
+        result: Ok(val),
+    } = acp::read(bytes).unwrap()
+    else {
+        panic!("{bytes:?}");
+    };
+    let (_, meta) = acp::Answer::read_with_meta(acp::Method::Prompt, &val).unwrap();
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(12),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(3),
+            thought_tokens: None,
+        })
+    );
+}
+
+#[test]
 fn pass_through_authenticates_only_when_offered_or_requested_and_skips_unoffered_mode_or_options() {
     // Unoffered mode and unoffered config options are skipped, and a terminal
     // auth method is never sent to `authenticate`.

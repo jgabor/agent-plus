@@ -351,3 +351,188 @@ fn the_first_system_init_event_reports_the_model_once() {
         [Out::Model("claude-opus-5-5".to_owned())]
     );
 }
+
+fn host_messages(sent: Vec<Out>) -> Vec<Message> {
+    sent.into_iter()
+        .filter_map(|out| match out {
+            Out::Host(bytes) => Some(acp::read(&bytes).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn prompt_meta(messages: &[Message]) -> Vec<(StopReason, acp::TranscriptMeta)> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::Response {
+                result: Ok(result), ..
+            } => {
+                let (acp::Answer::Prompt { stop_reason }, meta) =
+                    acp::Answer::read_with_meta(acp::Method::Prompt, result).unwrap()
+                else {
+                    panic!("{result:?}");
+                };
+                Some((stop_reason, meta))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.
+// spec(ap trace): `ap/model` is absent where the harness reported no model, and `ap/usage` where it reported no tokens.
+// spec(ap trace): | `inputTokens` | The tokens that the model read, with those that it read from its cache or wrote to it |
+// spec(ap trace): | `cachedReadTokens` | Those of `inputTokens` that the model read from its cache |
+// spec(ap trace): | `cachedWriteTokens` | Those of `inputTokens` that the model wrote to its cache |
+// spec(ap trace): | `outputTokens` | The tokens that the model wrote, with its reasoning |
+// spec(ap trace): | `thoughtTokens` | Those of `outputTokens` that were its reasoning |
+// spec(ap trace): A run's cost is the `cost` of the last `usage_update` in its transcript that has one, in the unit that the harness gave, such as `USD` or `credits`.
+#[test]
+fn claude_accumulates_turn_usage_and_emits_cost_usage_update() {
+    let mut driver = Claude::new();
+    let prompt = |id: i64| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"session/prompt","params":{{"sessionId":"s","prompt":[{{"type":"text","text":"hi"}}]}}}}"#
+        )
+    };
+    driver.harness_output(
+        b"{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\"}\n",
+    );
+
+    // Turn 1: two requests (the first split across two assistant blocks with
+    // the same message.id, counted once; a subagent assistant and a synthetic
+    // assistant both ignored), plus cumulative total_cost_usd and contextWindow.
+    driver.host_message(prompt(1).as_bytes());
+    let turn1 = concat!(
+        r#"{"type":"assistant","request_id":"req_1","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"hmm"}],"usage":{"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":20,"output_tokens":5,"output_tokens_details":{"thinking_tokens":3}}},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"assistant","request_id":"req_1","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":20,"output_tokens":12,"output_tokens_details":{"thinking_tokens":3}}},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"assistant","request_id":"req_sub","message":{"id":"msg_sub","model":"claude-opus-5-5","content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":999,"output_tokens":999}},"parent_tool_use_id":"t1"}"#,
+        "\n",
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":30,"cache_read_input_tokens":10,"cache_creation_input_tokens":0,"output_tokens":8,"output_tokens_details":{"thinking_tokens":0}}},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_syn","model":"<synthetic>","content":[{"type":"text","text":"warn"}],"usage":{"input_tokens":0,"output_tokens":0}},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.12,"modelUsage":{"claude-opus-5-5":{"contextWindow":200000}}}"#,
+        "\n",
+    );
+    let sent = host_messages(driver.harness_output(turn1.as_bytes()));
+    let usage_updates: Vec<_> = updates(&sent)
+        .into_iter()
+        .filter_map(|u| match u {
+            SessionUpdate::UsageUpdate(usage) => Some(usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage_updates,
+        [acp::UsageUpdate {
+            used: 40,
+            size: 200_000,
+            cost: Some(acp::Cost {
+                amount: 0.12,
+                currency: "USD".to_owned(),
+            }),
+        }]
+    );
+    let [(stop, meta)] = &prompt_meta(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*stop, StopReason::EndTurn);
+    let usage = meta.usage.expect("turn 1 ap/usage");
+    assert_eq!(
+        usage,
+        acp::TurnUsage {
+            input_tokens: Some(110),
+            cached_read_tokens: Some(50),
+            cached_write_tokens: Some(20),
+            output_tokens: Some(20),
+            thought_tokens: Some(3),
+        }
+    );
+    assert_eq!(usage.total_tokens(), Some(130));
+
+    // Turn 2: zero/absent cache and thinking counts are omitted, and cumulative
+    // cost updates to the new total.
+    driver.host_message(prompt(2).as_bytes());
+    let turn2 = concat!(
+        r#"{"type":"assistant","message":{"id":"msg_2","model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":15,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":4}},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.25,"modelUsage":{"claude-opus-5-5":{"contextWindow":200000}}}"#,
+        "\n",
+    );
+    let sent = host_messages(driver.harness_output(turn2.as_bytes()));
+    let usage_updates: Vec<_> = updates(&sent)
+        .into_iter()
+        .filter_map(|u| match u {
+            SessionUpdate::UsageUpdate(usage) => Some(usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage_updates,
+        [acp::UsageUpdate {
+            used: 15,
+            size: 200_000,
+            cost: Some(acp::Cost {
+                amount: 0.25,
+                currency: "USD".to_owned(),
+            }),
+        }]
+    );
+    let [(_, meta)] = &prompt_meta(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(15),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            output_tokens: Some(4),
+            thought_tokens: None,
+        })
+    );
+
+    // Turn 3: no assistant usage, falls back to result.usage; no cost reported.
+    driver.host_message(prompt(3).as_bytes());
+    let turn3 = concat!(
+        r#"{"type":"assistant","message":{"id":"msg_3","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}]},"parent_tool_use_id":null}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{"input_tokens":7,"cache_read_input_tokens":3,"output_tokens":2}}"#,
+        "\n",
+    );
+    let sent = host_messages(driver.harness_output(turn3.as_bytes()));
+    assert!(
+        !updates(&sent)
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::UsageUpdate(_))),
+        "{sent:?}"
+    );
+    let [(_, meta)] = &prompt_meta(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        meta.usage,
+        Some(acp::TurnUsage {
+            input_tokens: Some(10),
+            cached_read_tokens: Some(3),
+            cached_write_tokens: None,
+            output_tokens: Some(2),
+            thought_tokens: None,
+        })
+    );
+
+    // Turn 4: no tokens reported -> ap/usage is absent.
+    driver.host_message(prompt(4).as_bytes());
+    let turn4 = r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#.to_owned() + "\n";
+    let sent = host_messages(driver.harness_output(turn4.as_bytes()));
+    let [(_, meta)] = &prompt_meta(&sent)[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(meta.usage, None);
+}

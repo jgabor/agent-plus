@@ -128,8 +128,10 @@ pub fn find(located: &Located) -> Result<Vec<Finding>, String> {
         .collect();
     let mut findings = texts.errors;
     findings.extend(reading.unread);
-    let system_read =
-        !system.is_empty() && system.iter().all(|value| value.text.len() <= lint::MAX_FILE);
+    let system_read = !system.is_empty()
+        && system
+            .iter()
+            .all(|value| value.text.len() <= lint::MAX_FILE);
     let system_limit = match texts.harness {
         Some(harness) if system_read => {
             match ap::adapter::system_limit(harness, texts.harness_version.as_deref()) {

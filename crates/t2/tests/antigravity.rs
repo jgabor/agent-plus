@@ -2184,7 +2184,12 @@ fn antigravity_truncates_global_system_text_past_24000_bytes() {
     let at_dir = scratch.root.join("at-limit");
     fs::create_dir_all(&at_dir).unwrap();
     fs::write(at_dir.join("system.md"), padded_system(start, end, 24_000)).unwrap();
-    build_antigravity(&scratch, port, "at-limit", "MODE full\nSYSTEM ./system.md\n");
+    build_antigravity(
+        &scratch,
+        port,
+        "at-limit",
+        "MODE full\nSYSTEM ./system.md\n",
+    );
     let at = headless(&scratch, &upstream, "at-limit");
     assert_eq!(at.code, Some(0), "{at:?}");
     assert!(at.requests.iter().any(|r| r.contains(start)), "{at:?}");
@@ -2194,7 +2199,11 @@ fn antigravity_truncates_global_system_text_past_24000_bytes() {
     // boundary, so the end marker never reaches the model.
     let over_dir = scratch.root.join("over-limit");
     fs::create_dir_all(&over_dir).unwrap();
-    fs::write(over_dir.join("system.md"), padded_system(start, end, 24_500)).unwrap();
+    fs::write(
+        over_dir.join("system.md"),
+        padded_system(start, end, 24_500),
+    )
+    .unwrap();
     build_antigravity(
         &scratch,
         port,

@@ -1238,7 +1238,8 @@ fn codex_reads_global_system_text_past_32_kib_without_truncating() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("system.md"), padded_system(start, end, 36 * 1024)).unwrap();
     let (_run, name) = start_codex(&scratch, &upstream, "full", "SYSTEM ./system.md\n");
-    let arguments = ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
+    let arguments =
+        ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
     let shown = exec_codex(&scratch, &name, port, arguments);
     let kept = requests(&upstream);
     assert!(

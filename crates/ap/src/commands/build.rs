@@ -569,7 +569,8 @@ pub fn read(
             .as_ref()
             .and_then(|locked| {
                 (locked.harness == settings.agent.harness
-                    && (!exact(&settings.agent.version) || locked.version == settings.agent.version))
+                    && (!exact(&settings.agent.version)
+                        || locked.version == settings.agent.version))
                     .then(|| locked.version.clone())
             })
             .or_else(|| exact(&settings.agent.version).then(|| settings.agent.version.clone()));

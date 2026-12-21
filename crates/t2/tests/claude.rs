@@ -861,7 +861,13 @@ fn claude_code_reads_system_text_past_40k_and_skips_past_4_mib() {
         common::forget_requests(&upstream);
         let (_run, name) = run_with_upstream(&scratch, agent, &upstream);
         let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
-        args.extend(["-p", "Say hi.", "--output-format", "stream-json", "--verbose"]);
+        args.extend([
+            "-p",
+            "Say hi.",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ]);
         args.extend(arguments.iter().map(String::as_str));
         let ran = scratch.ap(&args);
         let shown = format!(

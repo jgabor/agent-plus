@@ -1394,7 +1394,10 @@ fn system_unread_flags_system_text_past_the_harness_limit() {
     let a = format!("{}\n", "a".repeat(11_999));
     let b = format!("{}\n", "b".repeat(11_999));
     scratch.write(&[
-        ("Agentfile", "AGENT antigravity\nSYSTEM ./a.md\nSYSTEM ./b.md\n"),
+        (
+            "Agentfile",
+            "AGENT antigravity\nSYSTEM ./a.md\nSYSTEM ./b.md\n",
+        ),
         ("a.md", &a),
         ("b.md", &b),
     ]);
@@ -1427,7 +1430,9 @@ fn system_unread_flags_system_text_past_the_harness_limit() {
         printed(&scratch.ap(&["lint"]), 0),
         [
             "Agentfile:2: warning: system-size: SYSTEM has 204 lines, over 200".to_string(),
-            format!("Agentfile:2: warning: system-unread: SYSTEM has {total_bytes} bytes, over 24000"),
+            format!(
+                "Agentfile:2: warning: system-unread: SYSTEM has {total_bytes} bytes, over 24000"
+            ),
         ]
     );
 
@@ -1438,7 +1443,9 @@ fn system_unread_flags_system_text_past_the_harness_limit() {
     ]);
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
-        ["Agentfile:2: warning: system-size: ./huge.md is over 1 MiB, the most that `ap lint` reads"]
+        [
+            "Agentfile:2: warning: system-size: ./huge.md is over 1 MiB, the most that `ap lint` reads"
+        ]
     );
 
     // Codex has no truncation limit on `~/.codex/AGENTS.md`, so 40,000 bytes
@@ -1505,7 +1512,10 @@ fn system_unread_resolves_version_from_lockfile_or_exact_agent_and_warns_without
          version of OpenCode. Run `ap build` to lock one",
     ];
     assert_eq!(printed(&scratch.ap(&["lint"]), 0), missing_version);
-    assert_eq!(printed(&scratch.ap(&["lint", "--strict"]), 1), missing_version);
+    assert_eq!(
+        printed(&scratch.ap(&["lint", "--strict"]), 1),
+        missing_version
+    );
 
     // Without any `SYSTEM` text, the rule has nothing to check, so no warning.
     scratch.write(&[("Agentfile", "AGENT opencode\n")]);

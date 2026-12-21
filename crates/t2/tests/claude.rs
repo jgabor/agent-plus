@@ -30,8 +30,8 @@ use t1::guest_binary;
 mod common;
 use common::{
     Interactive, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED, Scratch,
-    UPSTREAM_LINES, extensions, listed, native_hook, pin, plugin, requests, run_with_upstream,
-    start_upstream,
+    UPSTREAM_LINES, extensions, listed, native_hook, padded_system, pin, plugin, requests,
+    run_with_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -833,4 +833,67 @@ fn a_wait_fails_once_its_time_passes() {
     command.args(["-c", "exec sleep 60"]);
     let mut run = Interactive::start(command);
     run.wait_until("nothing", Duration::ZERO, |_| false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_reads_system_text_past_40k_and_skips_past_4_mib() {
+    let scratch = Scratch::new("claude-system-limit");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("claude");
+    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
+    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
+    let arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
+
+    let run_case = |agent: &str, start: &str, end: &str, size: usize| -> Vec<String> {
+        let dir = scratch.root.join(agent);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("system.md"), padded_system(start, end, size)).unwrap();
+        scratch.build(
+            agent,
+            &format!(
+                "AGENT claude:{}\nOS minimal\nMODE full\nSYSTEM ./system.md\n{UPSTREAM_LINES}",
+                pin.version
+            ),
+            &pin.lock,
+        );
+        common::forget_requests(&upstream);
+        let (_run, name) = run_with_upstream(&scratch, agent, &upstream);
+        let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
+        args.extend(["-p", "Say hi.", "--output-format", "stream-json", "--verbose"]);
+        args.extend(arguments.iter().map(String::as_str));
+        let ran = scratch.ap(&args);
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(ran.status.code(), Some(0), "{shown}");
+        requests(&upstream)
+    };
+
+    // At 45,000 bytes (past Claude Code's 40,000-char warning threshold),
+    // `~/.claude/CLAUDE.md` still arrives whole.
+    let kept = run_case("claude-45k", "CLAUDE_45K_START", "CLAUDE_45K_END", 45_000);
+    assert!(
+        kept.iter()
+            .any(|r| r.contains("CLAUDE_45K_START") && r.contains("CLAUDE_45K_END")),
+        "expected 45,000-byte ~/.claude/CLAUDE.md to arrive whole"
+    );
+
+    // Past 4 MiB (4,194,304 bytes), Claude Code 2.1.323 skips `~/.claude/CLAUDE.md`.
+    let kept = run_case(
+        "claude-over-4mib",
+        "CLAUDE_OVER_START",
+        "CLAUDE_OVER_END",
+        4 * 1024 * 1024 + 1,
+    );
+    assert!(!kept.is_empty());
+    assert!(
+        !kept
+            .iter()
+            .any(|r| r.contains("CLAUDE_OVER_START") || r.contains("CLAUDE_OVER_END")),
+        "expected ~/.claude/CLAUDE.md past 4 MiB to be skipped"
+    );
 }

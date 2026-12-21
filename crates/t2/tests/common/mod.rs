@@ -779,3 +779,27 @@ pub fn peak_kib(scratch: &Scratch, run: &str, pattern: &str, sum: bool) -> u64 {
         .parse::<u64>()
         .unwrap_or(0)
 }
+
+/// Builds an ASCII `SYSTEM` text of exactly `size` bytes ending in `\n`, with
+/// `start` on its first line, `end` on its last line, and 80-byte filler lines
+/// between them.
+pub fn padded_system(start: &str, end: &str, size: usize) -> String {
+    let head = format!("{start}\n");
+    let tail = format!("{end}\n");
+    assert!(size >= head.len() + tail.len(), "size {size} too small");
+    let mut text = String::with_capacity(size);
+    text.push_str(&head);
+    let mut remaining = size - head.len() - tail.len();
+    let line = format!("{}\n", "x".repeat(79));
+    while remaining >= line.len() {
+        text.push_str(&line);
+        remaining -= line.len();
+    }
+    if remaining > 0 {
+        text.push_str(&"x".repeat(remaining - 1));
+        text.push('\n');
+    }
+    text.push_str(&tail);
+    assert_eq!(text.len(), size);
+    text
+}

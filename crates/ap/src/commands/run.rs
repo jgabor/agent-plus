@@ -1702,9 +1702,8 @@ fn session_model_recorder(args: &Args, run: &str, model_lock: ModelLock) -> Opti
 /// which asks you about each URL the guest asks to open. Each message of the
 /// run's `turns` goes where [`Turns`] says, and a session's client is asked
 /// about each URL, as [`AskingClient`] says. Each call of an agent goes where
-/// `calls` says. Write errors are
-/// ignored: a reader that went away, or a full disk, shouldn't change what
-/// the harness does or how it ends.
+/// `calls` says. Write errors are ignored: a reader that went away, or a full
+/// disk, shouldn't change what the harness does or how it ends.
 fn relay<W: Write>(
     stream: &mut UnixStream,
     execs: &runs::Execs,
